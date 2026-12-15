@@ -207,6 +207,32 @@ describe("a manifest bind naming a contract location", () => {
       ).toBe(hosted);
    });
 
+   it("loads a contract that leaves an input out, even when the inputs it reads equal the copy's own", async () => {
+      const env = await newEnvironment();
+      const first = await publish(env, source());
+      // The copy's inputs, plus one from a later release this one cannot
+      // read: what decodes equals the copy's contract, but the copy's check
+      // never covered the input left out, so the bind loads.
+      const hosted = hostContract(first, "skips.json", (schema) => ({
+         ...schema,
+         inputs: [
+            ...schema.inputs,
+            { ...schema.inputs[0], handle: "later", kind: "a-later-kind" },
+         ] as VersionContract["inputs"],
+      }));
+      const creates = spyOn(Package, "create");
+      try {
+         const bound = await env
+            .getVersionService()!
+            .setManifest(PKG, V, null, hosted);
+         expect(creates).toHaveBeenCalledTimes(1);
+         expect(bound).not.toBe(first);
+         expect(bound.getLoadedContractLocation()).toBe(hosted);
+      } finally {
+         creates.mockRestore();
+      }
+   });
+
    it("loads a different contract within the bind, leaving the version loaded", async () => {
       const env = await newEnvironment();
       const first = await publish(env, source());
