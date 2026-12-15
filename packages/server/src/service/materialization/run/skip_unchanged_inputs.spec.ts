@@ -14,6 +14,7 @@ import {
    compiledWith,
    fakeSource,
 } from "../../../test_helpers/materialization_test_fixtures";
+import { rebuiltAddresses } from "./materialization_service";
 import { deriveSelfInstructions } from "./run_instructions";
 
 const ORDERS = { type: "table", connection: "duckdb", tablePath: "orders" };
@@ -288,5 +289,58 @@ describe("a scheduled fire (forceRefresh)", () => {
       );
       expect(instructions.map((i) => i.sourceEntityId)).toEqual([TOP]);
       expect(skipped).toEqual({ [READER]: "inputs_unchanged" });
+   });
+});
+
+describe("a skip a later check undoes", () => {
+   it("is rebuilt when the run's sandbox or ownership check moves its input back to the build", () => {
+      const derived = deriveSelfInstructions(
+         plan(),
+         undefined,
+         prior() as never,
+         undefined,
+         undefined,
+         readerDue,
+      );
+      expect(derived.skipped).toEqual({ [READER]: "inputs_unchanged" });
+      // What uncarryLostTables does when the input's sandbox table is gone.
+      const input = derived.confirmExists[INPUT];
+      expect(input).toBeDefined();
+      delete derived.carried[INPUT];
+      derived.instructions.push(input);
+
+      expect(derived.resettleSkips?.()).toEqual({});
+      expect(derived.instructions.map((i) => i.sourceEntityId)).toEqual([
+         INPUT,
+         READER,
+      ]);
+      expect(derived.carried).toEqual({});
+   });
+
+   it("still stands when nothing it reads moved", () => {
+      const derived = deriveSelfInstructions(
+         plan(),
+         undefined,
+         prior() as never,
+         undefined,
+         undefined,
+         readerDue,
+      );
+      expect(derived.resettleSkips?.()).toEqual({
+         [READER]: "inputs_unchanged",
+      });
+      expect(derived.instructions).toEqual([]);
+   });
+});
+
+describe("the tables a run's outcome says it rebuilt", () => {
+   it("leaves out a skipped or carried table and one left untouched, so their recorded reasons stand", () => {
+      const entry = prior()[INPUT] as never;
+      expect(
+         rebuiltAddresses(
+            { [INPUT]: entry, [READER]: entry, [TOP]: entry },
+            { carried: { [READER]: entry }, untouched: { [TOP]: entry } },
+         ),
+      ).toEqual([INPUT]);
    });
 });

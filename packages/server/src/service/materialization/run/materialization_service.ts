@@ -594,6 +594,20 @@ function skipsThatStood(
 }
 
 /**
+ * The addresses a run rebuilt: its built entries less the ones it carried
+ * (a skipped table among them) or left untouched. Only these clear a
+ * recorded failure or skip (`noteRunOutcome`); a carried table keeps its own.
+ */
+export function rebuiltAddresses(
+   entries: Readonly<Record<string, ManifestEntry>>,
+   derived: Pick<RunInstructions, "carried" | "untouched">,
+): string[] {
+   return Object.keys(entries).filter(
+      (id) => !(id in derived.carried) && !(id in (derived.untouched ?? {})),
+   );
+}
+
+/**
  * How long deleting or unloading a package waits for its aborted runs to
  * settle. A run stops at its next check; a statement already sent to a
  * database that ignores the abort runs to its end first.
@@ -1551,7 +1565,7 @@ export class MaterializationService {
          const committed = await this.commitRun(run, target, derived, built);
          // The failures as the run records them: package-relative, redacted.
          pkg.noteRunOutcome?.(
-            Object.keys(built.entries),
+            rebuiltAddresses(built.entries, derived),
             committed.failures,
             derived.skipped,
          );
@@ -1885,6 +1899,7 @@ export class MaterializationService {
          let recheck: Record<string, BuildInstruction>;
          let confirmExists: Record<string, BuildInstruction>;
          let advanced: Record<string, ManifestEntry>;
+         let resettleSkips: (() => Record<string, SkipReason>) | undefined;
          const freshness = declaredFreshnessIndex(
             pkg.getBuildPlan({ mechanism: "stored" }),
          );
@@ -1909,6 +1924,7 @@ export class MaterializationService {
             rebuiltToVerify,
             advanced,
             skipped = {},
+            resettleSkips,
          } = await deriveHoldingCarried(
             (incompatible) =>
                this.collaborators.deriveSelfInstructions(
@@ -1967,6 +1983,7 @@ export class MaterializationService {
                   context: runQueryContext(run),
                },
             });
+         const rebuiltBeforeChecks = instructions.length;
          if (Object.keys(recheck).length > 0) {
             await uncarryUnownedTables(
                recheck,
@@ -1985,6 +2002,11 @@ export class MaterializationService {
                instructions,
                siteContext(),
             );
+         }
+         // A table either check moved back to the build is rebuilt: so are
+         // its readers, and a skip that read it no longer stands.
+         if (instructions.length > rebuiltBeforeChecks && resettleSkips) {
+            skipped = resettleSkips();
          }
       }
       const stood = skipsThatStood(skipped, carried, run);

@@ -765,6 +765,13 @@ interface SelfInstructions {
     * tables, none of which has new data.
     */
    skipped: Record<string, SkipReason>;
+   /**
+    * Settle the skips again after a later step moved carried tables into
+    * `instructions` (the ownership and sandbox checks): their readers are
+    * rebuilt, a skip whose inputs no longer all stand is rebuilt too, and
+    * the skips that still stand are returned.
+    */
+   resettleSkips?: () => Record<string, SkipReason>;
 }
 
 /**
@@ -1163,6 +1170,16 @@ export function deriveSelfInstructions(
       advanced,
       rebuiltToVerify,
       skipped,
+      resettleSkips: () => {
+         rebuildReaders(instructions, carried, carriedInstructions, recheck);
+         return settleSkips(
+            skipCandidates,
+            instructions,
+            carried,
+            carriedInstructions,
+            recheck,
+         );
+      },
    };
 }
 
