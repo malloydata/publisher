@@ -19,6 +19,7 @@ import {
    FIELDS_PER_TARGET,
    format,
    joinedDescription,
+   droppedPicks,
    limitPicks,
    PERIOD_FIELD_REASON,
    type FormatArgs,
@@ -123,6 +124,30 @@ const ids = (sources: unknown[]) =>
    );
 
 describe("format (box 6)", () => {
+   it("counts in a warning each picked field the limits leave out, naming its source and target, not the field", async () => {
+      const targets = [t(0, "dimension", "name")];
+      // Every source's call picks every dimension of its own.
+      const own = (source: string) =>
+         [...f.index.catalog.nodes.values()]
+            .filter(
+               (n) =>
+                  n.sourceKey === source &&
+                  n.kind === "dimension" &&
+                  !n.joinPath,
+            )
+            .map((n) => n.key);
+      const out = await answer(targets, (source) => [
+         { target: 0, keys: own(source) },
+      ]);
+      const cut = out.warnings.filter((w) => w.includes(" left out "));
+      expect(cut.length).toBeGreaterThan(0);
+      for (const w of cut) {
+         expect(w).toMatch(
+            /^\d+ more fields? of \w+ matched the dimension target "name" and (was|were) left out to keep the response short\. To see (it|them), call get_context again with `scopes` set to \w+ and that target\.$/,
+         );
+      }
+   });
+
    it("carries each served field's definition with include_code on a ranked answer, and none without it", async () => {
       const targets = [t(0, "measure", "number of flights")];
       const pick = (source: string) =>
@@ -476,7 +501,7 @@ describe("limitPicks", () => {
       Array.from({ length: n }, (_, i) => `${source}|f${i + 1}`);
    const joined = (source: string, n: number) =>
       Array.from({ length: n }, (_, i) => `${source}|j${i + 1}`);
-   it("keeps every pick of the first served source, two per pick on the others, eight per target", () => {
+   it("keeps every pick of the main card, two per pick on the others, eight per target", () => {
       expect(FIELDS_PER_PICK_AFTER_FIRST).toBe(2);
       expect(FIELDS_PER_TARGET).toBe(8);
       const out = limitPicks(
@@ -487,10 +512,7 @@ describe("limitPicks", () => {
             },
             {
                source: "b",
-               picks: [
-                  { target: 0, keys: keys("b", 4) },
-                  { target: 1, keys: keys("b", 3) },
-               ],
+               picks: [{ target: 0, keys: keys("b", 4) }],
             },
             {
                source: "c",
@@ -501,9 +523,65 @@ describe("limitPicks", () => {
       );
       expect(out.map((r) => r.picks.map((p) => p.keys))).toEqual([
          [keys("a", 5)],
-         [keys("b", 2), keys("b", 2)],
+         [keys("b", 2)],
          // Target 0 already holds 7: one more fills it to 8.
          [keys("c", 1)],
+      ]);
+   });
+
+   it("makes the card with fields for the most targets the main card, not the first served one", () => {
+      // The question needs density, birds counted and season. The ordering
+      // call put sites first, but only observations holds a field for all
+      // three targets: it keeps every season field it picked.
+      const ranked = [
+         {
+            source: "sites",
+            picks: [
+               { target: 0, keys: ["sites|f1"] },
+               { target: 2, keys: ["sites|f2", "sites|f3"] },
+            ],
+         },
+         {
+            source: "observations",
+            picks: [
+               { target: 0, keys: ["observations|j1"] },
+               { target: 1, keys: ["observations|f1"] },
+               {
+                  target: 2,
+                  keys: [
+                     "observations|f2",
+                     "observations|f3",
+                     "observations|j2",
+                  ],
+               },
+            ],
+         },
+      ];
+      const out = limitPicks(ranked, owner);
+      expect(out.map((r) => r.source)).toEqual(["sites", "observations"]);
+      expect(out[1].picks.map((p) => p.keys)).toEqual(
+         ranked[1].picks.map((p) => p.keys),
+      );
+      expect(droppedPicks(ranked, out, owner)).toEqual([]);
+   });
+
+   it("lists each picked field the cut left out, by source and target", () => {
+      const ranked = [
+         { source: "a", picks: [{ target: 0, keys: keys("a", 2) }] },
+         {
+            source: "b",
+            picks: [
+               { target: 0, keys: [...keys("b", 3), "a|f9"] },
+               { target: PERIOD_TARGET, keys: keys("b", 2) },
+            ],
+         },
+      ];
+      const out = limitPicks(ranked, owner);
+      // a and b tie on one target each: a, served first, is the main card.
+      // b's third pick is cut; a's field on b's list and b's second date
+      // field are not listed.
+      expect(droppedPicks(ranked, out, owner)).toEqual([
+         { source: "b", target: 0, keys: ["b|f3"] },
       ]);
    });
 

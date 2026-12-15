@@ -10,7 +10,8 @@
  *
  * - One card per source, in box 5's order. A source's card holds the fields
  *   its own call picked, best first, each naming the targets it answers in
- *   `matched_targets`, as {@link limitPicks} cuts them. A `source` target
+ *   `matched_targets`, as {@link limitPicks} cuts them (a warning counts
+ *   what the cut left out). A `source` target
  *   is answered by every served card its own search found, in served
  *   order, each naming it in the card's `matched_targets`; no card is
  *   marked as the answer. A kept source that is no target's result and
@@ -64,9 +65,9 @@ import { fieldOf, type Field } from "./fields";
 
 /**
  * How many fields a pick keeps when it is cut to its best field and at most
- * one more: every pick on a card after the first served one. The first
- * served source keeps every field its call picked, since a target often
- * needs several fields of the one source the query is written from.
+ * one more: every pick on a card other than the main card. The main card
+ * keeps every field its call picked, since a target often needs several
+ * fields of the one source the query is written from.
  */
 export const FIELDS_PER_PICK_AFTER_FIRST = 2;
 /** Most fields one target returns over every source, in served order. */
@@ -85,11 +86,16 @@ export interface PickedField {
  * own source (its own, or reached through its joins) are kept, and a field
  * reached through a join counts like the source's own. Pure.
  *
- * - The first served card (the first with a field for a target of the
- *   Call) keeps every pick for a target; every other card keeps its best
- *   pick and at most one more ({@link FIELDS_PER_PICK_AFTER_FIRST}).
+ * - The main card keeps every pick for a target; every other card keeps its
+ *   best pick and at most one more ({@link FIELDS_PER_PICK_AFTER_FIRST}).
+ *   The main card is the one with fields on it for the most of the Call's
+ *   targets, the earlier in served order on a tie: the source a query that
+ *   answers every target would be written from. The served order is not
+ *   changed.
  * - Then each target is cut to {@link FIELDS_PER_TARGET}, filled in
  *   served-source order and the judge's order within a source.
+ *
+ * {@link droppedPicks} lists what the cut left out, for a warning.
  */
 export function limitPicks(
    ranked: readonly RankedSource[],
@@ -97,13 +103,15 @@ export function limitPicks(
 ): RankedSource[] {
    const mine = (r: RankedSource, keys: readonly string[]) =>
       keys.filter((k) => fieldOf(k)?.sourceKey === r.source);
-   // The first served card: the first source with a field placed on its
-   // own card for a target of the Call.
-   const first = ranked.findIndex((r) =>
-      r.picks.some(
+   // How many of the Call's targets a source has a field on its own card for.
+   const covered = (r: RankedSource) =>
+      r.picks.filter(
          (p) => p.target !== PERIOD_TARGET && mine(r, p.keys).length > 0,
-      ),
-   );
+      ).length;
+   let main = -1;
+   ranked.forEach((r, i) => {
+      if (covered(r) > (main < 0 ? 0 : covered(ranked[main]))) main = i;
+   });
    const perTarget = new Map<number, number>();
    return ranked.map((r, i) => ({
       ...r,
@@ -120,13 +128,48 @@ export function limitPicks(
                };
             }
             const cut =
-               i === first ? keys : keys.slice(0, FIELDS_PER_PICK_AFTER_FIRST);
+               i === main ? keys : keys.slice(0, FIELDS_PER_PICK_AFTER_FIRST);
             const used = perTarget.get(p.target) ?? 0;
             const kept = cut.slice(0, Math.max(0, FIELDS_PER_TARGET - used));
             perTarget.set(p.target, used + kept.length);
             return { ...p, keys: kept };
          }),
    }));
+}
+
+/** One source's fields the model picked for a target and {@link limitPicks} left out. */
+export interface DroppedPick {
+   source: string;
+   target: number;
+   keys: string[];
+}
+
+/**
+ * What {@link limitPicks} left out: each picked field of a card's own source
+ * that is not in `limited`. A period's date fields are not listed (no target
+ * of the Call asked for them), nor a field of another source, which is
+ * served on its own card.
+ */
+export function droppedPicks(
+   ranked: readonly RankedSource[],
+   limited: readonly RankedSource[],
+   fieldOf: (key: string) => PickedField | undefined,
+): DroppedPick[] {
+   const out: DroppedPick[] = [];
+   ranked.forEach((r, i) => {
+      for (const p of r.picks) {
+         if (p.target === PERIOD_TARGET) continue;
+         const kept = new Set(
+            limited[i]?.picks.find((q) => q.target === p.target)?.keys ?? [],
+         );
+         const keys = p.keys.filter(
+            (k) => fieldOf(k)?.sourceKey === r.source && !kept.has(k),
+         );
+         if (keys.length > 0)
+            out.push({ source: r.source, target: p.target, keys });
+      }
+   });
+   return out;
 }
 
 /** Most date fields one source returns for a period the question names. */
@@ -311,10 +354,22 @@ export async function format(args: FormatArgs): Promise<Formatted> {
    const clusters: unknown[] = [];
    const covers: number[][] = [];
    const answered = new Set<number>();
-   const limited = limitPicks(ranked, (key) => {
+   const picked = (key: string) => {
       const f = fieldOf(index.catalog, key);
       return f && { sourceKey: f.sourceKey, joined: f.joinPath !== undefined };
-   });
+   };
+   const limited = limitPicks(ranked, picked);
+   // Each cut is counted, not named: no warning names a field the response
+   // does not carry.
+   for (const d of droppedPicks(ranked, limited, picked)) {
+      const target = targetOf.get(d.target);
+      const source = index.catalog.sources.get(d.source);
+      if (!target || !source) continue;
+      const n = d.keys.length;
+      warnings.push(
+         `${n} more field${n === 1 ? "" : "s"} of ${source.name} matched the ${target.type} target ${JSON.stringify(target.text)} and ${n === 1 ? "was" : "were"} left out to keep the response short. To see ${n === 1 ? "it" : "them"}, call get_context again with \`scopes\` set to ${source.name} and that target.`,
+      );
+   }
    // By target: the picked fields an example value could not be checked
    // against (their values are not in the index).
    const uncheckedExamples = new Map<number, string[]>();

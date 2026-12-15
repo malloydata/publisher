@@ -345,6 +345,34 @@ export function hitsTrace(index: FcjIndex, hits: readonly Hits[]) {
    }));
 }
 
+/**
+ * The full trace's `indexed` block: for each node search offered, once, the
+ * text its keyword index and embeddings were built from (its derived text
+ * and generated questions), and the sentences of its doc that were filed as
+ * rules, which are not searched, and who filed them.
+ */
+export function indexedTrace(index: FcjIndex, hits: readonly Hits[]) {
+   const keys = [
+      ...new Set(hits.flatMap((r) => r.candidates.map((c) => c.key))),
+   ];
+   return keys.flatMap((key) => {
+      const node = index.catalog.nodes.get(key);
+      if (!node) return [];
+      const parts = index.parts.get(key);
+      const questions = index.questions.get(key) ?? [];
+      return [
+         {
+            id: node.id,
+            key,
+            text: index.derived.get(key) ?? "",
+            ...(questions.length > 0 ? { questions } : {}),
+            ...(parts?.by ? { doc_split_by: parts.by } : {}),
+            ...(parts?.rules.length ? { doc_rules: parts.rules } : {}),
+         },
+      ];
+   });
+}
+
 /** A box's row: timed from `started`, recorded in the histogram. */
 function row(
    name: GetContextBox,
@@ -728,6 +756,7 @@ function fullTrace(t: {
    const name = (s: string) => index.catalog.sources.get(s)?.name ?? s;
    return {
       search: hitsTrace(index, hits),
+      indexed: indexedTrace(index, hits),
       group: {
          kept: grouped.sources.map((g) => ({
             source: name(g.source),

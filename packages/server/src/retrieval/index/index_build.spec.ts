@@ -57,6 +57,19 @@ describe("doc parts by rules", () => {
       });
    });
 
+   it("keeps a first sentence that defines the field, rule words and all", () => {
+      expect(
+         splitDocByRules(
+            "Number of distinct checklists, valid rows only. A checklist that reported no birds at all has no valid row, so it is not counted.",
+         ),
+      ).toEqual({
+         what: "Number of distinct checklists, valid rows only. A checklist that reported no birds at all has no valid row, so it is not counted.",
+         values: [],
+         rules: ["Number of distinct checklists, valid rows only."],
+         examples: [],
+      });
+   });
+
    it("reads a value list and an example query", () => {
       expect(
          splitDocByRules(

@@ -183,11 +183,38 @@
             ]
           }
         ]
+      },
+      {
+        "source_info": {
+          "resource_id": {
+            "environment": "pin",
+            "package": "fixture",
+            "model_path": "travel.malloy",
+            "source": "cities"
+          },
+          "one_line_summary": "One row per city in the gazetteer.",
+          "docs": "One row per city in the gazetteer.",
+          "joins": []
+        },
+        "entities": [
+          {
+            "name": "city_count",
+            "entity_type": "measure",
+            "entity_id": "measure:cities:city_count",
+            "description": "Number of cities.",
+            "data_type": "number",
+            "matched_targets": [
+              {
+                "search_text": "number of flights"
+              }
+            ]
+          }
+        ]
       }
     ],
     "ranking": "relevance",
-    "total_available": 4,
-    "returned": 4,
+    "total_available": 5,
+    "returned": 5,
     "retrieval": "semantic",
     "retrieval_model": "stub-model@64",
     "judge_model": "off",
@@ -281,6 +308,26 @@
             "dimension:orders_public:start_date"
           ]
         }
+      },
+      {
+        "query_from": {
+          "source": "cities",
+          "model_path": "travel.malloy"
+        },
+        "sources": [
+          {
+            "source": "cities",
+            "joins": []
+          }
+        ],
+        "covers": [
+          0
+        ],
+        "picks": {
+          "0": [
+            "measure:cities:city_count"
+          ]
+        }
       }
     ],
     "coverage": [
@@ -291,7 +338,8 @@
           true,
           true,
           false,
-          false
+          false,
+          true
         ]
       },
       {
@@ -301,11 +349,16 @@
           true,
           true,
           true,
-          true
+          true,
+          false
         ]
       }
     ],
-    "unresolved_targets": []
+    "unresolved_targets": [],
+    "warnings": [
+      "No ranking model is configured, so the measure target \"number of flights\" returned only its top 3 of 7 search matches, by search rank. If a field you need is missing, call get_context again with `scopes` set to its source and one target per missing concept.",
+      "No ranking model is configured, so the dimension target \"start date\" returned only its top 5 of 28 search matches, by search rank. If a field you need is missing, call get_context again with `scopes` set to its source and one target per missing concept."
+    ]
   },
   "ranked/indexing": {
     "sources": [],

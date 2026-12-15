@@ -24,6 +24,7 @@ import {
    TARGETS_PER_PICK_CALL,
    UNCHECKED_HITS_PER_TARGET,
    unjudged,
+   UNJUDGED_HITS,
 } from "./rerank";
 
 let f: FcjIndexFixture;
@@ -444,14 +445,14 @@ describe("rerank (box 5)", () => {
             unchecked: r.picks.map((p) => p.target),
          })),
       );
-      // A measure target serves its top two hits, a dimension its top five.
+      // A measure target serves its top three hits, a dimension its top five.
       const count = (target: number) =>
          out.sources.reduce(
             (n, s) =>
                n + (s.picks.find((p) => p.target === target)?.keys.length ?? 0),
             0,
          );
-      expect(count(0)).toBe(2);
+      expect(count(0)).toBe(3);
       expect(count(1)).toBeLessThanOrEqual(5);
    });
 
@@ -566,8 +567,21 @@ describe("rerank (box 5)", () => {
          mode: "unjudged",
          ranking: "relevance",
          calls: [],
-         warnings: [],
       });
+      // Each target whose search matches were cut says so, with the counts.
+      const cut = out.warnings.map((w) =>
+         /^No ranking model is configured, so the (\w+) target "(.*)" returned only its top (\d+) of (\d+) search matches, by search rank\. If a field you need is missing, call get_context again with `scopes` set to its source and one target per missing concept\.$/
+            .exec(w)
+            ?.slice(1),
+      );
+      expect(cut.length).toBeGreaterThan(0);
+      for (const m of cut) {
+         expect(m).toBeDefined();
+         const [type, , kept, offered] = m!;
+         expect(Number(kept)).toBe(UNJUDGED_HITS[type]);
+         expect(Number(offered)).toBeGreaterThan(Number(kept));
+      }
+      expect(out.sources).toEqual(unjudged(g, TARGETS));
       expect(out.sources.map((s) => s.source)).toEqual(
          g.sources.map((s) => s.source),
       );

@@ -386,6 +386,36 @@ function withViewNamed(
    };
 }
 
+/** Most characters the model GET's `modelDef` may have; past it the field is left out. */
+export const MAX_SERVED_MODEL_DEF_CHARS = 64 * 1024 * 1024;
+
+class TooLongForStringify extends Error {}
+
+/**
+ * `JSON.stringify(value)`, or undefined once the text would pass `maxChars`
+ * (or the runtime's own string limit). The length is counted, from the keys
+ * and values, as the text is built, so a value far past the limit stops early
+ * instead of being built whole first. The count leaves out escapes and
+ * punctuation, so it may admit text slightly past `maxChars`.
+ */
+export function stringifyWithin(
+   value: unknown,
+   maxChars: number,
+): string | undefined {
+   let chars = 0;
+   try {
+      return JSON.stringify(value, (key: string, v: unknown) => {
+         chars += key.length + (typeof v === "string" ? v.length : 1);
+         if (chars > maxChars) throw new TooLongForStringify();
+         return v;
+      });
+   } catch (error) {
+      if (error instanceof TooLongForStringify || error instanceof RangeError)
+         return undefined;
+      throw error;
+   }
+}
+
 export class Model {
    private packageName: string;
    private modelPath: string;
@@ -4132,9 +4162,7 @@ export class Model {
          modelPath: this.modelPath,
          malloyVersion: MALLOY_VERSION,
          dataStyles: JSON.stringify(this.dataStyles),
-         modelDef: this.withoutExtractInternals(
-            JSON.stringify(this.publishedModelDef(published)),
-         ),
+         modelDef: this.servedModelDefText(published),
          // Precomputed and export-curated by Malloy; `keep` adds a dashboard's
          // surface rule.
          modelInfo: JSON.stringify(
@@ -4191,6 +4219,34 @@ export class Model {
          if (source && readable(source)) admitted.add(name);
       }
       return admitted;
+   }
+
+   /**
+    * The model GET's `modelDef` text, or undefined when it would pass
+    * {@link MAX_SERVED_MODEL_DEF_CHARS}. Malloy keeps a source's base and
+    * joins whole inside every source built on it, so a model of many layered
+    * sources can serialize to more than a string may hold; it is counted as
+    * it is built and left out rather than built whole. Queries never read it.
+    */
+   private servedModelDefText(
+      published: Set<string> | undefined,
+   ): string | undefined {
+      const text = stringifyWithin(
+         this.publishedModelDef(published),
+         MAX_SERVED_MODEL_DEF_CHARS,
+      );
+      if (text === undefined) {
+         logger.warn(
+            "The model's definition is too large to serve: the model GET leaves out modelDef",
+            {
+               packageName: this.packageName,
+               modelPath: this.modelPath,
+               maxChars: MAX_SERVED_MODEL_DEF_CHARS,
+            },
+         );
+         return undefined;
+      }
+      return this.withoutExtractInternals(text);
    }
 
    /**
