@@ -159,8 +159,8 @@ class TheRule(unittest.TestCase):
             for other in ([], ["something else entirely"], ["number of checklists: all fine"]):
                 self.assertEqual(d.search_cause(self.NEED, targets=self.T, candidates=rows, picking="unjudged",
                                                 warnings=other)["cause"], cause)
-        # A cause read from the route quotes none.
-        got = d.search_cause(self.NEED, targets=self.T, candidates=[self.row()], warnings=warned,
+        # A cause read from the route quotes none. (The field ranked 20: no target asked for it.)
+        got = d.search_cause(self.NEED, targets=self.T, candidates=[self.row(rank=20)], warnings=warned,
                              route={"state": "runs"})
         self.assertEqual((got["cause"], got["warnings"]), ("outside_data", []))
 
@@ -191,6 +191,248 @@ class TheRule(unittest.TestCase):
                 {"target_index": 0, "rank": 2, "id": need, "served": False, "cut_by": "not_offered"}]
         got = d.search_cause(need, targets=t, candidates=rows, picking="unjudged")
         self.assertEqual((got["cause"], got["siblings"]), ("sibling_won", ["dimension:customers:customer_id"]))
+
+
+def target(index, kind, text):
+    return {"index": index, "type": kind, "text": text, "kinds": [kind]}
+
+
+def row(index, rank, fid, cut="", **more):
+    """One row of a made-up trace: served unless a cut is named, and then held for its own target."""
+    served = not cut
+    return {"target_index": index, "rank": rank, "id": fid, "cosine_rank": rank, "keyword_rank": rank,
+            "served": served, "for_target": served, "picked_by_model": None, "cut_by": cut, **more}
+
+
+class Boundaries(unittest.TestCase):
+    """Each cause's edge, from a made-up trace the simplest wrong rule would read wrongly. The rule was
+    written before these: where one found a fault, its comment says so."""
+    S = "observations"
+    COUNT, SEASON, STATE = f"dimension:{S}:bird_count", f"dimension:{S}:season", f"dimension:{S}:state_province"
+    BIRDS = f"measure:{S}:birds_counted"
+
+    def cause(self, need, targets, rows, **kw):
+        return d.search_cause(need, targets=targets, candidates=rows, **{"picking": "judged", **kw})
+
+    def test_server_cut_is_a_pick_the_response_dropped_whatever_another_target_says(self):
+        """Wrong rule: read the field's best row. Here its best row says "not picked" for one target, and
+        another target picked it and the response's limit of fields a target cut it."""
+        t = [target(0, "dimension", "season"), target(1, "dimension", "year of the count")]
+        rows = [row(0, 1, self.SEASON, "not_picked", picked_by_model=False),
+                row(1, 9, self.SEASON, "target_limit", picked_by_model=True)]
+        got = self.cause(self.SEASON, t, rows)
+        self.assertEqual(got["cause"], "server_cut")
+        self.assertIn('ranked 9 for dimension "year of the count"', got["said"])
+        self.assertIn("a target returns eight fields at most", got["said"])
+        # With no model a top hit has no pick to read: the cut's own name says the response dropped it.
+        got = self.cause(self.SEASON, t[:1], [row(0, 2, self.SEASON, "later_source")], picking="unjudged")
+        self.assertEqual(got["cause"], "server_cut")
+        # Not picked, and cut by nothing of the response's: not the server's.
+        got = self.cause(self.SEASON, t[:1], [row(0, 2, self.SEASON, "not_picked", picked_by_model=False)])
+        self.assertEqual(got["cause"], "ranked_below_cut")
+
+    def test_outside_data_is_a_route_past_the_data_whose_field_no_search_asked_for(self):
+        """Wrong rule: the route only runs, so the data is short, so that is the cause. Found a fault: the
+        rule read the route first, so it said "the search never looked" of a field the search did ask for."""
+        short = {"source": self.S, "needs": [self.SEASON, f"measure:{self.S}:site_count"], "state": "runs"}
+        sites = [target(0, "measure", "count of distinct sites")]
+        got = self.cause(self.SEASON, sites, [row(0, 1, f"measure:{self.S}:site_count")], route=short)
+        self.assertEqual(got["cause"], "outside_data")
+        # The search looked, and the response dropped what it found: the server's, whatever the route says.
+        asked = [*sites, target(1, "dimension", "season")]
+        rows = [row(0, 1, f"measure:{self.S}:site_count"), row(1, 1, self.SEASON, "later_source", picked_by_model=True)]
+        self.assertEqual(self.cause(self.SEASON, asked, rows, route=short)["cause"], "server_cut")
+        # It looked, and the field ranked below the cut: that is the cause, and a description moves it.
+        rows[1] = row(1, 4, self.SEASON, "not_picked", picked_by_model=False)
+        self.assertEqual(self.cause(self.SEASON, asked, rows, route=short)["cause"], "ranked_below_cut")
+        # A dimension target that did not ask for it (it does not name it, and the field ranked low for it)
+        # is not a look.
+        about = [*sites, target(1, "dimension", "housing density")]
+        rows[1] = row(1, 22, self.SEASON, "not_picked", picked_by_model=False)
+        got = self.cause(self.SEASON, about, rows, route=short)
+        self.assertEqual(got["cause"], "outside_data")
+        self.assertIn("no target of the first search asked for this field; in the trace it ranked 22", got["said"])
+        # A route that only runs because the judges vouch for it says nothing of the data.
+        vouched = {**short, "attested_by": "judges"}
+        self.assertEqual(self.cause(self.SEASON, sites, [row(0, 1, f"measure:{self.S}:site_count")], route=vouched)["cause"],
+                         "never_asked")
+        # With no trace the route speaks first, unless a target names the field: that search looked.
+        self.assertEqual(d.search_cause(self.SEASON, targets=sites, candidates=None, route=short)["cause"], "outside_data")
+        self.assertEqual(d.search_cause(self.SEASON, targets=about, candidates=None, route=short)["cause"], "outside_data")
+        self.assertEqual(d.search_cause(self.SEASON, targets=asked, candidates=None, route=short)["cause"], "no_trace")
+
+    def test_needs_absence_is_a_null_test_on_the_joined_field_itself(self):
+        """Wrong rule: the route's query holds "is null". The test must be on this field, through a join,
+        and for no match."""
+        site = f"dimension:{self.S}:sites.site_id"
+        t = [target(0, "dimension", "site")]
+        rows = [row(0, 6, site, "not_picked", picked_by_model=False)]
+        q = "run: observations -> {{ where: {} ; aggregate: n is count() }}"
+        for where, cause in (("sites.site_id is null", "needs_absence"), ("sites.site_id = null", "needs_absence"),
+                             ("sites.site_id is not null", "ranked_below_cut"),      # presence, not absence
+                             ("other_sites.site_id is null", "ranked_below_cut"),    # another join
+                             ("sites.site_id_old is null", "ranked_below_cut"),      # another field
+                             ("species.code is null", "ranked_below_cut")):          # a null test, not on this field
+            got = self.cause(site, t, rows, route={"source": self.S, "query": q.format(where)})
+            self.assertEqual(got["cause"], cause, where)
+        # A field read with no join is no match through a join, whatever is tested.
+        got = self.cause(self.SEASON, [target(0, "dimension", "season")], [row(0, 3, self.SEASON, "not_picked")],
+                         route={"source": self.S, "query": q.format("season is null")})
+        self.assertEqual(got["cause"], "ranked_below_cut")
+        # The model picked the joined field and the response dropped it: the search did its part, and the
+        # server owns the miss. Found a fault: the rule read the route first and never looked at the pick.
+        picked = [row(0, 2, site, "target_limit", picked_by_model=True)]
+        got = self.cause(site, t, picked, route={"source": self.S, "query": q.format("sites.site_id is null")})
+        self.assertEqual(got["cause"], "server_cut")
+
+    def test_not_indexed_needs_a_target_that_asked_and_an_index_that_lacks_the_sentence(self):
+        """Wrong rule: the field's doc holds a rule word. A target must have asked for the field, and the
+        index must lack the sentence: by the server's word, or because no model is configured."""
+        said = "Total birds counted, valid rows only."
+        t = [target(0, "measure", "total birds counted")]
+        low = [row(0, 1, f"measure:{self.S}:birds_per_checklist"), row(0, 3, self.BIRDS, "top_hits")]
+        self.assertEqual(self.cause(self.BIRDS, t, low, picking="unjudged", rule_sentences=said)["cause"], "not_indexed")
+        # No target asked for it: another field of its source answered the only target, which does not name it.
+        other = [target(0, "measure", "checklists per site")]
+        rows = [row(0, 1, f"measure:{self.S}:checklist_count"), row(0, 14, self.BIRDS, "top_hits")]
+        got = self.cause(self.BIRDS, other, rows, picking="unjudged", rule_sentences=said)
+        self.assertEqual((got["cause"], got["with"]), ("never_asked", f"measure:{self.S}:checklist_count"))
+        # A target names it and it is not even among the candidates the server kept: the sentence that
+        # says what it is, is the reason. Found a fault: with no row to read, the rule said "never asked".
+        absent = [row(0, 1, f"measure:{self.S}:birds_per_checklist")]
+        got = self.cause(self.BIRDS, t, absent, picking="unjudged", rule_sentences=said)
+        self.assertEqual(got["cause"], "not_indexed")
+        self.assertIn('not among the candidates the server kept for measure "total birds counted"', got["said"])
+        # The same with every sentence indexed: asked for, and ranked below all the server kept.
+        got = self.cause(self.BIRDS, t, absent, picking="unjudged")
+        self.assertEqual(got["cause"], "ranked_below_cut")
+        self.assertEqual(d.search_owner(got["cause"], "set"), "model")
+        # The same field on another source was served too: the index comes first, and the other is named.
+        both = [row(0, 1, "measure:checklists:birds_counted"), row(0, 3, self.BIRDS, "top_hits")]
+        got = self.cause(self.BIRDS, t, both, picking="unjudged", rule_sentences=said)
+        self.assertEqual((got["cause"], got["siblings"]), ("not_indexed", ["measure:checklists:birds_counted"]))
+
+    def test_sibling_won_is_the_same_field_on_another_source_for_the_target_that_asked(self):
+        """Wrong rule: a field with the same last name was served somewhere."""
+        t = [target(0, "dimension", "season"), target(1, "dimension", "site season")]
+        mine = row(0, 3, self.SEASON, "not_picked", picked_by_model=False)
+        self.assertEqual(self.cause(self.SEASON, t, [row(0, 1, "dimension:sites:season"), mine])["cause"], "sibling_won")
+        # Served for another target of the call, not for the one that asked.
+        self.assertEqual(self.cause(self.SEASON, t, [row(1, 1, "dimension:sites:season"), mine])["cause"],
+                         "ranked_below_cut")
+        # In the response because another target put it there: this target did not serve it.
+        held = row(0, 1, "dimension:sites:season", for_target=False)
+        self.assertEqual(self.cause(self.SEASON, t, [held, mine])["cause"], "ranked_below_cut")
+        # The same name and another kind is another field.
+        self.assertEqual(self.cause(self.SEASON, t, [row(0, 1, "measure:sites:season"), mine])["cause"],
+                         "ranked_below_cut")
+        # The same name through a join of its own source is a field of that source, not another source's.
+        self.assertEqual(self.cause(self.SEASON, t, [row(0, 1, f"dimension:{self.S}:sites.season"), mine])["cause"],
+                         "ranked_below_cut")
+        # A joined field's sibling is the field of that name on another source, whatever the join is
+        # called there: a join's name need not be its source's (`origin.code` is `airports:code`).
+        code = "dimension:flights:origin.code"
+        codes = [target(0, "dimension", "airport code")]
+        cut = row(0, 4, code, "not_picked", picked_by_model=False)
+        self.assertEqual(self.cause(code, codes, [row(0, 1, "dimension:airports:code"), cut])["cause"], "sibling_won")
+        self.assertEqual(self.cause(code, codes, [row(0, 1, "dimension:airports:origin.code"), cut])["cause"],
+                         "sibling_won")
+        self.assertEqual(self.cause(code, codes, [row(0, 1, "dimension:airports:city"), cut])["cause"],
+                         "ranked_below_cut")
+
+    def test_ranked_below_cut_needs_a_target_that_asked_by_name_or_by_place(self):
+        """Wrong rule: the field was a candidate and was not served. Nearly every field is a candidate of
+        every target of its kind."""
+        about = [target(0, "dimension", "weather on the day")]
+        for rank, cause in ((10, "ranked_below_cut"), (11, "never_asked"), (28, "never_asked")):
+            got = self.cause(self.COUNT, about, [row(0, rank, self.COUNT, "not_picked")])
+            self.assertEqual(got["cause"], cause, rank)
+        self.assertEqual(d.SEARCH_TOP_RANKS, 10)
+        # In the first ten, with a field of its source served above it: that field answered the target.
+        got = self.cause(self.COUNT, about, [row(0, 2, self.SEASON), row(0, 5, self.COUNT, "not_picked")])
+        self.assertEqual((got["cause"], got["with"]), ("never_asked", self.SEASON))
+        # Named by the target, however low and whatever was served above: it was asked for and cut.
+        named = [target(0, "dimension", "bird counts on one checklist")]
+        got = self.cause(self.COUNT, named, [row(0, 2, self.SEASON), row(0, 25, self.COUNT, "source_not_kept")])
+        self.assertEqual(got["cause"], "ranked_below_cut")
+        self.assertIn("its source was not kept", got["said"])
+        # A word inside another word names nothing ("accounts" is not "count").
+        got = self.cause(self.COUNT, [target(0, "dimension", "bird accounts")],
+                         [row(0, 2, self.SEASON), row(0, 25, self.COUNT, "not_picked")])
+        self.assertEqual(got["cause"], "never_asked")
+        # The plural of a two-letter word names it. Found a fault: "ids" did not name `customer_id`, so a
+        # target that asked for it by name read as one that did not.
+        self.assertTrue(d.names_field("customer ids", "dimension:orders:customer_id"))
+        self.assertFalse(d.names_field("customers", "dimension:orders:customer_id"))
+
+    def test_asked_other_kind_needs_a_target_of_the_other_kind_that_found_nothing_the_route_reads(self):
+        """Wrong rule: the field is a dimension and the search sent a measure target."""
+        route = {"source": self.S, "needs": [self.COUNT, self.BIRDS, self.SEASON]}
+        orphan = [target(0, "measure", "count of birds on a checklist"), target(1, "dimension", "season")]
+        low = row(1, 14, self.COUNT, "not_picked", picked_by_model=False)
+        rows = [row(1, 1, self.SEASON), low]
+        self.assertEqual(self.cause(self.COUNT, orphan, rows, route=route)["cause"], "asked_other_kind")
+        # The measure target returned a field the route reads: it asked for that, and got it.
+        got = self.cause(self.COUNT, orphan, [row(0, 1, self.BIRDS), *rows], route=route)
+        self.assertEqual((got["cause"], got["with"]), ("never_asked", self.SEASON))
+        # A measure target that shares no word with the field asked for something else.
+        sites = [target(0, "measure", "number of sites"), target(1, "dimension", "season")]
+        self.assertEqual(self.cause(self.COUNT, sites, rows, route=route)["cause"], "never_asked")
+        # Ranked low AND of another kind: a target of its own kind names it, so it was asked for as what
+        # it is, and cut. The measure target changes nothing.
+        both = [target(0, "measure", "count of birds on a checklist"), target(1, "dimension", "bird count per row")]
+        self.assertEqual(self.cause(self.COUNT, both, rows, route=route)["cause"], "ranked_below_cut")
+
+    def test_never_asked_goes_with_the_field_of_its_own_source_that_answered_the_target(self):
+        """Wrong rule: no target of the field's kind was sent (the rule before the trace)."""
+        country = f"dimension:{self.S}:country"
+        t = [target(0, "dimension", "state or province"), target(1, "dimension", "season")]
+        mine = row(0, 4, country, "not_picked", picked_by_model=False)
+        # The best hit is another source's: the field it goes with is the one on the route's own source.
+        got = self.cause(country, t, [row(0, 1, "dimension:checklists:state_province"), row(0, 2, self.STATE), mine])
+        self.assertEqual((got["cause"], got["with"]), ("never_asked", self.STATE))
+        self.assertEqual(d.search_owner("never_asked", "run", got["with"]), "model")
+        # The field of its source is in the response for another target: nothing answered this one above it.
+        got = self.cause(country, t, [row(0, 2, self.STATE, for_target=False), mine])
+        self.assertEqual(got["cause"], "ranked_below_cut")
+        # Two targets: the one whose words matched it (a keyword rank) says what it goes with, before the
+        # one that only ranked it higher by meaning.
+        rows = [row(0, 1, self.STATE), {**row(0, 3, country, "not_picked"), "keyword_rank": None},
+                row(1, 1, self.SEASON), row(1, 12, country, "not_picked")]
+        self.assertEqual(self.cause(country, t, rows)["with"], self.SEASON)
+        # Low, and nothing of its source served: it goes with nothing, and whoever chose the searches owns it.
+        got = self.cause(country, t, [row(0, 1, "dimension:checklists:state_province"), row(0, 15, country, "not_picked")])
+        self.assertEqual((got["cause"], got["with"]), ("never_asked", ""))
+        self.assertEqual(d.search_owner("never_asked", "set", got["with"]), "dataset")
+
+    def test_no_trace_is_only_what_the_calls_alone_cannot_tell(self):
+        """Wrong rule: the check holds no trace, so that is the cause. The calls alone still tell some."""
+        t = [target(0, "dimension", "season")]
+        self.assertEqual(d.search_cause(self.SEASON, targets=t, candidates=None)["cause"], "no_trace")
+        self.assertEqual(d.search_cause(self.BIRDS, targets=t, candidates=None)["cause"], "never_asked")
+        self.assertEqual(d.search_cause(self.SEASON, targets=t, candidates=None,
+                                        returned=["dimension:sites:season"])["cause"], "sibling_won")
+        self.assertEqual(d.search_cause(self.SEASON, targets=t, candidates=None,
+                                        returned=[f"dimension:{self.S}:sites.season"])["cause"], "no_trace")
+        site = f"dimension:{self.S}:sites.site_id"
+        self.assertEqual(d.search_cause(site, targets=[target(0, "dimension", "site")], candidates=None,
+                                        route={"query": "where: sites.site_id is null"})["cause"], "needs_absence")
+        # A trace that holds no row for the field is a trace: it says the search did not rank the field.
+        self.assertEqual(d.search_cause(self.SEASON, targets=[target(0, "dimension", "weather")],
+                                        candidates=[])["cause"], "never_asked")
+
+    def test_a_copy_that_gives_another_answer_is_the_reading_s_and_comes_first(self):
+        """Wrong rule: the same name came back on another source, so it is a copy that misleads. Only the
+        reading says so: the route's own query ran on that source and gave another value."""
+        t = [target(0, "measure", "total birds counted")]
+        rows = [row(0, 1, "measure:tiles:birds_counted"), row(0, 2, self.BIRDS, "target_limit", picked_by_model=True)]
+        got = self.cause(self.BIRDS, t, rows, hazard="measure:tiles:birds_counted")
+        self.assertEqual((got["cause"], got["siblings"]), (d.SEARCH_HAZARD_CAUSE, ["measure:tiles:birds_counted"]))
+        # The same trace with no such reading: the field was picked and dropped.
+        self.assertEqual(self.cause(self.BIRDS, t, rows)["cause"], "server_cut")
+        # And when it was not picked: the same field on another source was served in its place.
+        rows[1] = row(0, 2, self.BIRDS, "not_picked", picked_by_model=False)
+        self.assertEqual(self.cause(self.BIRDS, t, rows)["cause"], "sibling_won")
 
 
 class TheList(unittest.TestCase):

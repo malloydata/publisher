@@ -102,16 +102,16 @@ SEARCH_CAUSES: dict[str, dict[str, Any]] = {
     "outside_data": {
         "words": "the question asks past what the data holds, and the search never looked",
         "when": "the route only runs (the golden holds no value to compare with, because the data does not "
-                "cover the period or thing asked), and the first search sent no target that returned the "
-                "field that shows it",
+                "cover the period or thing asked), and no target of the first search asked for the field "
+                "that shows it: a field a target asked for has the cause the trace gives",
         "code": "ASSUMED", "owner": "model", "edits": ("describe",),
         "fix": "say on the source which period and which things the data holds, so an agent looks before it "
                "answers",
         "search_check": False, "judge": ""},
     "needs_absence": {
         "words": "the answer tests for no match through a join",
-        "when": "the route's query tests a joined field for null (`sites.site_id is null`), and that field is "
-                "the one the first search lacked",
+        "when": "the route's query tests a joined field for null (`sites.site_id is null`), that field is "
+                "the one the first search lacked, and the server did not pick it and then drop it",
         "code": "RULE_UNWRITTEN", "owner": "model", "edits": ("structure",),
         "fix": "a yes/no dimension on the source people query that says whether the match exists, so nobody "
                "writes a no-match join",
@@ -136,9 +136,10 @@ SEARCH_CAUSES: dict[str, dict[str, Any]] = {
         "judge": "a field of the same meaning under another name is not seen by the script: only the same name is"},
     "ranked_below_cut": {
         "words": "search found it and the response cut it",
-        "when": "a target asked for it (its words name it, or nothing on its source ranked above it), it was a "
-                "candidate, and the response cut it: below the top hits a server with no model serves, not "
-                "picked by the server's model, or its source not kept",
+        "when": "a target asked for it (its words name it, or nothing on its source ranked above it), and "
+                "the response cut it: below the top hits a server with no model serves, not picked by the "
+                "server's model, its source not kept, or not among the candidates the server kept for a "
+                "target that names it",
         "code": "NOT-RETURNED", "owner": "model", "edits": ("describe", "index"),
         "fix": "put the words people search with in the first sentence of its #(doc); #(index) when a value "
                "names it",
@@ -226,7 +227,8 @@ def search_words(text: str | None) -> set[str]:
         if w in _SMALL_WORDS:
             continue
         for end in ("ed", "es", "s"):
-            if len(w) > len(end) + 2 and w.endswith(end) and not w.endswith("ss"):
+            # A two-letter word keeps its plural ("ids" is "id"); a longer ending needs three letters left.
+            if len(w) > len(end) + (1 if end == "s" else 2) and w.endswith(end) and not w.endswith("ss"):
                 w = w[:-len(end)]
                 break
         out.add(w)
@@ -283,6 +285,8 @@ def quoted_warnings(warnings: Iterable[str] | None, texts: Iterable[str | None])
 
 
 def _row_said(row: dict[str, Any]) -> str:
+    if row.get("rank") is None:
+        return f"not among the candidates the server kept for {row.get('target_type')} \"{row.get('target_text')}\""
     ranks = ", ".join(f"{k} rank {row[c]}" for k, c in (("cosine", "cosine_rank"), ("keyword", "keyword_rank"))
                       if row.get(c) is not None)
     cut = SEARCH_CUT_SAID.get(row.get("cut_by") or "", "served" if row.get("served") else "not served")
@@ -295,7 +299,19 @@ def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidate
                  hazard: str = "", returned: Iterable[str] = (), searched: bool = True,
                  warnings: Iterable[str] = (), index_reported: bool = False) -> dict[str, Any]:
     """Why the first search of one try did not put `need` (an entity id on the route's source) there: one
-    of SEARCH_CAUSES, with the evidence. The first rule that holds decides.
+    of SEARCH_CAUSES, with the evidence. The first rule that holds decides, in this order:
+
+      1. the reading says a copy gave another answer (`hazard`)
+      2. the trace says the server picked the field and the response dropped it: the server's, whatever
+         the route says
+      3. the route tests the field for no match through a join
+      4. a target asked for the field (its words name it, or it ranked in the top ranks with nothing of
+         its source above it): the index, a sibling, or the rank
+      5. the route says the data does not hold what was asked, and no target asked for the field
+      6. a target of another kind asked for it; else no search asked for it
+
+    With no trace, 2 and the rank of 4 cannot be read: the route's causes come first, then what the calls
+    alone tell.
 
       targets         the first search's targets, each {"index", "type", "text", "kinds": the kinds of
                       field it can return}; none when the try sent no search
@@ -351,15 +367,25 @@ def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidate
     if hazard:
         return named(SEARCH_HAZARD_CAUSE, f"it came back as {hazard}, where the route's query gives another value",
                      siblings=[hazard], rows=said)
-    if outside_data(route):
+    own = [t for t in targets if can_return(t)]
+    naming = [t for t in own if names_field(t.get("text"), need)]
+    test = absence_test((route or {}).get("query"), need)
+
+    def outside() -> dict[str, Any]:
         return named("outside_data", "the route only runs: the data does not hold all that was asked"
                      + (f" ({route['note']})" if (route or {}).get("note") else "")
-                     + ", and the first search sent nothing that returned this field" + seen, rows=said)
-    test = absence_test((route or {}).get("query"), need)
-    if test:
+                     + ", and no target of the first search asked for this field" + seen, rows=said)
+
+    def absent() -> dict[str, Any]:
         return named("needs_absence", f"the route tests `{test}`" + seen, test=test, rows=said)
-    own = [t for t in targets if can_return(t)]
+
     if candidates is None:
+        # No trace: what the search did with the field cannot be read, so the route speaks first. A
+        # target that names the field did look, and the data's reach is then not why it is missing.
+        if outside_data(route) and not (searched and naming):
+            return outside()
+        if test:
+            return absent()
         if not searched or not own:
             return named("never_asked", "the first search sent no target of its kind" if searched
                          else "the try sent no search")
@@ -373,6 +399,8 @@ def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidate
     if picked:
         return named("server_cut", _row_said({**picked[0], "cut_by": picked[0].get("cut_by") if picked[0].get("cut_by")
                                               in RESPONSE_CUTS else "left_out"}), rows=said)
+    if test:
+        return absent()
 
     def got(x: dict[str, Any]) -> bool:
         """The response holds the row's field because of the row's own target (`for_target`, when the trace
@@ -385,7 +413,11 @@ def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidate
                        and str(x.get("id")).split(":")[1:2] == [source] and (x.get("rank") or 0) < (r.get("rank") or 0)),
                       key=lambda x: x.get("rank") or 0)
 
-    asked = [r for r in mine if names_field(r.get("target_text"), need)] \
+    # A target that names the field asked for it, where the server kept it among that target's candidates
+    # or not: a field it did not keep ranked below every one it did.
+    unkept = [{"target_index": t.get("index"), "target_type": t.get("type"), "target_text": t.get("text"),
+               "rank": None} for t in naming if not any(r.get("target_index") == t.get("index") for r in mine)]
+    asked = [r for r in mine if names_field(r.get("target_text"), need)] or unkept \
         or [r for r in mine if (r.get("rank") or 99) <= SEARCH_TOP_RANKS and not above(r)]
     if asked:
         r = asked[0]
@@ -401,6 +433,8 @@ def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidate
             return named("sibling_won", f"{_row_said(r)}; served in its place: {', '.join(sib)}", rows=said,
                          siblings=sib)
         return named("ranked_below_cut", _row_said(r), rows=said)
+    if outside_data(route):
+        return outside()
     # No target of its kind asked for it. A target of the other kind whose words share its name, and that
     # returned nothing the route reads, asked for it as that kind.
     needs = list((route or {}).get("needs") or [])
