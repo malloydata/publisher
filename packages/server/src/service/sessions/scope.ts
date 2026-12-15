@@ -61,6 +61,15 @@ export interface SessionScope {
    statementTimeoutMs?: number;
    /** Set by the broker while a statement of this scope waits for a session. */
    observer?: { waitingForSession: boolean };
+   /**
+    * A load's, a publish's or a bind's own deadline, as `performance.now()`
+    * reads it: a statement of this scope waits for a session until then,
+    * in place of `sessions.waitMs` (docs/database-sessions.md §4), so a
+    * catalog read that waits behind other catalog reads fails at its
+    * caller's deadline, never at the interactive wait. A function is read
+    * as each statement asks: a load's deadline is set only once it starts.
+    */
+   waitUntil?: number | (() => number | undefined);
 }
 
 const scopes = new AsyncLocalStorage<SessionScope>();
@@ -132,6 +141,40 @@ export function inMetadataLane<T>(
       scope?.lane === "metadata" && scope.path ? scope.path : path,
       fn,
    );
+}
+
+/**
+ * How long past a caller's own deadline its wait for a session may run, so
+ * the caller's deadline (which aborts the wait) answers first, as its own
+ * timeout, rather than the broker's.
+ */
+export const WAIT_DEADLINE_GRACE_MS = 1_000;
+
+/**
+ * `fn` with its statements waiting for a session until `ms` from now, its
+ * caller's own deadline, in place of `sessions.waitMs`; an earlier deadline
+ * the scope already carries wins. A caller that also bounds itself at `ms`
+ * (withStatementDeadline) passes `grace` so its own timeout answers first.
+ */
+export function withSessionWaitDeadline<T>(
+   ms: number,
+   fn: () => Promise<T>,
+   grace = 0,
+): Promise<T> {
+   const until = performance.now() + ms + grace;
+   const outer = waitDeadlineOf(scopes.getStore());
+   return withSessionScope(
+      { waitUntil: outer !== undefined ? Math.min(outer, until) : until },
+      fn,
+   );
+}
+
+/** The instant `scope`'s statements wait for a session until, if it sets one. */
+export function waitDeadlineOf(
+   scope: SessionScope | undefined,
+): number | undefined {
+   const until = scope?.waitUntil;
+   return typeof until === "function" ? until() : until;
 }
 
 /** `fn`, synchronously, with `patch` laid over the current scope. */

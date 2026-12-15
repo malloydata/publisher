@@ -25,7 +25,7 @@ import {
    breakerSplit,
    CatalogReadOnUserPoolError,
 } from "./broker";
-import { type Lane, withSessionScope } from "./scope";
+import { type Lane, withSessionScope, withSessionWaitDeadline } from "./scope";
 import { withCancelRecord } from "../statement_cancel";
 
 interface FakeSession {
@@ -1681,5 +1681,51 @@ describe("connection test probes", () => {
       held.release();
       await probe.close();
       await live.close();
+   });
+});
+
+describe("a catalog read's wait (phase 2)", () => {
+   it("waits for a session until its caller's deadline, past sessions.waitMs, and an interactive read still answers at waitMs", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ queryPoolSize: 1, waitMs: 50 }),
+      );
+      const catalog = member(broker, f.driver, { role: "catalog" });
+      const held = await catalog.acquire("metadata", "schema");
+      setTimeout(() => held.release(), 200);
+      const started = performance.now();
+      const read = await withSessionWaitDeadline(1_000, () =>
+         catalog.acquire("metadata", "bind"),
+      );
+      expect(performance.now() - started).toBeGreaterThanOrEqual(150);
+      const interactive = await catalog
+         .acquire("metadata", "schema")
+         .catch((e) => e);
+      expect((interactive as ConnectionPoolExhaustedError).pool).toMatchObject({
+         lane: "metadata",
+         cause: "cap",
+      });
+      expect(
+         (interactive as ConnectionPoolExhaustedError).pool!.waitedMs,
+      ).toBeLessThan(500);
+      read.release();
+      await catalog.close();
+   });
+
+   it("stops waiting at its own deadline when that comes before sessions.waitMs", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(
+         limits({ queryPoolSize: 1, waitMs: 5_000 }),
+      );
+      const catalog = member(broker, f.driver, { role: "catalog" });
+      const held = await catalog.acquire("metadata", "schema");
+      const started = performance.now();
+      const err = await withSessionWaitDeadline(60, () =>
+         catalog.acquire("metadata", "bind"),
+      ).catch((e) => e);
+      expect(err).toBeInstanceOf(ConnectionPoolExhaustedError);
+      expect(performance.now() - started).toBeLessThan(1_000);
+      held.release();
+      await catalog.close();
    });
 });

@@ -201,18 +201,23 @@ export async function withPackageLoadDeadline<T>(
    else disconnect?.addEventListener("abort", onDisconnect, { once: true });
    try {
       return await frames.run(load, () =>
-         withSessionScope({ signal: controller.signal }, async () => {
-            load.signal.throwIfAborted();
-            const result = await fn();
-            // A load cancelled while it finished (a dry run's cleanup) is
-            // answered as cancelled, unless it committed before.
-            if (!load.committed) {
-               // Past its deadline though its timer has not run yet: as late.
-               load.expire();
+         // Its statements wait for a session until its deadline once it
+         // starts, never sessions.waitMs (docs/database-sessions.md §4).
+         withSessionScope(
+            { signal: controller.signal, waitUntil: () => load.deadlineAt },
+            async () => {
                load.signal.throwIfAborted();
-            }
-            return result;
-         }),
+               const result = await fn();
+               // A load cancelled while it finished (a dry run's cleanup) is
+               // answered as cancelled, unless it committed before.
+               if (!load.committed) {
+                  // Past its deadline though its timer has not run yet: as late.
+                  load.expire();
+                  load.signal.throwIfAborted();
+               }
+               return result;
+            },
+         ),
       );
    } catch (error) {
       // A step the abort stopped fails with its own error (a cancelled

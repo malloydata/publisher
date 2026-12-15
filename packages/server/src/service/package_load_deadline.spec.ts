@@ -7,6 +7,7 @@ import * as os from "os";
 import * as path from "path";
 import { Package } from "./package";
 import {
+   ConnectionPoolExhaustedError,
    internalErrorToHttpError,
    PackageLoadTimeoutError,
    ServiceUnavailableError,
@@ -35,6 +36,7 @@ import {
 } from "./package_load_deadline";
 import { loadOutcomeOrThrow } from "./package_load_gates";
 import { currentSessionScope, inMetadataLane } from "./sessions/scope";
+import { SessionBroker } from "./sessions/broker";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -163,6 +165,60 @@ describe("withPackageLoadDeadline", () => {
             expect(currentSessionScope()?.signal).toBe(signal);
          });
       });
+   });
+
+   it("lets the load's catalog read wait for a session until the load's deadline, not sessions.waitMs", async () => {
+      const { restore: restoreLonger } = installSettings({
+         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "5000" },
+      });
+      const broker = new SessionBroker(() => ({
+         queryPoolSize: 1,
+         buildPoolSize: 1,
+         total: 64,
+         waitMs: 50,
+         queueMax: 10,
+         idleMs: 10_000,
+         maxLifetimeMs: 0,
+         loginsPerSecond: 100,
+         loginBurst: 100,
+         breaker: true,
+      }));
+      const catalog = broker.register<object>({
+         role: "catalog",
+         groupKey: "g",
+         connectionName: "pg",
+         reuse: true,
+         driver: {
+            open: async () => ({}),
+            reset: async () => undefined,
+            lend: async () => undefined,
+            cancel: async () => undefined,
+            close: () => undefined,
+            broken: () => false,
+            isRefusal: () => false,
+         },
+      });
+      try {
+         // The catalog connection's one session, held past sessions.waitMs.
+         const held = await catalog.acquire("metadata", "schema");
+         setTimeout(() => held.release(), 250);
+         const started = performance.now();
+         const read = await requestLoad("sales", () =>
+            inMetadataLane("load", () => catalog.acquire("metadata", "load")),
+         );
+         expect(performance.now() - started).toBeGreaterThanOrEqual(200);
+         read.release();
+         // An interactive read, outside any load, still answers at waitMs.
+         const again = await catalog.acquire("metadata", "schema");
+         const interactive = await catalog
+            .acquire("metadata", "schema")
+            .catch((e: unknown) => e);
+         expect(interactive).toBeInstanceOf(ConnectionPoolExhaustedError);
+         again.release();
+      } finally {
+         await catalog.close();
+         restoreLonger();
+      }
    });
 
    it("shares one deadline across nested entries, measured from the outermost's start", async () => {

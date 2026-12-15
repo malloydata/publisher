@@ -56,6 +56,7 @@ import {
    isHolding,
    type Lane,
    type ReservationGrant,
+   waitDeadlineOf,
    withSessionScope,
 } from "./scope";
 
@@ -1044,6 +1045,13 @@ export class SessionBroker {
          : classOf(lane);
       const signal = scope?.signal;
       const limits = this.limits();
+      // A load's, publish's or bind's read waits until its own deadline;
+      // every other caller, sessions.waitMs.
+      const until = waitDeadlineOf(scope);
+      const waitMs =
+         until !== undefined
+            ? Math.max(0, Math.min(2_147_483_647, until - this.now()))
+            : limits.waitMs;
       return new Promise<InternalLease<S>>((resolve, reject) => {
          const gen = member.gen;
          if (member.closed || !gen) {
@@ -1113,16 +1121,13 @@ export class SessionBroker {
          wait.timer = setTimeout(() => {
             waiter.settle({
                error: waiter.loggingIn
-                  ? new SessionLoginTimeoutError(
-                       member.connectionName,
-                       limits.waitMs,
-                    )
+                  ? new SessionLoginTimeoutError(member.connectionName, waitMs)
                   : member.spec.attach === "long-lived"
                     ? this.refuseLongLivedAttach(conn, member)
                     : this.exhausted(waiter, waiter.blockedOn),
             });
             this.pump(conn);
-         }, limits.waitMs);
+         }, waitMs);
          (wait.timer as { unref?: () => void }).unref?.();
          if (signal) {
             onAbort = () => {

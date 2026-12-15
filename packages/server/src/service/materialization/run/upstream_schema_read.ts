@@ -42,7 +42,12 @@ import {
 import { readTableColumns } from "./database_column_read";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { relationDescribeSQL } from "./warehouse_sql";
-import { inMetadataLane, withStatementDeadline } from "../../sessions/scope";
+import {
+   inMetadataLane,
+   WAIT_DEADLINE_GRACE_MS,
+   withSessionWaitDeadline,
+   withStatementDeadline,
+} from "../../sessions/scope";
 
 /**
  * How long a `DESCRIBE` or a catalog read may take before it reads as
@@ -406,10 +411,15 @@ async function describeRelation(
       const result = await withStatementDeadline(
          timeoutMs,
          () =>
-            inMetadataLane("upstream", () =>
-               connection.runSQL(describe, {
-                  rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
-               }),
+            withSessionWaitDeadline(
+               timeoutMs,
+               () =>
+                  inMetadataLane("upstream", () =>
+                     connection.runSQL(describe, {
+                        rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+                     }),
+                  ),
+               WAIT_DEADLINE_GRACE_MS,
             ),
          () => {
             timedOut = true;
