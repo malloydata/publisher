@@ -31,7 +31,7 @@ Every route that runs a query emits one record per request, on success and on re
 
 A request to one of those routes writes exactly one record: a success, a refusal before the model is
 reached (a bad query parameter or the concurrency cap included), a refusal inside it, a timeout, and
-a request the client abandoned (`cancelled`) each produce one. Four paths write none:
+a request the client abandoned (`cancelled`) each produce one. These paths write none:
 
 - a request body that does not parse, which Express refuses before any route runs;
 - `compile` and `sqlSource`, which return a schema or compiled SQL and no rows (`sqlSource` still
@@ -42,7 +42,11 @@ a request the client abandoned (`cancelled`) each produce one. Four paths write 
   `execute_query` a [package URL](ai-agents.md#one-package-the-package-url) refuses for naming
   another package, as `bad_request` with the package it asked for);
 - `get_context` calls that look up no value, which includes one a package URL refuses before it
-  looks anything up.
+  looks anything up;
+- a `report_api` `query` missing an argument it needs (`environmentName`, `packageName`, `path`),
+  refused 400 before it reaches the query route;
+- a table stats request refused before its read: the concurrency cap, a table outside a managed
+  connection's readable schemas, or an unknown connection.
 
 Materialization builds run as the system, not as a caller, and are not recorded. The record is separate from the request
 log, which is a debug-grade dump of the request and response bodies, and from the gate metrics,

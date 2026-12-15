@@ -30,8 +30,10 @@ of a source's `.name` as a key. A `sourceID` survives import and re-export, so a
 see it.
 
 The two address kinds read a connection differently. A stored address folds the connection's digest,
-the compiled SQL and the upstream schemas the build reads, so it is the same in every package that
-compiles the same SQL on the same connection. An extract address folds the extract query's Malloy text
+the compiled SQL, the upstream schemas the build reads, and a table fold when sources of one SQL are
+placed apart by different `name=` values (`foldDistinctTableNames`, `plan/addressing.ts`). It is the
+same in every package that compiles the same SQL on the same connection with the same fold and
+upstream schemas. An extract address folds the extract query's Malloy text
 and every definition it reads, `into=`, the environment and package, and each read connection's
 dataset identity (`service/extracts/extract_connection_identity.ts`), so it never moves on a Malloy
 upgrade alone.

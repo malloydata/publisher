@@ -6773,7 +6773,9 @@ components:
             `reason` (`connection_cannot_hold_table` or
             `materialization_off`), so it is answered live until that
             changes. A source the plan refuses for an upstream it could not
-            read (`upstream_unread`) is `refused`.
+            read (`upstream_unread`), or on a read-only dialect (SQL Server),
+            whose `connection_cannot_hold_table` is a plan refusal, is
+            `refused`.
             `refused`: it is valid and the plan or the bind does not build or
             serve it here, for `reason`. `failed`: this server's last build of
             it failed, for `reason` (an older table may still be bound and

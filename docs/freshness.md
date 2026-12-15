@@ -69,7 +69,9 @@ a table the moment its window passes.
   tables were stamped), window or none. It also rebuilds a carried table when the run rebuilds a
   stored table it was built from.
 - An extract is never carried: every standalone run over the package builds a new generation of
-  each extract it does not refuse ([extracts](extracts.md#stored-tables-over-an-extract)).
+  each extract it does not refuse ([extracts](extracts.md#stored-tables-over-an-extract)). A run
+  that names `sourceNames` builds only the extracts it names; the others keep the generation they
+  have.
 - A run does not check whether a table's inputs have new data. A scheduled fire rebuilds every
   table, carrying none forward (an incremental table still takes its delta).
 - When a host drives builds, the host decides when to build and its manifest supplies each table's

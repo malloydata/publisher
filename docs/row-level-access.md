@@ -26,7 +26,8 @@ Two related but distinct things live here. Keep them apart:
   _cannot_ opt out of their slice, and the scoping value is one the trusted tier asserts from
   verified identity.
 
-`#(access_filter)` only ever filters: a caller it matches nowhere gets **200 with zero rows**.
+`#(access_filter)` only ever filters: a caller it matches nowhere gets **200 with no rows admitted**
+(an aggregate still answers its one row over no input: `count()` is 0).
 Whether a caller may query the source at all is the lock's question, `#(authorize)`, which answers
 **403** (see [authorize.md](authorize.md)). The two compose: the lock runs first, and a caller it
 refuses never reaches the filter.
@@ -78,8 +79,8 @@ source: orders is duckdb.table('orders.parquet') extend {
 ```
 
 - A caller with `GROUPS: ["7", "8"]` sees only rows where `org_id` is `7` or `8`.
-- A caller with an empty array, or with groups that match no row, gets **200 with zero rows**:
-  filtered, not denied.
+- A caller with an empty array, or with groups that match no row, gets **200 with no rows
+  admitted**: filtered, not denied. `aggregate: order_count` answers one row, `0`.
 - A caller who does not send `GROUPS` at all gets **403**. A given a gate reads may carry no
   default, so there is nothing to fall back to, and the request fails closed before anything runs.
 
@@ -92,7 +93,7 @@ served an empty result, for example `#(authorize) 'analyst' = $ROLE` above the s
   the given sees everything. Use it when scoping is a UX nicety, not a boundary.
 - **An `#(access_filter)` gate alone** (the pattern above): when the row scope is one comparison per
   given (`org_id in $GROUPS`). Write it once as a gate: an unset given is a 403, and an empty one
-  gives zero rows.
+  admits no rows.
 - **An `#(access_filter)` gate plus a `where:`**: when the row scope needs more than a gate term can
   hold (a `filter<T>`, a range, an expression over several fields). A gate's body is a narrow grammar
   of `and`-joined terms (see [authorize.md § Expression Language](authorize.md#expression-language)),
