@@ -85,12 +85,14 @@ export async function observedDatabaseColumns(args: {
       connection: args.connection,
       ...timeout,
    });
+   const refused = new Set<string>();
    const collations = await readTableCollations({
       tables,
       connection: args.connection,
       ...timeout,
+      brokerRefused: refused,
    });
-   return withCollations(tables, columns, collations);
+   return withCollations(tables, columns, collations, refused);
 }
 
 /**
@@ -103,6 +105,8 @@ export function withCollations(
    tables: readonly { key: string }[],
    columns: Map<string, ObservedColumns>,
    collations: Map<string, TableCollations>,
+   /** The keys whose collation read the session broker turned away. */
+   brokerRefused: ReadonlySet<string> = new Set(),
 ): Map<string, ObservedColumns> {
    const out = new Map<string, ObservedColumns>();
    for (const t of tables) {
@@ -118,6 +122,9 @@ export function withCollations(
          out.set(t.key, {
             unread: "catalog_query_failed",
             detail: "its column collations did not read",
+            ...(brokerRefused.has(t.key)
+               ? { transient: true as const, brokerRefused: true as const }
+               : {}),
          });
       } else {
          out.set(t.key, read);
@@ -314,6 +321,11 @@ export async function readTableCollations(args: {
    timeoutMs?: number;
    /** See {@link readTableColumns}'s; a read not sent leaves its collations unknown. */
    deadline?: number;
+   /**
+    * Filled with the keys whose collation read this server's session broker
+    * turned away until its retries ran out ({@link isBrokerRefusedRead}).
+    */
+   brokerRefused?: Set<string>;
 }): Promise<Map<string, TableCollations>> {
    const out = new Map<string, TableCollations>();
    const byConnection = new Map<string, typeof args.tables>();
@@ -345,23 +357,39 @@ export async function readTableCollations(args: {
                args.deadline,
             );
             if (timeoutMs === undefined) return;
-            try {
-               const result = await withTimeout(
-                  () =>
-                     runAsInternalStatement(batch.sql, () =>
-                        connection.runSQL(batch.sql, {
-                           rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
-                        }),
-                     ),
-                  timeoutMs,
-               );
-               for (const [key, read] of batch.collationsOf(
-                  result.rows as Record<string, unknown>[],
-               )) {
-                  out.set(key, read);
+            const boundMs = args.timeoutMs ?? BIND_READ_TIMEOUT_MS;
+            const until = brokerRetryUntil(boundMs, args.deadline);
+            for (let bound = timeoutMs; ; ) {
+               try {
+                  const result = await withTimeout(
+                     () =>
+                        runAsInternalStatement(batch.sql, () =>
+                           connection.runSQL(batch.sql, {
+                              rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+                           }),
+                        ),
+                     bound,
+                  );
+                  for (const [key, read] of batch.collationsOf(
+                     result.rows as Record<string, unknown>[],
+                  )) {
+                     out.set(key, read);
+                     args.brokerRefused?.delete(key);
+                  }
+                  return;
+               } catch (err) {
+                  // Unread: the collations stay unknown. One the session
+                  // broker turned away is sent again within the request,
+                  // and said so if it never ran.
+                  if (!isBrokerRefusedRead(err)) return;
+                  for (const t of batch.keys) args.brokerRefused?.add(t);
+                  const left = until - Date.now() - BROKER_RETRY_DELAY_MS;
+                  if (left <= 0) return;
+                  await new Promise((resolve) =>
+                     setTimeout(resolve, BROKER_RETRY_DELAY_MS),
+                  );
+                  bound = Math.min(boundMs, left);
                }
-            } catch {
-               // Unread: the collations stay unknown.
             }
          });
       }

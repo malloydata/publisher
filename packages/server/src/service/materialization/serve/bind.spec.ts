@@ -664,6 +664,20 @@ describe("applyObservedColumns: each table held to its column contract", () => {
       expect(out.incompatible).toEqual([]);
    });
 
+   it("keeps a table whose read the session broker turned away bound on its contract, read again", () => {
+      // A full metadata lane refused the bind's catalog read: it says
+      // nothing of the table, so the table keeps serving, never live.
+      for (const unread of ["catalog_query_failed", "timed_out"] as const) {
+         const out = apply({ unread, transient: true, brokerRefused: true });
+         expect(out.bindings).toEqual([binding]);
+         expect(Object.keys(out.entries)).toEqual(["addr1"]);
+         expect(out.unread).toEqual([
+            { sourceEntityId: "addr1", reason: unread, kept: true },
+         ]);
+         expect(out.incompatible).toEqual([]);
+      }
+   });
+
    it("leaves out a table whose entry carries no contract, with or without an observation", () => {
       const bare = { addr1: { tableName: "orders_t", schema: built } };
       for (const out of [

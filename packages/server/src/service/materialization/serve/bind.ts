@@ -452,6 +452,12 @@ export function persistStoredColumnsOf(
 export interface UnreadTable {
    sourceEntityId: string;
    reason: UnreadReason;
+   /**
+    * This server's session broker turned the read away, so the table stays
+    * bound on its column contract (its previous verdict) and is read again:
+    * a check that could not finish never moves a table to live.
+    */
+   kept?: true;
 }
 
 /**
@@ -474,7 +480,9 @@ export interface IncompatibleTable {
  *
  * - a table with no contract, or one listing no column, is left out
  *   (`contractMissing`);
- * - a table whose read failed, or that was not read, is left out (`unread`);
+ * - a table whose read failed, or that was not read, is left out (`unread`),
+ *   except one this server's session broker turned away, which stays bound
+ *   on its contract and is read again (`unread`, `kept`);
  * - a table that no longer matches its contract, or whose source now declares
  *   another type than it was built for, is left out (`incompatible`).
  *
@@ -530,6 +538,18 @@ export function applyObservedColumns(args: {
          unread: "not_read",
       };
       if ("unread" in read) {
+         // A read the session broker turned away says nothing of the table:
+         // it keeps serving on the contract its build recorded, read again
+         // by the unread retry, and is never moved to live for it.
+         if (read.brokerRefused) {
+            unread.push({
+               sourceEntityId: id,
+               reason: read.unread,
+               kept: true,
+            });
+            entries[id] = entry;
+            continue;
+         }
          unread.push({
             sourceEntityId: id,
             reason: read.unread,

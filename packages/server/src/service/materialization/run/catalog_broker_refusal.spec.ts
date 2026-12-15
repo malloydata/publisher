@@ -15,7 +15,7 @@ import { ConnectionPoolExhaustedError } from "../../../errors";
 import { SessionBroker } from "../../sessions/broker";
 import { withPackageLoadDeadline } from "../../package_load_deadline";
 import { upstreamTableKey } from "../domain/upstream_schemas";
-import { readTableColumns } from "./database_column_read";
+import { readTableColumns, withCollations } from "./database_column_read";
 import { readUpstreamSchemas } from "./upstream_schema_read";
 
 /**
@@ -112,6 +112,26 @@ describe("a catalog read a full metadata lane turns away", () => {
       });
       expect(lane.reads()).toBeGreaterThan(1);
       await lane.member.close();
+   });
+
+   it("leaves a bound table's collations unread as brokerRefused", () => {
+      const columns = new Map([
+         [
+            "t",
+            {
+               dialect: "postgres",
+               columns: [{ name: "id", type: "BIGINT", nativeType: "bigint" }],
+            },
+         ],
+      ]);
+      expect(
+         withCollations([{ key: "t" }], columns, new Map(), new Set(["t"])).get(
+            "t",
+         ),
+      ).toMatchObject({
+         unread: "catalog_query_failed",
+         brokerRefused: true,
+      });
    });
 });
 

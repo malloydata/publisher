@@ -1718,7 +1718,9 @@ export class BindingLifecycle implements BoundTables {
       for (const miss of this.observedOutcome.unread) {
          if (!read(miss.sourceEntityId)) continue;
          logger.warn(
-            "Could not read a database table's column types at bind; its sources answer live, and it is read again",
+            miss.kept
+               ? "This server had no free database session to read a bound table's column types at bind; it keeps serving on its column contract, and it is read again"
+               : "Could not read a database table's column types at bind; its sources answer live, and it is read again",
             {
                packageName: this.owner.packageName(),
                sourceEntityId: miss.sourceEntityId,
@@ -2152,11 +2154,17 @@ export class BindingLifecycle implements BoundTables {
     * (`database-table-unreadable`).
     */
    databaseTableUnreadWarnings(): ApiPackageWarning[] {
+      // A table kept on its contract (its read turned away by the session
+      // broker) still serves: no warning says it answers live.
       return warnings.databaseTableUnreadWarnings(
-         this.knownUnread().map((u) => ({
-            ...u,
-            ...tableNameOf(this.databaseEntries?.[u.sourceEntityId]?.tableName),
-         })),
+         this.knownUnread()
+            .filter((u) => !u.kept)
+            .map((u) => ({
+               ...u,
+               ...tableNameOf(
+                  this.databaseEntries?.[u.sourceEntityId]?.tableName,
+               ),
+            })),
          this.plan.servingPlan() ?? this.plan.buildPlan,
          this.unreadRetry !== undefined,
       );
