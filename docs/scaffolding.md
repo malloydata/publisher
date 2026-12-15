@@ -35,7 +35,10 @@ materialization write, such as `malloy-pub materialize`, answers 409 `SIMULATION
 without it, for instance to build a real local table, run `npm start -- --no-materialize-simulate`;
 the last flag wins. The `reset` script carries the same flag. Both also pass
 `--rest-include-hidden-files-and-sources`, so the Console shows the files the package's `index.malloy`
-hides and opens them in its Code view; a server without it refuses that read with a 400.
+hides and opens them in its Code view; a server without it refuses that read with a 400. A
+workspace scaffolded before 0.26.0 keeps its scripts, and a rerun without `--force` leaves them as
+they are: add `--rest-include-hidden-files-and-sources` to both, or set
+`PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true` before `npm start`.
 
 ## Inside a repository that already sets up agents
 
