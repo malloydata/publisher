@@ -882,7 +882,9 @@ describe.skipIf(!url)(
 
 describe("a connection test's member behind a transaction-mode pooler (phase 3)", () => {
    it("still takes a login token, where the connection's own members skip the bucket", async () => {
-      const register = spyOn(sessionBroker(), "register");
+      // On the prototype, as probe_member.spec.ts does: a spy on the
+      // instance would leave an own property that shadows later spies.
+      const register = spyOn(SessionBroker.prototype, "register");
       try {
          const base = {
             connectionName: "pg_pooler_probe",
