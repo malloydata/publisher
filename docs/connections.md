@@ -851,7 +851,9 @@ catalog's database), and each admin catalog read running at once (one session ea
 - **Lanes.** Statements are admitted by what they do: `query`, `metadata` (schema, catalog and
   collation reads, connection tests) and `build`. At a cap of 3 or more, `query` keeps half the cap
   for itself and `metadata` one session, and at most 2 catalog statements run at once per database,
-  so loads reading the catalog cannot take every session from queries. A DuckDB connection's
+  so loads reading the catalog cannot take every session from queries. A connection test is not
+  held behind them: its probe takes any free session under the cap, one test at a time per
+  database. A DuckDB connection's
   attached Postgres database holds one `query` session for as long as it is attached, from those
   above the query floor only, and leaving room for one federated build beside catalog reads' floor
   and a direct query's slot, so direct queries keep their floor and builds never starve: at a cap

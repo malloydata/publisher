@@ -371,6 +371,12 @@ process-wide `query.maxConcurrent` (32), not 5; that comes with those drivers ([
 The `metadata` lane is held tighter: at most 2 catalog statements in flight per database, however
 many loads are running. That is what limits many loads reading the catalog at once, and it is the
 answer to `out of shared memory` (`53200`), which the breaker does not handle.
+A connection test's probe (`SELECT 1`) takes no catalog lock, so it does not count against that
+limit or the `metadata` lane's ceiling: it has an allowance of its own, one probe at a time per
+database, and takes any free session under the cap, leaving direct queries one slot of their floor.
+It never waits behind catalog reads, so a test while loads read the catalog does not read as bad
+credentials. It still counts against the cap, the server's total, `sessions.statementsPerDatabase`,
+the login rate and the breaker.
 
 **The queue.** A caller that cannot be admitted waits in a bounded queue, per database and lane,
 with a deadline (`sessions.waitMs`, 10 s). When the queue is full (`sessions.queueMax`, 100), or the

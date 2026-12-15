@@ -38,6 +38,8 @@ import {
    laneLimits,
    longLivedAttachesAllowed,
    METADATA_STATEMENT_LIMIT,
+   PROBE_STATEMENT_LIMIT,
+   probeAdmits,
 } from "./lanes";
 import {
    buildSessionCapMessage,
@@ -132,6 +134,12 @@ export interface MemberSpec<S> {
    driver: SessionDriver<S>;
    /** A long-lived DuckDB attach's reservation ({@link DatabaseStatus} findings). */
    longLivedAttach?: true;
+   /**
+    * A connection test's: its statements take the probe allowance
+    * (`PROBE_STATEMENT_LIMIT`), beside the `metadata` lane's ceiling and
+    * catalog statement limit, and never wait behind catalog reads.
+    */
+   probe?: true;
    /** Called once no connection uses its group and the group holds no session. */
    onGroupRetired?: () => void;
 }
@@ -274,6 +282,8 @@ interface Waiter<S> {
    statementTimeoutMs?: number;
    /** Its query's cancel record, read where it asked: its abort is dispatched elsewhere. */
    cancelRecord?: CancelRecord;
+   /** A connection test's statement: admitted by the probe allowance ({@link MemberSpec.probe}). */
+   probe: boolean;
    enqueuedAt: number;
    /** Whether its own login is running now: a deadline then answers it as the database's slowness, not a full pool. */
    loggingIn?: boolean;
@@ -313,6 +323,8 @@ interface Database<S> {
    /** Statements in flight (not reservations). */
    statements: number;
    metadataStatements: number;
+   /** Connection tests' probe statements in flight, outside `metadataStatements`. */
+   probeStatements: number;
    queues: Record<Lane, Waiter<S>[]>;
    tokens: number;
    tokensAt: number;
@@ -451,6 +463,7 @@ export class SessionBroker {
             grantedBuild: 0,
             statements: 0,
             metadataStatements: 0,
+            probeStatements: 0,
             queues: { query: [], metadata: [], build: [] },
             tokens: limits.loginBurst,
             tokensAt: this.now(),
@@ -839,6 +852,7 @@ export class SessionBroker {
             path,
             k,
             reservation,
+            probe: !reservation && member.spec.probe === true,
             enqueuedAt: this.now(),
             blockedOn: "cap",
             serving: false,
@@ -898,8 +912,12 @@ export class SessionBroker {
          }
          this.pump(db);
          // Served at once (an idle session, a login, a reset to claim), it
-         // never waited. Left waiting past the queue's bound, it is refused.
-         if (queue.includes(waiter) && queue.length - 1 >= limits.queueMax) {
+         // never waited. Left waiting past the queue's bound, it is refused:
+         // a probe counts only the probes waiting, never the catalog reads.
+         const ahead = waiter.probe
+            ? queue.filter((w) => w.probe).length
+            : queue.length;
+         if (queue.includes(waiter) && ahead - 1 >= limits.queueMax) {
             waiter.settle({ error: this.exhausted(waiter, "queue_full") });
          }
       });
@@ -912,6 +930,7 @@ export class SessionBroker {
       if (db.statements + 1 > limit) return false;
       return !(
          waiter.lane === "metadata" &&
+         !waiter.probe &&
          db.metadataStatements >= METADATA_STATEMENT_LIMIT
       );
    }
@@ -952,12 +971,21 @@ export class SessionBroker {
       this.closeOverCap(db);
       for (const lane of LANES) {
          const queue = db.queues[lane];
+         // A connection test's probe has its own allowance: tried first,
+         // never held behind the lane's other waiters, nor holding them.
+         for (const waiter of queue.filter((w) => w.probe)) {
+            const outcome = this.tryServe(waiter);
+            if (outcome !== "served") waiter.blockedOn = outcome;
+         }
          // Set once a waiter with no grant is blocked: the waiters with no
          // grant behind it keep their place behind it.
          let ungrantedBlocked = false;
          for (let i = 0; i < queue.length; ) {
             const waiter = queue[i];
-            if (ungrantedBlocked && waiter.grant === undefined) {
+            if (
+               waiter.probe ||
+               (ungrantedBlocked && waiter.grant === undefined)
+            ) {
                i++;
                continue;
             }
@@ -1080,6 +1108,19 @@ export class SessionBroker {
          // Never the slots held for catalog reads' floor and for direct
          // queries: both always find theirs beside a build's statements.
          if (!grantAdmits(k, cap, db.inUse, db.longLived)) return "lane";
+      } else if (waiter.probe) {
+         // A connection test's probe: its own allowance, beside the
+         // metadata lane's ceiling, under the cap.
+         if (db.probeStatements + k > PROBE_STATEMENT_LIMIT) {
+            return "statements";
+         }
+         if (!probeAdmits(k, cap, db.inUse, db.longLived)) {
+            const used = LANES.reduce((sum, l) => sum + db.inUse[l], 0);
+            if (used + k > cap) {
+               return cap < this.attachCap(db) ? "breaker" : "cap";
+            }
+            return "lane";
+         }
       } else if (
          waiter.reservation && lane === "build"
             ? // A federated build's attach: only with room for its statement.
@@ -1280,7 +1321,8 @@ export class SessionBroker {
       const db = waiter.db;
       db.inUse[waiter.lane]++;
       db.statements++;
-      if (waiter.lane === "metadata") db.metadataStatements++;
+      if (waiter.probe) db.probeStatements++;
+      else if (waiter.lane === "metadata") db.metadataStatements++;
       if (waiter.grant) {
          waiter.grant.active++;
          if (waiter.lane === "build") db.grantedBuild++;
@@ -1292,7 +1334,8 @@ export class SessionBroker {
       const db = waiter.db;
       db.inUse[waiter.lane]--;
       db.statements--;
-      if (waiter.lane === "metadata") db.metadataStatements--;
+      if (waiter.probe) db.probeStatements--;
+      else if (waiter.lane === "metadata") db.metadataStatements--;
       if (waiter.grant) {
          waiter.grant.active--;
          if (waiter.lane === "build") db.grantedBuild--;
@@ -1640,7 +1683,10 @@ export class SessionBroker {
          return;
       }
       // Back in a queue that is already full: refused, as on arrival.
-      if (queue.length >= this.limits().queueMax) {
+      const ahead = waiter.probe
+         ? queue.filter((w) => w.probe).length
+         : queue.length;
+      if (ahead >= this.limits().queueMax) {
          waiter.settle({ error: this.exhausted(waiter, "queue_full") });
          return;
       }

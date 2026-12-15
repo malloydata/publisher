@@ -25,6 +25,17 @@ export interface LaneLimits {
  */
 export const METADATA_STATEMENT_LIMIT = 2;
 
+/**
+ * At most this many connection tests' probe statements (`SELECT 1`) run at
+ * once on one database, beside the `metadata` lane's ceiling and
+ * {@link METADATA_STATEMENT_LIMIT} rather than under them: a probe takes no
+ * catalog lock, so it is not what that limit guards against, and a test must
+ * not wait behind catalog reads and read as bad credentials. It still counts
+ * against the cap, the server's total, `sessions.statementsPerDatabase`, the
+ * login rate and the breaker ({@link probeAdmits}).
+ */
+export const PROBE_STATEMENT_LIMIT = 1;
+
 /** The most sessions the `metadata` and `build` lanes may use, at any cap. */
 const METADATA_MAX = 4;
 const BUILD_MAX = 3;
@@ -145,6 +156,26 @@ export function grantAdmits(
          0,
          queryHeld(cap, inUse.build + k, attached) - (inUse.query - attached),
       );
+   return used + k + held <= cap;
+}
+
+/**
+ * Whether a connection test's probe may take `k` more sessions: any free
+ * session under the cap, past the `metadata` lane's ceiling, leaving direct
+ * queries one slot of their floor whenever they have one (a build's borrowing
+ * leaves them the same). Its own allowance, {@link PROBE_STATEMENT_LIMIT},
+ * is checked by the broker.
+ */
+export function probeAdmits(
+   k: number,
+   cap: number,
+   inUse: PerLane,
+   attached = 0,
+): boolean {
+   const { floor } = laneLimits(cap);
+   const used = LANES.reduce((sum, l) => sum + inUse[l], 0);
+   const queryKept = Math.min(floor.query, 1);
+   const held = Math.max(0, queryKept - (inUse.query - attached));
    return used + k + held <= cap;
 }
 
