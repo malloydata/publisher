@@ -109,6 +109,29 @@ class _ConfirmLost(record_test.SearchFirstTest):
         return wf
 
 
+class _Probed(record_test.SearchFirstTest):
+    """A run whose base search check was made again from a search probe's tries: the server searches another
+    way than the stored tries did, so `R measure --search --probe` asks one agent a question for its
+    searches (a fake agent here) and the check sends those. A fixture, not a test."""
+
+    def runTest(self):
+        pass
+
+    def make(self, dest: pathlib.Path) -> str:
+        from boxes import pin
+        self.questions()
+        self.probe_agent()
+        self.baseline()
+        wf = self.state()["workflow"]
+        plain = pin.subject
+        with mock.patch.object(pin, "subject", lambda server: dataclasses.replace(plain(server),
+                                                                                 search_mode="lexical+model")):
+            self.R("measure", "--search")
+            self.R("measure", "--search", "--probe")
+        shutil.copytree(self.out, dest)
+        return wf
+
+
 def package(rows: pathlib.Path, home: pathlib.Path) -> pathlib.Path:
     """A fixture's stored rows: R's batches in `rows` stored in <home>/rows by the real local writer
     (record.local_load), as R push stores them. The server serves them in the history package in turn."""
@@ -214,6 +237,7 @@ TMP: pathlib.Path
 SERVER: history_server.Served | None = None
 WF = ""
 LOST_WF = ""
+PROBED_WF = ""
 DECIDED = ""
 DECIDED_R = ""
 
@@ -221,7 +245,7 @@ DECIDED_R = ""
 def setUpModule():
     """One Publisher for every test here, serving: the search loop's record while its kept change waits for its
     answer check (`wait`) and after it (`done`), and history_model_test's fixtures (target `t`)."""
-    global TMP, SERVER, WF, LOST_WF, DECIDED, DECIDED_R
+    global TMP, SERVER, WF, LOST_WF, PROBED_WF, DECIDED, DECIDED_R
     history_server.need_server(unittest.TestCase)
     TMP = pathlib.Path(tempfile.mkdtemp())
     loop = _Loop()
@@ -236,6 +260,13 @@ def setUpModule():
         LOST_WF = lost.make(TMP / "out-lost")
     finally:
         lost.tearDown()
+    probed = _Probed()
+    probed.setUp()
+    try:
+        PROBED_WF = probed.make(TMP / "out-probed")
+    finally:
+        probed.tearDown()
+        probed.doCleanups()   # the fake probe agent is taken out again
     decided = _Decided()
     decided.setUp()
     try:
@@ -257,7 +288,8 @@ def setUpModule():
                 "decided": package(TMP / "out-decided", TMP / "decided"),
                 "again": package(TMP / "out-again", TMP / "again"),
                 "stored_late": package(TMP / "out-stored-late", TMP / "stored_late"),
-                "repaired": package(TMP / "out-repaired", TMP / "repaired")}
+                "repaired": package(TMP / "out-repaired", TMP / "repaired"),
+                "probed": package(TMP / "out-probed", TMP / "probed")}
     with_golden_content(TMP / "out-done", TMP / "out-content")
     fixtures["content"] = package(TMP / "out-content", TMP / "content")
     for name, writers in FIXTURES.items():
@@ -2294,7 +2326,8 @@ class ReadersOfStoredRows(Served):
         return {k: v for k, v in st.items() if k not in self.VOLATILE}, read
 
     def test_a_resume_from_the_printed_queries_is_the_resume_from_the_store(self):
-        for name, wf in (("done", WF), ("lost", LOST_WF), ("repaired", DECIDED_R.rsplit("_c", 1)[0]), ("content", WF)):
+        for name, wf in (("done", WF), ("lost", LOST_WF), ("repaired", DECIDED_R.rsplit("_c", 1)[0]), ("content", WF),
+                         ("probed", PROBED_WF)):
             with self.subTest(record=name):
                 folder = self.fetched(name, wf)
                 from_queries, _ = self.resumed(wf, folder)
@@ -2302,6 +2335,14 @@ class ReadersOfStoredRows(Served):
                 self.assertEqual(from_queries, from_store)
                 # Every table the resume reads is one it prints a query for: a new read cannot be forgotten.
                 self.assertEqual(sorted(read - set(record.RESUME_TABLES)), [])
+                if name == "probed":
+                    # A resume after a search probe reads the subject the probe pinned, and rebuilds which
+                    # run of tries the base's search check sent, how the server searched, and the next label.
+                    self.assertIn("subject", read)
+                    label = f"p-{wf}-1"
+                    probe = from_queries["search_probe"]
+                    self.assertEqual((probe["label"], probe["mode"]), (label, "lexical+model"))
+                    self.assertEqual((from_queries["search"]["runs"], from_queries["probe_n"]), ([label], 1))
 
     def test_the_rows_a_resume_fetches_hold_no_golden_s_content(self):
         # The fetched rows land in a folder the conductor's session reads, and a conductor never reads a
@@ -2353,6 +2394,11 @@ class ReadersOfStoredRows(Served):
         self.assertTrue(rules & {"confirm_check", "stated"}, rules)
         SERVER.use("repaired")
         self.assertGreater(max(int(g["revision"]) for g in record.read_rows(SERVER.rows_dir("repaired"), "golden")), 1)
+        # A search probe ran: its cost is a spend row of its own kind, and a search check sent its tries.
+        SERVER.use("probed")
+        self.assertEqual([round(float(s["usd"]), 2) for s in stored("probed", "spend", PROBED_WF)
+                          if s["what"] == "search_probe"], [0.2])
+        self.assertEqual(len([m for m in stored("probed", "measurement", PROBED_WF) if m.get("instrument") == "search"]), 2)
 
     def test_a_pull_through_the_model_writes_the_set_a_pull_from_the_store_writes(self):
         import pull_set
