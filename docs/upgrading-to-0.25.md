@@ -31,11 +31,11 @@ the full note for each change.
 
 ## What 0.25.0 and 0.25.1 include
 
-Every change below shipped in 0.25.0 unless marked (0.25.1), (0.25.2) or (0.25.4). Each row cites the pull request that
+Every change below shipped in 0.25.0 unless marked (0.25.1), (0.25.2), (0.25.4) or (0.25.5). Each row cites the pull request that
 made it. In 0.25.0: #2285, #2288, #2290, #2363, #2395, #2452, #2453, #2459, #2461, #2468, #2479,
 #2480, #2482, #2483, #2485, #2486, #2492, #2493, #2494, #2495, #2498, #2499, #2501, #2503, #2504,
 #2505, #2506, #2507, #2528 and #2534. In the 0.25.1 patch: #2473, #2517, #2518, #2535, #2537, #2541, #2559, #2561, #2563, #2565 and
-#2566. In the 0.25.2 patch: #2569. In the 0.25.4 patch: #2589. Two rows
+#2566. In the 0.25.2 patch: #2569. In the 0.25.4 patch: #2589. In the 0.25.5 patch: #2591. Two rows
 were released before 0.25.0 and matter only when upgrading from an older release: #2428 (0.24.0,
 for an upgrade from 0.23.x) and #2472 (0.24.1, for an upgrade from 0.24.0). Until the release, the
 [Next release](https://github.com/malloydata/publisher/issues/2227) issue lists every merged
@@ -645,6 +645,24 @@ they run. No setting, route or field is added. See [inputs.md](inputs.md#4-the-b
 | A version refused for a missing table, once the table is back | Refused until a host re-check, a reload or a restart | **Heals on its own:** Publisher re-checks it on its own timer, after about two minutes, then backing off to every 30 minutes (jittered, at most two at once per environment), until it heals or unloads. The timer re-checks only a refusal this server's own check found: a refusal a host pushes (a binding record) starts no timer, and the host heals it. A handle refused by both keeps the server's timer until its own check passes | A host cron of `POST …/checks {"mode":"refused"}` still works; it is no longer needed for this |
 | A re-check (route, query-time or timed) whose load fails or times out | The version was unloaded until its next request | The new copy loads beside the one served and takes its place only once loaded: a failed load leaves the version served as it was. Under a memory governor that needs RSS below the low-water mark; above it the re-check reloads in place, as in 0.25.0 | Nothing |
 | A query failing for the whole of an incident (`not authorized`, `Not found: Dataset`) | Re-checked the version once a minute | Once a minute at first, doubling while re-checks come back `load-check-incomplete`, up to every 30 minutes; reset when one completes | Nothing |
+
+### Catalog reads this server had no session for (0.25.5)
+
+This change ships in 0.25.5, a patch (#2591), because 0.25.0 to 0.25.4 read a catalog read the
+session broker turned away (no free session in the database's metadata lane within
+`sessions.waitMs`, `CONNECTION_POOL_EXHAUSTED`) as a failure of the table, which 0.23.1 never
+did. Such a read says nothing of the table: it is now a check that did not finish, retried within
+the request's deadline, and it keeps the previous verdict. No setting or route is added; one
+`omittedSources` reason and one metric label value are. See
+[materialization.md](materialization.md).
+
+| Event | 0.25.0 to 0.25.4 | 0.25.5 | What to do |
+| --- | --- | --- | --- |
+| **(0.25.5)** A load, publish or reload whose catalog read of a stored source's upstream table the session broker turns away | Retried twice within 15 s, then the source was **refused** `upstream_unread` ("A source is refused: a table it reads could not be read from its warehouse's catalog") though the table exists; a host recorded it in its refusals and never built it | Retried until the load's deadline (less one read's bound), the load worker's reads included. A table read before keeps its last reading, as it did for any failed read. One with no earlier reading leaves the source, and any source built over it, out of the plan unrefused: `omittedSources` with the new reason `upstream_check_incomplete`, no `*-not-built` refusal. Publisher re-checks a version on its timer (as for a missing table's refusal), or re-derives an unversioned package's plan on the same backoff, until a read plans it; a run that plans the source re-derives the plan at once | A host keeps what it holds for an omitted source, as for any `omittedSources` entry, and treats `upstream_check_incomplete` as "not planned yet", not as a refusal |
+| **(0.25.5)** A bind (a manifest bind, a load's bind, a run's commit) whose read of a bound table's column types, or their collations, the session broker turns away | The table was left out: "Could not read a database table's column types at bind; its sources answer live" (`catalog_query_failed`), so a freshly built table answered live, with a `database-table-unreadable` warning | Retried within the read's bound or the load's deadline; still turned away, the table **stays bound** on the column contract its build recorded and is read again on the bind's unread retry, which re-reads a table the broker keeps turning away a minute apart until a read completes or a bind replaces it, never giving up. Checks that need no read still apply: a source whose declared type moved takes it out (`declared_moved`), and a DuckLake 128-bit column is left out of reads. No `database-table-unreadable` warning: it is not answered live. A read that later finds it changed takes it out as before. A table a query's read failed on stays withdrawn until a read completes. A bind of a **new** manifest over a table already served, whose read is turned away, is not applied: the served table keeps its previous binding. A host's bind (`onFailure: refuse`) answers `503` (transient) and the new manifest must be bound again; a configured manifest is marked `bind_failed` and retried on its own. A rebind of the manifest bound now stays `bound`, serving its tables as last read | Nothing for a table bound or rebound. A host whose new-manifest bind answers `503` binds it again, after `Retry-After` |
+| **(0.25.5)** An extract's describe at load the session broker turns away | `extract-origin-unreachable`: an extract with no generation bound was refused (readers `409 SOURCE_REFUSED`) | Retried until the load's deadline; still turned away, an extract with a generation bound keeps serving it (warned, as before), and one with none awaits its build, **not refused** | Nothing |
+| **(0.25.5)** The binding check's read of an input the session broker turns away | `load-check-incomplete` after one wait of `sessions.waitMs` | `load-check-incomplete`, after retrying within the load's deadline | Nothing |
+| **(0.25.5)** `publisher_materialization_plan_omitted_total{reason}` and `publisher_materialization_plan_findings_total{code}` | — | Each gains `upstream_check_incomplete` | A dashboard over a closed set of these labels adds it |
 
 ### Defaults that changed
 

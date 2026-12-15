@@ -29,6 +29,7 @@ import type { FreshnessManifest, ObservedColumns } from "./domain/types";
 import { PackageMaterialization } from "./package_materialization";
 import { contractFor } from "../../test_helpers/contract_fixture";
 import { logger } from "../../logger";
+import { ConnectionPoolExhaustedError } from "../../errors";
 import { resetMaterializationTelemetryForTesting } from "../../materialization_metrics";
 import { startMetricsHarness } from "../../test_helpers/metrics_harness";
 
@@ -63,6 +64,8 @@ async function facade() {
    const state = {
       reads: 0,
       readable: false,
+      /** Every read is turned away by the session broker. */
+      busy: false,
       hold: undefined as Promise<void> | undefined,
    };
    const connection = {
@@ -71,6 +74,19 @@ async function facade() {
          // Counts the column reads; the collation read beside each is not one.
          if (!sql.includes("attcollation")) state.reads++;
          if (state.hold) await state.hold;
+         if (state.busy) {
+            throw ConnectionPoolExhaustedError.forSessions({
+               connection: "duckdb",
+               lane: "metadata",
+               class: "query",
+               catalogConnection: true,
+               cap: 3,
+               inUse: 1,
+               waiting: 1,
+               waitedMs: 50,
+               cause: "cap",
+            });
+         }
          if (!state.readable) throw new Error("the catalog read failed");
          return { rows: [{ key: ADDRESS, name: "id", type: "integer" }] };
       },
@@ -225,6 +241,33 @@ describe("the unread-table retry", () => {
                },
             ],
          ]);
+         stuck.m.dispose();
+
+         // One the session broker keeps turning away: never given up, read
+         // again a minute apart past the ten tries, still kept on its
+         // contract, and no second give-up.
+         const busy = await facade();
+         busy.state.busy = true;
+         await busy.m.bindCompiled({
+            database: entries(),
+            databaseAsGiven: true,
+            observed: new Map([
+               [
+                  ADDRESS,
+                  {
+                     unread: "catalog_query_failed" as const,
+                     transient: true as const,
+                     brokerRefused: true as const,
+                  },
+               ],
+            ]),
+         });
+         await advance(10 * 60_000);
+         const afterTen = busy.state.reads;
+         await advance(5 * 60_000);
+         expect(busy.state.reads - afterTen).toBeGreaterThanOrEqual(4);
+         expect(await retries("exhausted")).toBe(1);
+         busy.m.dispose();
       } finally {
          warn.mockRestore();
          resetMaterializationTelemetryForTesting();

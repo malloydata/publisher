@@ -263,6 +263,12 @@ interface JobContext {
    /** Stops the job's limit timer. */
    clearTimer: () => void;
    /**
+    * When its load's deadline passes, on `performance.now()`: the main
+    * thread's reads for the job (its upstream catalog reads) run outside the
+    * load's async context, so they are told it here.
+    */
+   deadlineAt?: number;
+   /**
     * When a refreshing load was requested, on `performance.now()`: a refetch
     * begun since answers it (see SchemaRefetches).
     */
@@ -985,6 +991,7 @@ export class PackageLoadPool {
          kind: "load",
          packageName: qj.request.packageName,
          clearTimer: clearJobTimer,
+         ...(deadlineAt !== undefined ? { deadlineAt } : {}),
          ...(qj.refreshRequestedAt !== undefined
             ? { refreshRequestedAt: qj.refreshRequestedAt }
             : {}),
@@ -1877,6 +1884,12 @@ export class PackageLoadPool {
             }
          }
          const digestsRead = new Map<string, string>();
+         // The load's deadline, which this main-thread handler is outside
+         // of: a catalog read the session broker turns away retries to it.
+         const deadline =
+            ctx.deadlineAt === undefined
+               ? undefined
+               : Date.now() + (ctx.deadlineAt - performance.now());
          const fresh =
             unread.length === 0
                ? {}
@@ -1888,6 +1901,7 @@ export class PackageLoadPool {
                     // which run SQL (the lookup's type is the compile's
                     // narrower view).
                     connection,
+                    ...(deadline !== undefined ? { deadline } : {}),
                     refresh:
                        msg.fresh === true ||
                        ctx.refreshRequestedAt !== undefined,
