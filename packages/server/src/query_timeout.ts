@@ -39,7 +39,7 @@ const queryTimeoutCounter = lazyCounter(
 
 const queryCancelledCounter = lazyCounter(
    "publisher_query_cancelled_total",
-   "Queries cancelled because the client went away or PUBLISHER_QUERY_TIMEOUT_MS elapsed, by whether the driver stopped the running statement",
+   "Queries cancelled because the client went away or PUBLISHER_QUERY_TIMEOUT_MS elapsed. cancelled_at_driver=true means the driver supports cancel and was asked to stop the statement, not that the database confirmed it stopped",
 );
 
 /** Where a cancelled query came in, for publisher_query_cancelled_total. */
@@ -47,8 +47,11 @@ export type CancelSurface = "model" | "connection_sql" | "mcp";
 
 /**
  * Dialects whose Malloy driver cancels its running statement when the
- * `abortSignal` it was given aborts. DuckDB is not listed: Publisher
- * interrupts it itself (duckdb_statement_gate.ts) and says so per query.
+ * `abortSignal` it was given aborts. Labelling one `cancelled_at_driver=true`
+ * says the cancel was asked for, not that it took effect: no driver reports
+ * that, and an exact count needs a per-driver hook in `@malloydata/db-*`.
+ * DuckDB is not listed: Publisher interrupts it itself
+ * (duckdb_statement_gate.ts) and says so per query.
  * Postgres, MySQL and Trino ignore the signal today; Postgres gains a cancel
  * with the session broker (#2461), the others need it upstream.
  */
@@ -199,9 +202,13 @@ export async function runWithQueryTimeout<T>(
 }
 
 /**
- * Whether `error`, or one it wraps, is Postgres cancelling a statement for
- * its statement timeout: SQLSTATE 57014 with that reason (a cancel request
- * shares the code and says "user request").
+ * Whether `error`, or one it wraps, is the database's statement timeout
+ * ending a statement: Postgres's SQLSTATE 57014 with that reason (a cancel
+ * request shares the code and says "user request"), or SQL Server's
+ * `ETIMEOUT` on a request (the wall-clock deadline the session broker keeps
+ * on a statement, or tedious's own request timeout, which say "Request
+ * failed to complete"), never the `ETIMEOUT` of a login, which is a server
+ * that could not be reached.
  */
 export function isDatabaseStatementTimeout(error: unknown): boolean {
    for (const e of causeChain(error)) {
@@ -212,6 +219,14 @@ export function isDatabaseStatementTimeout(error: unknown): boolean {
       if (
          code === "57014" &&
          /^canceling statement due to statement timeout/i.test(message)
+      ) {
+         return true;
+      }
+      // SQL Server's: a request ended at its deadline, by its code and
+      // tedious's own wording (a login's ETIMEOUT says otherwise).
+      if (
+         code === "ETIMEOUT" &&
+         /^Timeout: Request failed to complete in/.test(message)
       ) {
          return true;
       }

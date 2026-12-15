@@ -80,7 +80,6 @@ export function collectAccessReads(contents: unknown, out: Set<string>): void {
    const keys = new Map(entries.map(([name, def]) => [name, keyOf(name, def)]));
    // A name the contents do not hold cannot be followed: fail closed.
    const byName = (name: string): string => keys.get(name) ?? EVERY_SOURCE;
-   // Each definition's direct dependencies, by its key.
    const direct = new Map<string, Set<string>>();
    const access: Set<string>[] = [];
    for (const [name, def] of entries) {

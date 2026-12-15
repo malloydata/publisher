@@ -1,6 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   inputCheckModeSetting,
+   strictPublishDefault,
+} from "../service/inputs/binding_check";
 import { reportAppOrigin } from "../mcp/tools/report_app_tools";
 import {
    BYPASS_AUTHORIZE_HEADER,
@@ -85,6 +89,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    host: () => settings.get("host"),
    rateLimit: () => settings.get("rateLimit"),
    contractLargeColumns: () => settings.get("contractLargeColumns"),
+   refuseOnDrift: () => inputCheckModeSetting() === "enforce",
+   strictPublish: () => strictPublishDefault(),
    contractLocationRoots: () => settings.get("contractLocationRoots"),
    frameAncestors: () => parseFrameAncestors(settings.get("frameAncestors")),
    callerHeader: () => callerHeaderName(),
@@ -182,6 +188,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "memory.stuckExitAfterMs": () => getMemoryGovernorConfig()?.stuckExitAfterMs,
    "packageLoad.workers": () => getPackageLoadWorkerCount(),
    "packageLoad.jobTimeoutMs": () => settings.get("packageLoad.jobTimeoutMs"),
+   "packageLoad.timeoutMs": () => settings.get("packageLoad.timeoutMs"),
    "packageLoad.schemaCacheBytes": () => getPackageLoadSchemaCacheBytes(),
 
    "duckdb.extensionFetchPolicy": () => getExtensionFetchPolicy(),
@@ -189,6 +196,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return isDuckDBMemoryLimitDisabled() ? "off" : getDuckDBMemoryLimit();
    },
+   "duckdb.memoryBudgetInstances": () => getDuckDBMemoryLimit(),
    "duckdb.threads": () => {
       assertDuckDBResourceConfig();
       return getDuckDBThreads();

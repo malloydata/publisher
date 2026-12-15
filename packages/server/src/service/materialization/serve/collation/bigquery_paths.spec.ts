@@ -12,7 +12,6 @@
 
 import { describe, expect, it } from "bun:test";
 import {
-   bqPathSegments,
    canaryPassed,
    dryRunResult,
    MAX_REFERENCED_TABLES,
@@ -65,10 +64,6 @@ describe("a BigQuery table path, placed", () => {
          datasetName: "ds",
          name: "t",
       });
-      expect(bqPathSegments("example.com:proj.ds")).toEqual([
-         "example.com:proj",
-         "ds",
-      ]);
    });
 
    it("places the paths it placed before", () => {

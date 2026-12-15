@@ -276,6 +276,13 @@ describe("runWithQueryTimeout", () => {
                cancelled_at_driver: "false",
             },
          ]);
+         // The label says a cancel was asked of a driver that supports one,
+         // not that the database confirmed it (no driver reports that).
+         const help = await harness.collectDescription(
+            "publisher_query_cancelled_total",
+         );
+         expect(help).toContain("asked to stop the statement");
+         expect(help).toContain("not that the database confirmed it stopped");
       });
 
       it("publisher_query_cancelled_total reads a model query's dialect from the run", async () => {

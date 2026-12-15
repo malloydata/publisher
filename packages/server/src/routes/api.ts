@@ -9,6 +9,10 @@
  */
 
 import { requestContractLocation } from "../service/inputs/contract_location";
+import {
+   loadLabelOf,
+   withRequestLoadDeadline,
+} from "../service/package_load_deadline";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import {
@@ -471,7 +475,8 @@ function registerConnectionRoutes(
       ) => Promise<unknown>,
    ) => {
       // A client that goes away cancels the statement it started, where the
-      // driver allows: the slot is released on `close`.
+      // driver allows. A statement the driver cannot stop keeps the slot until
+      // it settles (holdQuerySlotUntil, through raceStatementAbort).
       app.post(
          `${conn}${suffix}`,
          querySlots.middleware,
@@ -620,60 +625,92 @@ function registerPackageRoutes(
    );
    app.post(
       `${env}/packages`,
-      apiRoute(async (req) => {
-         const dryRun = booleanParam(req, "dryRun");
-         if (dryRun) {
-            return packageController.dryRunPackage(
-               req.params.environmentName,
-               req.body,
+      apiRoute(
+         async (req, _res, disconnect) => {
+            // One deadline from the request's arrival to the commit, which
+            // the client's going away also cancels (package_load_deadline.ts).
+            const startedAt = performance.now();
+            const dryRun = booleanParam(req, "dryRun");
+            // Only a label for the load's messages: the controller validates
+            // the name itself, so a body that is not a string answers 400.
+            const packageName = loadLabelOf(req.body?.name);
+            const load = <T>(fn: () => Promise<T>) =>
+               withRequestLoadDeadline(packageName, disconnect, fn, startedAt);
+            if (dryRun) {
+               return load(() =>
+                  packageController.dryRunPackage(
+                     req.params.environmentName,
+                     req.body,
+                     optionalBooleanParam(req, "strict"),
+                  ),
+               );
+            }
+            const added = await load(() =>
+               packageController.addPackage(
+                  req.params.environmentName,
+                  req.body,
+                  optionalBooleanParam(req, "strict"),
+               ),
             );
-         }
-         const added = await packageController.addPackage(
-            req.params.environmentName,
-            req.body,
-         );
-         // The same metadata as before for a package with no versions; a
-         // published version also carries the package's current `latest`.
-         if (!added) return undefined;
-         const environment = await environmentStore.getEnvironment(
-            parseEnvironmentName(req.params.environmentName),
-            false,
-         );
-         // A publish also answers what the version reads and the contract
-         // it captured (docs/inputs.md, §2).
-         return {
-            ...(await environment.describePackage(added)),
-            ...added.inputsAnswer(),
-         };
-      }),
+            // The same metadata as before for a package with no versions; a
+            // published version also carries the package's current `latest`.
+            if (!added) return undefined;
+            const environment = await environmentStore.getEnvironment(
+               parseEnvironmentName(req.params.environmentName),
+               false,
+            );
+            // A publish also answers what the version reads and the contract
+            // it captured (docs/inputs.md, §2).
+            return {
+               ...(await environment.describePackage(added)),
+               ...added.inputsAnswer(),
+            };
+         },
+         { cancelOnDisconnect: true },
+      ),
    );
    // A package's published versions, their lifecycle and its `latest`.
    registerVersionRoutes(app, pkg, versionController);
    app.get(
       pkg,
-      apiRoute((req) => {
-         const reload = booleanParam(req, "reload");
-         // A reload's input-contract requests (docs/inputs.md, §2), passed
-         // only when asked for.
-         const strict = booleanParam(req, "strict");
-         const contractLocation = requestContractLocation(
-            req.query.contractLocation,
-         );
-         return strict || contractLocation
-            ? packageController.getPackage(
-                 req.params.environmentName,
-                 req.params.packageName,
-                 reload,
-                 versionRefOf(req),
-                 { strict, contractLocation },
-              )
-            : packageController.getPackage(
-                 req.params.environmentName,
-                 req.params.packageName,
-                 reload,
-                 versionRefOf(req),
-              );
-      }),
+      apiRoute(
+         (req, _res, disconnect) => {
+            const startedAt = performance.now();
+            const reload = booleanParam(req, "reload");
+            // A reload's input-contract requests (docs/inputs.md, §2), passed
+            // only when asked for.
+            const strict = booleanParam(req, "strict");
+            const contractLocation = requestContractLocation(
+               req.query.contractLocation,
+            );
+            const get = () =>
+               strict || contractLocation
+                  ? packageController.getPackage(
+                       req.params.environmentName,
+                       req.params.packageName,
+                       reload,
+                       versionRefOf(req),
+                       { strict, contractLocation },
+                    )
+                  : packageController.getPackage(
+                       req.params.environmentName,
+                       req.params.packageName,
+                       reload,
+                       versionRefOf(req),
+                    );
+            // A reload is a load: one deadline from the request's arrival,
+            // which the client's going away also cancels.
+            return reload
+               ? withRequestLoadDeadline(
+                    req.params.packageName,
+                    disconnect,
+                    get,
+                    startedAt,
+                 )
+               : get();
+         },
+         { cancelOnDisconnect: true },
+      ),
    );
    // Deprecated (see setPackagePatchDeprecationHeaders), and kept working.
    app.patch(

@@ -38,7 +38,7 @@ import {
 } from "../domain/column_contract";
 import {
    isZonedTimestamp,
-   spelledNativeType,
+   capturedOfNative,
    storedColumnsOfOutput,
    storedMalloyType,
 } from "../stored_column_types";
@@ -388,29 +388,6 @@ function withNestedNative(
          (/\]\s*$/.test(c.type) || /^\s*STRUCT\s*\(/i.test(c.type)),
    );
    return nested.length === 0 ? captured : [...captured, ...nested];
-}
-
-/**
- * A table's columns from the warehouse types its build captured, spelled as
- * a capture spells them (`spelledNativeType`): for a table whose build could
- * not read its columns back (Postgres's schema reader refuses a name with no
- * schema, which is how a build names its tables). Undefined with none to
- * read.
- */
-function capturedOfNative(
-   nativeSchema: readonly { name: string; type: string }[] | undefined,
-   dialect: string | undefined,
-): StoredColumn[] | undefined {
-   if (!nativeSchema?.length || !dialect) return undefined;
-   try {
-      return nativeSchema.flatMap((c) => {
-         const type = spelledNativeType(c.type, dialect);
-         return type ? [{ name: c.name, type }] : [];
-      });
-   } catch {
-      // A dialect Malloy does not know: no spelling to read them with.
-      return undefined;
-   }
 }
 
 /**

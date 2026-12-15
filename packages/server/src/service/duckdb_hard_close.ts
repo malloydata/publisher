@@ -94,6 +94,7 @@ import {
    tokenizeDuckDBSQL,
 } from "./duckdb_lockdown";
 import { DUCKDB_STATEMENT_SEPARATOR } from "./single_select";
+import { assertTestSeam } from "../test_seam";
 
 /** The node-api handle, as far as this module touches it. */
 interface NativeConnection {
@@ -135,6 +136,22 @@ const probingSteps = new WeakMap<
 const detachedHandle = new WeakMap<object, NativeConnection>();
 /** The handle a wrapper detached with while calls were in flight, kept past its hard close until they settle, so a failing stream still names it. */
 const lastDetachedHandle = new WeakMap<object, NativeConnection>();
+/**
+ * Releases not finished yet: {@link closeMalloyConfig} calls still running,
+ * and {@link whenDuckDBCallsDrain} waiters (an instance a released wrapper
+ * holds open under its running call) not run yet.
+ */
+let pendingDuckDBWork = 0;
+
+/**
+ * How many DuckDB releases are still under way ({@link pendingDuckDBWork}):
+ * while it is above 0, an instance may still close without anything else
+ * happening. 0 once every release has finished.
+ */
+export function pendingDuckDBReleases(): number {
+   return pendingDuckDBWork;
+}
+
 /** The DuckDB connections each owner (a MalloyConfig) created. */
 const ownedBy = new WeakMap<object, Set<DuckDBConnection>>();
 /** Owners already released: a connection they create later is never freed. */
@@ -313,6 +330,37 @@ function enter(connection: object): void {
 }
 
 /**
+ * Whether `owner` owns a DuckDB connection, not closed, whose native instance
+ * has not opened yet ({@link ownDuckDBConnection}): a package sandbox built
+ * by a lookup and still opening, so in no open-instance count.
+ */
+export function ownsUnopenedDuckDBConnection(owner: object): boolean {
+   for (const connection of ownedBy.get(owner) ?? []) {
+      if ((connection as unknown as Internals).closed) continue;
+      if (instanceNow(connection) === undefined) return true;
+   }
+   return false;
+}
+
+/** The instance a wrapper is on now, by its share key; undefined before it opens. */
+function instanceNow(connection: object): object | undefined {
+   if (!hasActiveDBs()) return undefined;
+   const shareKey = (connection as { shareKey?: unknown }).shareKey;
+   return typeof shareKey === "string"
+      ? (DuckDBConnection.activeDBs[shareKey]?.instance as object | undefined)
+      : undefined;
+}
+
+/** Native calls running or queued on the connections `owner` owns ({@link ownDuckDBConnection}). */
+export function ownedDuckDBCallsInFlight(owner: object): number {
+   let calls = 0;
+   for (const connection of ownedBy.get(owner) ?? []) {
+      calls += inFlight.get(connection) ?? 0;
+   }
+   return calls;
+}
+
+/**
  * Native calls running or queued (waiting on the statement gate) on
  * `connection`; 0 when the count is off (db-duckdb's internals changed shape).
  */
@@ -379,12 +427,22 @@ function exit(connection: object): void {
  */
 export function whenDuckDBCallsDrain(
    connection: object,
-   run: () => void,
+   waiter: () => void,
 ): void {
    if ((inFlight.get(connection) ?? 0) === 0) {
-      run();
+      waiter();
       return;
    }
+   // Counted until it runs, on the drain or at the wrapper's collection.
+   pendingDuckDBWork++;
+   let ran = false;
+   const run = () => {
+      if (!ran) {
+         ran = true;
+         pendingDuckDBWork--;
+      }
+      waiter();
+   };
    const token = {};
    neverDrained.register(
       connection,
@@ -593,6 +651,16 @@ export function isInvalidatedDuckDBConnection(connection: Connection): boolean {
 /** Past this many abandoned instances (each a leaked pool and buffers), only a restart frees the process. */
 const MAX_ABANDONED_INSTANCES = 4;
 
+/**
+ * The dead instances not yet closed: each one a fatal error invalidated,
+ * still draining its in-flight calls or kept for good (abandoned). Out of
+ * db-duckdb's cache from the moment it died, while it still holds its
+ * memory until its native close.
+ */
+export function unclosedDeadDuckDBInstances(): DuckDBActiveInstance[] {
+   return [...pinned.keys()];
+}
+
 /** Dead instances kept for good: DuckDB never frees one that died in a statement on a DuckLake it attached, and closing one in an unknown state could leave its file open twice. */
 export function abandonedDuckDBInstanceCount(): number {
    let count = 0;
@@ -627,6 +695,7 @@ export function deadInstanceClosed(
 
 /** Forget the death state specs made, except what must outlive them: abandoned instances, and listeners (each spec unsubscribes its own). */
 export function resetDuckDBDeathForTests(): void {
+   assertTestSeam("resetDuckDBDeathForTests");
    deadInstances = new WeakSet();
    for (const dead of pinned.values()) {
       if (dead.abandoned) abandonedForGood.push(dead);
@@ -1349,6 +1418,7 @@ export function hardCloseOwnedDuckDBConnections(owner: object): void {
  * owned ones. The release path for a package's connections.
  */
 export async function closeMalloyConfig(config: MalloyConfig): Promise<void> {
+   pendingDuckDBWork++;
    try {
       const results = await Promise.allSettled([
          config.shutdown("close"),
@@ -1357,6 +1427,7 @@ export async function closeMalloyConfig(config: MalloyConfig): Promise<void> {
       const failed = results.find((result) => result.status === "rejected");
       if (failed) throw failed.reason;
    } finally {
+      pendingDuckDBWork--;
       hardCloseOwnedDuckDBConnections(config);
    }
 }

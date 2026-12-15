@@ -386,11 +386,13 @@ describe("exitStuckProcess: a stuck memory governor's exit", () => {
       const exits: number[] = [];
       let shutdowns = 0;
       const exitCodes: number[] = [];
+      let exitCodesAtShutdown: number[] | undefined;
       health.exitStuckProcess(
          1,
          15,
          async () => {
             shutdowns += 1;
+            exitCodesAtShutdown = [...exitCodes];
          },
          {
             exit: (code) => exits.push(code),
@@ -400,11 +402,23 @@ describe("exitStuckProcess: a stuck memory governor's exit", () => {
       );
       expect(shutdowns).toBe(1);
       // Set before the shutdown starts, so no early exit can read 0.
+      expect(exitCodesAtShutdown).toEqual([1]);
       expect(exitCodes).toEqual([1]);
       expect(exits).toEqual([]);
       expect(timers.map((t) => t.ms)).toEqual([(15 + 60) * 1000]);
       timers[0].fn();
       expect(exits).toEqual([1]);
+   });
+
+   it("clamps the backstop to the largest delay a timer takes, never firing it at once", async () => {
+      const health = await freshHealth();
+      const timers: number[] = [];
+      health.exitStuckProcess(1, 3_000_000, async () => undefined, {
+         exit: () => undefined,
+         setTimer: (_fn, ms) => timers.push(ms),
+         setExitCode: () => undefined,
+      });
+      expect(timers).toEqual([2 ** 31 - 1]);
    });
 
    it("leaves a shutdown already under way to finish", async () => {
@@ -458,8 +472,16 @@ describe("SIGTERM: drain, then refuse, then shut down", () => {
          0,
       );
       expect(onSigterm).toBeDefined();
+      // A shutdown-begin hook (the scheduler's stop) runs as SIGTERM's
+      // shutdown begins, before the drain; one that throws stops nothing.
+      const began: Array<string | undefined> = [];
+      health.onShutdownBegin(() => {
+         throw new Error("hook failed");
+      });
+      health.onShutdownBegin(() => began.push(health.getOperationalState()));
 
       const shutdown = onSigterm!();
+      const beganAtOnce = [...began];
 
       // Observed during the drain window, asserted once shutdown has settled
       // so a failure here cannot leave it running into the next test.
@@ -475,6 +497,7 @@ describe("SIGTERM: drain, then refuse, then shut down", () => {
 
       await shutdown;
 
+      expect(beganAtOnce).toEqual(["draining"]);
       // Draining window: readiness fails, liveness holds, requests still served.
       expect(stateWhileDraining).toBe("draining");
       expect(probesWhileDraining).toEqual({

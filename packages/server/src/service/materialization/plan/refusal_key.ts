@@ -10,7 +10,6 @@
 import type { RefusalKey } from "../../annotation_reader";
 import type { RefusedReason } from "../domain/types";
 
-/** A refusal record's key. */
 export function refusalKey(
    sourceID: string,
    name: string,

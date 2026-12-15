@@ -31,6 +31,7 @@
           }
         ],
         "persist": {
+          "freshness.fallback": "live",
           "name": "rtf_daily"
         },
         "sourceID": "daily@<hammer>/rtf/rtf.malloy",
@@ -94,7 +95,9 @@
         ],
         "connectionName": "orders_pg",
         "dialect": "duckdb",
-        "freshness": null,
+        "freshness": {
+          "fallback": "live"
+        },
         "modelPath": "rtf.malloy",
         "name": "daily",
         "origin": "materialize",

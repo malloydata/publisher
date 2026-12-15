@@ -18,7 +18,7 @@
  * reads: the proxy's dialect is the remote's, and does not tell its type.
  */
 
-import { externalEnv } from "../settings/external";
+import { assertTestSeam } from "../test_seam";
 
 const recorded = new WeakMap<object, string>();
 /** The remote connection type of each `publisher` proxy ({@link remoteConnectionTypeOf}). */
@@ -120,11 +120,7 @@ export function recordConnectionsAsForTests(
 ): () => void {
    // Never in production: a recorded type decides whether a `storage=`
    // source is built, so only a test process may change it.
-   if (externalEnv("NODE_ENV") !== "test") {
-      throw new Error(
-         "recordConnectionsAsForTests is a test seam: it runs only under NODE_ENV=test",
-      );
-   }
+   assertTestSeam("recordConnectionsAsForTests");
    return pushOverrides(types);
 }
 
@@ -163,11 +159,7 @@ function pushOverrides(types: Record<string, string>): () => void {
 export function recordConnectionsManagedForTests(
    names: readonly string[],
 ): () => void {
-   if (externalEnv("NODE_ENV") !== "test") {
-      throw new Error(
-         "recordConnectionsManagedForTests is a test seam: it runs only under NODE_ENV=test",
-      );
-   }
+   assertTestSeam("recordConnectionsManagedForTests");
    const layer = new Set(names);
    managedOverrides.push(layer);
    return () => {
@@ -255,6 +247,23 @@ export function connectionConfigOf(
    connection: object | null | undefined,
 ): object | undefined {
    return connection ? configs.get(connection) : undefined;
+}
+
+/**
+ * The schemas of `connection`, a managed connection, that storage
+ * destinations over its catalog write into (`HeldConnection.extractSchemas`),
+ * lower case: Publisher's own schemas, which model text reads only through
+ * its own package's extract targets. Empty for any other connection.
+ */
+export function publisherSchemasOf(
+   connection: object | null | undefined,
+): ReadonlySet<string> {
+   const config = connectionConfigOf(connection) as HeldConnection | undefined;
+   return new Set(
+      (config?.extractSchemas ?? [])
+         .filter((s): s is string => typeof s === "string")
+         .map((s) => s.toLowerCase()),
+   );
 }
 
 /** Whether `connection` was recorded as configured `managed`. */

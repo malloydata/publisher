@@ -20,11 +20,12 @@ whose author said the opposite. The window is ordinary rather than exotic — a
 rebind that has not converged yet, or a GC that reclaimed a generation a replica
 is still pointing at.
 
-This builds a source, binds it with `fallback=live`, proves it serves from the
-snapshot, then drops the physical table out-of-band and queries again. The answer
-must come back live and correct, not as an error. A table that is gone answers
-live whatever the binding's `freshnessFallback` says, `stale_ok` included, so
-rebinding with `stale_ok` changes nothing.
+This builds a source that declares `freshness.fallback="live"`, binds it,
+proves it serves from the snapshot, then drops the physical table out-of-band
+and queries again. The answer must come back live and correct, not as an error.
+The declaration alone decides the fallback: a `freshnessFallback` the host
+still stamps on the entry, `stale_ok` included, is ignored, and a table that is
+gone answers live in any case, so rebinding with `stale_ok` changes nothing.
 
 ## Publisher
 
@@ -42,7 +43,7 @@ rebinding with `stale_ok` changes nothing.
 
 source: orders is orders_pg.table('public.rtf_orders')
 
-#(materialize) name="rtf_daily"
+#(materialize) name="rtf_daily" freshness.fallback="live"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()
@@ -53,10 +54,10 @@ source: daily is orders -> {
 
 expect binding: daily -> orders_pg
 
-## Bind rtf (fallback=live)
+## Bind rtf
 
-The host vouches for the table and declares the tier optional for this source:
-if it cannot be read, serving live is an acceptable answer.
+The host vouches for the table. The source declares the tier optional: if it
+cannot be read, serving live is an acceptable answer.
 
 ## Query daily
 
@@ -103,7 +104,7 @@ DROP TABLE IF EXISTS public.rtf_daily;
 
 ## Query daily (again)
 
-The routed query fails against the missing table. Because `fallback=live` declares
+The routed query fails against the missing table. Because `fallback="live"` declares
 the tier optional for this source, it is recomputed live instead of erroring. 1150
 rather than 150 proves the answer came from the warehouse, and the caller sees an
 answer at all.
@@ -116,16 +117,16 @@ Expect:
 
 ## Bind rtf (fallback=stale_ok)
 
-The other half. The same broken store, but the host now declares a fallback
-under which a stored read that fails at run time returns its error rather than
-answering live.
+The other half. The same broken store, and the host now stamps a fallback under
+which a stored read that fails at run time would return its error rather than
+answer live. The host's stamp is ignored: the declaration alone decides.
 
 ## Query daily (again)
 
 A bind reads every bound table against the column contract its build recorded,
-and a table it cannot read is not served from; its sources answer live,
-whatever their `freshnessFallback`. A table that is gone is therefore answered
-live under `stale_ok` too, rather than failing: 1150 is the correct live answer.
+and a table it cannot read is not served from; its sources answer live. The
+declared `fallback="live"` stands, whatever the host stamped, so the answer is
+live rather than an error: 1150 is the correct live answer.
 
 Expect:
 

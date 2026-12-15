@@ -18,6 +18,7 @@ import { POSTGRES } from "../../dialects/postgres";
 import { DATABRICKS } from "../../dialects/databricks";
 import { SNOWFLAKE } from "../../dialects/snowflake";
 import { SQLSERVER } from "../../dialects/sqlserver";
+import { TRINO } from "../../dialects/trino";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import type {
@@ -37,6 +38,7 @@ import {
    ExtractBuildRefusedError,
 } from "./extract_build_errors";
 import { sqlserverOriginRead } from "./sqlserver_origin_read";
+import { trinoOriginRead } from "./trino_origin_read";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -71,6 +73,7 @@ export const STAGED_ORIGINS: ReadonlySet<string> = new Set([
    DUCKDB.type,
    SQLSERVER.type,
    DATABRICKS.type,
+   TRINO.type,
 ]);
 
 /**
@@ -223,6 +226,7 @@ const ORIGIN_READS: ExtractOriginReads = new Map([
    [SQLSERVER.type, sqlserverOriginRead],
    [MYSQL.type, mysqlOriginRead],
    [DATABRICKS.type, databricksOriginRead],
+   [TRINO.type, trinoOriginRead],
 ]);
 
 /**

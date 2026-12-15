@@ -216,7 +216,7 @@ describe("RollupVariantServe (database)", () => {
       );
    });
 
-   it("declines an unbuilt table as not built, and one past its window as stale", async () => {
+   it("declines an unbuilt table as not built, and one past its bound as stale; one past its window and within its bound is not declined stale", async () => {
       const query = "run: orders -> { group_by: category; aggregate: total }";
       expect(await outcomeOf(attempt(query, {}))).toMatchObject({
          code: "rollup_not_built",
@@ -235,8 +235,19 @@ describe("RollupVariantServe (database)", () => {
          ),
       ).toMatchObject({
          code: "rollup_stale",
-         detail: "the rollup's table is past its freshness window",
+         detail: "the rollup's table is past its freshness bound",
       });
+      // 90 s old, window 60 s, default bound 120 s: stale, still read, so
+      // the rollup answers.
+      const within = await attempt(query, {
+         [tableId]: {
+            tableName: TABLE,
+            dataAsOf: new Date(Date.now() - 90_000).toISOString(),
+            freshnessWindowSeconds: 60,
+            freshnessFallback: "live",
+         },
+      });
+      expect(within.runnable).toBeDefined();
    });
 });
 

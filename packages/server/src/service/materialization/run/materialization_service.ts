@@ -78,8 +78,21 @@ import {
    withFailedRunManifest,
 } from "./build_failure_class";
 import { autoExtractOrders } from "./extract_auto_orders";
-import { buildExtracts, type StoredRead } from "./extract_build";
-import { ExtractBuildRefusedError } from "./extract_build_errors";
+import {
+   extractBuilder,
+   type ExtractNode,
+   type StoredRead,
+} from "./extract_build";
+import type { MechanismBuilder } from "./run_walk";
+import type {
+   InstructedBuildOptions,
+   StoredSoFar,
+} from "./materialization_instructed_run";
+import {
+   ExtractBuildRefusedError,
+   ExtractCallerDependentError,
+} from "./extract_build_errors";
+import { EXTRACT_GATE_REFUSAL } from "../domain/gate_refusal";
 import type {
    ExtractBuildOrder,
    PlannedExtract,
@@ -128,7 +141,6 @@ import {
    declaredFreshnessIndex,
    pastDeclaredWindow,
    stampDataAsOf,
-   stampDeclaredFreshness,
 } from "./freshness_stamp";
 import {
    deriveSelfInstructions,
@@ -348,7 +360,7 @@ async function storedReadFor(
    run: Pick<RunScope, "startedAt" | "orchestrated">,
    target: RunTarget,
    derived: RunInstructions,
-   built: InstructedBuildResult,
+   built: Pick<InstructedBuildResult, "entries" | "readFrom">,
 ): Promise<StoredRead> {
    const p = order.planned;
    const upstreams = p.storedUpstreams ?? [];
@@ -375,6 +387,9 @@ async function storedReadFor(
    }
    const answered = await target.pkg.storedReadOf(p, built.entries);
    if ("notAnswered" in answered) {
+      if (answered.code === EXTRACT_GATE_REFUSAL) {
+         throw new ExtractCallerDependentError(answered.notAnswered);
+      }
       throw new ExtractBuildRefusedError(
          `${answered.notAnswered}: it is built over its stored upstreams' tables, never from the origin's raw rows`,
       );
@@ -383,9 +398,12 @@ async function storedReadFor(
    if (problem) throw new ExtractBuildRefusedError(problem);
    // Each table's anchor, as the run stamps it: its build's start, or the
    // oldest table that build read; a carried table keeps its own.
-   const anchors = stampDeclaredFreshness(
+   const anchors = stampDataAsOf(
       built.entries,
-      declaredFreshnessIndex(target.pkg.getBuildPlan({ mechanism: "stored" })),
+      declaredFreshnessIndex(
+         target.pkg.getBuildPlan({ mechanism: "stored" }),
+         target.pkg.getExtractPlan?.(),
+      ),
       new Set(Object.keys(derived.carried)),
       new Date(run.startedAt),
       built.readFrom,
@@ -1135,6 +1153,16 @@ export class MaterializationService {
          if (split.problems.length > 0) {
             throw new BuildInstructionsInvalidError(split.problems.join("; "));
          }
+         if (split.generationAliases > 0) {
+            logger.warn(
+               "An extract's build instruction named its generation as extract.generation. Deprecated: send BuildInstruction.generation",
+               { packageName, count: split.generationAliases },
+            );
+            recordDeprecatedUsage(
+               "extract_generation",
+               split.generationAliases,
+            );
+         }
          // Before the plan's checks, which a run of extracts alone skips: no
          // run may carry a retired ledger entry past this point.
          refuseRetiredLedgerPlaces(options.ledger);
@@ -1471,17 +1499,12 @@ export class MaterializationService {
             instructions.map((instruction) => instruction.sourceEntityId),
          );
 
-         const built = await this.withExtractBuilds(
+         const built = await this.runInstructedBuild(
             run,
             target,
             derived,
-            await this.runInstructedBuild(
-               run,
-               target,
-               derived,
-               incremental,
-               state,
-            ),
+            incremental,
+            state,
          );
          await this.replanWhereDefinitionChanged(run, target, built.failures);
          // The warehouse may have moved since the package's plan was
@@ -1860,7 +1883,12 @@ export class MaterializationService {
                   },
                   {
                      forceRefresh: opts.forceRefresh ?? false,
+                     // A stored table whose entry has no anchor (built
+                     // before tables were stamped) is rebuilt too, window
+                     // or none: every stored entry carries its dataAsOf.
                      pastWindow: (sourceEntityId, prior) =>
+                        (prior.extract === undefined &&
+                           prior.dataAsOf === undefined) ||
                         pastDeclaredWindow(
                            prior,
                            freshness.factsAt(sourceEntityId),
@@ -2094,92 +2122,134 @@ export class MaterializationService {
    }
 
    /**
-    * `built` with the run's extract generations built beside it
-    * (extract_build.ts): each one's manifest entry or failure joins the
-    * run's. A run that wrote nothing at all, and failed something, fails
-    * as a run whose every source failed does.
+    * The builder of the run's extract generations (extract_build.ts), in
+    * the run's one walk (run_walk.ts): each built after the stored tables
+    * its query reads, over `stored`, the stored tables built or carried so
+    * far, beneath what a run of named sources leaves untouched.
     */
-   private async withExtractBuilds(
+   private extractBuilderFor(
       run: RunScope,
       target: RunTarget,
       derived: RunInstructions,
-      built: InstructedBuildResult,
-   ): Promise<InstructedBuildResult> {
-      // A run of named sources carries forward what it did not touch,
-      // beneath what it built.
-      if (derived.untouched && Object.keys(derived.untouched).length > 0) {
-         built = {
-            ...built,
-            entries: { ...derived.untouched, ...built.entries },
-         };
-      }
-      if (derived.extracts.length === 0) return built;
+      stored: StoredSoFar,
+   ): MechanismBuilder {
       const { environment } = target;
-      // An extract's reads of its origin go in the `build` lane.
-      const extracts = await withSessionScope(
-         { lane: "build", path: "extract", reservations: new Map() },
-         () =>
-            buildExtracts(derived.extracts, {
-               environment,
-               managedSchemas: async (connection) =>
-                  new Set(
-                     [
-                        ...(managedSchemasOf(
-                           await environment.getMalloyConnection(connection),
-                        ) ?? MAIN_ONLY),
-                     ].map((s) => s.toLowerCase()),
-                  ),
-               originConnection: (name) => target.pkg.getMalloyConnection(name),
-               ...(target.pkg.extractPackageFilesChanged
-                  ? {
-                       packageFilesChanged: (planned) =>
-                          target.pkg.extractPackageFilesChanged!(planned),
-                    }
-                  : {}),
-               ...(target.pkg.describeExtractOrigin
-                  ? { describeOrigin: target.pkg.describeExtractOrigin }
-                  : {}),
-               signal: run.signal,
-               now: () => new Date(),
-               // auto mode reseeds an incremental build that cannot extend its
-               // base; a host's run fails it, and the host reseeds.
-               reseedInRun: !run.orchestrated,
-               storedRead: (order) =>
-                  storedReadFor(order, run, target, derived, built),
-               buildMetadata: {
-                  packageMaterialization: target.pkg.getMaterializationConfig(),
-                  context: runQueryContext(run),
-               },
-            }),
-      );
-      const entries = { ...built.entries, ...extracts.entries };
-      const failures = { ...built.failures, ...extracts.failures };
-      if (
-         Object.keys(entries).length === 0 &&
-         Object.keys(extracts.failures).length > 0
-      ) {
-         throw withFailedRunManifest(
-            new BuildRunFailedError(
-               Object.values(failures)
-                  .map((f) => f.reason)
-                  .join("; "),
-               combineRetryable(
-                  Object.values(failures).map((f) => f.retryable),
-               ),
+      const builder = extractBuilder(derived.extracts, {
+         environment,
+         managedSchemas: async (connection) =>
+            new Set(
+               [
+                  ...(managedSchemasOf(
+                     await environment.getMalloyConnection(connection),
+                  ) ?? MAIN_ONLY),
+               ].map((s) => s.toLowerCase()),
             ),
-            { failures },
-         );
-      }
-      return { ...built, entries, failures };
+         originConnection: (name) => target.pkg.getMalloyConnection(name),
+         ...(target.pkg.extractPackageFilesChanged
+            ? {
+                 packageFilesChanged: (planned) =>
+                    target.pkg.extractPackageFilesChanged!(planned),
+              }
+            : {}),
+         ...(target.pkg.describeExtractOrigin
+            ? { describeOrigin: target.pkg.describeExtractOrigin }
+            : {}),
+         signal: run.signal,
+         now: () => new Date(),
+         // auto mode reseeds an incremental build that cannot extend its
+         // base; a host's run fails it, and the host reseeds.
+         reseedInRun: !run.orchestrated,
+         storedRead: (order) =>
+            storedReadFor(order, run, target, derived, {
+               entries: { ...derived.untouched, ...stored.entries() },
+               readFrom: stored.readFrom(),
+            }),
+         buildMetadata: {
+            packageMaterialization: target.pkg.getMaterializationConfig(),
+            context: runQueryContext(run),
+         },
+      });
+      // An extract's reads of its origin go in the `build` lane: each node's
+      // build in a scope of its own (AsyncLocalStorage, so it is the async
+      // build that carries it), its reservations its own, as builds are
+      // serial.
+      return {
+         ...builder,
+         build: (node: ExtractNode) =>
+            withSessionScope(
+               { lane: "build", path: "extract", reservations: new Map() },
+               () => builder.build(node),
+            ),
+      };
    }
 
-   /** The instructed build of the run's sources, with its uniqueness ledger. */
+   /**
+    * The instructed build of the run's tables, of every mechanism, in one
+    * walk, with its uniqueness ledger. A run of named sources carries
+    * forward what it did not touch, beneath what it built. A run that wrote
+    * nothing at all, and failed an extract, fails as a run whose every
+    * source failed does.
+    */
    private async runInstructedBuild(
       run: RunScope,
       target: RunTarget,
       derived: RunInstructions,
       incremental: IncrementalRunContext | undefined,
       state: RunState,
+   ): Promise<InstructedBuildResult> {
+      let extracts: MechanismBuilder | undefined;
+      let built = await this.executeInstructedBuild(
+         run,
+         target,
+         derived,
+         incremental,
+         state,
+         derived.extracts.length === 0
+            ? undefined
+            : (stored) => {
+                 extracts = this.extractBuilderFor(
+                    run,
+                    target,
+                    derived,
+                    stored,
+                 );
+                 return [extracts];
+              },
+      );
+      if (derived.untouched && Object.keys(derived.untouched).length > 0) {
+         built = {
+            ...built,
+            entries: { ...derived.untouched, ...built.entries },
+         };
+      }
+      const extractFailures = extracts?.failures() ?? {};
+      if (
+         Object.keys(built.entries).length === 0 &&
+         Object.keys(extractFailures).length > 0
+      ) {
+         throw withFailedRunManifest(
+            new BuildRunFailedError(
+               Object.values(built.failures)
+                  .map((f) => f.reason)
+                  .join("; "),
+               combineRetryable(
+                  Object.values(built.failures).map((f) => f.retryable),
+               ),
+            ),
+            { failures: built.failures },
+         );
+      }
+      return built;
+   }
+
+   /** The instructed build of the run's tables (InstructedBuild.run). */
+   private async executeInstructedBuild(
+      run: RunScope,
+      target: RunTarget,
+      derived: RunInstructions,
+      incremental: IncrementalRunContext | undefined,
+      state: RunState,
+      otherBuilders: InstructedBuildOptions["otherBuilders"],
    ): Promise<InstructedBuildResult> {
       const { id, packageName, opts, signal, orchestrated } = run;
       const { environmentId, environment, pkg, compiled } = target;
@@ -2257,6 +2327,7 @@ export class MaterializationService {
             state.buildsStarted.push({ instruction, authorNamed });
             this.buildInFlight(run, instruction.physicalTableName);
          },
+         ...(otherBuilders ? { otherBuilders } : {}),
       });
    }
 
@@ -2370,18 +2441,15 @@ export class MaterializationService {
       const sourcesRefused =
          Object.keys(derivedRefused).length + instructedRefused;
       const durationMs = Date.now() - startedAt;
-      // A standalone run stamps its tables' declared freshness, as a host
-      // stamps the manifest it distributes; a host's run leaves the window
-      // and fallback to the host. Either stamps each database entry's
-      // `dataAsOf`, which an extract over the table reads its age from.
-      // Stored entries alone: an extract's entry carries no freshness
-      // values (freshness_stamp.ts).
+      // Every run, standalone or a host's, stamps each database entry's
+      // `dataAsOf`, which the bind ages it from and an extract over the
+      // table reads its age from, and nothing else about its freshness:
+      // the declaration alone decides that (domain/freshness.ts).
       const freshnessIndex = declaredFreshnessIndex(
          pkg.getBuildPlan({ mechanism: "stored" }),
+         pkg.getExtractPlan?.(),
       );
-      const committedEntries = (
-         orchestrated ? stampDataAsOf : stampDeclaredFreshness
-      )(
+      const committedEntries = stampDataAsOf(
          entries,
          freshnessIndex,
          new Set(Object.keys(carried)),

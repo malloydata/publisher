@@ -7,9 +7,11 @@
  * it compiles, and a `sql_*` expression as each statement runs
  * (extract_binding.spec.ts). Its `.table()` sources are held to the bound
  * scope at load. The bound scope is what the managed connection reads plus
- * the extract schema: its own extracts at their bound snapshot, and any other
- * table there by name (Publisher's own, which every reader of the database
- * may read). The moved text keeps everything but its tables' paths.
+ * the extract schema: its own extracts at their bound snapshot, and no other
+ * table there (extract-read-out-of-scope). On a managed
+ * connection no package extracts into, model text reads no destination's
+ * schema and no table at a version. The moved text keeps everything but its
+ * tables' paths.
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -18,12 +20,17 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import type { components } from "../../api";
 import type { BoundCatalogScope } from "../connection_type";
+import { withExtractSchemas } from "../destination_overlap";
+
+type ApiConnection = components["schemas"]["Connection"];
 import { authorSqlInventory } from "../author_sql_inventory";
 import { authorSqlRefusals } from "../duckdb_lockdown";
 import {
    boundCatalogReadsInParse,
    managedCatalogRefusalInParse,
+   modelTextOutOfScopeInParse,
    moveTableReferences,
 } from "../managed_catalog_scope";
 import { serializeSQL } from "../single_select";
@@ -55,6 +62,13 @@ function session(name: string): DuckDBConnection {
 beforeAll(async () => {
    connection = session("credible");
    await connection.runSQL("ATTACH ':memory:' AS credible_db");
+   await connection.runSQL("CREATE SCHEMA extracts");
+   await connection.runSQL(
+      "CREATE TABLE extracts.orders__xbbbb__g1 AS SELECT 'B-ROWS' AS name",
+   );
+   await connection.runSQL(
+      "CREATE TABLE main.customers AS SELECT 'Acme' AS name",
+   );
    runtime = new Runtime({
       urlReader: { readURL: async () => "" },
       connections: new FixedConnectionMap(
@@ -76,6 +90,140 @@ async function refusalsOf(text: string, bound: boolean): Promise<string[]> {
          bound && name === "credible" ? SCOPE : undefined,
    });
 }
+
+/** Load refusals of `text` on `credible` as a managed connection no package extracts into, over a destination writing `extracts`. */
+async function managedRefusalsOf(text: string): Promise<string[]> {
+   const modelDef = (await runtime.loadModel(text).getModel())._modelDef;
+   return authorSqlRefusals("m.malloy", authorSqlInventory(modelDef), {
+      managedSchemas: async () => new Set(["main", "extracts"]),
+      publisherSchemas: async () => new Set(["extracts"]),
+   });
+}
+
+describe("model text on a managed connection no package extracts into (K-5)", () => {
+   it("refuses a .table(), .sql() or sql_* read of a destination's schema at load", async () => {
+      for (const text of [
+         "source: s is credible.table('extracts.orders__xbbbb__g1')",
+         'source: s is credible.sql("SELECT * FROM extracts.orders__xbbbb__g1")',
+         `##! experimental.sql_functions
+source: s is credible.table('main.customers') extend {
+  dimension: theirs is sql_string("(SELECT max(name) FROM extracts.orders__xbbbb__g1)")
+}`,
+      ]) {
+         const refusals = await managedRefusalsOf(text);
+         expect([text, refusals.length]).toEqual([text, 1]);
+         expect(refusals[0]).toContain("extract-read-out-of-scope:");
+      }
+      // Its own catalog's tables still read.
+      expect(
+         await managedRefusalsOf(
+            "source: s is credible.table('main.customers')",
+         ),
+      ).toEqual([]);
+   });
+
+   it("keeps a qualified main read loading while a destination builds into main on the catalog (0.25.1)", async () => {
+      // The managed connection's extract schemas, as the environment derives
+      // them, with a destination that sets no destinationSchema.
+      const catalog = {
+         postgresConnection: { host: "pg", databaseName: "cat" },
+         metadataSchema: "lake",
+      };
+      const [managed] = withExtractSchemas(
+         [
+            {
+               name: "credible",
+               type: "ducklake",
+               managed: true,
+               ducklakeConnection: { catalog },
+            } as ApiConnection,
+         ],
+         [
+            {
+               name: "dest",
+               type: "ducklake",
+               ducklakeConnection: {
+                  catalog,
+                  storage: { bucketUrl: "s3://bucket/lake" },
+               },
+            } as ApiConnection,
+         ],
+      );
+      const publisher = new Set(
+         (managed as { extractSchemas?: string[] }).extractSchemas ?? [],
+      );
+      for (const text of [
+         "source: s is credible.table('main.customers')",
+         'source: s is credible.sql("SELECT * FROM main.customers")',
+      ]) {
+         const modelDef = (await runtime.loadModel(text).getModel())._modelDef;
+         expect([
+            text,
+            await authorSqlRefusals("m.malloy", authorSqlInventory(modelDef), {
+               managedSchemas: async () => new Set(["main"]),
+               publisherSchemas: async () => publisher,
+            }),
+         ]).toEqual([text, []]);
+      }
+      // Named with its catalog too, as the managed connection compiles it.
+      expect(
+         await modelTextOutOfScopeInParse(
+            (await serializeSQL("SELECT * FROM credible.main.customers"))
+               .statements,
+            "credible",
+            publisher,
+         ),
+      ).toBeUndefined();
+   });
+
+   it("refuses a destination's table, and any table at a version, in a statement's parse", async () => {
+      const outOf = async (sql: string) =>
+         modelTextOutOfScopeInParse(
+            (await serializeSQL(sql)).statements,
+            "credible",
+            new Set(["extracts"]),
+         );
+      expect(await outOf("SELECT * FROM extracts.t")).toBe("'extracts.t'");
+      expect(await outOf("SELECT * FROM credible.extracts.t")).toBe(
+         "'credible.extracts.t'",
+      );
+      expect(
+         await outOf("WITH x AS (SELECT * FROM extracts.t) SELECT * FROM x"),
+      ).toBe("'extracts.t'");
+      expect(
+         await outOf("SELECT * FROM main.customers AT (VERSION => 3)"),
+      ).toBe("'main.customers' at another version");
+      expect(await outOf("SELECT * FROM main.customers")).toBeUndefined();
+      expect(await outOf("SELECT * FROM customers")).toBeUndefined();
+   });
+});
+
+describe("a .table() of the extract schema on an extract-bound connection, at load (K-5)", () => {
+   const refusals = async (scope: BoundCatalogScope) => {
+      const modelDef = (
+         await runtime
+            .loadModel(
+               "source: s is credible.table('extracts.orders__xbbbb__g1')",
+            )
+            .getModel()
+      )._modelDef;
+      const inventory = authorSqlInventory(modelDef);
+      // As the bound connection compiles it: named in full.
+      inventory.byConnection = inventory.byConnection.map((entry) => ({
+         ...entry,
+         sql: "SELECT * FROM credible.extracts.orders__xbbbb__g1",
+      }));
+      return authorSqlRefusals("m.malloy", inventory, {
+         extractScope: async () => scope,
+      });
+   };
+
+   it("is refused (extract-read-out-of-scope)", async () => {
+      const refused = await refusals(SCOPE);
+      expect(refused.length).toBe(1);
+      expect(refused[0]).toContain("extract-read-out-of-scope:");
+   });
+});
 
 describe("author SQL on an extract-bound connection", () => {
    it("does not refuse a .sql() source or a sql_* expression at load", async () => {
@@ -119,7 +267,7 @@ source: s is credible.sql("SELECT 1 AS n") extend {
       expect(
          await read("SELECT * FROM credible.extracts.orders__xaaaa"),
       ).toEqual({
-         reads: { moved: [], extracts: ["orders__xaaaa"], published: [] },
+         reads: { moved: [], extracts: ["orders__xaaaa"] },
       });
       // A generation read at its snapshot: aliased, or in a subquery, and
       // only at exactly the snapshot its binding names.
@@ -136,51 +284,45 @@ source: s is credible.sql("SELECT 1 AS n") extend {
          expect([sql, await readAt(sql)]).toEqual([
             sql,
             {
-               reads: { moved: [], extracts: ["orders__xaaaa"], published: [] },
+               reads: { moved: [], extracts: ["orders__xaaaa"] },
             },
          ]);
       }
-      // Its generation read otherwise is a read of it by name; a table of
-      // the managed connection's is read at no version.
+      // K-5: its generation read at any other version, or at none while a
+      // snapshot is bound, is refused as out of scope, as is a table of the
+      // managed connection's at a version.
       for (const sql of [
          "SELECT * FROM credible.extracts.orders__xaaaa AT (VERSION => 2)",
          "SELECT * FROM credible.extracts.orders__xaaaa",
+         "SELECT * FROM credible.main.customers AT (VERSION => 3)",
       ]) {
          expect([sql, await readAt(sql)]).toEqual([
             sql,
-            {
-               reads: { moved: [], extracts: [], published: ["orders__xaaaa"] },
-            },
+            expect.objectContaining({ outOfScope: true }),
          ]);
       }
-      expect(
-         "refused" in
-            (await readAt(
-               "SELECT * FROM credible.main.customers AT (VERSION => 3)",
-            )),
-      ).toBe(true);
-      // With no snapshot bound, a read at a version is a read by name.
+      // With no snapshot bound, a read at a version is out of scope too.
       expect(
          await read(
             "SELECT * FROM credible.extracts.orders__xaaaa AT (VERSION => 3)",
          ),
       ).toEqual({
-         reads: { moved: [], extracts: [], published: ["orders__xaaaa"] },
+         refused: "'credible.extracts.orders__xaaaa' at another version",
+         outOfScope: true,
       });
       expect(await read("SELECT * FROM credible.main.customers")).toEqual({
-         reads: { moved: [["main", "customers"]], extracts: [], published: [] },
+         reads: { moved: [["main", "customers"]], extracts: [] },
       });
-      // Another table of the extract schema is Publisher's, read by name,
-      // at any version.
+      // K-5: another table of the extract schema (another package's
+      // extract, a stored table) is refused, at any version.
       for (const sql of [
          "SELECT * FROM credible.extracts.orders__xbbbb",
          "SELECT * FROM credible.extracts.orders__xbbbb AT (VERSION => 2)",
+         "SELECT * FROM credible.extracts.events__p1234abcd",
       ]) {
          expect([sql, await read(sql)]).toEqual([
             sql,
-            {
-               reads: { moved: [], extracts: [], published: ["orders__xbbbb"] },
-            },
+            expect.objectContaining({ outOfScope: true }),
          ]);
       }
       // A function of DuckDB's own catalog, on the bound or a managed connection.

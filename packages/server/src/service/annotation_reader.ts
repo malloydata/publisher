@@ -536,9 +536,12 @@ export function tagPayloadKeys(payload: string): string[] {
 /** `#(index)`'s top-level keys: `freshness` is a group ({@link INDEX_GROUPS}). */
 const INDEX_KEYS: ReadonlySet<string> = new Set(["refresh", "freshness"]);
 
-/** `#(index)`'s groups and their keys, as on `#(materialize)`. */
+/**
+ * `#(index)`'s groups and their keys, as on `#(materialize)` but for
+ * `freshness.max`, which bounds a stored table and an index stores none.
+ */
 const INDEX_GROUPS: Readonly<Record<string, ReadonlySet<string>>> = {
-   freshness: FRESHNESS_KEYS,
+   freshness: new Set([...FRESHNESS_KEYS].filter((k) => k !== "max")),
 };
 
 /**
@@ -1266,7 +1269,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "tag",
       attachesTo: ["source", "query", "view"],
       grammar:
-         'MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.fallback` `live` or `stale_ok`; `inline` a list of the source\'s joins; `storage` a destination name, rewritten to an extract. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `query_metadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.',
+         'MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.max` the bound, a duration as the window is written (default twice the window), read from this declaration only; `freshness.fallback` `live` or `refuse`, what the source answers past the bound (the retired `stale_ok` reads as `refuse`, with `freshness-stale-ok-retired`); `inline` a list of the source\'s joins; `storage` a destination name, rewritten to an extract. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `query_metadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.',
       keys: MATERIALIZE_KEYS,
       groups: FRESHNESS_GROUP,
       retiredKeys: {
@@ -1281,7 +1284,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "tag",
       attachesTo: ["measure"],
       grammar:
-         "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-retired-key`, with the `name=` to write.",
+         "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window`, `freshness.max` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-retired-key`, with the `name=` to write.",
       keys: ROLLUP_ROUTE_KEYS,
       groups: FRESHNESS_GROUP,
       // Read in any case (plan/rollup_plan.ts, rollup_note.ts), which names
@@ -1506,6 +1509,24 @@ export function codesOfLines(text: string): string[] {
       (m) => m[1],
    );
    return [...new Set(codes)];
+}
+
+/**
+ * Load-failure messages joined into one, as `loadErrors` and a stale entry
+ * compose them: with a space, except after a part whose last line is a
+ * {@link codedLine}, which keeps its line so {@link codesOfLines} still finds
+ * its code wherever the part lands.
+ */
+export function joinLoadMessages(parts: readonly string[]): string {
+   return parts
+      .filter((part) => part !== "")
+      .reduce(
+         (joined, part) =>
+            joined === ""
+               ? part
+               : `${joined}${/ \[[a-z][a-z0-9-]*\]$/.test(joined) ? "\n" : " "}${part}`,
+         "",
+      );
 }
 
 /** One diagnostic about an annotation, with its outcome under the outcome rule. */

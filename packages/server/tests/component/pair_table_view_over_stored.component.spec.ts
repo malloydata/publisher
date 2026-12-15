@@ -638,14 +638,11 @@ for (const tier of tiers) {
       });
 
       it("refuses the view as schema_incompatible, naming the upstream and the check, and never builds it from raw", () => {
-         // Recorded as failed: an entry with the error and no build.
+         // Recorded as failed, with no entry: the failure only.
          const view = Object.values(entriesOf(run)).filter((e) =>
             MECHANISMS[0].downstream.test(e.sourceName ?? ""),
-         ) as (Entry & { error?: string })[];
-         expect(view).toHaveLength(1);
-         expect(view[0].error).toEqual(expect.any(String));
-         expect(view[0].builtAt).toBeUndefined();
-         expect(view[0].contract).toBeUndefined();
+         );
+         expect(view).toHaveLength(0);
          const failures = failuresOf(run).filter((x) =>
             MECHANISMS[0].downstream.test(x.sourceName ?? ""),
          );

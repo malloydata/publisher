@@ -41,6 +41,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    host: "PUBLISHER_HOST",
    rateLimit: "PUBLISHER_RATE_LIMIT",
    contractLargeColumns: "PUBLISHER_CONTRACT_LARGE_COLUMNS",
+   refuseOnDrift: "PUBLISHER_REFUSE_ON_DRIFT",
+   strictPublish: "PUBLISHER_STRICT_PUBLISH",
    contractLocationRoots: "PUBLISHER_CONTRACT_LOCATION_ROOTS",
    frameAncestors: "PUBLISHER_FRAME_ANCESTORS",
    // Not in the design's tables: a setting added since takes its derived name
@@ -98,6 +100,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "memory.stuckExitAfterMs": "PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS",
    "packageLoad.workers": "PUBLISHER_PACKAGE_LOAD_WORKERS",
    "packageLoad.jobTimeoutMs": "PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS",
+   "packageLoad.timeoutMs": "PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS",
    "packageLoad.schemaCacheBytes": "PUBLISHER_PACKAGE_LOAD_SCHEMA_CACHE_BYTES",
    "sessions.perDatabase": "PUBLISHER_SESSIONS_PER_DATABASE",
    "sessions.total": "PUBLISHER_SESSIONS_TOTAL",
@@ -117,6 +120,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "sessions.metadataStatementTimeoutMs":
       "PUBLISHER_SESSIONS_METADATA_STATEMENT_TIMEOUT_MS",
    "duckdb.extensionFetchPolicy": "PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY",
+   "duckdb.memoryBudgetInstances": "PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES",
    "duckdb.memoryLimit": "PUBLISHER_DUCKDB_MEMORY_LIMIT",
    "duckdb.sessionsPerDestination": "PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION",
    "duckdb.destinationMemoryLimit": "PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT",

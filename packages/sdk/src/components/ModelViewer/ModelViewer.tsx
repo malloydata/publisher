@@ -778,6 +778,9 @@ export function ModelViewer({
                         modelPath={modelPath}
                         versionId={versionId}
                         declaredTypes={declaredTypes}
+                        includeHiddenFilesAndSources={
+                           includeHiddenFilesAndSources
+                        }
                      />
                   }
                />

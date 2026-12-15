@@ -19,6 +19,7 @@ import {
    lazyHistogram,
    resetInstrumentsForTesting,
 } from "./telemetry";
+import { assertTestSeam } from "./test_seam";
 
 export type LlmOperation = "chat" | "embedding";
 export type LlmFailureReason =
@@ -104,5 +105,6 @@ export function recordLlmJsonRepair(provider: string): void {
 
 /** Test seam: drop cached instruments so they re-bind to a new MeterProvider. */
 export function resetLlmTelemetryForTesting(): void {
+   assertTestSeam("resetLlmTelemetryForTesting");
    resetInstrumentsForTesting();
 }

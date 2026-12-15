@@ -61,6 +61,14 @@ route in brackets, or rename the tag. Holding the name lets the near-miss scan w
 misspelling of it. An **alias** is an older spelling read as its route; the near-miss scan never
 suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 
+**Freshness keys.** The `freshness` group on `#(materialize)`, `#@`, `#(rollup)`, `#(extract)` and
+`#(index)` is described in [freshness.md](freshness.md), with what 0.25.0 does and the planned
+freshness design v1. On `#(index)`, Publisher checks `refresh`, `freshness.window` and
+`freshness.fallback` and reports them as the dimension's `indexPolicy`, and acts on none of them.
+**Planned (freshness design v1), not built:** an index takes only `freshness.window`, and only over
+a live source; `fallback` and `refresh` on it, and any freshness key on a rollup or index whose
+source has a stored table, fail the load.
+
 <!-- annotation-reference:start (generated from PUBLISHER_ROUTES in packages/server/src/service/annotation_reader.ts; run `bun run generate-annotation-reference`) -->
 
 | Route | Attaches to | Payload | Keys |
@@ -221,7 +229,7 @@ Retired: any note on it, wherever it is written, is `ingest-retired`, which fail
 ### `#(materialize)`
 
 - **Attaches to:** A source, a named query or a view. Anywhere else: `materialize-invalid`, which fails the load.
-- **Payload:** MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.fallback` `live` or `stale_ok`; `inline` a list of the source's joins; `storage` a destination name, rewritten to an extract. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `query_metadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.
+- **Payload:** MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.max` the bound, a duration as the window is written (default twice the window), read from this declaration only; `freshness.fallback` `live` or `refuse`, what the source answers past the bound (the retired `stale_ok` reads as `refuse`, with `freshness-stale-ok-retired`); `inline` a list of the source's joins; `storage` a destination name, rewritten to an extract. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `query_metadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.
 - **Keys:** `freshness`, `inline`, `lookback`, `merge_key`, `name`, `query_metadata`, `refresh`, `storage`, `watermark`. Closed: any other key is `materialize-unknown-key`, which fails the load.
 - **Retired keys** (`materialize-retired-key`, which fails the load):
   - `sharing=`: set materialization.scope in publisher.json; a source no longer chooses its own sharing.
@@ -243,7 +251,7 @@ A retired spelling of `#(rollup)`, no longer read: any note on it fails the load
 ### `#(rollup)`
 
 - **Attaches to:** A measure. A source, a dimension, a view or a join, among a source's own fields: `rollup-not-a-measure`. Anywhere else: `rollup-invalid`, which fails the load.
-- **Payload:** MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-retired-key`, with the `name=` to write.
+- **Payload:** MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window`, `freshness.max` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-retired-key`, with the `name=` to write.
 - **Keys:** `freshness`, `grain`, `name`, `storage`. Closed: any other key is `rollup-unknown-key`, which fails the load.
 - **Retired keys** (`rollup-retired-key`, which fails the load):
   - `namespace=`: write name="<namespace>.by_<grain>" in its place; the table is renamed and rebuilt once under the new name, and the auto-run that rebuilds it, or a later one, reclaims the old one under the rename rule (docs/materialization.md#the-rename-rule): a host-instructed run never does, and none does while a run still in progress or a run of another serving line names the old table, while a source the package serves may be at its name, or while another of the rule's guards holds.

@@ -21,7 +21,7 @@
  *    the connections run their sessions in UTC, so equal SQL is an equal value.
  *
  * Compiled, never run: a probe only calls `loadQuery(…).getPreparedQuery()`
- * and reads `preparedResult.sql`. On the package-load worker the connection's
+ * and reads its SQL's facts (`compileFactsNow`), never the SQL itself. On the package-load worker the connection's
  * `runSQL` throws, so a probe that tried to run would fail loudly.
  *
  * Every answer fails closed for the caller that stores values: a probe that
@@ -45,6 +45,8 @@
  * imports `service/model.ts`, so governance code may call it too.
  */
 
+import type { PreparedResult } from "@malloydata/malloy";
+import { compileFactsNow } from "./compile_facts";
 import { quotedIdentifier, quotedPath, stringLiteral } from "./malloy_text";
 import { queryGivenUsageIds } from "./governance/ir/prepared_query";
 
@@ -107,11 +109,15 @@ export function currentTimeCalls(sql: string): number {
 
 export { readsAGiven } from "./governance/ir/compiled_model";
 
-/** One compiled probe: the givens it reads and, when it generates, its SQL. */
+/**
+ * One compiled probe: the givens it reads and, when it generates, what its
+ * SQL says: its digest (two probes compare equal when their SQL does) and
+ * how many current-time expressions it holds.
+ */
 interface Probe {
    givens: string[];
    /** Undefined when the SQL could not be generated (a given with no value). */
-   sql?: string;
+   sql?: { digest: string; clock: number };
 }
 
 /**
@@ -142,7 +148,7 @@ async function compileProbe(
 ): Promise<Probe> {
    const prepared = (await compiler.loadQuery(text).getPreparedQuery()) as {
       givens?: ReadonlyMap<string, unknown>;
-      preparedResult?: { sql?: unknown };
+      getPreparedResult(): PreparedResult;
    };
    const ids = queryGivenUsageIds(prepared);
    if (ids === undefined) {
@@ -152,10 +158,14 @@ async function compileProbe(
    // empty while it does not: either one naming a given marks the read.
    const surfaced = [...(prepared.givens?.keys() ?? [])];
    const givens = ids.length > 0 ? ids : surfaced;
-   let sql: string | undefined;
+   let sql: Probe["sql"];
    try {
-      const generated = prepared.preparedResult?.sql;
-      sql = typeof generated === "string" ? generated : undefined;
+      // An inspection: the SQL's identity and its clock reads, never the SQL.
+      const facts = compileFactsNow(prepared);
+      sql = {
+         digest: facts.sqlDigest,
+         clock: facts.sqlCount(CURRENT_TIME_SQL),
+      };
    } catch {
       // A given with no default has no value at compile time; the field
       // reads a given, which already decides it.
@@ -225,13 +235,12 @@ export async function probeSourceDependence(
       for (const zone of PROBE_TIME_ZONES) {
          const z = await at(undefined, zone);
          if (z.sql === undefined || plain.sql === undefined) zoned = undefined;
-         else if (z.sql !== plain.sql && zoned === false) zoned = true;
+         else if (z.sql.digest !== plain.sql.digest && zoned === false)
+            zoned = true;
       }
       baseline = {
          givens: new Set(plain.givens),
-         ...(plain.sql !== undefined
-            ? { clock: currentTimeCalls(plain.sql) }
-            : {}),
+         ...(plain.sql !== undefined ? { clock: plain.sql.clock } : {}),
          zoned,
       };
    } catch (error) {
@@ -250,7 +259,7 @@ export async function probeSourceDependence(
          out.unprobed = "the probe's SQL could not be generated";
          return out;
       }
-      out.currentTime = currentTimeCalls(plain.sql) > baseline.clock;
+      out.currentTime = plain.sql.clock > baseline.clock;
       // A base whose SQL moves with the zone moves every probe's: the field's
       // own dependence cannot be read off the whole text.
       if (baseline.zoned !== false) {
@@ -264,7 +273,7 @@ export async function probeSourceDependence(
             out.unprobed = "the probe's SQL could not be generated";
             return out;
          }
-         if (zoned.sql !== plain.sql) timeZone = true;
+         if (zoned.sql.digest !== plain.sql.digest) timeZone = true;
       }
       out.timeZone = timeZone;
       return out;

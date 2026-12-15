@@ -5,16 +5,18 @@ import { describe, expect, it } from "bun:test";
 import { readFileSync } from "fs";
 import { resolve } from "path";
 import { parse } from "yaml";
-import { neverLiveField } from "./service/materialization/domain/never_live";
+import {
+   EXTRACT_FALLBACK,
+   neverLiveOf,
+} from "./service/materialization/domain/never_live";
 
 /**
  * `neverLive` is how a host learns a plan entry's table is the only answer
- * its readers get (an extract's), so it never plans or serves one with a live
- * fallback. Both specs declare it the same way, optional, absent meaning
- * false; and Publisher emits it on every extract's entry, planned or
- * refused, now that phase 3 builds extracts and phase 4 fails their readers
- * closed on every serving surface, the release the control plane's fleet
- * gate keys on.
+ * its readers get, so it never plans or serves one with a live fallback.
+ * Both specs declare it the same way, optional, absent meaning false.
+ * Publisher derives it from the entry's resolved `freshness.fallback`, never
+ * from its kind (materialization architecture, divergence 2): every entry
+ * declared `refuse`, and every extract's, which resolves to `refuse`.
  */
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
 
@@ -41,13 +43,22 @@ describe("the neverLive contract", () => {
             expect(field?.type).toBe("boolean");
             expect(schemas[schema].required ?? []).not.toContain("neverLive");
             expect(field?.description ?? "").toContain("Absent means false");
-            expect(field?.description ?? "").toContain("Not emitted");
+            const text = (field?.description ?? "").replace(/\s+/g, " ");
+            expect(text).toContain("`refuse`");
+            expect(text).not.toContain("Not emitted");
          });
       }
    }
 
-   it("is emitted on an extract's entry, and never on a cache of a live source", () => {
-      expect(neverLiveField(true)).toEqual({ neverLive: true });
-      expect(neverLiveField(false)).toEqual({});
+   it("is derived from the resolved fallback: refuse (and the retired stale_ok, and an extract's fixed refuse), never live or none", () => {
+      expect(neverLiveOf({ fallback: "refuse" })).toEqual({ neverLive: true });
+      expect(neverLiveOf({ fallback: "stale_ok" })).toEqual({
+         neverLive: true,
+      });
+      expect(neverLiveOf({ fallback: EXTRACT_FALLBACK })).toEqual({
+         neverLive: true,
+      });
+      expect(neverLiveOf({ fallback: "live" })).toEqual({});
+      expect(neverLiveOf(null)).toEqual({});
    });
 });

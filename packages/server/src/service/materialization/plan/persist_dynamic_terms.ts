@@ -88,7 +88,6 @@ type FieldRefusal = { ok: false; reason: DynamicTermRefusal; detail: string };
 /** Max IR depth to walk; deep enough for real sources, a hang backstop. */
 const MAX_WALK_DEPTH = 200;
 
-/** The given names referenced anywhere in a slice of IR, in first-seen order. */
 function givenNames(node: unknown): string[] {
    const names = new Set<string>();
    collectGivenRefs(node, names);
@@ -115,7 +114,6 @@ export function buildSubstitutesAGiven(persistSource: PersistSource): boolean {
    return defSubstitutesAGiven(def);
 }
 
-/** {@link buildSubstitutesAGiven} over a compiled source definition. */
 function defSubstitutesAGiven(def: unknown): boolean {
    try {
       if (def === null || typeof def !== "object") {
@@ -435,7 +433,6 @@ export function admitGivenPositions(
    return classifyDef(def);
 }
 
-/** {@link admitGivenPositions} over a compiled source definition. */
 function classifyDef(def: unknown): DynamicTermClassification {
    if (defSubstitutesAGiven(def)) {
       return {
@@ -615,7 +612,6 @@ function persistAnnotationAt(
       (at) => at.url === own.url && notBefore(own.range.start, at.range.end),
    );
    if (here.length > 0) {
-      // In the source's own file: the one written last ahead of it.
       return here.reduce((last, at) =>
          notBefore(at.range.start, last.range.start) ? at : last,
       );
@@ -623,7 +619,6 @@ function persistAnnotationAt(
    return persists[persists.length - 1];
 }
 
-/** Whether position `a` is at or after position `b`. */
 function notBefore(
    a: { line: number; character: number },
    b: { line: number; character: number },
@@ -631,7 +626,6 @@ function notBefore(
    return a.line > b.line || (a.line === b.line && a.character >= b.character);
 }
 
-/** A compiled declaration's `location`, when it has a readable one. */
 function declarationLocation(location: unknown): TermUse | undefined {
    const at = location as { url?: unknown; range?: MalloyRange } | undefined;
    return typeof at?.url === "string" &&
@@ -898,7 +892,6 @@ function dynamicTerm(entry: object): DynamicTerm {
 // columns: nothing (fixed), a given, the current time, or both.
 // ---------------------------------------------------------------------------
 
-/** What one `where:` term of a compiled source depends on. */
 type WhereTermDependency =
    /** Neither a given nor the current time: built once, never re-applied. */
    | { kind: "fixed" }
@@ -926,7 +919,6 @@ type WhereTermDependency =
     */
    | { kind: "given_and_current_time"; term: DynamicTerm };
 
-/** One `where:` term of a compiled source, classified. */
 export interface ClassifiedWhereTerm {
    /** The author's text of the term, or "" when the compiler recorded none. */
    code: string;
@@ -1164,7 +1156,6 @@ function readNow(
    };
 }
 
-/** A one-segment field reference's name, or undefined. */
 function readField(e: NowExpr | undefined): string | undefined {
    if (!e || e.node !== "field" || !Array.isArray(e.path)) return undefined;
    if (e.path.length !== 1 || typeof e.path[0] !== "string") return undefined;
@@ -1254,7 +1245,6 @@ function dependsOnCurrentTime(
    return false;
 }
 
-/** Whether an expression reads a field whose value depends on the current time. */
 function readsTimeField(e: unknown, timeFields: ReadonlySet<string>): boolean {
    if (timeFields.size === 0) return false;
    const paths = new Set<string>();

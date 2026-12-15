@@ -68,6 +68,8 @@ export interface UseDocumentControlsOptions {
    preamble?: string;
    /** Givens the host sets with no control, so a suggest over a source they gate still carries them. */
    hostGivens?: Readonly<Record<string, HostGivenValue>>;
+   /** The document is a file the package's `index.malloy` hides, read with the flag: its suggests carry it too. */
+   includeHiddenFilesAndSources?: boolean;
 }
 
 export interface DocumentControls extends UseGivensStateResult {
@@ -103,6 +105,7 @@ export function useDocumentControls({
    documentName,
    preamble,
    hostGivens,
+   includeHiddenFilesAndSources,
 }: UseDocumentControlsOptions): DocumentControls {
    const declaredTypes = useMemo(
       () =>
@@ -155,6 +158,9 @@ export function useDocumentControls({
          ...(hostGivens ? { host: hostGivens } : {}),
       },
       preamble,
+      undefined,
+      undefined,
+      includeHiddenFilesAndSources,
    );
 
    const { canSelf, onSelf } = useDrillSelf({

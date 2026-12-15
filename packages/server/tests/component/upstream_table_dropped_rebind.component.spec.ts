@@ -7,14 +7,13 @@
  * the drop recompiles the file, and the compile cannot resolve the dropped
  * table. Before, that failure replaced the file's model with its compile
  * error, so every query on BOTH sources answered 424. Now the bind keeps
- * the file's last good model: `kept` serves its table as before, `gone`
- * stops serving its table (`incompatible`, `upstream_altered`) and answers
- * live, which fails for it alone, and a `model-recompile-failed` warning
+ * the file's last good model, and since 0.25.0 (docs/inputs.md, §5; inputs
+ * PR 2b, I8) a stored table keeps serving within its freshness bound when
+ * its upstream changes: `kept` and `gone` both serve their tables (`gone`
+ * declares no window, so no bound), and a `model-recompile-failed` warning
  * names the file and its sources.
  *
- * Postgres only, when `PUBLISHER_TEST_POSTGRES_URL` names one: DuckDB's
- * read of a dropped table fails rather than reading it as gone, so a
- * DuckDB upstream keeps its last reading and is not withdrawn.
+ * Postgres only, when `PUBLISHER_TEST_POSTGRES_URL` names one.
  */
 
 import { PostgresConnection } from "@malloydata/db-postgres";
@@ -232,24 +231,21 @@ describe.skipIf(!POSTGRES_URL)(
          });
       });
 
-      it("answers gone live, which fails for it alone, never from its old table", () => {
-         expect("error" in after.gone).toBe(true);
-         expect((after.gone as { error: string }).error).not.toContain(
-            "compiling model",
-         );
+      it("keeps answering gone from its table, within its bound, though its upstream is dropped", () => {
+         expect(after.gone).toEqual(before.gone);
+         expect(after.gone).toMatchObject({ kind: "materialized" });
       });
 
-      it("reads gone as incompatible, its upstream altered", () => {
+      it("reads no table as incompatible for an altered upstream", () => {
          const verdicts = pkg
             .materialization()
             .serveVerdicts()
-            .filter((v) => v.reason === "incompatible");
-         expect(
-            verdicts.map((v) => [
-               "sourceName" in v ? v.sourceName : undefined,
-               v.incompatibility?.code,
-            ]),
-         ).toEqual([["gone", "upstream_altered"]]);
+            .filter(
+               (v) =>
+                  v.reason === "incompatible" &&
+                  v.incompatibility?.code === "upstream_altered",
+            );
+         expect(verdicts).toEqual([]);
       });
 
       it("warns model-recompile-failed, naming the file and its sources", () => {
@@ -263,7 +259,7 @@ describe.skipIf(!POSTGRES_URL)(
             severity: "warn",
          });
          expect(warnings[0].message).toContain("its sources (gone, kept)");
-         expect(warnings[0].message).toContain("gone answer live");
+         expect(warnings[0].message).not.toContain("answer live");
       });
 
       it("reports the package stale, as /status reads it, naming the file", () => {
@@ -272,12 +268,11 @@ describe.skipIf(!POSTGRES_URL)(
          expect(stale?.failedAt).toBeString();
       });
 
-      it("keeps gone withdrawn across a later plan derivation", async () => {
+      it("keeps gone serving from its table across a later plan derivation", async () => {
          pkg.markBuildPlanStale();
          await pkg.refreshBuildPlan();
-         // Never from its old table: it still answers live, and fails alone.
          const gone = await ask(Q("gone"));
-         expect("error" in gone).toBe(true);
+         expect(gone).toMatchObject({ kind: "materialized" });
          expect(await ask(Q("kept"))).toMatchObject({
             rows: [
                { cat: "c", n_text: "1" },

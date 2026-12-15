@@ -352,9 +352,7 @@ function boundUpstreamRefusal(
    snapshot: Snapshot | undefined,
 ): string | undefined {
    const entries = snapshot?.entries ?? {};
-   const bound = Object.keys(entries).filter(
-      (address) => !snapshot?.withdrawn?.has(address),
-   );
+   const bound = Object.keys(entries);
    if (bound.length === 0) return undefined;
    const { structs, tooDeep } = persistentStructs([
       entry.struct,
@@ -564,10 +562,8 @@ function elsewhereCollations(
       if (c.upstream === undefined) {
          return "a column from elsewhere with no stored upstream";
       }
-      const upstream = snapshot?.bindings.find(
-         (b) =>
-            (b.sourceIDs ?? []).includes(c.upstream!) &&
-            !snapshot.withdrawn?.has(b.virtualHandle),
+      const upstream = snapshot?.bindings.find((b) =>
+         (b.sourceIDs ?? []).includes(c.upstream!),
       );
       if (upstream === undefined) {
          return "a column from elsewhere whose upstream is not bound";

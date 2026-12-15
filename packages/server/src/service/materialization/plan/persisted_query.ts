@@ -53,7 +53,6 @@ export const PERSIST_QUERY_NOT_BUILT = "persist-query-not-built";
 export interface DeclaredPersistQuery {
    /** The query's name in its declaring file. */
    name: string;
-   /** The declaring file's URL. */
    declaringURL: string;
    /** The compiled `NamedQueryDef`. */
    def: NamedQueryLike;
@@ -112,10 +111,11 @@ interface NamedQueryLike {
 
 /**
  * The named queries in a compiled model whose own statement declares
- * `#@ persist` or `#(materialize)`, the `#@` line read as Malloy reads it (presence, any spelling a parser
- * accepts, an `@env.` line included). With `declaredHere`, only those whose
- * declaring file it admits; every query is listed once, under the name its
- * declaring file gives it. Fail-open: an unreadable entry is skipped.
+ * `#@ persist` or `#(materialize)`, the `#@` line read as Malloy reads it
+ * (presence, any spelling a parser accepts, an `@env.` line included). With
+ * `declaredHere`, only those whose declaring file it admits; every query is
+ * listed once, under the name its declaring file gives it. Fail-open: an
+ * unreadable entry is skipped.
  */
 export function declaredPersistQueries(
    modelDef: unknown,

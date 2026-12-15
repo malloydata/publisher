@@ -16,7 +16,6 @@ import { Environment } from "../../environment";
 import { parsePackageName } from "../../identity";
 import { packageTableSuffix } from "../../versions/materialization_scope";
 import { MaterializationService } from "./materialization_service";
-import { ownedTableComment } from "./table_ownership";
 import {
    openTempStorage,
    disposeTempStorage,
@@ -24,11 +23,9 @@ import {
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
 
 /**
- * The move to readable table names, end to end on a DuckDB warehouse: a
- * table an earlier release built under the name Publisher gave it then
- * (`<source>__p<hash>`) is rebuilt once under its readable name, and the old
- * table dropped after the run commits, only when Publisher can prove it is
- * this package's and nothing still serves it. Otherwise the old table stays.
+ * Readable table names, end to end on a DuckDB warehouse. A table an earlier
+ * release (before 0.14) built under the name Publisher gave it then
+ * (`<source>__p<hash>`) is no longer moved since 0.25.0: it keeps that name.
  */
 
 const ENV = "e1";
@@ -177,66 +174,18 @@ describe("a table named before readable names", () => {
    const readableNames = (m: Materialization) =>
       Object.values(m.manifest?.entries ?? {}).map((e) => e.physicalTableName);
 
-   it("is rebuilt under its readable name, and the old table dropped once the run commits", async () => {
+   it("keeps the name an earlier release gave it: it is not moved, and nothing is dropped", async () => {
       await earlierRelease();
       const m = await build();
       expect(m.status).toBe("MANIFEST_FILE_READY");
-      const [name] = readableNames(m);
-      expect(name).toMatch(/^pa__model__summary__p[0-9a-f]{8}$/);
-      expect(await tables()).toEqual([name]);
+      expect(readableNames(m)).toEqual([LEGACY]);
+      expect(await tables()).toEqual([LEGACY]);
+      // Rebuilt under that name: its old entry recorded no contract.
       expect(await who()).toBe("fresh");
-      // Built once: the next run carries it.
+      // And the next run carries it under that name too.
       const again = await build();
-      expect(readableNames(again)).toEqual([name]);
-      expect(await tables()).toEqual([name]);
-   });
-
-   it("is kept when another package has marked it as its own since", async () => {
-      await earlierRelease();
-      await sql(
-         `COMMENT ON TABLE ${LEGACY} IS '${ownedTableComment(`${ENV}/pb`)}'`,
-      );
-      const m = await build();
-      expect(m.status).toBe("MANIFEST_FILE_READY");
-      const [name] = readableNames(m);
-      expect((await tables()).sort()).toEqual([LEGACY, name].sort());
-      expect(await who()).toBe("fresh");
-   });
-
-   it("is kept while a run the package does not supersede still names it", async () => {
-      await earlierRelease();
-      // Another version's own run, which this package's runs never replace,
-      // names the same table.
-      const plan = (
-         await env.getPackage(parsePackageName(PKG), false)
-      ).getBuildPlan()!;
-      const [source] = Object.values(plan.sources);
-      const other = await repo.createMaterialization(
-         ENV_ID,
-         PKG,
-         "PENDING",
-         { mode: "auto", scope: "version", versionId: "9.0.0" },
-         { version: "9.0.0" },
-      );
-      await repo.updateMaterialization(other.id, {
-         status: "MANIFEST_FILE_READY",
-         manifest: {
-            builtAt: new Date().toISOString(),
-            entries: {
-               [source.sourceEntityId]: {
-                  sourceEntityId: source.sourceEntityId,
-                  sourceName: source.name,
-                  physicalTableName: LEGACY,
-                  connectionName: "warehouse",
-                  realization: "COPY",
-               },
-            },
-         } as never,
-         completedAt: new Date(),
-      } as never);
-      const m = await build();
-      expect(m.status).toBe("MANIFEST_FILE_READY");
-      expect(await tables()).toContain(LEGACY);
+      expect(readableNames(again)).toEqual([LEGACY]);
+      expect(await tables()).toEqual([LEGACY]);
    });
 
    it("names a table, and plans its source, by the model that declares it, whatever imports it", async () => {
@@ -270,35 +219,5 @@ describe("a table named before readable names", () => {
       const second = await build();
       expect(readableNames(second)).toEqual([name]);
       expect(await tables()).toEqual([name]);
-   });
-
-   it("keeps the old table while the package did not load the run, and drops it once a later run loads", async () => {
-      await earlierRelease();
-      // This run's load fails: the package still serves the old table.
-      const load = env.loadRunManifest.bind(env);
-      env.loadRunManifest = async (params) => {
-         const outcome = {
-            loaded: false as const,
-            step: "reload" as const,
-            error: "boom",
-         };
-         await params.commit(outcome);
-         return outcome;
-      };
-      const failed = await build();
-      env.loadRunManifest = load;
-      expect(failed.metadata?.autoLoad).toBe("failed");
-      const [name] = readableNames(failed);
-      expect((await tables()).sort()).toEqual([LEGACY, name].sort());
-      expect(failed.metadata?.renamedTables).toHaveLength(1);
-
-      // The next run carries the table, loads, and finishes the reclaim.
-      const next = await build();
-      expect(next.metadata?.autoLoad).toBe("loaded");
-      expect(await tables()).toEqual([name]);
-      expect(
-         (await repo.getMaterializationById(failed.id))?.metadata
-            ?.renamedTables,
-      ).toBeUndefined();
    });
 });
