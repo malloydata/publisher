@@ -2217,6 +2217,8 @@ export async function countLateRows(params: {
          },
       };
    } catch (err) {
+      // The run was stopped, which is not the check's own failure.
+      if (target.abortSignal?.aborted) return kept;
       if (abort.signal.aborted) {
          // Interrupted: let the statement wind down, briefly, so the
          // session or connection it held is free for the run's next one.

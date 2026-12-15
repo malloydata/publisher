@@ -305,9 +305,7 @@ export class DatabaseTier {
               // Statements and one-row reads; a read of a row per column
               // bounds itself (incremental_apply.ts).
               // eslint-disable-next-line no-restricted-syntax
-              runner: (sql, options) =>
-                 connection.runSQL(sql, { ...runOptions, ...options }),
-              signal,
+              runner: (sql) => connection.runSQL(sql, runOptions),
            })
          : undefined;
 

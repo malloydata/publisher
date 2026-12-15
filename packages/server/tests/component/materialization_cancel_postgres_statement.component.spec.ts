@@ -87,7 +87,7 @@ describe.skipIf(!POSTGRES_URL)(
       async function running(): Promise<number> {
          const { rows } = await admin.query(
             `SELECT count(*)::int AS n FROM pg_stat_activity
-              WHERE state = 'active' AND query LIKE '%${MARKER}%'
+              WHERE state = 'active' AND wait_event = 'PgSleep' AND query LIKE '%${MARKER}%'
                 AND query NOT LIKE '%pg_stat_activity%'
                 AND pid <> pg_backend_pid()`,
          );
