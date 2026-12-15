@@ -255,7 +255,7 @@ export function unjudgedCutWarnings(
 ): string[] {
    return cut.map(
       ({ target, kept, offered }) =>
-         `No ranking model is configured, so only the top ${kept} of ${offered} search matches for the ${target.type} target ${JSON.stringify(target.text)} were considered, by search rank. If a field you need is missing, call get_context again with \`scopes\` set to its source and one target per missing concept.`,
+         `No ranking model checked these results, so only the top ${kept} of ${offered} search matches for the ${target.type} target ${JSON.stringify(target.text)} were considered, by search rank. If a field you need is missing, call get_context again with \`scopes\` set to its source and one target per missing concept.`,
    );
 }
 

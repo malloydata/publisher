@@ -1356,7 +1356,7 @@ describe("a package's retrieval settings reach box 5", () => {
          expect(payload.sources.length).toBeGreaterThan(0);
          for (const w of payload.warnings ?? []) {
             expect(w).toStartWith(
-               "No ranking model is configured, so only the top ",
+               "No ranking model checked these results, so only the top ",
             );
          }
          // The full trace says what each offered node was searched by.

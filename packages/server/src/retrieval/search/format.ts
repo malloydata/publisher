@@ -173,19 +173,27 @@ export interface DroppedPick {
 
 /**
  * What {@link limitPicks} left out: each picked field of a card's own source
- * that the limited card does not carry for any target. A field is listed
- * once per card, under the first target that picked it. A period's date
- * fields are not listed (no target of the Call asked for them), nor a field
- * of another source, which is served on its own card.
+ * that the response does not carry on that card. A field is listed once per
+ * card, under the first target that picked it. A card carries what it kept
+ * for a target of the Call, and its period date fields only when it is
+ * served at all: when it keeps a field for a target of the Call, or a
+ * `source` target found it (`shownAnyway`). A period's date fields are not
+ * listed themselves (no target of the Call asked for them), nor a field of
+ * another source, which is served on its own card.
  */
 export function droppedPicks(
    ranked: readonly RankedSource[],
    limited: readonly RankedSource[],
    fieldOf: (key: string) => PickedField | undefined,
+   shownAnyway: ReadonlySet<string> = new Set(),
 ): DroppedPick[] {
    const out: DroppedPick[] = [];
    ranked.forEach((r, i) => {
-      const served = new Set(limited[i]?.picks.flatMap((q) => q.keys) ?? []);
+      const kept = limited[i]?.picks ?? [];
+      const own = kept.filter((q) => q.target !== PERIOD_TARGET);
+      const shown =
+         shownAnyway.has(r.source) || own.some((q) => q.keys.length > 0);
+      const served = new Set((shown ? kept : own).flatMap((q) => q.keys));
       const listed = new Set<string>();
       const byTarget = new Map<number, string[]>();
       for (const p of r.picks) {
@@ -390,17 +398,6 @@ export async function format(args: FormatArgs): Promise<Formatted> {
       return f && { sourceKey: f.sourceKey, joined: f.joinPath !== undefined };
    };
    const limited = limitPicks(ranked, picked);
-   // Each cut is counted, not named: no warning names a field the response
-   // does not carry.
-   for (const d of droppedPicks(ranked, limited, picked)) {
-      const target = targetOf.get(d.target);
-      const source = index.catalog.sources.get(d.source);
-      if (!target || !source) continue;
-      const n = d.keys.length;
-      warnings.push(
-         `${n} more field${n === 1 ? "" : "s"} of ${source.name} matched the ${target.type} target ${JSON.stringify(target.text)} and ${n === 1 ? "was" : "were"} left out to keep the response short. To see ${n === 1 ? "it" : "them"}, call get_context again with \`scopes\` set to ${source.name} and that target.`,
-      );
-   }
    // By target: the picked fields an example value could not be checked
    // against (their values are not in the index).
    const uncheckedExamples = new Map<number, string[]>();
@@ -418,6 +415,23 @@ export async function format(args: FormatArgs): Promise<Formatted> {
    };
    // A source target's results: the kept sources its own search found.
    const sourceHits = sourceTargetHits(index, grouped, targets);
+   // Each cut is counted, not named: no warning names a field the response
+   // does not carry. Scoping to the source makes it the main card, which
+   // keeps up to eight fields a target; a listing of the source has no limit.
+   const foundBySourceTarget = new Set(
+      [...sourceHits.values()].flatMap((found) => [...found]),
+   );
+   for (const d of droppedPicks(ranked, limited, picked, foundBySourceTarget)) {
+      const target = targetOf.get(d.target);
+      const source = index.catalog.sources.get(d.source);
+      if (!target || !source) continue;
+      const n = d.keys.length;
+      const kind =
+         target.type === "dimensional_value" ? "dimension" : target.type;
+      warnings.push(
+         `${n} more field${n === 1 ? "" : "s"} of ${source.name} matched the ${target.type} target ${JSON.stringify(target.text)} and ${n === 1 ? "was" : "were"} left out to keep the response short. To see ${n === 1 ? "it" : "them"}, call get_context again with \`scopes\` set to ${source.name} and that target, or list ${source.name}'s ${kind}s with \`scopes\` set to it and a ${kind} target with no \`search_text\`.`,
+      );
+   }
    for (const r of limited) {
       const source = index.catalog.sources.get(r.source);
       if (!source) continue;

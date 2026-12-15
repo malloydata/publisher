@@ -143,7 +143,7 @@ describe("format (box 6)", () => {
       expect(cut.length).toBeGreaterThan(0);
       for (const w of cut) {
          expect(w).toMatch(
-            /^\d+ more fields? of \w+ matched the dimension target "name" and (was|were) left out to keep the response short\. To see (it|them), call get_context again with `scopes` set to \w+ and that target\.$/,
+            /^\d+ more fields? of (\w+) matched the dimension target "name" and (was|were) left out to keep the response short\. To see (it|them), call get_context again with `scopes` set to \1 and that target, or list \1's dimensions with `scopes` set to it and a dimension target with no `search_text`\.$/,
          );
       }
    });
@@ -646,6 +646,32 @@ describe("limitPicks", () => {
          ["b|f1"],
       ]);
       expect(droppedPicks(ranked, out, owner)).toEqual([]);
+   });
+
+   it("counts a date field kept only for the period as left out when its card is not served", () => {
+      // b's date field d is picked for target 0 and for the period. a, the
+      // main card, uses target 0's limit of eight, so b keeps only its
+      // period pick, and a card with no field for a target is not served.
+      const ranked = [
+         { source: "a", picks: [{ target: 0, keys: keys("a", 8) }] },
+         {
+            source: "b",
+            picks: [
+               { target: 0, keys: ["b|f1"] },
+               { target: PERIOD_TARGET, keys: ["b|f1"] },
+            ],
+         },
+      ];
+      const out = limitPicks(ranked, owner);
+      const keptFor = (target: number) =>
+         out[1].picks.find((p) => p.target === target)?.keys;
+      expect(keptFor(0)).toEqual([]);
+      expect(keptFor(PERIOD_TARGET)).toEqual(["b|f1"]);
+      expect(droppedPicks(ranked, out, owner)).toEqual([
+         { source: "b", target: 0, keys: ["b|f1"] },
+      ]);
+      // A source target found b, so its card is served with the date field.
+      expect(droppedPicks(ranked, out, owner, new Set(["b"]))).toEqual([]);
    });
 
    it("lists each picked field the cut left out, by source and target", () => {

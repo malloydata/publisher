@@ -348,8 +348,10 @@ export function hitsTrace(index: FcjIndex, hits: readonly Hits[]) {
 /**
  * The full trace's `indexed` block: for each node search offered, once, the
  * text its keyword index and embeddings were built from (its derived text
- * and generated questions), and the sentences of its doc that were filed as
- * rules, which are not searched, and who filed them.
+ * and generated questions), the sentences of its doc that were filed as
+ * rules, and who filed them. A rule is shown to the judge and not searched,
+ * except a first sentence the rules split files there, which is searched too
+ * (doc_parts.ts, splitDocByRules).
  */
 export function indexedTrace(index: FcjIndex, hits: readonly Hits[]) {
    const keys = [

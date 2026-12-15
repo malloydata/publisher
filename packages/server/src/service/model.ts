@@ -392,11 +392,12 @@ export const MAX_SERVED_MODEL_DEF_CHARS = 64 * 1024 * 1024;
 class TooLongForStringify extends Error {}
 
 /**
- * `JSON.stringify(value)`, or undefined once the text would pass `maxChars`
- * (or the runtime's own string limit). The length is counted, from the keys
- * and values, as the text is built, so a value far past the limit stops early
- * instead of being built whole first. The count leaves out escapes and
- * punctuation, so it may admit text slightly past `maxChars`.
+ * `JSON.stringify(value)`, or undefined when the text is longer than
+ * `maxChars` characters (or than the runtime's own string limit). The
+ * length is estimated from the keys and values as the text is built, so a
+ * value far past the limit stops early instead of being built whole first.
+ * The estimate leaves out escapes and punctuation, so it never stops early
+ * by mistake; the finished text's own length decides the rest.
  */
 export function stringifyWithin(
    value: unknown,
@@ -404,11 +405,12 @@ export function stringifyWithin(
 ): string | undefined {
    let chars = 0;
    try {
-      return JSON.stringify(value, (key: string, v: unknown) => {
+      const text = JSON.stringify(value, (key: string, v: unknown) => {
          chars += key.length + (typeof v === "string" ? v.length : 1);
          if (chars > maxChars) throw new TooLongForStringify();
          return v;
       });
+      return text !== undefined && text.length > maxChars ? undefined : text;
    } catch (error) {
       if (error instanceof TooLongForStringify || error instanceof RangeError)
          return undefined;

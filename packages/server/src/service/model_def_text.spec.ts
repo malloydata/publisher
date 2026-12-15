@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { MAX_SERVED_MODEL_DEF_CHARS, stringifyWithin } from "./model";
+import { stringifyWithin } from "./model";
 
 describe("stringifyWithin", () => {
    it("is JSON.stringify for a value under the limit", () => {
@@ -11,21 +11,33 @@ describe("stringifyWithin", () => {
       expect(stringifyWithin({ a: "x".repeat(100) }, 50)).toBeUndefined();
    });
 
-   it("stops early on a shared base that expands past what a string can hold", () => {
-      // A model's shape: one large base held whole inside every source built
-      // on it. 40 sources over a 20 MB base serialize to about 800 MB, past
-      // the runtime's string limit, where plain JSON.stringify throws
-      // RangeError after building most of it.
+   it("is undefined when escaping takes the text past the limit", () => {
+      // 40 quotes count as 40 characters but serialize to 80.
+      const value = { a: '"'.repeat(40) };
+      expect(JSON.stringify(value).length).toBeGreaterThan(60);
+      expect(stringifyWithin(value, 60)).toBeUndefined();
+   });
+
+   it("stops at the limit, without reading the rest of the value", () => {
+      // A model's shape: one base held whole inside every source built on
+      // it. The serializer must stop inside the sources past the limit,
+      // never reaching the last one.
       const base = {
-         fields: Array.from({ length: 20 }, () => "y".repeat(1e6)),
+         fields: Array.from({ length: 10 }, () => "y".repeat(100)),
       };
-      const contents = Object.fromEntries(
+      let reachedLast = false;
+      const contents: Record<string, unknown> = Object.fromEntries(
          Array.from({ length: 40 }, (_, i) => [`s${i}`, { base }]),
       );
-      const started = performance.now();
-      expect(
-         stringifyWithin({ contents }, MAX_SERVED_MODEL_DEF_CHARS),
-      ).toBeUndefined();
-      expect(performance.now() - started).toBeLessThan(2_000);
+      contents.last = {
+         get probe() {
+            reachedLast = true;
+            return 1;
+         },
+      };
+      expect(JSON.stringify({ contents }).length).toBeGreaterThan(5_000);
+      reachedLast = false;
+      expect(stringifyWithin({ contents }, 5_000)).toBeUndefined();
+      expect(reachedLast).toBe(false);
    });
 });

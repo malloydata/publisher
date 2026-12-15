@@ -760,8 +760,9 @@ late or unusable ordering reply keeps the order of step 4. Either way the respon
 `format`); `full` adds what each step kept and why: the hits, the kept sources, each judge call's
 outcome and picks, and how the order was reached. Its `indexed` list gives, for each field or source
 search offered, the text it was searched by (`text`, which is embedded and keyword-indexed, and any
-generated `questions`), the sentences of its doc filed as rules and not searched (`doc_rules`), and
-who split the doc (`doc_split_by`: `model` or `rules`). The same durations are exported as the
+generated `questions`), the sentences of its doc filed as rules (`doc_rules`), which are shown to
+the judge and not searched (when the split is by rules, a first sentence listed there is searched
+as well), and who split the doc (`doc_split_by`: `model` or `rules`). The same durations are exported as the
 `publisher_get_context_box_duration_ms` histogram, labelled `box`. Starting the server with `PUBLISHER_MCP_TRACE=retrieval` writes the same summary to
 the server log, one "Retrieval trace" line per ranked call, and adds nothing to a response. The trace
 holds counts and timings, and the header is a diagnostic only: it changes no result.
