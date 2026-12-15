@@ -8,7 +8,7 @@
 > on the re-path ([§3](#the-binding-record)). The
 > rest is a design: every tag, code, route and event not named as built is a sketch until it is
 > built. It is the one rule that the [testing design](testing-design.md), the
-> [dbt roadmap](dbt-roadmap.md), dlt ingestion and [extracts](extracts.md) use for supplying a
+> [dbt roadmap](dbt-roadmap.md), [ingest](ingest-design.md) and [extracts](extracts.md) use for supplying a
 > source's data, and for what happens when the data under a published version changes. Each of them
 > cites this page rather than restating it. Where Publisher runs behind a host that places and
 > reloads versions, this page says what Publisher does and what it asks of the host.
@@ -288,8 +288,8 @@ today. Until it can, a package reads its own extracts as it does now, through th
 
 Each provider keeps its own ownership rule, defined on its own page; this page summarizes them.
 
-- **Ingest:** one package per sync, decided by the ownership marks on its tables. A second
-  package's ingest of the same sync is refused alone at load.
+- **Ingest:** one package per sync, named by the sync record (`syncs[].package`,
+  [ingest](ingest-design.md#3-the-streams-table)) (proposed). A second package's ingest of the same sync is refused alone at load.
 - **Extract:** none across packages, because the address is per package. Within a package, one
   declaration per target.
 - **dbt:** a relation shared by several packages has one owning package, the one whose

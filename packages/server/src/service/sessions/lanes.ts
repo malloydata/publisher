@@ -25,6 +25,17 @@ export interface LaneLimits {
  */
 export const METADATA_STATEMENT_LIMIT = 2;
 
+/**
+ * At most this many connection tests' probe statements (`SELECT 1`) run at
+ * once on one database, beside the `metadata` lane's ceiling and
+ * {@link METADATA_STATEMENT_LIMIT} rather than under them: a probe takes no
+ * catalog lock, so it is not what that limit guards against, and a test must
+ * not wait behind catalog reads and read as bad credentials. It still counts
+ * against the cap, the server's total, `sessions.statementsPerDatabase`, the
+ * login rate and the breaker ({@link probeAdmits}).
+ */
+export const PROBE_STATEMENT_LIMIT = 1;
+
 /** The most sessions the `metadata` and `build` lanes may use, at any cap. */
 const METADATA_MAX = 4;
 const BUILD_MAX = 3;
@@ -79,7 +90,9 @@ export function laneLimits(cap: number): LaneLimits {
  * attach's session: it leaves that floor free too. `granted` of
  * `inUse.build` are builds' own statements under their reservations: they
  * count against the cap and the floors, but not the build lane's ceiling,
- * which bounds how many builds hold an attach at once.
+ * which bounds how many builds hold an attach at once. `probes` are
+ * sessions connection tests' probes hold, outside `inUse`: they count
+ * against the cap only, never a lane's ceiling or floor.
  */
 export function laneAdmits(
    lane: Lane,
@@ -89,6 +102,7 @@ export function laneAdmits(
    attached = 0,
    asAttach = false,
    granted = 0,
+   probes = 0,
 ): boolean {
    const { floor, ceiling } = laneLimits(cap);
    const counted = lane === "build" ? inUse.build - granted : inUse[lane];
@@ -103,7 +117,7 @@ export function laneAdmits(
    // reservation included, not only up to the lane's ceiling.
    const borrowed = lane === "build" ? inUse.build + k : inUse.build;
    held.query = queryHeld(cap, borrowed, attached);
-   const used = LANES.reduce((sum, l) => sum + inUse[l], 0);
+   const used = LANES.reduce((sum, l) => sum + inUse[l], 0) + probes;
    const direct: PerLane = { ...inUse, query: inUse.query - attached };
    const heldForOthers = LANES.filter((l) => l !== lane || asAttach).reduce(
       (sum, l) => sum + Math.max(0, held[l] - direct[l]),
@@ -129,16 +143,18 @@ function queryHeld(cap: number, borrowed: number, attached: number): number {
  * Whether a build's own statement under its reservation may take `k` more
  * sessions: past the build lane's ceiling (its reservation admits it), but
  * leaving the metadata floor and the query slots {@link laneAdmits} holds
- * free, so a catalog read and a direct query still find theirs.
+ * free, so a catalog read and a direct query still find theirs. `probes`
+ * as in {@link laneAdmits}.
  */
 export function grantAdmits(
    k: number,
    cap: number,
    inUse: PerLane,
    attached = 0,
+   probes = 0,
 ): boolean {
    const { floor } = laneLimits(cap);
-   const used = LANES.reduce((sum, l) => sum + inUse[l], 0);
+   const used = LANES.reduce((sum, l) => sum + inUse[l], 0) + probes;
    const held =
       Math.max(0, floor.metadata - inUse.metadata) +
       Math.max(
@@ -146,6 +162,43 @@ export function grantAdmits(
          queryHeld(cap, inUse.build + k, attached) - (inUse.query - attached),
       );
    return used + k + held <= cap;
+}
+
+/**
+ * Whether a connection test's probe may take `k` more sessions: any free
+ * session under the cap, past the `metadata` lane's ceiling, leaving a direct
+ * query room to enter beside it whenever none holds a session and query has
+ * a floor (a build's borrowing leaves them the same): {@link laneAdmits}
+ * must still admit one query once the probe holds its sessions, the floors
+ * it keeps for the other lanes included. It may take a free session the `metadata` floor
+ * holds, for the moment a probe runs, but never counts toward that floor or
+ * the lane's ceiling: `probes`, the sessions probes hold now, are outside
+ * `inUse`. Its own allowance, {@link PROBE_STATEMENT_LIMIT}, is checked by
+ * the broker.
+ */
+export function probeAdmits(
+   k: number,
+   cap: number,
+   inUse: PerLane,
+   attached = 0,
+   granted = 0,
+   probes = 0,
+): boolean {
+   const { floor } = laneLimits(cap);
+   const used = LANES.reduce((sum, l) => sum + inUse[l], 0) + probes;
+   if (used + k > cap) return false;
+   // Direct queries hold a session, or have no floor: nothing to keep.
+   if (inUse.query - attached >= 1 || floor.query === 0) return true;
+   return laneAdmits(
+      "query",
+      1,
+      cap,
+      inUse,
+      attached,
+      false,
+      granted,
+      probes + k,
+   );
 }
 
 /**
@@ -159,10 +212,17 @@ export function buildAttachAdmits(
    inUse: PerLane,
    attached = 0,
    granted = 0,
+   probes = 0,
 ): boolean {
    return (
-      laneAdmits("build", k, cap, inUse, attached, false, granted) &&
-      grantAdmits(1, cap, { ...inUse, build: inUse.build + k }, attached)
+      laneAdmits("build", k, cap, inUse, attached, false, granted, probes) &&
+      grantAdmits(
+         1,
+         cap,
+         { ...inUse, build: inUse.build + k },
+         attached,
+         probes,
+      )
    );
 }
 

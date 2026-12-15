@@ -156,6 +156,7 @@ which rewrites a `run` step's source. It reads the committed `checksums.ts`, so 
 hash. `bun run generate-migration-checksums` adds the line of each new migration and never changes a recorded one:
 for a file that changed after its checksum was recorded it leaves the checksum as it was, names the migration and
 exits 1. `--rewrite <label>` replaces one, and is for a migration that has not shipped in a release.
+`--accept-previous <label>` is for a shipped migration rewritten on purpose (below).
 `migrations.spec.ts` fails while `checksums.ts` disagrees with the files.
 
 `guards.ts` is frozen. Its text is part of the checksums of 0001, 0009, 0010 and 0011, so any edit there, a new
@@ -183,6 +184,23 @@ Editing a migration that has not shipped (still on a branch, or on `main` with n
 stores a build from that branch migrated: a developer's local `publisher.db`. Delete it, or start once with
 `--initialize-storage`.
 
+### Rewriting a shipped migration on purpose
+
+Sometimes a shipped migration has to change without changing what it does to a store: its SQL made to run on another
+database, say. Then the change is not a fix, so it does not belong in a new migration, and the stores that applied
+the old copy must keep opening. `bun run generate-migration-checksums --accept-previous <label>` takes the file's new
+checksum and records the old one in `MIGRATION_PREVIOUS_CHECKSUMS`, the migration's accepted earlier checksums. A
+store that recorded one of them opens; the boot logs `store_migration_earlier_copy` at `debug`, naming the migration. A checksum
+that is neither the current one nor a listed earlier one is still refused.
+
+Every store keeps the original checksum, the first one listed. A store that recorded it keeps it, and a store that
+applies the rewritten migration for the first time, a fresh one included, records the original rather than the new
+file's. So the release before this one, which has never seen the new checksum, still opens every store after a
+rollback, whichever copy migrated it, and no later release has to rewrite a recorded checksum.
+
+Use it only when the rewrite is equivalent: a store migrated by either copy holds the same schema and rows, which the
+shape check and the migration specs show. A change in what a migration does is still a new migration.
+
 ### Repairing a checksum
 
 There is no repair command: a checksum is fixed by hand, in the ledger, and only when the change behind it was
@@ -205,6 +223,11 @@ hand-edited, and this release's copy has 5a24aefea6c36e8a969874e017334ee34f963f9
    ```bash
    duckdb <root>/publisher.db "UPDATE schema_migrations SET checksum = '<this release's checksum>' WHERE version = 2"
    ```
+
+   For a migration rewritten on purpose (one `MIGRATION_PREVIOUS_CHECKSUMS` in
+   `packages/server/src/storage/migrations/checksums.ts` lists), set the row to its original checksum, the first one
+   listed, not the refusal's "this release's copy": every release since the migration shipped knows the original,
+   so the store still opens after a rollback, while the release before the rewrite would refuse the new one.
 
    If the refusal says the migration was renamed (`0005_old, which this release names 0005_new`), set `name` the
    same way. A server that refused the store stays up, not ready, and has closed `publisher.db`, so this works
