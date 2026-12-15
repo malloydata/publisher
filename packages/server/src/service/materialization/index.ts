@@ -30,6 +30,7 @@ export {
    type MaterializationSummary,
 } from "./materialization_summary";
 export { removeStaleBuildDirs } from "./run/materialization_build_session";
+export { readDuckLakeTableStats } from "./run/ducklake_table_stats";
 export { MaterializationService } from "./run/materialization_service";
 export { keptTablesResolverFor, Reclaimer } from "./run/reclaimer";
 // The extract binding confirms a generation's snapshot as its build does.
@@ -78,6 +79,6 @@ export {
    DRY_RUN_CANARY_SQL,
    dryRunResult,
 } from "./serve/collation/bigquery";
-export { unfinalizedPostgresSQL } from "./serve/collation/postgres";
+export { unfinalizedPostgresSQL } from "./domain/collation";
 export { typeDeclaration } from "./serve/served_copy";
 export type { ServedColumn } from "./serve/served_copy";

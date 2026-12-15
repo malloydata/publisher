@@ -9,6 +9,7 @@ import {
    BadRequestError,
    internalErrorToHttpError,
    InvalidModelPathError,
+   PackageLoadTimeoutError,
    WriteRollbackFailedError,
    WriteRolledBackError,
    WriteVerifyError,
@@ -581,5 +582,64 @@ describe("Environment.writeModelFileTransactional", () => {
       expect(error?.message).toContain("may need a reload");
       expect(read()).toBe("good");
       expect(reloads).toBe(2);
+   });
+   /**
+    * A reload past the package-load deadline is rolled back like any failed
+    * reload, but answers as the timeout it is (504 PACKAGE_LOAD_TIMEOUT, no
+    * Retry-After), not as a 500, and says the write was undone.
+    */
+   describe("a reload that runs out of time", () => {
+      const timingOut = () => {
+         (
+            environment as unknown as {
+               _loadOrGetPackageLocked: () => Promise<unknown>;
+            }
+         )._loadOrGetPackageLocked = async () => {
+            reloads += 1;
+            if (reloads === 1)
+               throw new PackageLoadTimeoutError(
+                  PKG,
+                  "compiling",
+                  "packageLoad.timeoutMs",
+                  1000,
+               );
+            return {};
+         };
+      };
+      const write = () =>
+         environment
+            .writeModelFileTransactional(PKG, FILE, "slow", () => undefined, ok)
+            .then(
+               () => {
+                  throw new Error("expected a rollback");
+               },
+               (e: Error) => e,
+            );
+
+      it("answers 504 PACKAGE_LOAD_TIMEOUT, saying the previous report keeps serving", async () => {
+         fs.writeFileSync(target(), "good");
+         timingOut();
+         const error = await write();
+         expect(error).toBeInstanceOf(PackageLoadTimeoutError);
+         const answer = internalErrorToHttpError(error, { log: false });
+         expect(answer.status).toBe(504);
+         expect(answer.json).toMatchObject({ reason: "PACKAGE_LOAD_TIMEOUT" });
+         expect(answer.headers?.["Retry-After"]).toBeUndefined();
+         expect(error.message).toContain("the write was rolled back");
+         expect(error.message).toContain("the previous report keeps serving");
+         expect(error.message).not.toContain("nothing was committed");
+         expect(read()).toBe("good");
+         expect(reloads).toBe(2);
+      });
+
+      it("removes a created file, and says the package serves what it did", async () => {
+         timingOut();
+         const error = await write();
+         expect(internalErrorToHttpError(error, { log: false }).status).toBe(
+            504,
+         );
+         expect(error.message).toContain("was removed");
+         expect(read()).toBeUndefined();
+      });
    });
 });

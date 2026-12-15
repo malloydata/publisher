@@ -1570,7 +1570,7 @@ ${extra}
       ).toEqual([]);
    });
 
-   it("runs the leak gate and the join-bypass warning over a source the surface hides under queryableSources all", async () => {
+   it("runs the leak gate over a source the surface hides under queryableSources all, and the join-bypass warning over it always", async () => {
       write("base.malloy", PEOPLE);
       write(
          "index.malloy",
@@ -1596,10 +1596,16 @@ source: bridge is ${ROWS} extend { join_one: locked is vault on locked.id = id }
       manifest({ explores: ["index.malloy"] });
       hidden(leak);
       expect(await warnings()).toEqual([]);
+      // The join-bypass warning judges every source a request can enter,
+      // hidden ones included, whatever the listing.
       hidden(bypass);
-      expect(
-         (await allWarnings()).filter((w) => w.code === "join-bypass"),
-      ).toEqual([]);
+      const hiddenBypasses = (await allWarnings()).filter(
+         (w) => w.code === "join-bypass",
+      );
+      expect(hiddenBypasses).toHaveLength(1);
+      expect(hiddenBypasses[0].message).toContain(
+         "source bridge (hidden.malloy)",
+      );
       manifest({ queryableSources: "all" });
       hidden(leak);
       expect(await loadError()).toContain(

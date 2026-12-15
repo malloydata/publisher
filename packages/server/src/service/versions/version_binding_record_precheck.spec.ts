@@ -64,8 +64,11 @@ function host(): VersionHost<Loaded> {
       recordContractLocation: async (_packageName, _version, location) => {
          const before = contractLocation;
          contractLocation = location;
-         return async () => {
-            contractLocation = before;
+         return {
+            restore: async () => {
+               contractLocation = before;
+            },
+            sameContract: () => false,
          };
       },
       checkBindingRecord: (_packageName, _versionId, _loaded, record) => {

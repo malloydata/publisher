@@ -74,6 +74,7 @@ there for the primitive, then follow the application you need.
 | [annotation-rules.md](annotation-rules.md)         | The rules every annotation Publisher reads follows: prefix, casing, keys and values, what a code's suffix means, line base, placement. |
 | [check-format.md](check-format.md)                 | The one format every checker (`publisher --check`, and the proposed dbt and test commands) reports findings in. |
 | [inputs.md](inputs.md)                             | Proposed: how a source's data is supplied. Interfaces, providers (fixtures, dbt, ingest, extracts, environment bindings) and one resolution order. |
+| [ingest-design.md](ingest-design.md)               | Proposed: pull a dlt stream into one table with `#(pipeline) dlt=`, built by a dlt child Publisher starts; the `dlt-sync` skill writes the same table. |
 
 ## Deploy & operate
 
@@ -87,7 +88,8 @@ there for the primitive, then follow the application you need.
 | [materialization-v2-plan.md](materialization-v2-plan.md)   | The implementation plan for materialization v2 — `#(materialize)`, `#(rollup)`, routed views, the path report, telemetry and consistency — by phase.                                               |
 | [upgrading-to-0.23.md](upgrading-to-0.23.md) | Upgrade to 0.23.0: what fails the load or warns, which API values changed, and what operators do, by who has to act. |
 | [upgrading-to-0.24.md](upgrading-to-0.24.md) | Upgrade to 0.24.0: which requests now answer 400, which response fields changed, and which configurations fail at startup, by who has to act. |
-| [upgrading-to-0.25.md](upgrading-to-0.25.md) | Upgrade to 0.25.0: `#@ persist` on a source read as `#(materialize)`; what a model now builds, refuses or warns, which statuses, materialization values and response fields changed, which configurations fail at load, the DuckDB memory defaults, and what operators do, by who has to act. |
+| [upgrading-to-0.25.md](upgrading-to-0.25.md) | Upgrading to 0.25 (0.25.0 and the 0.25.1 patch): `#@ persist` on a source read as `#(materialize)`; what a model now builds, refuses or warns, which statuses, materialization values and response fields changed, which configurations fail at load, the DuckDB memory defaults, and what operators do, by who has to act. |
+| [upgrading-to-0.26.md](upgrading-to-0.26.md) | Upgrade to 0.26.0: what changes, by who has to act. |
 | [materialization-migration.md](materialization-migration.md) | Moving from `#@ persist` and the retired `#@ preaggregate` to v2's `#(materialize)` and `#(rollup)`: each v1 form, its v2 form, and which work today (v2 is always on). |
 | [preaggregation.md](preaggregation.md)                     | Roll a measure up to a coarse grain with `#(rollup)` so covered queries read a small table — what can be pre-aggregated, what routes, and what it costs.                                                |
 | [query-metadata.md](query-metadata.md)                     | Tag the statements Publisher sends so the backend's own reporting can attribute them — layers, the contract, and correlating an API call with a backend query. Off unless `PUBLISHER_QUERY_METADATA_ENABLED=on`. |
