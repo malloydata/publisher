@@ -10,6 +10,11 @@
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { Client } from "pg";
 import { EnvironmentPooledPostgresConnection } from "../connection";
+import {
+   readSqlOn,
+   readTablesOn,
+   uncachedReader,
+} from "../inputs/uncached_schema_read";
 import { currentSessionScope } from "./scope";
 
 const PG_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
@@ -35,6 +40,8 @@ describe.skipIf(!PG_URL)("a Postgres connection's table schema reads", () => {
       await seed.query(`CREATE TABLE sales.customers (id integer, name text)`);
       await seed.query(`CREATE TABLE sales."Regions" (code text)`);
       await seed.query(`CREATE TABLE other.solo (flag boolean)`);
+      await seed.query(`CREATE TABLE sales.drift_a (id integer)`);
+      await seed.query(`CREATE TABLE sales.drift_b (id integer)`);
       await seed.end();
    });
 
@@ -143,6 +150,49 @@ describe.skipIf(!PG_URL)("a Postgres connection's table schema reads", () => {
          );
          expect(errors).toEqual({});
          expect(lanes).toEqual(["metadata", "metadata"]);
+      } finally {
+         await connection.close();
+      }
+   });
+
+   it("reads past the schema cache for a fresh diagnostic read after DDL, and leaves the cache as it was", async () => {
+      const connection = new EnvironmentPooledPostgresConnection({
+         name: "pg_fresh",
+         connectionString: at,
+      });
+      const names = (schema: unknown) =>
+         ((schema as { fields?: { name: string }[] })?.fields ?? []).map(
+            (field) => field.name,
+         );
+      try {
+         const tables = { a: "sales.drift_a", b: "sales.drift_b" };
+         // A compile's read, batched: both tables cached.
+         const compiled = await connection.fetchSchemaForTables(tables, {});
+         expect(names(compiled.schemas.b)).toEqual(["id"]);
+         expect(uncachedReader(connection)).toBeDefined();
+
+         const ddl = new Client({ connectionString: at });
+         await ddl.connect();
+         await ddl.query(`ALTER TABLE sales.drift_b ADD COLUMN extra integer`);
+         await ddl.end();
+
+         const fresh = await readTablesOn(connection, tables, {}, true);
+         expect(fresh.errors).toEqual({});
+         expect(names(fresh.schemas.b)).toEqual(["id", "extra"]);
+         const sql = await readSqlOn(
+            connection,
+            {
+               connection: "pg_fresh",
+               selectStr: "SELECT * FROM sales.drift_b",
+            },
+            {},
+            true,
+         );
+         expect(names(sql.structDef)).toEqual(["id", "extra"]);
+
+         // The fresh reads wrote nothing: a compile still reads the cache.
+         const again = await connection.fetchSchemaForTables(tables, {});
+         expect(names(again.schemas.b)).toEqual(["id"]);
       } finally {
          await connection.close();
       }

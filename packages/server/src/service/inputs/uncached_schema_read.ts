@@ -9,12 +9,26 @@
  * Pure: reads only the connection it is handed.
  */
 
+import { PostgresConnection } from "@malloydata/db-postgres";
+
+/**
+ * Cached table fetches that resolve and cache each table as Malloy's base one
+ * does, through fetchTableSchema, so the uncached read below is theirs too.
+ * Postgres's reads a request's tables one catalog query per schema
+ * (malloydata/malloy#3357, patched into 0.0.442) and is otherwise the base
+ * fetch; before that change it is the base fetch itself.
+ */
+const BASE_EQUIVALENT_TABLE_FETCHES: ReadonlySet<unknown> = new Set([
+   PostgresConnection.prototype.fetchSchemaForTables,
+]);
+
 /**
  * A diagnostic read (the binding check's) past a connection's schema cache
  * and without writing it, so the check never moves what a later compile
  * reads: Malloy's own uncached fetches, on a connection whose cached fetch is
- * Malloy's base one. Undefined for a connection that overrides it (an
- * extract binding's), which is read as before.
+ * Malloy's base one or one that reads as it does
+ * ({@link BASE_EQUIVALENT_TABLE_FETCHES}). Undefined for a connection that
+ * overrides it otherwise (an extract binding's), which is read as before.
  */
 export function uncachedReader(conn: unknown):
    | {
@@ -46,7 +60,8 @@ export function uncachedReader(conn: unknown):
    }
    if (
       !base ||
-      c.fetchSchemaForTables !== base.fetchSchemaForTables ||
+      (c.fetchSchemaForTables !== base.fetchSchemaForTables &&
+         !BASE_EQUIVALENT_TABLE_FETCHES.has(c.fetchSchemaForTables)) ||
       c.fetchSchemaForSQLStruct !== base.fetchSchemaForSQLStruct ||
       typeof c.fetchTableSchema !== "function" ||
       typeof c.fetchSelectSchema !== "function"

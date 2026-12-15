@@ -16,7 +16,8 @@ import {
 import { withSessionScope } from "./scope";
 
 const PG_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
-const HOLD_SECONDS = 3;
+// Long past the probe: the holds end when the test cancels them.
+const HOLD_SECONDS = 60;
 
 describe.skipIf(!PG_URL)("a Postgres connection test", () => {
    const token = Math.random().toString(36).slice(2, 8);
@@ -80,8 +81,9 @@ describe.skipIf(!PG_URL)("a Postgres connection test", () => {
          withSessionScope({ lane: "metadata", path: "catalog" }, () =>
             holder.runSQL(sql),
          );
+      let held: Promise<unknown>[] = [];
       try {
-         const held = [
+         held = [
             catalogRead(`SELECT pg_sleep(${HOLD_SECONDS})`),
             catalogRead(`SELECT pg_sleep(${HOLD_SECONDS})`),
          ];
@@ -94,16 +96,22 @@ describe.skipIf(!PG_URL)("a Postgres connection test", () => {
          expect(refused).toBeInstanceOf(ConnectionPoolExhaustedError);
          expect((refused as Error).message).toContain("for its metadata lane");
 
-         // The connection test does not wait for it.
+         // The connection test does not wait for it, and the lane is still
+         // full while it runs: the holds last until they are cancelled below.
          const status = await testConnectionConfig({
             name: "probe",
             type: "postgres",
             postgresConnection: { connectionString: at },
          });
          expect(status).toEqual({ status: "ok", errorMessage: "" });
-
-         await Promise.all(held);
+         await sleeping(2);
       } finally {
+         await admin.query(
+            `SELECT pg_cancel_backend(pid) FROM pg_stat_activity
+              WHERE datname = $1 AND query LIKE 'SELECT pg_sleep%'`,
+            [warehouse],
+         );
+         await Promise.allSettled(held);
          await holder.close();
       }
    });
