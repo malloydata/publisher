@@ -2235,6 +2235,29 @@ describe("GET …/versions/{v}/contract: the contract this server holds", () => 
       expect(bound.status).toBe(404);
    });
 
+   it("never answers a stored capture for a version this server marked host-owned but could not record on its row", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      const env = await newEnvironment();
+      const failing = spyOn(repo, "markVersionHostOwned").mockRejectedValue(
+         new Error("store write failed (injected)"),
+      );
+      try {
+         await env.markVersionHostOwned(PKG, "1.0.0").catch(() => {});
+      } finally {
+         failing.mockRestore();
+      }
+      expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.hostOwned).toBe(
+         false,
+      );
+      const answer = answered(
+         await controllerOf(env)
+            .getContract("testEnv", PKG, "1.0.0")
+            .catch((e) => e),
+      );
+      expect(answer.status).toBe(404);
+      expect(answer.json.reason).toBeUndefined();
+   });
+
    it("answers 500 when a recorded location's read fails other than holding no contract, never the stored capture", async () => {
       const first = await publish(await newEnvironment(), source("1.0.0"));
       const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;

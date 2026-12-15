@@ -4967,7 +4967,15 @@ export class Environment {
             );
          }
       }
-      if (version.hostOwned || version.manifestPath !== null) return null;
+      // A host mark this server holds but could not write to the row is
+      // the host's too.
+      if (
+         version.hostOwned ||
+         version.manifestPath !== null ||
+         this.hostOwnedVersionKeys.has(hostOwnedKey(packageName, versionId))
+      ) {
+         return null;
+      }
       if (!stored.contract) return null;
       try {
          return {
