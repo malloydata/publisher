@@ -1142,14 +1142,17 @@ export function deriveSelfInstructions(
       );
    }
 
-   rebuildReaders(instructions, carried, carriedInstructions, recheck);
-   const skipped = settleSkips(
-      skipCandidates,
-      instructions,
-      carried,
-      carriedInstructions,
-      recheck,
-   );
+   const settle = () => {
+      rebuildReaders(instructions, carried, carriedInstructions, recheck);
+      return settleSkips(
+         skipCandidates,
+         instructions,
+         carried,
+         carriedInstructions,
+         recheck,
+      );
+   };
+   const skipped = settle();
 
    if (
       refusals.length > 0 &&
@@ -1170,16 +1173,7 @@ export function deriveSelfInstructions(
       advanced,
       rebuiltToVerify,
       skipped,
-      resettleSkips: () => {
-         rebuildReaders(instructions, carried, carriedInstructions, recheck);
-         return settleSkips(
-            skipCandidates,
-            instructions,
-            carried,
-            carriedInstructions,
-            recheck,
-         );
-      },
+      resettleSkips: settle,
    };
 }
 
