@@ -69,6 +69,7 @@ import type { PersistNameProblem } from "./domain/package_plan";
 import type { PlannedExtract } from "./domain/extract_generation";
 import { type Snapshot } from "./domain/binding";
 import { type ServeVerdict } from "./serve/serve_verdict";
+import { withDeclaredFreshness } from "./domain/freshness";
 import { tableFreshnessStatus } from "./freshness_status";
 import { getMaterializationSchedulerConfig } from "../../config";
 import * as warnings from "./package_warnings";
@@ -94,6 +95,7 @@ import {
 import { type DeploymentFacts, ServeVerdicts } from "./serve_verdicts";
 import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
+import { declaredFreshnessIndex } from "./run/freshness_stamp";
 import type { KeptTable } from "./domain/types";
 import { type UnprovenGeneration } from "./run/incremental_upstream";
 import { splitManifestEntries } from "./run/manifest_loader";
@@ -889,10 +891,14 @@ export class PackageMaterialization {
       let sources: NonNullable<BuildPlan["sources"]>;
       let bound: FreshnessManifest;
       let materialization: ApiPackage["materialization"];
+      let declared: ReturnType<typeof declaredFreshnessIndex>;
       try {
          sources = this.plan.buildPlan?.sources ?? {};
          bound = this.binding.boundDatabaseEntries() ?? {};
          materialization = this.owner.metadata?.().materialization;
+         // A bound entry carries only its `dataAsOf`: held to the
+         // declarations serving holds it to (binding_lifecycle.ts).
+         declared = declaredFreshnessIndex(this.plan.servingPlan());
       } catch {
          return verdicts;
       }
@@ -901,11 +907,17 @@ export class PackageMaterialization {
       return verdicts.map((verdict) => {
          const source = sources[verdict.sourceID];
          if (!source) return verdict;
+         const entry = bound[source.sourceEntityId];
          const status = tableFreshnessStatus({
             window: source.freshness?.window,
             packageWindow: materialization?.freshness?.window,
             schedule,
-            bound: bound[source.sourceEntityId],
+            bound: entry
+               ? withDeclaredFreshness(
+                    entry,
+                    declared.factsAt(source.sourceEntityId),
+                 )
+               : undefined,
             skipReason: this.skippedRefreshes[source.sourceEntityId],
             now,
          });

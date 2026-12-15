@@ -171,6 +171,34 @@ source: staging is ${ROWS} -> { group_by: region; aggregate: total is amount.sum
       expect(item("staging")?.lastSkipReason).toBeUndefined();
    });
 
+   it("judges a bound table's state by its declared window, not by fields its entry does not carry", async () => {
+      loaded = await loadTempPackage({
+         "orders.malloy": `##! experimental.persistence
+#(materialize) name="orders_t" freshness.window="1h"
+source: orders is ${ROWS} -> { select: * }
+`,
+      });
+      const mz = loaded.pkg.materialization();
+      const address = Object.values(
+         loaded.pkg.getBuildPlan()?.sources ?? {},
+      ).find((source) => source.name === "orders")?.sourceEntityId;
+      // A manifest entry carries its dataAsOf only: 90 minutes old.
+      await mz.bindCompiled({
+         database: {
+            [address!]: {
+               tableName: "orders_t",
+               connectionName: "duckdb",
+               contract: contractFor(),
+               dataAsOf: new Date(Date.now() - 90 * 60_000).toISOString(),
+            },
+         },
+      });
+      const orders = mz
+         .materializationSummary()
+         ?.items.find((i) => i.name === "orders");
+      expect(orders?.freshnessState).toBe("stale");
+   });
+
    it("clears a recorded skip when a later run fails to build the table", async () => {
       loaded = await loadTempPackage({ "orders.malloy": ORDERS });
       const mz = loaded.pkg.materialization();
