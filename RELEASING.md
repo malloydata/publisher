@@ -518,8 +518,10 @@ Docker Hub under its own number, and the image's tag for a bad minor line (`0.20
 of what shipped.
 
 **A gate keeps failing for reasons that are not the code.**
-Re-run the gate run; the newest mark on a commit wins. A runner outage on macOS or Windows holds
-releases until it ends. If a fix cannot wait, a repository admin can release past the gates: run the
+Re-run the gate run; the newest mark on a commit wins. A run takes seven hosted runners, two of them
+macOS, whose capacity is the scarcer: a macOS job that waits too long for one is cancelled ("The job
+was not acquired by Runner of type hosted"), which fails the run. A runner outage on macOS or Windows
+holds releases until it ends. If a fix cannot wait, a repository admin can release past the gates: run the
 `Release` workflow with the task `release` and `skip_gates` checked. It releases `main`'s newest
 commit without its gate marks, and the release notes say so and name who started it. Everything
 else runs as always: the hold, staging, signing, the record. Anyone else's `skip_gates` run fails,
