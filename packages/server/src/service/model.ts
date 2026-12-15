@@ -322,7 +322,6 @@ export const RENDER_TAG_CODE = "render-tag";
  */
 export const RENDER_TAG_CHECK_FAILED_CODE = "render-tag-check-failed";
 
-/** What a {@link Model} is built from; only the first four are always known. */
 /**
  * The larger parts of a model read to build (model.controller.ts: a read's
  * `include` names them; with no `include`, every part is built).
@@ -348,6 +347,7 @@ export const NO_MODEL_READ_PARTS: ModelReadParts = Object.freeze({
    sourceInfos: false,
 });
 
+/** What a {@link Model} is built from; only the first four are always known. */
 export interface ModelState {
    packageName: string;
    modelPath: string;

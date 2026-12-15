@@ -5873,7 +5873,8 @@ components:
       description: >-
         One database's sessions under the session broker
         (`GET /api/v0/status` `databases`).
-      required: [connections, open, inUse, waiting, cap, capEffective, breaker]
+      required:
+        [connections, open, inUse, waiting, cap, capEffective, breaker]
       properties:
         connections:
           type: array
@@ -6064,15 +6065,7 @@ components:
             refusal and sends it to every replica.
           items:
             type: object
-            required:
-              [
-                environment,
-                package,
-                versionId,
-                refused,
-                hiddenRefused,
-                refusedInputs,
-              ]
+            required: [environment, package, versionId, refused, hiddenRefused, refusedInputs]
             properties:
               environment:
                 type: string
@@ -7011,15 +7004,7 @@ components:
                 enum: [bound, refused]
               reason:
                 type: string
-                enum:
-                  [
-                    fixture,
-                    provider,
-                    environment,
-                    runtime-default,
-                    refused,
-                    healed,
-                  ]
+                enum: [fixture, provider, environment, runtime-default, refused, healed]
                 description: >-
                   `refused` with `verdict: refused`. With `bound`, only
                   `runtime-default` or `healed` in this release: the runtime
@@ -7048,8 +7033,7 @@ components:
         format with `scope`, `cause`, `phase`, `detectedAt` and `id` added.
         `message` names sources as the model writes them; physical names are
         only in the operator-only `detail`.
-      required:
-        [id, scope, cause, code, severity, message, why, phase, detectedAt]
+      required: [id, scope, cause, code, severity, message, why, phase, detectedAt]
       properties:
         id:
           type: string
@@ -15987,7 +15971,8 @@ components:
             `string`).
         markRule:
           type: string
-          enum: [zoned_clock, zoneless_clock_minus_12h, newest_value, unknown]
+          enum:
+            [zoned_clock, zoneless_clock_minus_12h, newest_value, unknown]
           description: >-
             Which rule placed `coveredThrough`, so an operator can tell why it
             sits where it does: `zoneless_clock_minus_12h`, a date or

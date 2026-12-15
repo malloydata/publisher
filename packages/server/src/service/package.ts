@@ -5844,7 +5844,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       }
    }
 
-   /** Each `.malloy` / `.malloynb` in the package by the file URL an import names it with. */
    /**
     * The version-relative paths of the files `modelPath` imports, directly,
     * in the order it names them; empty when it imports none (or is not a
@@ -5862,9 +5861,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                this.packagePath,
                fileURLToPath(imported.importURL),
             );
+            // Outside the package: `..` itself or `..` and a separator (a
+            // file named `..notes.malloy` at the root is inside).
             if (
                relative &&
-               !relative.startsWith("..") &&
+               relative !== ".." &&
+               !relative.startsWith(`..${path.sep}`) &&
                !path.isAbsolute(relative)
             )
                paths.add(relative.split(path.sep).join("/"));
@@ -5875,6 +5877,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return [...paths];
    }
 
+   /** Each `.malloy` / `.malloynb` in the package by the file URL an import names it with. */
    private modelPathsByImportUrl(): Map<string, string> {
       const byUrl = new Map<string, string>();
       for (const modelPath of this.models.keys()) {
