@@ -408,7 +408,7 @@ carries `pool`: `{connection, lane, cap, inUse, waiting, waitedMs, cause}`. `poo
 
 A connection test the broker refuses this way answers `200` with `status: "failed"`, the same
 message, and `reason: "CONNECTION_POOL_EXHAUSTED"`, so a client can tell that the broker could not
-provide a session (not that the database was full) from refused credentials. A failed test without a `reason` is not thereby a credentials failure.
+provide a session (not necessarily that the database was full) from refused credentials. A failed test without a `reason` is not thereby a credentials failure.
 
 **The log record.** Each refusal also logs `Database sessions exhausted` with the pool's fields
 and three the body never carries: `path`, what the refused caller was sending; `ahead`, the
