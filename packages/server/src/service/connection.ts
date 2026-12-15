@@ -66,6 +66,7 @@ import {
    BadRequestError,
    DuckDBInstanceReplacingError,
    isLoadRefusal,
+   sessionBrokerRefusal,
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../errors";
@@ -3496,6 +3497,13 @@ export async function testConnectionConfig(
          errorMessage: "",
       };
    } catch (error) {
+      // The session broker had no session for the probe: this server was
+      // busy, not the credentials wrong. Thrown on, so the route answers
+      // 503 CONNECTION_POOL_EXHAUSTED with its `pool` and `Retry-After`, as
+      // every other route does; the broker logged it already. Its message
+      // still carries "has no free database session".
+      const refusal = sessionBrokerRefusal(error);
+      if (refusal) throw refusal;
       if (error instanceof AxiosError) {
          logAxiosError(error);
       } else {

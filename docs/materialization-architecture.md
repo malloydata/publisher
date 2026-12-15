@@ -30,7 +30,7 @@ address, generation, ownership mark or reclaim. It reaches these contracts only 
 `indexes[]`, whose `readsSourceEntityIds` names the tables a run could change under it
 ([re-embedding dimensional indexes](materialization.md#re-embedding-dimensional-indexes-after-a-run)).
 
-A review of this page is invited from the author of the ingest (dlt) design, whose tables would be
+A review of this page is invited from the author of the [ingest (dlt)](ingest-design.md) design, whose tables would be
 the next kind to go through these contracts, with dbt beside them.
 
 ## The contracts
@@ -275,7 +275,8 @@ Each is removed, kept with the mechanism as its stated reason, or open. Paths ar
   auto run's generations take this path: one a host instructed is the host's to drop, archived
   version or not ([extracts](extracts.md#manifest-entries))
   (`materialization/domain/table_ledger.ts`, `materialization/run/reclaimer.ts`). Stored tables
-  take this rule when they move onto generations, and an ingest shares it.
+  take this rule when they move onto generations. An ingest's table holds data that cannot be rebuilt, so no reclaim
+  drops it; only its snapshots no bound version reads expire ([ingest](ingest-design.md#5-stopping-cadence-serving-retention)).
 - **Divergence 9. Index: `#(index)` has no plan entry, instruction or manifest entry**, because it is not a
   built table (see the principle). The plan lists indexes in `indexes[]`, and re-embedding after a
   run is a step the host follows
@@ -308,6 +309,11 @@ per `#(pipeline) dbt=` injection point, and its run status and manifest entries 
 per node ([dbt §4](dbt.md#4-plan-run-and-manifest), relayed, to confirm with Kyle); what stays open is
 whether both runners share every shape, as [external pipelines §3](external-pipelines.md#3-one-origin-kind-for-pipelines)
 proposes.
+
+*Proposed (by the ingest design's authors; see [ingest §10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* an
+ingest is a plan entry of its own package's run, in the pipeline kind's shapes with `runner: dlt`, built by the run
+walk as one more builder, with no pass of its own. Its generation is a snapshot of one stable table per stream,
+committed through the load primitive.
 
 **Relayed, to confirm with Kyle: stored tables over dbt outputs.** A `#(materialize)` table, a
 rollup or a persisted query may read a dbt output. In place, it is an ordinary stored table over a

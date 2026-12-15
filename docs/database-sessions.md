@@ -371,10 +371,24 @@ process-wide `query.maxConcurrent` (32), not 5; that comes with those drivers ([
 The `metadata` lane is held tighter: at most 2 catalog statements in flight per database, however
 many loads are running. That is what limits many loads reading the catalog at once, and it is the
 answer to `out of shared memory` (`53200`), which the breaker does not handle.
+A connection test's probe (`SELECT 1`) takes no catalog lock, so it does not count against that
+limit or the `metadata` lane's ceiling: it has an allowance of its own, one probe at a time per
+database, and takes any free session under the cap, leaving direct queries one slot of their floor.
+Its session never counts toward the `metadata` lane's ceiling or floor, and a waiting test never
+counts toward catalog reads' queue bound (nor they toward its).
+It never waits behind catalog reads the lane's limits hold, so a test while loads read the catalog
+does not read as bad credentials; a session coming free goes to a waiting catalog read that may
+take it first, so successive tests never starve one. It still counts against the cap, the server's total, `sessions.statementsPerDatabase`,
+the login rate and the breaker.
 
 **The queue.** A caller that cannot be admitted waits in a bounded queue, per database and lane,
 with a deadline (`sessions.waitMs`, 10 s). When the queue is full (`sessions.queueMax`, 100), or the
-deadline passes, the request fails with `503 CONNECTION_POOL_EXHAUSTED` and a `Retry-After`. A
+deadline passes, the request fails with `503 CONNECTION_POOL_EXHAUSTED` and a `Retry-After`. The
+server logs each refusal as `Database sessions exhausted`, with the 503's `pool` fields and
+`holders`: up to 10 of the sessions the database's lanes hold then, oldest first, each with its
+`lane`, `path` (what sent it: `schema`, `load`, `collation`, `build`, `attach`, `query` and the
+like), `connection` and `ageMs`, and `reservation` for a DuckDB attach's (`holdersNotListed`
+counts the rest). No SQL text and no credential is logged, and `holders` is never in the response. A
 package load's schema read that waits out `sessions.waitMs` answers the same
 `503 CONNECTION_POOL_EXHAUSTED`. `503 DATABASE_BUSY` is only for the database's own refusals.
 
@@ -460,7 +474,7 @@ catalog reads, behind a pooler too. A pooler's sessions run none of the connecti
 test's does.
 
 **Real cancel.** When a deadline fires or the caller aborts (a query's timeout, a client
-disconnect, a load's deadline, §12), the broker sends the database a cancel request for that
+disconnect, a load's deadline, §12, a materialization run's cancel or its package's retirement), the broker sends the database a cancel request for that
 statement (over TLS when the session uses TLS) and destroys the session. The `Promise.race`
 timeouts that only stopped waiting (`upstream_schema_read.ts`, `database_column_read.ts`,
 `target_container_read.ts`, `db_utils.ts`) became statement deadlines.
