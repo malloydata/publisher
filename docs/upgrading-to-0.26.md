@@ -35,7 +35,7 @@ No change yet.
 
 | Configured | 0.25.x | 0.26.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
-| A storage destination with no `destinationSchema`, an empty one, or `destinationSchema: "main"`, on the catalog of a managed connection | Loads, and warns `destination-builds-into-main` at load and on each connection or destination update: its tables in `main` (extracts and stored tables) are not protected from other packages' model text | **Stricter:** the environment fails to load, and a destination or connection update that would make that pair answers 400, naming both | Create a schema (`PUT /catalogs/{catalog}/schemas/{schema}`) and set it as the destination's `destinationSchema`; its next builds write there | (this PR) |
+| A storage destination with no `destinationSchema`, an empty one, or `destinationSchema: "main"`, on the catalog of a managed connection | Loads, and warns `destination-builds-into-main` at load and on each connection or destination update: its tables in `main` (extracts and stored tables) are not protected from other packages' model text | **Stricter:** the environment fails to load, and a destination or connection update that would make that pair answers 400, naming both | Create a schema (`PUT /catalogs/{catalog}/schemas/{schema}`) and set it as the destination's `destinationSchema`; its next builds write there | #2610 |
 
 ## 4. Check before you upgrade
 
