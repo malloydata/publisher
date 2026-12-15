@@ -127,7 +127,8 @@ golden audit below, not a file permission.
 **Places the conductor never opens**: `<set>/held-out/`, `as-received/`,
 `new_cases.jsonl`, `judge-regressions.jsonl`, a run's `artifacts/` and
 `events.jsonl`, the stored `golden` and `answer` tables, the history
-package's `goldens`, `golden_history` and `answers` sources, and the history
+package's `goldens`, `golden_history`, `answers`, `stored_golden` and
+`stored_verdict` sources, and the history
 app's page of a holdout or test question. Never pass `--show-values`. The
 judge's reasons reach you through diagnose and the repair agent.
 

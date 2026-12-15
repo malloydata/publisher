@@ -267,6 +267,21 @@ class AuditTest(unittest.TestCase):
         ])
         self.assertEqual(len([h for h in self.hits() if h["strength"] == "strong"]), 2)
 
+    def test_the_model_s_stored_golden_and_verdict_sources_name_keys(self):
+        # The history model exports every stored table as stored_<table>. The golden table and the verdicts
+        # (the judge's reasons) under those names are the places the audit already counts by their old names.
+        self.write([
+            tool_use(1, "mcp__host__execute_query", {"query": "run: stored_golden -> { where: target = 't'; select: * }"}),
+            tool_use(2, "Bash", {"command": "curl -s localhost:4000/q -d '{\"query\": \"run: stored_verdict -> { select: qid, judge_votes }\"}'"}),
+            # The source a resume reads a golden's status from holds no content, and is not a read.
+            tool_use(3, "mcp__host__execute_query", {"query": "run: golden_statuses -> { where: workflow_run_id = 'w'; select: *; limit: 100000 }"}),
+            tool_use(4, "mcp__host__execute_query", {"query": "run: stored_golden_pin -> { select: * }"}),
+        ])
+        hits = self.hits()
+        self.assertEqual([(h["tool_use_id"], h["strength"], h["what"]) for h in hits],
+                         [("toolu_1", "strong", ["the stored golden table, as the history model exports it"]),
+                          ("toolu_2", "strong", ["the stored verdicts, as the history model exports them"])])
+
     def test_what_the_conductor_receives_is_not_scanned(self):
         # A held-out rubric that names the data's columns is often the same
         # text as a brief that lists them: only where a call reads counts.

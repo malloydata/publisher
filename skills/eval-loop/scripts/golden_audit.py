@@ -49,7 +49,9 @@ Each is a strong hit:
   `new_cases.jsonl`, `judge-regressions.jsonl`, a run's `artifacts/` or
   `events.jsonl` (the judge's prompts and reasons), the stored `golden`
   table, the stored answer rows, the `answer_text` and `judge_reason`
-  columns, and the history package's `goldens` and `golden_history` sources;
+  columns, and the history package's `goldens` and `golden_history` sources
+  and its `stored_golden` and `stored_verdict` sources (the same two tables,
+  as the model exports them);
 - `--show-values`;
 - a recursive search whose folder holds the sealed folder without naming it:
   `grep -r` (or `-R`), `rg`, `ag` and `ack`, `find ... -exec`, and the Grep
@@ -122,10 +124,22 @@ KEY_PLACES = [
     (re.compile(r"\bopt[._]golden\b|\bopt_golden__"), "the stored golden table"),
     (re.compile(r"\bopt[._](?:answer|verdict)\b|\bopt_(?:answer|verdict)__|(?:^|/)rows/(?:answer|verdict|golden)/"),
      "the stored answer or golden rows"),
+    # The same two tables as the history model exports them, stored_<table> (record.stored_source).
+    (re.compile(r"\bstored_golden\b"), "the stored golden table, as the history model exports it"),
+    (re.compile(r"\bstored_verdict\b"), "the stored verdicts, as the history model exports them"),
     (re.compile(r"\b(?:answer_text|judge_reason)\b"), "the answer text or judge reason columns"),
     (re.compile(r"\b(?:goldens|golden_history)\s*(?:->|\bis\b)"), "the history package's goldens source"),
     (re.compile(r"--show-values\b"), "--show-values"),
 ]
+# The columns of a stored table that can hold a golden's content: its value, its queries and what they
+# returned, the prose about it, and a judge's reason and votes, which quote it. One list: no query R prints
+# for a person or an agent to run returns one (record.print_resume_queries), and a query that names the
+# model's own source for one of these tables is a read (KEY_PLACES).
+CONTENT_COLUMNS = {
+    "golden": ("value_json", "canonical_query", "verify_query", "agreement_note", "needs_review_because",
+               "golden_json", "record_json"),
+    "verdict": ("detail_json", "judge_reason", "judge_votes"),
+}
 # A harness command reads keys by design and prints only statuses. `scripts/R`
 # is the wrapper that runs record.py, called by its path.
 HARNESS_SCRIPTS = {"record.py", "eval.py", "run_baseline.py", "verify_goldens.py", "derive_keys.py",
