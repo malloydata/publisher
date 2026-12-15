@@ -1994,7 +1994,7 @@ export const CONTRACT: Record<string, Case[]> = {
       },
    ],
    "modelRead.cacheBytes": [
-      { name: "unset", expect: value(128 * 1024 * 1024) },
+      { name: "unset", expect: value(64 * 1024 * 1024) },
       {
          name: "0 turns the cache off",
          env: { PUBLISHER_MODEL_READ_CACHE_BYTES: "0" },
@@ -2008,7 +2008,7 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "blank",
          env: { PUBLISHER_MODEL_READ_CACHE_BYTES: "" },
-         expect: value(128 * 1024 * 1024),
+         expect: value(64 * 1024 * 1024),
       },
       {
          name: "a negative count fails",

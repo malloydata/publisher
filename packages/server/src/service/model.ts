@@ -219,7 +219,7 @@ import {
    extractBinderOf,
    type ExtractBinder,
 } from "./extracts/extract_binding";
-import { modelReadCache } from "./model_read_cache";
+import { ModelReadSlot, modelReadCache } from "./model_read_cache";
 import { scrubPhysicalNames } from "./extracts/extract_name";
 import {
    physicalTableReads,
@@ -687,10 +687,10 @@ export class Model {
    }
 
    /**
-    * This model's place in the model-read cache (model_read_cache.ts): an
-    * object only this model holds, so the cache never keeps the model alive.
+    * This model's place in the model-read cache (model_read_cache.ts): only
+    * this model holds it, so the text it keeps goes with the model.
     */
-   private readonly modelReadSlot = {};
+   private readonly modelReadSlot = new ModelReadSlot();
 
    constructor(state: ModelState) {
       this.packageName = state.packageName;
@@ -2958,13 +2958,18 @@ export class Model {
       return prepared;
    }
 
-   public async getModel(): Promise<ApiCompiledModel> {
+   /**
+    * The compiled model a model read serves, before the caller's own
+    * filtering. `environmentName` is whose budget the text it builds is kept
+    * in (model_read_cache.ts).
+    */
+   public async getModel(environmentName = ""): Promise<ApiCompiledModel> {
       if (this.compilationError) {
          throw this.compilationError;
       }
 
       if (this.modelType === "model") {
-         return this.getStandardModel();
+         return this.getStandardModel(environmentName);
       } else {
          throw new ModelNotFoundError(
             `${this.modelPath} is not a valid model name.  Model files must end in .malloy.`,
@@ -4129,7 +4134,7 @@ export class Model {
       }
    }
 
-   private getStandardModel(): ApiCompiledModel {
+   private getStandardModel(environmentName: string): ApiCompiledModel {
       const published = this.publishedNames();
       const keep = <T extends { name?: string }>(items: T[] | undefined) =>
          published && items
@@ -4144,27 +4149,32 @@ export class Model {
          published ? [...published].sort() : null,
          binder ? binder.scrubKey() : null,
       ]);
-      const text = modelReadCache.read(this.modelReadSlot, key, () => ({
-         dataStyles: JSON.stringify(this.dataStyles),
-         modelDef: this.withoutExtractInternals(
-            JSON.stringify(this.publishedModelDef(published)),
-            binder,
-         ),
-         // Precomputed and export-curated by Malloy; `keep` adds a dashboard's
-         // surface rule.
-         modelInfo: JSON.stringify(
-            this.modelInfo
-               ? {
-                    ...this.modelInfo,
-                    entries: keep(this.modelInfo.entries),
-                    anonymous_queries: this.publishedRuns(published),
-                 }
-               : {},
-         ),
-         sourceInfos: keep(this.getSourceInfos())?.map((sourceInfo) =>
-            JSON.stringify(sourceInfo),
-         ),
-      }));
+      const text = modelReadCache.read(
+         this.modelReadSlot,
+         environmentName,
+         key,
+         () => ({
+            dataStyles: JSON.stringify(this.dataStyles),
+            modelDef: this.withoutExtractInternals(
+               JSON.stringify(this.publishedModelDef(published)),
+               binder,
+            ),
+            // Precomputed and export-curated by Malloy; `keep` adds a dashboard's
+            // surface rule.
+            modelInfo: JSON.stringify(
+               this.modelInfo
+                  ? {
+                       ...this.modelInfo,
+                       entries: keep(this.modelInfo.entries),
+                       anonymous_queries: this.publishedRuns(published),
+                    }
+                  : {},
+            ),
+            sourceInfos: keep(this.getSourceInfos())?.map((sourceInfo) =>
+               JSON.stringify(sourceInfo),
+            ),
+         }),
+      );
       return {
          type: "source",
          packageName: this.packageName,

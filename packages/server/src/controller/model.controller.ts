@@ -339,7 +339,7 @@ export class ModelController {
       // from `Model.getModel()` must not take it): a mid-swap read sees the
       // old file, the new one, or ENOENT, and ENOENT only withholds the text.
       const [compiled, sourceText] = await Promise.all([
-         model.getModel(),
+         model.getModel(environmentName),
          // Withheld when the text names a source the file does not publish,
          // unless the caller asked to see the files off the surface.
          p

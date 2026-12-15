@@ -476,7 +476,7 @@ so a private one-thread instance setting its own limit brought that to 1083 MiB,
 were locked. Lowering each of the six instances' own `memory_limit` and restoring it, which evicts what
 DuckDB holds, brought it to 166 MiB; closing them frees all of it. DuckDB refuses a `SET` on a locked
 instance, though, and every package sandbox and environment connection is locked: so the governor
-flushes on every pass, squeezes only the idle unlocked instances (a build's, an admin load's), holding
+drops the text model reads keep between reads (`modelRead.cacheBytes`) and flushes on every pass, squeezes only the idle unlocked instances (a build's, an admin load's), holding
 every session's statement gate on the instance from before the limit is lowered (the eviction and spill
 can take seconds) until it is restored, so none of them runs a statement under the squeezed limit, and,
 once pressure has lasted a minute, unloads the least recently used idle package version that is not

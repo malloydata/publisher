@@ -137,5 +137,5 @@ export const DEFAULT_EMBEDDING_MIN_SIMILARITY = 0.2;
 /** Default for `packageLoad.schemaCacheBytes`: 16 MiB of serialized schema per worker. */
 export const DEFAULT_PACKAGE_LOAD_SCHEMA_CACHE_BYTES = 16 * 1024 * 1024;
 
-/** Default for `modelRead.cacheBytes`: 128 MiB of built model-read text per server. */
-export const DEFAULT_MODEL_READ_CACHE_BYTES = 128 * 1024 * 1024;
+/** Default for `modelRead.cacheBytes`: 64 MiB of built model-read text per environment. */
+export const DEFAULT_MODEL_READ_CACHE_BYTES = 64 * 1024 * 1024;

@@ -67,7 +67,7 @@
     "schemaCacheBytes": 16777216
   },
   "modelRead": {
-    "cacheBytes": 134217728
+    "cacheBytes": 67108864
   },
   "sessions": {
     "perDatabase": 5,

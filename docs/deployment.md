@@ -84,7 +84,7 @@ curl -s http://localhost:4000/api/v0/environments | jq '.[].name'    # → list 
 - **`throttled`** — the memory governor has hit its back-pressure limit and is rejecting new package
   loads and queries to stay under `PUBLISHER_MEMORY_MAX_BYTES`. Already-loaded packages remain
   serviceable; the control plane should treat the worker as unhealthy for new load until memory
-  drops. While it holds, the governor gives memory back (it flushes DuckDB's allocator, squeezes idle
+  drops. While it holds, the governor gives memory back (it drops the text model reads keep between reads, flushes DuckDB's allocator, squeezes idle
   unlocked DuckDB instances and, when it lasts a minute, unloads idle non-`latest` package versions),
   so it can clear on its own. Only reported when the memory governor is enabled (see
   [configuration.md](configuration.md#operational-tuning-oom-guards)). A governor that cannot get

@@ -145,7 +145,8 @@ const backpressureActivations = lazyCounter(
  * NEW package (add, reload, install) check it and fail fast with a 503 rather
  * than push the pod into an OOM kill. With a releaser attached
  * ({@link setReleaser}), it also gives memory back while it refuses: it
- * flushes DuckDB's allocator and squeezes idle DuckDB instances on activation
+ * drops the text model reads keep, flushes DuckDB's allocator and squeezes
+ * idle DuckDB instances on activation
  * and periodically after, and under sustained pressure unloads the least
  * recently used idle package version that is not its package's `latest`
  * (duckdb_memory_release.ts). Every other loaded package keeps serving.

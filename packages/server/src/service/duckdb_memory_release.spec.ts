@@ -184,6 +184,7 @@ describe("a pass's bounded squeeze", () => {
       );
       const outcome = await releaseDuckDBMemory(
          {
+            dropModelReads: () => 0,
             flush: async () => {},
             squeezeTargets: () => targets,
             unloadCandidates: () => [],
@@ -254,9 +255,15 @@ describe("pickVersionToUnload", () => {
 describe("releaseDuckDBMemory", () => {
    function deps(overrides: Partial<MemoryReleaseDeps> = {}) {
       const unloaded: string[] = [];
+      const order: string[] = [];
       let flushes = 0;
       const d: MemoryReleaseDeps = {
+         dropModelReads: () => {
+            order.push("drop model reads");
+            return 3;
+         },
          flush: async () => {
+            order.push("flush");
             flushes++;
          },
          squeezeTargets: () => [target({ freed: 5 })],
@@ -274,7 +281,7 @@ describe("releaseDuckDBMemory", () => {
          now: () => UNLOAD_IDLE_MS,
          ...overrides,
       };
-      return { d, unloaded, flushes: () => flushes };
+      return { d, unloaded, order, flushes: () => flushes };
    }
 
    it("flushes and squeezes, and unloads nothing until pressure is sustained", async () => {
@@ -296,6 +303,25 @@ describe("releaseDuckDBMemory", () => {
          versionId: "1.0.0",
       });
       expect(h.unloaded).toEqual(["pkg@1.0.0"]);
+   });
+
+   it("drops the kept model reads before anything else, and counts them", async () => {
+      const h = deps();
+      const outcome = await releaseDuckDBMemory(h.d, { unload: () => false });
+      expect(h.order).toEqual(["drop model reads", "flush"]);
+      expect(outcome.modelReadsDropped).toBe(3);
+   });
+
+   it("goes on past a failed drop of the kept model reads", async () => {
+      const h = deps({
+         dropModelReads: () => {
+            throw new Error("no cache");
+         },
+      });
+      const outcome = await releaseDuckDBMemory(h.d, { unload: () => false });
+      expect(outcome.modelReadsDropped).toBe(0);
+      expect(outcome.flushed).toBe(true);
+      expect(outcome.squeeze.squeezed).toBe(1);
    });
 
    it("goes on past a failed flush", async () => {

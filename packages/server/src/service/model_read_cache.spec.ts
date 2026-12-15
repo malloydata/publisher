@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { ModelReadCache, type ModelReadText } from "./model_read_cache";
+import {
+   MODEL_READ_IDLE_MS,
+   ModelReadCache,
+   ModelReadSlot,
+   type ModelReadText,
+} from "./model_read_cache";
 
 /** A built text of `n` characters, all in `modelDef`. */
 const textOf = (n: number, tag = "x"): ModelReadText => ({
@@ -12,7 +17,7 @@ const textOf = (n: number, tag = "x"): ModelReadText => ({
    sourceInfos: undefined,
 });
 
-/** A cache with `budget`, and a build that counts its calls. */
+/** A cache with `budget` per environment, and a build that counts its calls. */
 function setup(budget: number) {
    const cache = new ModelReadCache(() => budget);
    let builds = 0;
@@ -26,80 +31,151 @@ function setup(budget: number) {
 describe("the model-read cache", () => {
    it("builds a slot's text once for one key, and answers later reads from it", () => {
       const { cache, build, builds } = setup(1000);
-      const slot = {};
-      const first = cache.read(slot, "k", build(10));
-      const second = cache.read(slot, "k", build(10));
+      const slot = new ModelReadSlot();
+      const first = cache.read(slot, "e", "k", build(10));
+      const second = cache.read(slot, "e", "k", build(10));
       expect(second).toBe(first);
       expect(builds()).toBe(1);
       expect(cache.hits).toBe(1);
+      cache.dropAll();
+   });
+
+   it("keeps the text on the slot, frozen", () => {
+      const { cache } = setup(1000);
+      const slot = new ModelReadSlot();
+      const text = cache.read(slot, "e", "k", () => ({
+         ...textOf(3),
+         sourceInfos: ["a"],
+      }));
+      expect(slot.kept?.text).toBe(text);
+      expect(Object.isFrozen(text)).toBe(true);
+      expect(Object.isFrozen(text.sourceInfos)).toBe(true);
+      cache.dropAll();
    });
 
    it("builds again under another key, and keeps only the new text", () => {
       const { cache, build, builds } = setup(1000);
-      const slot = {};
-      cache.read(slot, "k1", build(10, "a"));
-      const again = cache.read(slot, "k2", build(20, "b"));
+      const slot = new ModelReadSlot();
+      cache.read(slot, "e", "k1", build(10, "a"));
+      const again = cache.read(slot, "e", "k2", build(20, "b"));
       expect(again.modelDef).toBe("b".repeat(20));
-      expect(builds()).toBe(2);
-      expect([cache.size, cache.length]).toEqual([1, 20]);
-      // The old key is gone with it.
-      cache.read(slot, "k1", build(10, "a"));
+      expect([cache.size, cache.lengthOf("e")]).toEqual([1, 20]);
+      cache.read(slot, "e", "k1", build(10, "a"));
       expect(builds()).toBe(3);
+      cache.dropAll();
    });
 
-   it("keeps each slot apart", () => {
-      const { cache, build, builds } = setup(1000);
-      const a = {};
-      const b = {};
-      cache.read(a, "k", build(10, "a"));
-      expect(cache.read(b, "k", build(10, "b")).modelDef).toBe("b".repeat(10));
-      expect(cache.read(a, "k", build(10, "a")).modelDef).toBe("a".repeat(10));
-      expect(builds()).toBe(2);
-   });
-
-   it("drops the least recently read slot first when over its budget", () => {
+   it("drops an environment's least recently read text first when over its budget", () => {
       const { cache, build, builds } = setup(25);
-      const [a, b, c] = [{}, {}, {}];
-      cache.read(a, "k", build(10));
-      cache.read(b, "k", build(10));
-      cache.read(a, "k", build(10)); // a is now the most recent
-      cache.read(c, "k", build(10)); // over 25: b goes
-      expect([cache.size, cache.length]).toEqual([2, 20]);
+      const [a, b, c] = [
+         new ModelReadSlot(),
+         new ModelReadSlot(),
+         new ModelReadSlot(),
+      ];
+      cache.read(a, "e", "k", build(10));
+      cache.read(b, "e", "k", build(10));
+      cache.read(a, "e", "k", build(10)); // a is now the most recent
+      cache.read(c, "e", "k", build(10)); // over 25: b goes
+      expect([cache.size, cache.lengthOf("e")]).toEqual([2, 20]);
+      expect(b.kept).toBeUndefined();
+      cache.read(a, "e", "k", build(10));
+      cache.read(c, "e", "k", build(10));
       expect(builds()).toBe(3);
-      cache.read(a, "k", build(10));
-      cache.read(c, "k", build(10));
-      expect(builds()).toBe(3);
-      cache.read(b, "k", build(10));
-      expect(builds()).toBe(4);
+      cache.dropAll();
+   });
+
+   it("never drops one environment's text for another's reads", () => {
+      const { cache, build } = setup(25);
+      const mine = [new ModelReadSlot(), new ModelReadSlot()];
+      const theirs = [
+         new ModelReadSlot(),
+         new ModelReadSlot(),
+         new ModelReadSlot(),
+      ];
+      for (const slot of mine) cache.read(slot, "mine", "k", build(10));
+      for (const slot of theirs) cache.read(slot, "theirs", "k", build(10));
+      expect(mine.every((slot) => slot.kept !== undefined)).toBe(true);
+      expect([cache.lengthOf("mine"), cache.lengthOf("theirs")]).toEqual([
+         20, 20,
+      ]);
+      cache.dropAll();
    });
 
    it("keeps no text larger than its whole budget, and leaves the rest", () => {
       const { cache, build, builds } = setup(25);
-      const [small, large] = [{}, {}];
-      cache.read(small, "k", build(10));
-      cache.read(large, "k", build(30));
-      cache.read(large, "k", build(30));
+      const [small, large] = [new ModelReadSlot(), new ModelReadSlot()];
+      cache.read(small, "e", "k", build(10));
+      cache.read(large, "e", "k", build(30));
+      cache.read(large, "e", "k", build(30));
       expect(builds()).toBe(3);
-      expect([cache.size, cache.length]).toEqual([1, 10]);
+      expect([cache.size, cache.lengthOf("e")]).toEqual([1, 10]);
+      cache.dropAll();
    });
 
    it("counts every part of the text against the budget", () => {
       const { cache } = setup(1000);
-      cache.read({}, "k", () => ({
+      cache.read(new ModelReadSlot(), "e", "k", () => ({
          dataStyles: "ab",
          modelDef: "cde",
          modelInfo: "f",
          sourceInfos: ["gh", "ijkl"],
       }));
-      expect(cache.length).toBe(12);
+      expect(cache.lengthOf("e")).toBe(12);
+      cache.dropAll();
    });
 
    it("keeps nothing at a budget of 0", () => {
       const { cache, build, builds } = setup(0);
-      const slot = {};
-      cache.read(slot, "k", build(10));
-      cache.read(slot, "k", build(10));
+      const slot = new ModelReadSlot();
+      cache.read(slot, "e", "k", build(10));
+      cache.read(slot, "e", "k", build(10));
       expect(builds()).toBe(2);
       expect(cache.size).toBe(0);
+   });
+
+   it("drops text no read has used for the idle time, and keeps text read since", () => {
+      const { cache, build } = setup(1000);
+      const [idle, used] = [new ModelReadSlot(), new ModelReadSlot()];
+      cache.read(idle, "e", "k", build(10), 0);
+      cache.read(used, "e", "k", build(10), 0);
+      cache.read(used, "e", "k", build(10), MODEL_READ_IDLE_MS - 1);
+      expect(cache.dropIdle(MODEL_READ_IDLE_MS)).toBe(1);
+      expect(idle.kept).toBeUndefined();
+      expect(used.kept).toBeDefined();
+      expect(cache.lengthOf("e")).toBe(10);
+      cache.dropAll();
+   });
+
+   it("drops everything it keeps, in every environment, and says how much", () => {
+      const { cache, build } = setup(1000);
+      const slots = [
+         new ModelReadSlot(),
+         new ModelReadSlot(),
+         new ModelReadSlot(),
+      ];
+      cache.read(slots[0], "a", "k", build(10));
+      cache.read(slots[1], "a", "k", build(10));
+      cache.read(slots[2], "b", "k", build(10));
+      expect(cache.dropAll()).toBe(3);
+      expect(slots.every((slot) => slot.kept === undefined)).toBe(true);
+      expect([cache.size, cache.lengthOf("a"), cache.lengthOf("b")]).toEqual([
+         0, 0, 0,
+      ]);
+   });
+
+   it("throws on a hit that differs from the text built now, when told to check", () => {
+      const { cache } = setup(1000);
+      cache.setVerifyForTesting(true);
+      const slot = new ModelReadSlot();
+      let tag = "a";
+      cache.read(slot, "e", "k", () => textOf(3, tag));
+      expect(cache.read(slot, "e", "k", () => textOf(3, tag)).modelDef).toBe(
+         "aaa",
+      );
+      tag = "b";
+      expect(() => cache.read(slot, "e", "k", () => textOf(3, tag))).toThrow(
+         "the key leaves out something the text depends on",
+      );
+      cache.dropAll();
    });
 });

@@ -1906,6 +1906,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--memory-low-water-fraction",
    "--memory-check-interval-ms",
    "--memory-stuck-readiness-after-ms",
+   "--model-read-cache-bytes",
    "--memory-stuck-exit-after-ms",
    "--package-load-workers",
    "--package-load-job-timeout-ms",

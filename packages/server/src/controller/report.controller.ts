@@ -376,7 +376,7 @@ export class ReportController {
                throw new WriteVerifyError(
                   `\`${modelPath}\` is not in the reloaded package`,
                );
-            await written.getModel().catch((cause) => {
+            await written.getModel(environmentName).catch((cause) => {
                throw new WriteVerifyError(
                   `\`${modelPath}\` did not compile once the package reloaded`,
                   { cause },
