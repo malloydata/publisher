@@ -1,5 +1,5 @@
 ---
-"@malloy-publisher/server": minor
+"@malloy-publisher/server": patch
 ---
 
 Two deprecated build-instruction inputs are warned once and recorded on the run; their refusal is planned for 0.27.0

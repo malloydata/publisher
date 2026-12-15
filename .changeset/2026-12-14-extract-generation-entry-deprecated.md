@@ -1,5 +1,5 @@
 ---
-"@malloy-publisher/server": minor
+"@malloy-publisher/server": patch
 ---
 
 A manifest entry whose host sends only `extract.generation` is counted and logged; its refusal is planned for 0.27.0
