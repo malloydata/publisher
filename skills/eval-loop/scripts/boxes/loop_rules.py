@@ -92,8 +92,11 @@ APP_PHASES = {"start": {"label": "Before any change",
 # tries. The work is every working question that has a route and whose worst search outcome is not
 # "found by the first search", on the newest search check of the model as it stands (`not_found_first`).
 # Each is in one of three states:
+# "Aimed at" holds only while the change that aims at it is not decided yet. Once it is decided, kept or
+# dropped, a question still not found is open again: a kept change that helped another question did not
+# settle this one, and it holds the search phase's gate shut like any open question.
 NOT_FOUND_FIRST_STATES = {
-    "aimed": "an open or a kept change aims at it",
+    "aimed": "a change not decided yet aims at it",
     "left": "left: no cause of it is one a search change can act on, or the search phase was ended with a "
             "written reason",
     "open": "open: no change aims at it, and nothing says why it is left",
@@ -114,7 +117,7 @@ def not_found_first(verdicts: Iterable[dict[str, Any]], working: Iterable[str]) 
 def not_found_first_state(*, aimed_by: Iterable[str], cannot: Iterable[str], reason: str = "") -> tuple[str, str]:
     """(a NOT_FOUND_FIRST_STATES key, why) for one question the first search did not find.
 
-      aimed_by  the open or kept changes that aim at it
+      aimed_by  the changes not decided yet that aim at it (a change decided, kept or dropped, is not one)
       cannot    for each cause Diagnose named for it, why no search change acts on it
                 (diagnose_rules.search_fixable; "" when one can)
       reason    the written reason the search phase was ended with ("" while it was not)
@@ -159,7 +162,8 @@ def search_phase(*, open_loop: bool, next_step: str, next_why: str, not_found: i
       next_step  the loop's next (boxes/search_loop.account): go_on while its stop rule does not hold
       next_why   its words
       not_found  the working questions the first search did not find (not_found_first)
-      not_left   those of them not in the state `left` (not_found_first_state): open, or aimed at
+      not_left   those of them not in the state `left` (not_found_first_state): open, or aimed at by a
+                 change not decided yet
       ended      why the conductor ended the search phase itself ("" when it did not)
       reconfirm  edits reopened after a check dropped them with others, waiting for their own check"""
     if reconfirm:

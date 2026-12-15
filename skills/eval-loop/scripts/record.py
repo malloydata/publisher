@@ -6291,12 +6291,13 @@ def search_ended(a, st: State) -> str:
 
 
 def aimed_at(st: State) -> dict[str, list[str]]:
-    """qid -> the open or kept quality changes of this run that aim at it, oldest first. A change a later
-    check dropped is not one."""
+    """qid -> the quality changes of this run that aim at it and are not decided yet, oldest first. A
+    change that was decided is not one, whatever was decided: a kept change that gave another question a
+    better search outcome did not settle this one, so a question still not found after it is open again
+    (loop_rules.NOT_FOUND_FIRST_STATES)."""
     out: dict[str, list[str]] = {}
     for _, c in sorted(st.cands().items(), key=lambda x: int(x[0])):
-        if c.get("kind") == "quality" and (c.get("last") or "open") in ("open", *KEPT_STATES) \
-                and not c.get("confirm_dropped"):
+        if c.get("kind") == "quality" and (c.get("last") or "open") == "open":
             for q in c.get("targets") or []:
                 out.setdefault(q, []).append(c["id"])
     return out
@@ -6341,7 +6342,8 @@ def not_found_first_lines(a, st: State, acc: dict, listed: list[dict], phase: di
     facts = need_facts(a, box_store.Store(a.out, st["target"], workflow_run_id=st.wf), acc["current_scorecard_id"])
     n = {k: sum(1 for x in listed if x["state"] == k) for k in loop_rules.NOT_FOUND_FIRST_STATES}
     out = [f"the questions the first search did not find, on {acc['current_scorecard_id']} ({len(listed)}: "
-           f"{n['open']} open, {n['aimed']} aimed at by a change, {n['left']} left). The search phase goes on "
+           f"{n['open']} open, {n['aimed']} aimed at by a change not decided yet, {n['left']} left). The search "
+           f"phase goes on "
            f"while one is not left:"]
     for x in listed:
         label = score_rules.SEARCH_OUTCOME_WORDS[x["outcome"]]["label"]
@@ -6918,8 +6920,7 @@ def phase_steps(a, st: State, ph: dict) -> list[str]:
         if nxt:
             out.append(f"a search change for the questions the first search did not find, by cause: "
                        f"{nxt['cause']} ({nxt['words']}), {len(nxt['qids'])} question(s)"
-                       + ("" if nxt["open"] else ", each aimed at by a kept change and still not found")
-                       + f": R candidate --targets {','.join(nxt['qids'])} --title \"<what the edit does>\" "
+                       f": R candidate --targets {','.join(nxt['qids'])} --title \"<what the edit does>\" "
                          f"--edit-kind {nxt['kinds']} (what moves it: {nxt['moves']}), edit, R measure --search")
         ended = ' --why "<why the search phase ends with questions the first search did not find>"' \
             if ph["open"] else ""
@@ -6986,14 +6987,13 @@ def cut_list(items: list[str], shown: int = LIST_SHOWN) -> str:
 
 
 def next_search_aim(a, st: State, ph: dict) -> dict | None:
-    """The next search change to try, by cause: of the questions the first search did not find that are
-    not left, the open ones first, the cause a search change can act on that stands first in the order
-    to aim at (diagnose_rules.search_edit_order), with every such question that shares the cause and
-    the kinds of edit that move it. {"cause", "words", "qids", "kinds", "moves", "open"}, or None when
-    no question has such a cause."""
+    """The next search change to try, by cause: of the open questions the first search did not find,
+    the cause a search change can act on that stands first in the order to aim at
+    (diagnose_rules.search_edit_order), with every open question that shares the cause and the kinds of
+    edit that move it. {"cause", "words", "qids", "kinds", "moves"}, or None when no open question has
+    such a cause (each is aimed at by the change not decided yet, or none is left to aim at)."""
     from boxes import store as box_store
-    listed = [x for x in ph.get("not_found") or [] if x["state"] != "left"]
-    pool = [x for x in listed if x["state"] == "open"] or listed
+    pool = [x for x in ph.get("not_found") or [] if x["state"] == "open"]
     if not pool or not ph.get("account"):
         return None
     facts = need_facts(a, box_store.Store(a.out, st["target"], workflow_run_id=st.wf),
@@ -7007,8 +7007,7 @@ def next_search_aim(a, st: State, ph: dict) -> dict | None:
     qids = [x["qid"] for x in pool if any(key(c) == key(first) and not c["cannot"] for c in x["causes"])]
     return {"cause": first["cause"], "words": diagnose_rules.SEARCH_CAUSES[first["cause"]]["words"], "qids": qids,
             "kinds": "|".join(key(first)[1]),
-            "moves": diagnose_rules.search_edit_words(first["cause"], *facts(first["need"])),
-            "open": pool[0]["state"] == "open"}
+            "moves": diagnose_rules.search_edit_words(first["cause"], *facts(first["need"]))}
 
 
 def open_words(ph: dict) -> str:
@@ -7018,23 +7017,12 @@ def open_words(ph: dict) -> str:
     return f"{len(named)} question(s) the first search did not find are open ({cut_list(named)})"
 
 
-# Stored as the reason when the search phase is left with no question open: the gate asks nobody then.
-NONE_OPEN_REASON = ("no question the first search did not find is open: each is aimed at by a kept change, or "
-                    "left with a cause no search change can act on")
-
-
 def leave_search_phase(a, gate: str, ph: dict, said: str, fix: str) -> None:
-    """Leaving the search phase while it is open. Refused while a question the first search did not
-    find is open, unless `--why`, which is stored on the row (past_gate). With none open, nobody is
-    asked: the rule's own words are stored as the reason, unless one was given."""
-    if ph["open"]:
-        past_gate(a, gate, f"{said} {open_words(ph)}.", fix)
-        return
-    if not why_given(a):
-        a.why = NONE_OPEN_REASON
-    a.gates_passed = [*(getattr(a, "gates_passed", None) or []), gate]
-    print(f"# {said} No question the first search did not find is open, so no reason is asked for. Stored: "
-          f"{why_given(a)}", file=sys.stderr)
+    """Leaving the search phase while it is open: refused while a question the first search did not find
+    is open, unless `--why`, which is stored on the row (past_gate). The phase is open only while such a
+    question is open or aimed at by a change not decided yet, and nothing leaves it while a change is
+    open, so a question is open whenever this is asked."""
+    past_gate(a, gate, f"{said} {open_words(ph)}.", fix)
 
 
 def phase_gate(a, st: State, ph: dict) -> bool:

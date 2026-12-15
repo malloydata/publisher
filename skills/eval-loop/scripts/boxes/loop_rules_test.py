@@ -44,6 +44,9 @@ class NotFoundFirst(unittest.TestCase):
         # No cause named (the check was not diagnosed): open, never left by default.
         self.assertEqual(lr.not_found_first_state(aimed_by=[], cannot=[]), ("open", ""))
         self.assertEqual(set(lr.NOT_FOUND_FIRST_STATES), {"aimed", "left", "open"})
+        # Aimed at is said of a change not decided yet: a decided one, kept or dropped, leaves the question open.
+        self.assertIn("not decided yet", lr.NOT_FOUND_FIRST_STATES["aimed"])
+        self.assertNotIn("kept", lr.NOT_FOUND_FIRST_STATES["aimed"])
 
     def test_two_changes_in_a_row_that_gave_no_question_a_better_search_outcome_stall_the_phase(self):
         self.assertEqual(lr.no_gain_in_a_row([1, 0, 0]), 2)
@@ -63,7 +66,6 @@ class SearchPhase(unittest.TestCase):
 
     def test_it_goes_on_while_a_question_the_first_search_did_not_find_is_not_left(self):
         self.assertEqual(self.phase(), ("search", ""))
-        # Aimed at by a kept change and still not found: the phase goes on, and the stop rule ends it.
         self.assertEqual(self.phase(not_left=1), ("search", ""))
 
     def test_it_ends_when_every_question_is_found_every_one_left_is_left_or_the_stop_rule_holds(self):

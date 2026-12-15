@@ -4414,8 +4414,8 @@ class SearchFirstTest(Base):
         sc = self.state()["search"]["base"]
         # The one sentence of the check, then the questions, each with its search outcome, cause and state.
         self.assertIn("for 6 of 10 questions (6 on the first source returned)", shown)
-        self.assertIn(f"the questions the first search did not find, on {sc} (4: 4 open, 0 aimed at by a change, "
-                      f"0 left). The search phase goes on while one is not left:", shown)
+        self.assertIn(f"the questions the first search did not find, on {sc} (4: 4 open, 0 aimed at by a change not "
+                      f"decided yet, 0 left). The search phase goes on while one is not left:", shown)
         self.assertIn("  q3: never returned; open\n    s.city: no_trace (it was searched for and did not come back; "
                       "the check holds no trace of why): a target of its kind was sent and it did "
                       "not come back; the check holds no trace of where it ranked. What moves it: ", shown)
@@ -4423,10 +4423,15 @@ class SearchFirstTest(Base):
         self.assertEqual([(x["qid"], x["outcome"], x["state"]) for x in rep["not_found_first"]],
                          [(q, "never", "open") for q in ("q0", "q1", "q2", "q3")])
         self.assertEqual(rep["not_found_first"][3]["causes"][0]["cause"], "no_trace")
-        # An open change that aims at a question: aimed at, and said with the change.
+        # A change still open that aims at a question: aimed at, and said with the change. Dropped, it leaves
+        # the question open again.
         wf = self.state()["workflow"]
         self.R("candidate", "--targets", "q3", "--title", "city")
         self.assertIn(f"  q3: never returned; aimed ({wf}_c1 aims at it)", self.R("show")[1])
+        self.served = "bad"
+        self.R("measure", "--search")
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "dropped")
+        self.assertIn("  q3: never returned; open\n", self.R("show")[1])
 
     def test_the_first_search_count_is_a_headline_beside_answers_right_at_the_start_and_now(self):
         self.baseline()
@@ -4453,29 +4458,43 @@ class SearchFirstTest(Base):
         self.assertIn(f"# headline: found by the first search on every stored try, working questions that have a "
                       f"route: 6 of 10 ({sc0}) at the start of the run, 9 of 10 ({sc1}) now", self.err)
 
-    def test_a_question_a_kept_change_aimed_at_and_did_not_fix_is_aimed_at_and_asks_no_reason_to_leave(self):
-        """Each question the first search did not find is aimed at, left or open. One a kept change aimed at
-        is not open: the phase goes on (the loop may aim at it again), and leaving it asks for no reason."""
+    def test_a_question_a_kept_change_aimed_at_and_did_not_fix_is_open_again_and_holds_the_gate_shut(self):
+        """Each question the first search did not find is aimed at, left or open. "Aimed at" holds only while
+        the change that aims at it is still open. Once that change is decided, kept or dropped, a question
+        still not found is open again: a kept change that helped another question did not settle this one."""
         self.baseline()
         wf = self.state()["workflow"]
         self.R("measure", "--search")
         self.R("candidate", "--targets", "q0,q1,q2,q3", "--title", "region and city")
+        # While the change is open, its four questions are aimed at.
+        rep = json.loads(self.R("show", "--json")[1])
+        self.assertEqual([(x["qid"], x["state"], x["why"]) for x in rep["not_found_first"]],
+                         [(q, "aimed", f"{wf}_c1 aims at it") for q in ("q0", "q1", "q2", "q3")])
         self.served = "good"
         self.R("measure", "--search")
+        # Kept: it gave q0, q1 and q2 a better search outcome, and not q3, which is open again.
+        self.assertEqual(self.state()["candidates"]["1"]["search"]["result"], "kept")
         rep = json.loads(self.R("show", "--json")[1])
-        self.assertEqual((rep["phase"]["phase"], rep["phase"]["open"]), ("search", []))
+        self.assertEqual((rep["phase"]["phase"], rep["phase"]["open"]), ("search", ["q3"]))
+        self.assertEqual([(x["qid"], x["state"], x["why"]) for x in rep["not_found_first"]], [("q3", "open", "")])
+        self.assertIn("(1: 1 open, 0 aimed at by a change not decided yet, 0 left)", self.R("show")[1])
+        self.assertIn("1 question(s): R candidate --targets q3", self.first_next())
+        # So leaving the search phase is refused: the answer check of the kept edit asks for a reason.
+        paid = len(self.answer_runs())
+        said = self.refused("measure")
+        self.assertIn(f"the answer check of the kept edits ({wf}_c1) ends the search phase. 1 question(s) the first "
+                      f"search did not find are open (q3 (no_trace))", said)
+        self.assertIn("Reason code: search_open", said)
+        self.assertEqual(len(self.answer_runs()), paid)
+        self.assertEqual(self.rows("opt_candidate__")[0]["gates"], "")
+        # And so is an answer candidate. With a reason it goes on, and q3 is then left with that reason.
+        self.assertIn("this candidate ends it. 1 question(s) the first search did not find are open",
+                      self.refused("candidate", "--targets", "q4", "--title", "t", "--skip-search", "a guide"))
+        self.assertEqual(self.R("measure", "--why", "the city is in no table")[0], 0)
+        self.assertEqual(self.phase()["why"], "the city is in no table")
+        rep = json.loads(self.R("show", "--json")[1])
         self.assertEqual([(x["qid"], x["state"], x["why"]) for x in rep["not_found_first"]],
-                         [("q3", "aimed", f"{wf}_c1 aims at it")])
-        # The next step aims at it again, and says it was aimed at before.
-        self.assertIn("1 question(s), each aimed at by a kept change and still not found: R candidate --targets q3",
-                      self.first_next())
-        # The answer check of the kept edits leaves the search phase: nobody is asked, and the rule's own
-        # words are stored as the reason.
-        self.assertEqual(self.R("measure")[0], 0)
-        self.assertIn("No question the first search did not find is open, so no reason is asked for.", self.err)
-        row = self.rows("opt_candidate__")[0]
-        self.assertEqual((row["gates"], row["why"]), ("search_open", record.NONE_OPEN_REASON))
-        self.assertEqual(self.phase()["why"], record.NONE_OPEN_REASON)
+                         [("q3", "left", "the city is in no table")])
 
     def probe_agent(self, calls_for=lambda q: True):
         """A fake probe agent: for each question it sends one search, `total <q>` and `region <q>` (which a

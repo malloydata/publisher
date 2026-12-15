@@ -163,10 +163,12 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       stands (`not_found_first` in `scripts/boxes/loop_rules.py`). `R show`
       lists each with its search outcome, the cause Diagnose named for each
       field its first search lacked, with the row of the server's trace
-      that shows it, and its state: aimed at by an open or kept change;
+      that shows it, and its state: aimed at by a change not decided yet;
       left, when no cause of it is one a search change can act on (the
       server's, or a fix the stored searches cannot show) or the phase was
-      ended with a written reason; or open. The causes are one list
+      ended with a written reason; or open. Once the change that aimed at
+      it is decided, kept or dropped, a question still not found is open
+      again: a kept change that helped another question did not settle it. The causes are one list
       (`SEARCH_CAUSES` in `scripts/boxes/diagnose_rules.py`; eval-diagnose,
       "The cause of a search miss"), and each has one generic fix and kind
       of edit (eval-improve, "The fix for each cause of a search miss").
@@ -194,8 +196,8 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       cause. It does not end at the bar. Until then, leaving it (an answer
       candidate, or the answer check of the kept edits) is refused while a
       question is open; `--why "<reason>"` ends it early, stored, and the
-      questions still open are then left with that reason. With none open,
-      nobody is asked. A `define` edit is an answer candidate by its kind.
+      questions still open are then left with that reason. A `define` edit
+      is an answer candidate by its kind.
       Any other kind is a search candidate while the phase is open, unless
       `--skip-search "<why>"` says search cannot see it (it changes only a
       guide or a convention). The count of questions the first search
