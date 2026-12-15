@@ -5,6 +5,7 @@ import type { Storage } from "@google-cloud/storage";
 import * as fs from "fs";
 import * as path from "path";
 import { logger } from "../../logger";
+import { redactLocation } from "../../redaction";
 import {
    assertSafeEnvironmentPath,
    safeJoinUnderRoot,
@@ -52,26 +53,30 @@ export class GcsPackageSource implements PackageSource {
       if (isCompressedFile) {
          // One archive, extracted beside itself into the target, then removed.
          const archivePath = `${absoluteDirPath}.zip`;
-         await downloadAndUnzip(archivePath, async () => {
-            await fs.promises.mkdir(path.dirname(archivePath), {
-               recursive: true,
-            });
-            await settledOrThrow(
-               files
-                  .filter((file) => !file.name.endsWith("/"))
-                  .map(async (file) => {
-                     // Not started once cancelled: only a download already
-                     // running is left to finish unwaited.
-                     signal?.throwIfAborted();
-                     return fs.promises.writeFile(
-                        archivePath,
-                        await unlessAborted(file.download(), signal).catch(
-                           failed,
-                        ),
-                     );
-                  }),
-            );
-         });
+         await downloadAndUnzip(
+            archivePath,
+            async () => {
+               await fs.promises.mkdir(path.dirname(archivePath), {
+                  recursive: true,
+               });
+               await settledOrThrow(
+                  files
+                     .filter((file) => !file.name.endsWith("/"))
+                     .map(async (file) => {
+                        // Not started once cancelled: only a download already
+                        // running is left to finish unwaited.
+                        signal?.throwIfAborted();
+                        return fs.promises.writeFile(
+                           archivePath,
+                           await unlessAborted(file.download(), signal).catch(
+                              failed,
+                           ),
+                        );
+                     }),
+               );
+            },
+            redactLocation(gcsPath),
+         );
          logger.info(
             `Downloaded GCS zip file ${gcsPath} to ${absoluteDirPath}`,
          );

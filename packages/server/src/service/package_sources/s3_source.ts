@@ -5,6 +5,7 @@ import { GetObjectCommand, type S3 } from "@aws-sdk/client-s3";
 import * as fs from "fs";
 import * as path from "path";
 import { logger } from "../../logger";
+import { redactLocation } from "../../redaction";
 import {
    assertSafeEnvironmentPath,
    safeJoinUnderRoot,
@@ -50,24 +51,28 @@ export class S3PackageSource implements PackageSource {
       if (isCompressedFile) {
          // One archive, extracted beside itself into the target, then removed.
          const zipFilePath = `${absoluteDirPath}.zip`;
-         await downloadAndUnzip(zipFilePath, async () => {
-            await fs.promises.mkdir(path.dirname(zipFilePath), {
-               recursive: true,
-            });
-            const command = new GetObjectCommand({
-               Bucket: bucketName,
-               Key: prefix,
-            });
-            // Before the request: a cancel during the mkdir above starts no
-            // credential lookup or request.
-            signal?.throwIfAborted();
-            const item = await unlessAborted(
-               s3Client.send(command, abort),
-               signal,
-            ).catch(failed);
-            if (!item.Body) throw nothingAt(s3Path);
-            await writeBody(item.Body, zipFilePath);
-         });
+         await downloadAndUnzip(
+            zipFilePath,
+            async () => {
+               await fs.promises.mkdir(path.dirname(zipFilePath), {
+                  recursive: true,
+               });
+               const command = new GetObjectCommand({
+                  Bucket: bucketName,
+                  Key: prefix,
+               });
+               // Before the request: a cancel during the mkdir above starts no
+               // credential lookup or request.
+               signal?.throwIfAborted();
+               const item = await unlessAborted(
+                  s3Client.send(command, abort),
+                  signal,
+               ).catch(failed);
+               if (!item.Body) throw nothingAt(s3Path);
+               await writeBody(item.Body, zipFilePath);
+            },
+            redactLocation(s3Path),
+         );
          logger.info(`Downloaded S3 zip file ${s3Path} to ${absoluteDirPath}`);
          return;
       }

@@ -59,67 +59,77 @@ export class HttpsArchivePackageSource implements PackageSource {
       const archivePath = `${absoluteDirPath}.zip`;
       const signal = opts?.signal;
       signal?.throwIfAborted();
-      await downloadAndUnzip(archivePath, async () => {
-         await fs.promises.mkdir(path.dirname(archivePath), {
-            recursive: true,
-         });
-         // A location that fails is `PACKAGE_FETCH_FAILED`, 424 when it
-         // answered no and 502 when it could not be reached
-         // (classifyFetchFailure), the message naming the class and never the
-         // upstream status or errno; the log keeps them. This disk's own
-         // failure (ENOSPC) is a 5xx with no reason, and an abort is the
-         // load's, passing as raised.
-         const unanswered = (error: unknown): never => {
-            if (signal?.aborted) throw signal.reason ?? error;
-            if (error instanceof PayloadTooLargeError) throw error;
-            if (
-               error instanceof HttpFetchError &&
-               error.code === "ERR_INVALID_URL"
-            ) {
-               throw new PackageVersionError(
-                  "INVALID_REQUEST",
-                  `The package location ${named} is not a valid URL.`,
-               );
-            }
-            // This disk's own failure: the code, and no path of the server's.
-            if (
-               !(error instanceof HttpFetchError) &&
-               isLocalWriteError(error)
-            ) {
-               throw Object.assign(
-                  new Error(
-                     `Could not write the package archive from ${named}: ${transportCode(error)}`,
-                  ),
-                  { code: (error as { code?: unknown }).code },
-               );
-            }
-            const failure = classifyFetchFailure(error);
-            logger.warn(`Failed to download the package archive ${named}`, {
-               failure,
-               ...(error instanceof HttpFetchError && error.status !== undefined
-                  ? { status: error.status }
-                  : {}),
-               code: transportCode(error),
+      await downloadAndUnzip(
+         archivePath,
+         async () => {
+            await fs.promises.mkdir(path.dirname(archivePath), {
+               recursive: true,
             });
-            // A transport error's own text can carry the URL: only a redacted one is kept as the cause.
-            throw new PackageFetchFailedError(
-               `Could not download the package from ${named}: ${fetchFailureWords(failure)}.`,
-               failure,
-               error instanceof HttpFetchError ? { cause: error } : undefined,
-            );
-         };
-         const { body } = await httpsGet(
-            location,
-            "the package",
-            this.fetchImpl,
-            signal,
-         ).catch(unanswered);
-         await writeBody(
-            { transformToWebStream: () => capped(body!, named, this.maxBytes) },
-            archivePath,
-         ).catch(unanswered);
-         await assertZip(named, archivePath);
-      });
+            // A location that fails is `PACKAGE_FETCH_FAILED`, 424 when it
+            // answered no and 502 when it could not be reached
+            // (classifyFetchFailure), the message naming the class and never the
+            // upstream status or errno; the log keeps them. This disk's own
+            // failure (ENOSPC) is a 5xx with no reason, and an abort is the
+            // load's, passing as raised.
+            const unanswered = (error: unknown): never => {
+               if (signal?.aborted) throw signal.reason ?? error;
+               if (error instanceof PayloadTooLargeError) throw error;
+               if (
+                  error instanceof HttpFetchError &&
+                  error.code === "ERR_INVALID_URL"
+               ) {
+                  throw new PackageVersionError(
+                     "INVALID_REQUEST",
+                     `The package location ${named} is not a valid URL.`,
+                  );
+               }
+               // This disk's own failure: the code, and no path of the server's.
+               if (
+                  !(error instanceof HttpFetchError) &&
+                  isLocalWriteError(error)
+               ) {
+                  throw Object.assign(
+                     new Error(
+                        `Could not write the package archive from ${named}: ${transportCode(error)}`,
+                     ),
+                     { code: (error as { code?: unknown }).code },
+                  );
+               }
+               const failure = classifyFetchFailure(error);
+               logger.warn(`Failed to download the package archive ${named}`, {
+                  failure,
+                  ...(error instanceof HttpFetchError &&
+                  error.status !== undefined
+                     ? { status: error.status }
+                     : {}),
+                  code: transportCode(error),
+               });
+               // A transport error's own text can carry the URL: only a redacted one is kept as the cause.
+               throw new PackageFetchFailedError(
+                  `Could not download the package from ${named}: ${fetchFailureWords(failure)}.`,
+                  failure,
+                  error instanceof HttpFetchError
+                     ? { cause: error }
+                     : undefined,
+               );
+            };
+            const { body } = await httpsGet(
+               location,
+               "the package",
+               this.fetchImpl,
+               signal,
+            ).catch(unanswered);
+            await writeBody(
+               {
+                  transformToWebStream: () =>
+                     capped(body!, named, this.maxBytes),
+               },
+               archivePath,
+            ).catch(unanswered);
+            await assertZip(named, archivePath);
+         },
+         named,
+      );
       logger.info(`Downloaded package archive ${named} to ${absoluteDirPath}`);
    }
 }

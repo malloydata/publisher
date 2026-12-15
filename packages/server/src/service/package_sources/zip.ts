@@ -37,10 +37,12 @@ export const EXTRACT_LIMITS: ExtractLimits = {
 export async function downloadAndUnzip(
    archivePath: string,
    download: () => Promise<void>,
+   /** What a refusal names the archive as: its redacted location, never this server's path. */
+   label?: string,
 ): Promise<string> {
    try {
       await download();
-      return await unzipEnvironment(archivePath);
+      return await unzipEnvironment(archivePath, label);
    } finally {
       await fs.promises.rm(archivePath, { force: true }).catch((error) =>
          logger.warn("Could not remove a downloaded package archive", {
@@ -88,7 +90,10 @@ export async function writeBody(
  * (`<dir>/pkg.zip` -> `<dir>/pkg`), replacing whatever is there, and return
  * that directory. Only for an archive the server downloaded itself.
  */
-export async function unzipEnvironment(absoluteEnvironmentPath: string) {
+export async function unzipEnvironment(
+   absoluteEnvironmentPath: string,
+   label?: string,
+) {
    assertSafeEnvironmentPath(absoluteEnvironmentPath);
    // Extracts to a sibling directory named for the archive. The check is in
    // the one shape CodeQL's js/path-injection accepts as a barrier (an
@@ -103,7 +108,9 @@ export async function unzipEnvironment(absoluteEnvironmentPath: string) {
          `Refusing to unzip "${absoluteEnvironmentPath}": target escapes its directory`,
       );
    }
-   await extractZipInto(absoluteEnvironmentPath, unzippedEnvironmentPath);
+   await extractZipInto(absoluteEnvironmentPath, unzippedEnvironmentPath, {
+      label,
+   });
    return unzippedEnvironmentPath;
 }
 
@@ -117,7 +124,10 @@ export async function unzipEnvironment(absoluteEnvironmentPath: string) {
 export async function extractZipInto(
    archivePath: string,
    targetDir: string,
-   limits: ExtractLimits = EXTRACT_LIMITS,
+   {
+      limits = EXTRACT_LIMITS,
+      label = path.basename(archivePath),
+   }: { limits?: ExtractLimits; label?: string } = {},
 ) {
    const startedAt = Date.now();
    logger.info(`Detected zip file at "${archivePath}". Unzipping...`);
@@ -144,7 +154,7 @@ export async function extractZipInto(
                0o120000
             ) {
                throw new PackageArchiveInvalidError(
-                  `Refusing to unzip "${archivePath}": entry "${entry.fileName}" is a symbolic link`,
+                  `Refusing to unzip ${label}: entry "${entry.fileName}" is a symbolic link`,
                );
             }
             entryCount += 1;
@@ -152,12 +162,12 @@ export async function extractZipInto(
             // yauzl holds each entry to its declared size, so the sum bounds what the extract writes.
             if (entryCount > limits.maxEntries) {
                throw new PayloadTooLargeError(
-                  `Refusing to unzip "${archivePath}": it holds more than ${limits.maxEntries} entries, which is fixed.`,
+                  `Refusing to unzip ${label}: it holds more than ${limits.maxEntries} entries, which is fixed.`,
                );
             }
             if (totalUncompressedBytes > limits.maxBytes) {
                throw new PayloadTooLargeError(
-                  `Refusing to unzip "${archivePath}": it expands past ${limits.maxBytes} bytes, which is fixed.`,
+                  `Refusing to unzip ${label}: it expands past ${limits.maxBytes} bytes, which is fixed.`,
                );
             }
          },
@@ -176,8 +186,13 @@ export async function extractZipInto(
          !(error instanceof PayloadTooLargeError) &&
          (error as NodeJS.ErrnoException).syscall === undefined
       ) {
+         // The library's text and this server's path stay in the log and the cause.
+         logger.warn(`Refused to unzip ${label}: not a readable zip archive`, {
+            archivePath,
+            error: error.message,
+         });
          throw new PackageArchiveInvalidError(
-            `Refusing to unzip "${archivePath}": it is not a readable zip archive (${error.message})`,
+            `Refusing to unzip ${label}: it is not a readable zip archive`,
             { cause: error },
          );
       }

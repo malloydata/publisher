@@ -68,11 +68,17 @@ describe("downloadAndUnzip removes the downloaded archive", () => {
    });
 
    it("when the archive cannot be extracted, with no partial folder left", async () => {
-      await expect(
-         downloadAndUnzip(archivePath, async () => {
-            fs.writeFileSync(archivePath, "not a zip archive at all");
-         }),
-      ).rejects.toThrow(/end of central directory/i);
+      const error = await downloadAndUnzip(archivePath, async () => {
+         fs.writeFileSync(archivePath, "not a zip archive at all");
+      }).then(
+         () => undefined,
+         (e: Error) => e,
+      );
+      expect(error).toBeInstanceOf(PackageArchiveInvalidError);
+      // The library's text is the cause's, for the log; the message has none of it.
+      expect((error!.cause as Error).message).toMatch(
+         /end of central directory/i,
+      );
 
       expect(fs.existsSync(archivePath)).toBe(false);
       expect(fs.readdirSync(staging)).toEqual([]);
@@ -98,7 +104,7 @@ describe("extractZipInto bounds what an archive may write", () => {
       const archive = path.join(dir, "a.zip");
       fs.writeFileSync(archive, storedZip(entries));
       const target = path.join(dir, "out");
-      const error = await extractZipInto(archive, target, limits).then(
+      const error = await extractZipInto(archive, target, { limits }).then(
          () => undefined,
          (e: unknown) => e,
       );
@@ -115,6 +121,7 @@ describe("extractZipInto bounds what an archive may write", () => {
       });
       expect(error).toBeInstanceOf(PayloadTooLargeError);
       expect((error as Error).message).toContain("past 150 bytes");
+      expect((error as Error).message).not.toContain(dir);
    });
 
    it("refuses with a 413 an archive with more entries than the cap", async () => {
@@ -155,6 +162,9 @@ describe("extractZipInto answers an archive it will not extract as PACKAGE_ARCHI
 
    const invalid = (error: Error) => {
       expect(error).toBeInstanceOf(PackageArchiveInvalidError);
+      // The client message names the archive, never this server's work directory or the library's text.
+      expect(error.message).not.toContain(dir);
+      expect(error.message).not.toMatch(/\/tmp|end of central directory/i);
       const { status, json } = internalErrorToHttpError(error, { log: false });
       expect({ status, reason: (json as { reason?: string }).reason }).toEqual({
          status: 400,
