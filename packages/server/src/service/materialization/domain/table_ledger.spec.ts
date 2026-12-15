@@ -251,6 +251,17 @@ describe("supersededGenerations", () => {
       expect(tables(supersededGenerations(runs, "4", LATER))).toEqual([[1, 2]]);
    });
 
+   it("decides a long history in one pass: 20,000 full builds", () => {
+      const n = 20_000;
+      const runs = line(...Array.from({ length: n }, (_, i) => [gen(i + 1)]));
+      const started = performance.now();
+      const out = supersededGenerations(runs, String(n), n * 3_600_000);
+      // Quadratic in the generations, this took minutes; linear, well under
+      // a second.
+      expect(performance.now() - started).toBeLessThan(3_000);
+      expect(out.length).toBe(n - 2);
+   });
+
    it("keeps a generation superseded less than the grace ago", () => {
       const runs = line([gen(1)], [gen(2)], [gen(3)], [gen(4)]);
       // g2 was superseded at 3h, g1 at 2h.

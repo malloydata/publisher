@@ -249,14 +249,13 @@ export function supersededGenerations(
             ? ordered[0]
             : ordered.find((s) => s.generation < top);
       if (previous) keptGenerations.add(previous);
+      // When each stopped being the newest: the first commit of a newer
+      // one. Walked newest first, carrying the earliest such commit, so the
+      // pass is linear in the generations (a long history has thousands).
+      let supersededAt = Infinity;
       for (const s of ordered) {
-         // When it stopped being the newest: the first commit of a newer one.
-         const supersededAt = Math.min(
-            ...ordered
-               .filter((n) => n.generation > s.generation)
-               .map((n) => n.firstNamedAt),
-         );
          if (!(supersededAt <= settledBefore)) keptGenerations.add(s);
+         supersededAt = Math.min(supersededAt, s.firstNamedAt);
       }
    }
    const out: ManifestEntry[][] = [];
