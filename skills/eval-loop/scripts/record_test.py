@@ -4370,6 +4370,200 @@ class SearchFirstTest(Base):
         self.R("candidate", "--targets", "q0", "--title", "a definition")
         self.assertEqual(self.R("measure")[0], 0)
 
+    def test_r_show_lists_each_question_the_first_search_did_not_find_with_its_outcome_cause_and_state(self):
+        self.baseline()
+        self.R("measure", "--search")
+        shown = self.R("show")[1]
+        sc = self.state()["search"]["base"]
+        # The one sentence of the check, then the questions, each with its search outcome, cause and state.
+        self.assertIn("for 6 of 10 questions (6 on the first source returned)", shown)
+        self.assertIn(f"the questions the first search did not find, on {sc} (4: 4 open, 0 aimed at by a change, "
+                      f"0 left). The search phase goes on while one is not left:", shown)
+        self.assertIn("  q3: never returned; open\n    s.city: no_trace (a search of its kind was sent and it did "
+                      "not come back; the check holds no trace of why): a target of its kind was sent and it did "
+                      "not come back; the check holds no trace of where it ranked. What moves it: ", shown)
+        rep = json.loads(self.R("show", "--json")[1])
+        self.assertEqual([(x["qid"], x["outcome"], x["state"]) for x in rep["not_found_first"]],
+                         [(q, "never", "open") for q in ("q0", "q1", "q2", "q3")])
+        self.assertEqual(rep["not_found_first"][3]["causes"][0]["cause"], "no_trace")
+        # An open change that aims at a question: aimed at, and said with the change.
+        wf = self.state()["workflow"]
+        self.R("candidate", "--targets", "q3", "--title", "city")
+        self.assertIn(f"  q3: never returned; aimed ({wf}_c1 aims at it)", self.R("show")[1])
+
+    def test_the_first_search_count_is_a_headline_beside_answers_right_at_the_start_and_now(self):
+        self.baseline()
+        self.R("measure", "--search")
+        shown = self.R("show")[1]
+        sc0 = self.state()["search"]["base"]
+        self.assertIn("headline: answers right on every try, working questions: 10 of 10 (check 1) (the start of "
+                      "the run, and now)", shown)
+        self.assertIn(f"headline: found by the first search on every stored try, working questions that have a "
+                      f"route: 6 of 10 ({sc0}) (the start of the run, and now)", shown)
+        self.R("candidate", "--targets", "q0,q1,q2", "--title", "region")
+        self.served = "good"
+        self.R("measure", "--search")
+        sc1 = self.state()["candidates"]["1"]["search"]["scorecard"]
+        rep = json.loads(self.R("show", "--json")[1])
+        self.assertEqual(rep["headline"]["search"], {"start": {"found": 6, "of": 10, "scorecard": sc0},
+                                                     "now": {"found": 9, "of": 10, "scorecard": sc1}})
+        self.assertEqual(rep["headline"]["answers"]["start"], {"check": 1, "right": 10, "of": 10})
+        self.assertIn(f"6 of 10 ({sc0}) at the start of the run, 9 of 10 ({sc1}) now", self.R("show")[1])
+        # R end says both numbers again, at the end of the run.
+        self.R("reject", "--reason", "other", "--note", "n") if self.state().get("open") else None
+        self.R("end", "--status", "stopped", "--reason", "turn_limit")
+        self.assertIn("# headline: answers right on every try, working questions: 10 of 10 (check 1)", self.err)
+        self.assertIn(f"# headline: found by the first search on every stored try, working questions that have a "
+                      f"route: 6 of 10 ({sc0}) at the start of the run, 9 of 10 ({sc1}) now", self.err)
+
+    def test_a_question_a_kept_change_aimed_at_and_did_not_fix_is_aimed_at_and_asks_no_reason_to_leave(self):
+        """Each question the first search did not find is aimed at, left or open. One a kept change aimed at
+        is not open: the phase goes on (the loop may aim at it again), and leaving it asks for no reason."""
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q0,q1,q2,q3", "--title", "region and city")
+        self.served = "good"
+        self.R("measure", "--search")
+        rep = json.loads(self.R("show", "--json")[1])
+        self.assertEqual((rep["phase"]["phase"], rep["phase"]["open"]), ("search", []))
+        self.assertEqual([(x["qid"], x["state"], x["why"]) for x in rep["not_found_first"]],
+                         [("q3", "aimed", f"{wf}_c1 aims at it")])
+        # The next step aims at it again, and says it was aimed at before.
+        self.assertIn("1 question(s), each aimed at by a kept change and still not found: R candidate --targets q3",
+                      self.first_next())
+        # The answer check of the kept edits leaves the search phase: nobody is asked, and the rule's own
+        # words are stored as the reason.
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertIn("No question the first search did not find is open, so no reason is asked for.", self.err)
+        row = self.rows("opt_candidate__")[0]
+        self.assertEqual((row["gates"], row["why"]), ("search_open", record.NONE_OPEN_REASON))
+        self.assertEqual(self.phase()["why"], record.NONE_OPEN_REASON)
+
+    def probe_agent(self, calls_for=lambda q: True):
+        """A fake probe agent: for each question it sends one search, `total <q>` and `region <q>` (which a
+        served `good` returns), and costs 2 cents. Returns the list of what it was started with."""
+        import search_probe
+        started = []
+
+        def spawn(prompt, **kw):
+            started.append({"prompt": prompt, **kw})
+            q = prompt.split("Question: ")[1].splitlines()[0]
+            qid = q.split()[-1].rstrip("?")
+            events = [{"type": "assistant", "message": {"content": [{
+                "type": "tool_use", "id": "t1", "name": "mcp__publisher__get_context", "input": {
+                    "search_targets": [{"target_type": "measure", "search_text": f"total {qid}"},
+                                       {"target_type": "dimension", "search_text": f"region {qid}"}],
+                    "scopes": [{"environment": "e", "package": TARGET}]}}]}}] if calls_for(qid) else []
+            return argparse.Namespace(events=events, cost_usd=0.02, text="{}", error=None)
+        saved = search_probe.SPAWN
+        search_probe.SPAWN = spawn
+        self.addCleanup(setattr, search_probe, "SPAWN", saved)
+        return started
+
+    def questions(self):
+        """The set's cases with a question text each, as a real set has: the probe asks with it."""
+        rows = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps({**r, "question": f"what about {r['qid']}?"}) + "\n"
+                                                      for r in rows))
+
+    def test_a_server_that_searches_another_way_than_the_stored_tries_is_said_with_the_probe_that_fixes_it(self):
+        from boxes import pin
+        self.questions()
+        self.baseline()
+        plain = pin.subject
+        with mock.patch.object(pin, "subject", lambda server: dataclasses.replace(plain(server), search_mode="lexical+model")):
+            self.R("measure", "--search")
+        # (A mode ranked the same way: a check of a server ranked by embeddings waits for an answer that says so.)
+        # The stored tries are sent, and the line says why only their first search is like for like.
+        self.assertIn("10 question(s) from what the answerer sent", self.err)
+        self.assertIn("the stored tries were made on a server that searched as lexical (ranked by keywords, top hits "
+                      "only), and the server now searches as lexical+model", self.err)
+        self.assertIn("only each try's first search is like for like", self.err)
+        self.assertIn("R measure --search --probe (one small agent call a question, about $", self.err)
+
+    def test_a_server_that_searches_as_the_stored_tries_did_is_sent_them_and_nothing_is_said_of_a_probe(self):
+        self.baseline()
+        self.R("measure", "--search")
+        self.assertIn("10 question(s) from what the answerer sent", self.err)
+        self.assertNotIn("--probe", self.err)
+
+    def test_the_probe_makes_the_searches_again_and_the_check_sends_them_and_says_so(self):
+        from boxes import pin
+        self.questions()
+        started = self.probe_agent()
+        self.baseline()
+        wf = self.state()["workflow"]
+        plain = pin.subject
+        picked = mock.patch.object(pin, "subject", lambda server: dataclasses.replace(
+            plain(server), search_mode="lexical+model"))
+        with picked:
+            self.R("measure", "--search")
+            stored = self.state()["search"]
+            paid = len(self.answer_runs())
+            self.R("measure", "--search", "--probe")
+        label = f"p-{wf}-1"
+        # One agent a question, with get_context only and the question; no answer run was started.
+        self.assertEqual(len(started), 10)
+        self.assertEqual(tuple(started[0]["tools"])[0], "mcp__publisher__get_context")
+        self.assertIn("mcp__publisher__execute_query", started[0]["blocked"])
+        self.assertNotIn("golden", started[0]["prompt"].lower())
+        self.assertEqual(len(self.answer_runs()), paid)
+        # Its calls are a run of tries, and the base's search check was made again from them.
+        self.assertIn(f"# search probe {label}: 10 question(s), one agent call each with get_context only", self.err)
+        self.assertIn("search probe: 10 of 10 question(s) searched, $0.20", self.err)
+        self.assertIn(f"# searches: the search probe's tries ({label}), made on this model as the server searches now "
+                      f"(lexical+model", self.err)
+        st = self.state()
+        self.assertEqual((st["search"]["runs"], st["search_n"]), ([label], 2))
+        self.assertNotEqual(st["search"]["base"], stored["base"])
+        self.assertEqual(st["search_probe"], {"label": label, "content": "c0ffee", "mode": "lexical+model"})
+        # The check's tries name the probe's run, in the record, and are read by the one measure of search.
+        tries = [r for r in self.rows("opt_search_try__") if r["scorecard_id"] == st["search"]["base"]]
+        self.assertEqual({r["run"] for r in tries}, {label})
+        self.assertEqual(len(tries), 10)
+        # What it cost is charged to the run, under its own name.
+        self.assertEqual([(r["what"], r["usd"]) for r in self.rows("opt_spend__") if r["what"] == "search_probe"],
+                         [("search_probe", "0.2")])
+        self.assertIn("the search probe $0.20", self.R("show")[1])
+        with picked:
+            # A change is then checked with the same searches: the probe's.
+            self.R("candidate", "--targets", "q0,q1,q2", "--title", "region")
+            self.served = "good"
+            self.R("measure", "--search")
+            self.assertEqual(self.state()["candidates"]["1"]["search"]["result"], "kept")
+            # After a change was decided, the base is not probed again; nor is a change itself.
+            self.assertIn("were already decided against the base's search check", self.refused("measure", "--search", "--probe"))
+        # Resumed, the loop still names the probe's run as the one whose tries it sends.
+        before = self.state()
+        (self.out / "state.json").unlink()
+        self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
+        after = self.state()
+        self.assertEqual(after["search"]["runs"], [label])
+        self.assertEqual((after["search_probe"]["label"], after["probe_n"], after["probe_usd"]), (label, 1, before["probe_usd"]))
+
+    def test_the_probe_is_a_paid_step_behind_the_budget_and_goes_with_the_search_check(self):
+        self.questions()
+        started = self.probe_agent()
+        self.baseline()
+        self.assertIn("--probe makes the searches of the free search check again", self.refused("measure", "--probe"))
+        st = record.State.load(self.out)
+        st["budget_usd"] = 0.0001
+        st.save()
+        said = self.refused("measure", "--search", "--probe")
+        self.assertIn("the search probe of 10 question(s) would cost about $", said)
+        self.assertIn("Reason code: budget_reached", said)
+        self.assertEqual(started, [])
+        # A probe is of the base: with a change open it is refused.
+        st = record.State.load(self.out)
+        st["budget_usd"] = 1000
+        st.save()
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q3", "--title", "city")
+        self.assertIn("a change is checked with the searches its base was checked with",
+                      self.refused("measure", "--search", "--probe"))
+        self.assertEqual(started, [])
+
     def test_a_question_of_an_open_search_finding_is_a_target_of_a_search_candidate(self):
         self.baseline()
         wf = self.state()["workflow"]

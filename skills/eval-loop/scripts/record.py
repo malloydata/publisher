@@ -462,7 +462,9 @@ ISSUE_STATUSES = tuple(sorted(_ISSUE_STATUSES))
 
 
 # What a `spend` row is for (spend).
-SPEND_KINDS = ("judge_check", "golden_routes", "agent_call")
+SPEND_KINDS = ("judge_check", "golden_routes", "agent_call", "search_probe")
+# Which total of the state each kind of spend is added to (spend, restore_spend): spend_by_step reads them.
+SPEND_KEY = {"agent_call": "agent_usd", "search_probe": "probe_usd"}
 
 # table -> (key columns, [(column, type, allowed values or None)])
 SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | None]]]] = {
@@ -5698,6 +5700,9 @@ def cmd_measure(a) -> int:
     open_ = st.open_candidate() if kind == "quality" else None
     if open_ and open_[1].get("kind", "quality") == "quality" and not a.rerun and not a.confirm:
         edit_checks(a, st, open_[1], BEFORE_MEASURED)
+    if getattr(a, "probe", False) and not getattr(a, "search", False):
+        raise Refused("--probe makes the searches of the free search check again, so it goes with --search.",
+                      "R measure --search --probe")
     if getattr(a, "search", False):
         if kind != "quality" or a.select or a.quick or a.rerun or a.confirm or a.slice or a.workload or extra:
             raise Refused("--search is the search check, alone: it answers nothing, so it takes no "
@@ -5917,6 +5922,7 @@ def spend_by_step(a, st: State) -> list[tuple[str, float]]:
     add("the flip classifier of those runs", flips[0])
     add("diagnose of those runs", diag)
     add("the agent calls of eval.py optimize", float(st.get("agent_usd") or 0))
+    add("the search probe", float(st.get("probe_usd") or 0))
     return out
 
 
@@ -5944,12 +5950,13 @@ def budget_line(a, st: State) -> str:
 
 def spend(a, st: State, what: str, usd, cid: str = "") -> None:
     """Charge the run for something it paid for that no run folder holds (SPEND_KINDS): added to the
-    state's total (`agent_usd` for an agent call of eval.py optimize, else `extra_usd`), which
+    state's total (SPEND_KEY: `agent_usd` for an agent call of eval.py optimize, `probe_usd` for the search
+    probe, else `extra_usd`), which
     spend_by_step reads, and written as a `spend` row, which is all a resume has of it."""
     usd = float(usd or 0)
     if usd <= 0:
         return
-    key = "agent_usd" if what == "agent_call" else "extra_usd"
+    key = SPEND_KEY.get(what, "extra_usd")
     st[key] = round(float(st.get(key) or 0) + usd, 4)
     if st.get("workflow"):
         n = int(st.get("spend_n") or 0) + 1
@@ -5969,7 +5976,7 @@ def restore_spend(st: State, rows: list[dict], candidates: list[dict]) -> None:
             usd = float(r.get("usd") or 0)
         except ValueError:
             continue
-        key = "agent_usd" if r.get("what") == "agent_call" else "extra_usd"
+        key = SPEND_KEY.get(r.get("what") or "", "extra_usd")
         st[key] = round(float(st.get(key) or 0) + usd, 4)
         st["spend_n"] = max(int(st.get("spend_n") or 0), int(r.get("n") or 0))
         if r.get("what") == "golden_routes" and r.get("candidate_id"):
@@ -7034,6 +7041,15 @@ def measure_search(a, st: State) -> int:
                       "then R check")
     oc = st.open_candidate()
     sr = st.get("search") or {}
+    probing = bool(getattr(a, "probe", False))
+    if probing and oc:
+        raise Refused(f"the search probe makes the base's searches again, and {oc[1]['id']} is open: a change is "
+                      f"checked with the searches its base was checked with.",
+                      "R measure --search, without --probe, on the edit")
+    if probing and sr.get("decisions"):
+        raise Refused(f"{len(sr['decisions'])} change(s) were already decided against the base's search check "
+                      f"(scorecard {sr['base']}), with the searches it sent.",
+                      "probe before the first search change: begin a new run, R measure --search --probe on its base")
     if oc and not oc[1].get("search") and loop_phase(a, st)["phase"] == "answer":
         return search_of_answer_candidate(a, st, oc)
     if oc and oc[1].get("skip_search"):
@@ -7043,7 +7059,7 @@ def measure_search(a, st: State) -> int:
         raise Refused(f"there is no search check of the base to compare {oc[1]['id']} with.",
                       "put the base back and reload it, R measure --search, then serve the edit again and R "
                       "measure --search (the candidate stays open)")
-    if not oc and sr.get("base"):
+    if not oc and sr.get("base") and not probing:
         raise Refused(f"the base's search check is measured (scorecard {sr['base']}).",
                       "R candidate, edit, then R measure --search on the edit")
     ph = loop_phase(a, st)
@@ -7091,14 +7107,37 @@ def measure_search(a, st: State) -> int:
             raise Refused(f"the model server serves content {s.content_hash[:12]}, and the base check's run "
                           f"{runs[0]} measured {measured.content_hash[:12]}.",
                           "serve the base's model (undo any edit and reload), then R measure --search")
+        # Whose tries the check sends. The stored tries' later calls were chosen by an agent that saw the
+        # results of the server as it searched then, so when the server searches another way now, the
+        # search probe's tries are sent in their place: made by `--probe`, or made earlier on this model
+        # and this mode (probe_for). The line below says which.
+        stored_mode = measured.search_mode
+        probe = run_search_probe(a, st, server, s, runs[0]) if probing else probe_for(st, s)
+        differs = stored_mode != s.search_mode
+        if probe and (probing or differs):
+            runs = [probe["label"]]
         w, k, where = chain.searched_workload(a.set_dir, [run_dir(a, lab) for lab in runs])
         st["search_n"] = int(st.get("search_n") or 0) + 1
         who, cid = f"base{st['search_n']}", ""
         n = {x: sum(1 for v in where.values() if v == x) for x in (chain.FROM_RUN, chain.FROM_SET, chain.FROM_NONE)}
-        print(f"# searches: {n['run']} question(s) from what the answerer sent in {', '.join(runs[:2])}"
-              + (f" and {len(runs) - 2} more run(s)" if len(runs) > 2 else "")
-              + f"; {n['set']} from the set's own searchTargets (the runs held no search for them); {n['none']} "
-                f"with none (skipped)", file=sys.stderr)
+        if runs == [(probe or {}).get("label")]:
+            print(f"# searches: the search probe's tries ({probe['label']}), made on this model as the server "
+                  f"searches now ({measure_rules.mode_words(s.search_mode)}): {n['run']} question(s); {n['set']} "
+                  f"from the set's own searchTargets (the probe made no search for them); {n['none']} with none "
+                  f"(skipped)", file=sys.stderr)
+        else:
+            print(f"# searches: {n['run']} question(s) from what the answerer sent in {', '.join(runs[:2])}"
+                  + (f" and {len(runs) - 2} more run(s)" if len(runs) > 2 else "")
+                  + f"; {n['set']} from the set's own searchTargets (the runs held no search for them); {n['none']} "
+                    f"with none (skipped)", file=sys.stderr)
+            if differs:
+                est = search_probe_estimate(a)
+                print(f"# the stored tries were made on a server that searched as {measure_rules.mode_words(stored_mode)}, "
+                      f"and the server now searches as {measure_rules.mode_words(s.search_mode)}. Their later "
+                      f"searches and listings answered what the first search returned then, so only each try's "
+                      f"first search is like for like. For fresh searches on this server: R measure --search "
+                      f"--probe (one small agent call a question, about ${est:.2f}; it replaces this check)",
+                      file=sys.stderr)
         if not n["run"] and not n["set"]:
             # Stored, so R show stops offering a search check this run cannot make.
             st["search_n"] -= 1
@@ -7196,6 +7235,59 @@ def measure_search(a, st: State) -> int:
           + ("undo the edit, then " if d.result != "kept" else "") + phase_next(a, st, ph)
           + ("" if d.result == "kept" else ". No answer run was started for it."), file=sys.stderr)
     return 0
+
+
+def search_probe_estimate(a) -> float:
+    """What the search probe of this set should cost (search_probe.estimate_usd over every question)."""
+    import search_probe
+    return search_probe.estimate_usd(count_lines(a.set_dir / "cases.jsonl"), answer_cost(a))
+
+
+def probe_for(st: State, s) -> dict | None:
+    """The search probe this run made of the model version and search mode now served, or None."""
+    have = st.get("search_probe") or {}
+    return have if have.get("label") and (have.get("content"), have.get("mode")) == (s.content_hash, s.search_mode) \
+        else None
+
+
+def run_search_probe(a, st: State, server, s, base_run: str) -> dict:
+    """R measure --search --probe: make the base's searches again on the server as it searches now
+    (search_probe.py). One agent a question, given the question and get_context only, with the model
+    and the skills of the base's answer runs, so it searches as that answerer would. A paid step:
+    refused when its estimate passes the run's budget (the golden audit ran before this verb, as
+    before every paid step). Its calls are kept as a run of tries (`p-<workflow>-<n>`), which the
+    search check then sends like any stored try; what it cost is charged to the run. Returns
+    {"label", "content", "mode"}, kept in the state for the checks that follow."""
+    from boxes import pin
+    import search_probe
+    items = [{"qid": it["qid"], "question": it.get("question") or ""} for it in pin.workload(a.set_dir).items
+             if it.get("question")]
+    if not items:
+        raise Refused("no question of the set has a question text to probe with.", "R measure --search")
+    est = search_probe.estimate_usd(len(items), answer_cost(a))
+    budget_refusal(a, st, est, f"the search probe of {len(items)} question(s)")
+    try:
+        ran = json.loads((run_dir(a, base_run) / "run.json").read_text())
+    except (OSError, ValueError):
+        ran = {}
+    n = int(st.get("probe_n") or 0) + 1
+    label = f"p-{st.wf}-{n}"
+    print(f"# search probe {label}: {len(items)} question(s), one agent call each with get_context only, about "
+          f"${est:.2f}", file=sys.stderr)
+    note = search_probe.probe(items, run_dir(a, label), mcp_url=server.mcp_url, environment=server.environment,
+                              package=server.package, model=ran.get("model") or search_probe.MODEL,
+                              skills=ran.get("answererSkills") or [])
+    spend(a, st, "search_probe", note.get("cost_usd"))
+    for line in search_probe.lines(note):
+        print(f"# {line}", file=sys.stderr)
+    if not note["searched"]:
+        raise Refused(f"the search probe {label} made no search for any question, so it gives the search check "
+                      f"no try to send.", "see its transcripts in the run folder, then R measure --search --probe "
+                      "again, or R measure --search on the stored tries")
+    st["probe_n"] = n
+    st["search_probe"] = {"label": label, "content": s.content_hash, "mode": s.search_mode}
+    st.save()
+    return st["search_probe"]
 
 
 def search_check_or_refuse(*args, **kw):
@@ -14418,6 +14510,11 @@ def parser() -> argparse.ArgumentParser:
                         "questions; naming another selection for it is refused")
     m.add_argument("--slice", default=None, help="quality: one slice of the set (half-a, half-b)")
     m.add_argument("--quick", action="store_true", help="quality: one run, recorded as unverified")
+    m.add_argument("--probe", action="store_true",
+                   help="quality, with --search and no open candidate: make the base's searches again first, on "
+                        "the server as it searches now (the search probe: one agent call a question with "
+                        "get_context only, a paid step behind the budget), and send those in place of the "
+                        "stored tries. For a server whose search mode changed since the answer runs")
     m.add_argument("--search", action="store_true",
                    help="quality: the search check. With no open candidate, of the base, with the searches "
                         "its check's runs sent; with one, of the served edit, decided by the search rule. A "

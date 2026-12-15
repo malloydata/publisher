@@ -167,6 +167,12 @@ def format_cuts(rerank: dict[str, Any]) -> dict[tuple[int, str], str]:
     return out
 
 
+# What one question of the search probe (search_probe.py) should cost, as a share of what one answer
+# costs: its agent searches as an answerer does and runs no query. An estimate for the budget until a
+# probe is paid for and measured; the probe records what it did cost.
+SEARCH_PROBE_ANSWER_SHARE = 0.5
+
+
 def not_indexed_of(indexed: Any) -> dict[str, str]:
     """{entity id: the sentences of its doc the index does not hold, joined by " | "} from a trace's
     `fcj.indexed`, which a server that reports what it indexed sends: per node, the text indexed and the

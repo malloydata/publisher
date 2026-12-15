@@ -42,7 +42,7 @@ HOMES = {
                       "voided_in_run", "VOID_SHARE_LIMIT", "too_void", "run_status", "JUDGE_CHECK_USD",
                       "JUDGE_CHECK_REPEAT", "judge_check_sample", "DIAGNOSE_CALL_ANSWERS", "diagnose_cost",
                       "query_shape", "query_fields", "join_paths", "KEY_FIGURE_MIN", "answer_figures",
-                      "lead_figure", "holds_figure", "FINAL_QUERY_SOURCES", "rests_on"],
+                      "lead_figure", "holds_figure", "FINAL_QUERY_SOURCES", "rests_on", "SEARCH_PROBE_ANSWER_SHARE"],
     "score_rules": ["JUDGE_VERDICTS", "WRONG_KEY", "judge_doubt", "golden_doubted", "row_outcome", "pass_rate",
                     "JUDGE_VOTES", "LOW_CONFIDENCE", "UNSURE_CONFIDENCE", "CODE_SCORE_MAX_VALUES", "states_value", "rows_paired", "prose_paired",
                     "rejudge_reason", "MAX_UNSCORED_SHARE", "MAX_DOUBTED", "JUDGE_MIXED_MAX", "check_failures",
