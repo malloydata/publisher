@@ -683,7 +683,7 @@ describe("flags", () => {
          });
          const messages = loaded.warnings.map((warning) => warning.message);
          const perConnection =
-            "pools are per connection now: it sizes nothing, and nothing is translated from it. Size each connection with sessions.queryPoolSize and sessions.buildPoolSize, against the database's max_connections; it is refused in a later release (see the release notes).";
+            "pools are per connection now: it sizes nothing, and nothing is translated from it. Size each connection with sessions.queryPoolSize and sessions.buildPoolSize (a connection's own queryPoolSize and buildPoolSize), against the database's max_connections; it is refused in a later release (see the release notes).";
          expect(messages).toEqual([
             `PUBLISHER_POSTGRES_POOL_MAX is ignored: sessions.perDatabase was removed, and ${perConnection}`,
             `--sessions-per-database is ignored: sessions.perDatabase was removed, and ${perConnection}`,

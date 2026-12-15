@@ -28,7 +28,7 @@ export interface RetiredSetting {
 
 /** What replaced the per-database session cap, for its warnings. */
 const PER_CONNECTION_POOLS =
-   "pools are per connection now: it sizes nothing, and nothing is translated from it. Size each connection with sessions.queryPoolSize and sessions.buildPoolSize, against the database's max_connections; it is refused in a later release";
+   "pools are per connection now: it sizes nothing, and nothing is translated from it. Size each connection with sessions.queryPoolSize and sessions.buildPoolSize (a connection's own queryPoolSize and buildPoolSize), against the database's max_connections; it is refused in a later release";
 
 export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
    {

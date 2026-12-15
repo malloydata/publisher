@@ -18,8 +18,8 @@ export function buildPoolSizeMessage(
    return (
       `Connection '${connection}' is read by a federated build, which attaches its Postgres database through DuckDB ` +
       `and runs its own statement beside the attach: ${needed} sessions of the connection's build pool. ` +
-      `Its build pool holds ${size}, so the build is refused. Raise ` +
-      `sessions.buildPoolSize (PUBLISHER_SESSIONS_BUILD_POOL_SIZE) to at least ${needed}.`
+      `Its build pool holds ${size}, so the build is refused. Raise the connection's buildPoolSize, or ` +
+      `sessions.buildPoolSize (PUBLISHER_SESSIONS_BUILD_POOL_SIZE) for every connection, to at least ${needed}.`
    );
 }
 

@@ -4538,7 +4538,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry shortly; this clears as other queries on the connection finish.",
-            "If it persists, run fewer queries at once on that connection, or ask the operator to raise the pool that is full: each connection's query and build pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE, and PUBLISHER_SESSIONS_TOTAL caps the server.",
+            "If it persists, run fewer queries at once on that connection, or ask the operator to raise the pool that is full: each connection's query and build pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or the connection's own queryPoolSize and buildPoolSize), and PUBLISHER_SESSIONS_TOTAL caps the server.",
          ],
       },
    },
@@ -4794,7 +4794,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
-            "If this persists, reduce the load on that connection. When the message says this server opened all the sessions it may, the connection's pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE, within PUBLISHER_SESSIONS_TOTAL: raise the one that binds.",
+            "If this persists, reduce the load on that connection. When the message says this server opened all the sessions it may, the connection's pools are PUBLISHER_SESSIONS_QUERY_POOL_SIZE and PUBLISHER_SESSIONS_BUILD_POOL_SIZE (or its own queryPoolSize and buildPoolSize), within PUBLISHER_SESSIONS_TOTAL: raise the one that binds.",
          ],
       },
       mcpSetup: "resource",
