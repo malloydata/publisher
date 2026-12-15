@@ -289,7 +289,7 @@ export interface RunDeprecation {
    message: string;
 }
 
-/** The codes of {@link RunDeprecation} (names pending Kyle). */
+/** The codes of {@link RunDeprecation}. */
 export type RunDeprecationCode =
    | "deprecated-build-instruction-destination"
    | "deprecated-extract-generation-alias";
