@@ -240,9 +240,7 @@ function declaredOnce(sources: Iterable<PackageSource>): PackageSource[] {
    const declaresIt = (source: PackageSource, key: string) =>
       key.split("#")[0].endsWith(`/${source.modelPath}`);
    for (const source of sources) {
-      const key =
-         source.model.definitionIdentity(source.sourceInfo.name) ??
-         `${source.modelPath}\0${source.sourceInfo.name}`;
+      const key = declarationKey(source);
       const held = byDeclaration.get(key);
       if (!held || (!declaresIt(held, key) && declaresIt(source, key))) {
          byDeclaration.set(key, source);
@@ -251,20 +249,44 @@ function declaredOnce(sources: Iterable<PackageSource>): PackageSource[] {
    return [...byDeclaration.values()];
 }
 
+/** The declaration a source is, however many files export it. */
+function declarationKey(source: PackageSource): string {
+   return (
+      source.model.definitionIdentity(source.sourceInfo.name) ??
+      `${source.modelPath}\0${source.sourceInfo.name}`
+   );
+}
+
 /**
  * Every author join in the package that bypasses a gate, one message each,
  * in the words the author fixes it by. Empty when there are none.
+ *
+ * `reach`, when given, is a wider scope a request can also enter through
+ * (every file and source, which `includeHiddenFilesAndSources` reaches): a
+ * source it reaches that the surface does not declare is judged too, named
+ * by the file that declares it.
  */
 export function joinBypasses(
    models: ReadonlyMap<string, Model>,
    isListed: (modelPath: string) => boolean,
    includeHidden = false,
+   reach?: {
+      isListed: (modelPath: string) => boolean;
+      includeHidden: boolean;
+   },
 ): string[] {
    const messages: string[] = [];
    const truncated: string[] = [];
-   for (const source of declaredOnce(
+   const surface = declaredOnce(
       packageSources(models, isListed, includeHidden),
-   )) {
+   );
+   const judged = new Set(surface.map(declarationKey));
+   const beyond = reach
+      ? declaredOnce(
+           packageSources(models, reach.isListed, reach.includeHidden),
+        ).filter((source) => !judged.has(declarationKey(source)))
+      : [];
+   for (const source of [...surface, ...beyond]) {
       const { modelPath, sourceInfo, apiSource, modelDef } = source;
       const entry = source.ir as IrJoin;
       if (apiSource && isDeniedToAll(apiSource)) continue;

@@ -5,11 +5,11 @@ import type { LoadedEnvironmentsReader } from "./service/environment_ports";
 import { lazyCounter, lazyInstrument, publisherMeter } from "./telemetry";
 
 export type ReloadTrigger = "rest" | "mcp" | "watch";
-export type ReloadOutcome = "success" | "failed";
+export type ReloadOutcome = "success" | "failed" | "cancelled";
 
 const reloads = lazyCounter(
    "publisher_package_reloads_total",
-   "Package reloads. Labels: trigger ('rest'|'mcp'|'watch'), outcome ('success'|'failed'). A failed reload leaves the previous model serving, marked stale in /status.",
+   "Package reloads. Labels: trigger ('rest'|'mcp'|'watch'), outcome ('success'|'failed'|'cancelled'). A failed reload leaves the previous model serving, marked stale in /status; a cancelled one is a reload its client went away from, which also leaves the previous model serving.",
 );
 
 export function recordPackageReload(

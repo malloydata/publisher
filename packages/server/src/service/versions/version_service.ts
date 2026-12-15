@@ -1,10 +1,18 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   commitLoad,
+   outsideLoadSignal,
+   runExclusiveUnlessAborted,
+   withPackageLoadDeadline,
+} from "../package_load_deadline";
 import { Mutex } from "async-mutex";
 import type { VersionPromotionMode } from "../../config";
 import {
    BadRequestError,
+   PackageAdmissionRefusedError,
+   PackageLoadTimeoutError,
    PackageNotFoundError,
    PackageVersionError,
    refuseVersionDelete,
@@ -14,6 +22,7 @@ import { logger } from "../../logger";
 import type { TransactionQueries } from "../../storage/duckdb/DuckDBConnection";
 import { assertSafePackageName } from "../../path_safety";
 import {
+   CapturedVersionContract,
    PromoteRule,
    ResourceRepository,
    Version,
@@ -167,16 +176,11 @@ export interface VersionHost<P> {
     */
    onVersionDeleted?(packageName: string, versionId: string): void;
    /**
-    * Keep what a publish's load settled about the version's contract (the
-    * location the publish named, or the contract it captured), once its row
-    * exists: a contract is written only for a version that has a row.
+    * The contract a publish's load captured, for its commit to write with
+    * the version's row; undefined when it captured none, or this server
+    * keeps no contracts.
     */
-   keepCommittedContract?(
-      packageName: string,
-      version: { versionId: string; contentHash: string },
-      loaded: P,
-      contractLocation: string | undefined,
-   ): Promise<void>;
+   capturedContractOf?(loaded: P): CapturedVersionContract | undefined;
    /** The contract location `loaded` compiled against, if it read one. */
    loadedContractLocationOf?(loaded: P): string | undefined;
    /**
@@ -243,6 +247,13 @@ export interface VersionHost<P> {
       version: Version,
       location: string,
    ): Promise<RecordedContractLocation<P>>;
+   /**
+    * A publish of a version new to this server rolled back before its
+    * commit (refused, failed or cancelled): forget what its load marked in
+    * memory for a version that now has no row, such as being host-owned
+    * after its manifest bound, so a publish of it again starts unmarked.
+    */
+   publishRolledBack?(packageName: string, versionId: string): void;
    /**
     * A publish is about to create a version's row: reclaim now what a
     * deleted version of the same id still owes (its own `scope: version`
@@ -713,9 +724,12 @@ export class VersionService<P = unknown> {
             await store.stage(packageName, downloader),
             options,
          );
-      return host.trackPublish
-         ? host.trackPublish(packageName, publish)
-         : publish();
+      // One deadline from the fetch to the commit (package_load_deadline.ts).
+      return withPackageLoadDeadline(packageName, () =>
+         host.trackPublish
+            ? host.trackPublish(packageName, publish)
+            : publish(),
+      );
    }
 
    /**
@@ -786,8 +800,12 @@ export class VersionService<P = unknown> {
             this.publishesInFlight.delete(packageName);
             // A delete of its last version waited for this publish: delete
             // the package now if this publish left it with no versions.
+            // Not this publish's own work, so outside its load: a cancelled
+            // publish must not cancel the removal its delete left to it.
             if (this.packagesToRemove.has(packageName)) {
-               await this.removePackageIfEmpty(packageName).catch((error) =>
+               await outsideLoadSignal(() =>
+                  this.removePackageIfEmpty(packageName),
+               ).catch((error) =>
                   logger.warn(
                      "Could not delete a package left with no versions",
                      { packageName, error },
@@ -856,7 +874,11 @@ export class VersionService<P = unknown> {
                `publishing version ${versionId} of package ${packageName}, whose deleted predecessor of the same id left run records to reclaim,`,
             );
          }
-         await host.reclaimOwedBy?.(packageName, versionId);
+         // Not the publish's own work: a cancel of the publish must not stop
+         // it halfway, as it would stop its statements.
+         await outsideLoadSignal(
+            async () => await host.reclaimOwedBy?.(packageName, versionId),
+         );
 
          // Only the package's first version moves an unversioned tree aside,
          // and only while holding the package lock, with reads of the
@@ -912,6 +934,13 @@ export class VersionService<P = unknown> {
             }
             const refusal = options.validate?.(loaded);
             if (refusal) throw new BadRequestError(refusal);
+            // Inside the rollback below: a load cancelled by now removes its
+            // placement, and one that passes commits.
+            commitLoad();
+            const captured =
+               options.contractLocation === undefined
+                  ? host.capturedContractOf?.(loaded)
+                  : undefined;
             // A package new to this server gets its row in the same
             // transaction as its first version, so a crash before the commit
             // leaves no package without a version. Only under the package
@@ -944,6 +973,13 @@ export class VersionService<P = unknown> {
                   ...(options.contractLocation !== undefined
                      ? { contractLocation: options.contractLocation }
                      : {}),
+                  // Standalone, the contract the load captured, with the
+                  // row: never written after the commit, where a crash or a
+                  // failed write would leave the version to capture a
+                  // drifted warehouse as its baseline at its next load.
+                  ...(captured !== undefined
+                     ? { capturedContract: captured }
+                     : {}),
                   // The package's own description is one a request set. A
                   // package that was unversioned may carry one synced from
                   // its old tree's publisher.json: its first version clears
@@ -956,6 +992,7 @@ export class VersionService<P = unknown> {
                },
             );
          } catch (err) {
+            host.publishRolledBack?.(packageName, versionId);
             if (loaded !== undefined) {
                host.releaseVersion(packageName, versionId, loaded);
             }
@@ -977,15 +1014,6 @@ export class VersionService<P = unknown> {
             throw err;
          }
 
-         // A location was recorded by the commit; a capture is kept now.
-         if (options.contractLocation === undefined) {
-            await host.keepCommittedContract?.(
-               packageName,
-               { versionId, contentHash: staged.contentHash },
-               loaded,
-               undefined,
-            );
-         }
          this.adopt(packageName, versionId, loaded);
          if (committed.promoted) {
             this.latestSeen.set(packageName, versionId);
@@ -1164,6 +1192,10 @@ export class VersionService<P = unknown> {
                   );
                }
                if (newManifest) {
+                  // The publish commits as it writes the row: a cancel past
+                  // here waits for the bind below, so the row never names a
+                  // binding the served copy did not adopt.
+                  commitLoad();
                   version = await this.registry.setVersionManifestPath(
                      this.environmentId,
                      packageName,
@@ -1178,7 +1210,25 @@ export class VersionService<P = unknown> {
 
                // Loaded before `latest` can point at it: a version that cannot load
                // must never become what every request without a version reaches.
-               const loaded = await this.cache.get(packageName, versionId);
+               // A load that runs out of time after the row was written says
+               // so: the new manifest location stays recorded.
+               const loaded = await this.cache
+                  .get(packageName, versionId)
+                  .catch((error: unknown) => {
+                     if (
+                        newManifest &&
+                        error instanceof PackageLoadTimeoutError
+                     ) {
+                        throw new PackageLoadTimeoutError(
+                           error.packageName,
+                           error.phase,
+                           error.setting,
+                           error.limitMs,
+                           `version ${versionId}'s manifest location ${newManifest} was recorded before the load, and stays: the version binds it when it next loads`,
+                        );
+                     }
+                     throw error;
+                  });
                // A load already running when the manifest was written binds the
                // one it read before; bring it up to the row.
                if (
@@ -1201,6 +1251,8 @@ export class VersionService<P = unknown> {
             }),
       );
       try {
+         // A publish that bound nothing commits here, before its first write.
+         commitLoad();
          if (options.description !== undefined) {
             // Never creates the row, as after a commit.
             await this.registry.setPackageDescription(
@@ -1866,7 +1918,7 @@ export class VersionService<P = unknown> {
          // the location just written, while the copy loaded serves on until
          // the new one takes its place.
          if (reload) {
-            fresh = await this.loadFromRegistry(packageName, versionId);
+            fresh = await this.loadOffCache(packageName, versionId);
             loaded = fresh;
          }
          loaded ??= await this.loadOrRefuse(packageName, versionId);
@@ -1922,6 +1974,9 @@ export class VersionService<P = unknown> {
                served,
                generation,
                current,
+               // The bind's copy is the one the row now names: it serves
+               // even after a memory unload overtook its load.
+               { afterUnload: "serve" },
             );
             fresh = undefined;
             if (bindingRecord) {
@@ -1964,6 +2019,9 @@ export class VersionService<P = unknown> {
                { packageName, versionId, error: restoreError },
             ),
          );
+         if (restoreContractLocation && resident === undefined && !loaded) {
+            this.forgetLoadOfRestoredContract(packageName, versionId);
+         }
          // A copy this request loaded bound the row's new manifest as it
          // loaded. It is cached, and other requests may hold it already (one
          // that joined the load, or read it since), so it is not evicted
@@ -2001,69 +2059,64 @@ export class VersionService<P = unknown> {
                   ),
                );
          }
-         throw error;
+         // A load within the bind (its copy's, or a recompile the manifest
+         // needed) that ran out of time answers as a load does: 504, now
+         // that everything it changed is put back.
+         throw loadTimeoutOf(error) ?? error;
       }
    }
 
    /**
-    * Serve `fresh`, loaded off the cache, in place of the copy cached now,
-    * which is released (its connections drain as an eviction's do). A load
-    * in flight for the version is overtaken, as by an evict.
-    *
-    * Only if nothing took the version out of the cache since `generation`
-    * was read. A delete or an archive did: refused (404, 410), and the
-    * caller releases `fresh`, so a deleted version's copy never returns to
-    * the cache. A memory unload did, with the row still the one the bind
-    * loaded: `fresh` serves. A version published again since is refused.
+    * A request that recorded a contract location stopped (its client left, or
+    * its deadline passed) while the version's shared load, started for it,
+    * ran on with that location. The location was put back, so that load's
+    * result is not cached: it is evicted, and the next read loads the
+    * version against the restored location. A waiter on the overtaken load
+    * retries (VersionEvictedDuringLoadError).
     */
-   private async replaceCopy(
+   private forgetLoadOfRestoredContract(
       packageName: string,
       versionId: string,
-      fresh: P,
-      generation: number,
-      expected: Version,
-   ): Promise<void> {
-      let swap = this.cache.replaceIfGeneration(
-         packageName,
-         versionId,
-         fresh,
-         generation,
-      );
-      if (swap === undefined) {
-         const now = this.cache.generationOf(packageName, versionId);
-         const row = await this.registry.getVersion(
-            this.environmentId,
+   ): void {
+      this.cache.evict(packageName, versionId);
+   }
+
+   /**
+    * {@link loadFromRegistry} as one package load, under a deadline of its
+    * own from its start, as a load through the cache is (VersionCache.get):
+    * a bind's copy loaded off the cache, whose waits, compile and binds the
+    * deadline bounds together. A copy produced though the deadline then
+    * refused it (it passed during the binds after the compile) is released:
+    * nothing serves it.
+    */
+   private async loadOffCache(
+      packageName: string,
+      versionId: string,
+   ): Promise<P> {
+      let produced: { value: P } | undefined;
+      try {
+         return await withPackageLoadDeadline(
             packageName,
-            versionId,
+            async () => {
+               const loaded = await this.loadFromRegistry(
+                  packageName,
+                  versionId,
+               );
+               produced = { value: loaded };
+               return loaded;
+            },
+            { startedAt: performance.now() },
          );
-         if (!row) throw versionNotFound(packageName, versionId);
-         if (row.archived) throw versionArchived(packageName, versionId);
-         if (
-            row.contentHash === expected.contentHash &&
-            row.createdAt.getTime() === expected.createdAt.getTime()
-         ) {
-            swap = this.cache.replaceIfGeneration(
-               packageName,
-               versionId,
-               fresh,
-               now,
-            );
+      } catch (error) {
+         if (produced) {
+            // Never served: no longer the version's pending copy, so a
+            // binding record pushed next is checked against the copy served.
+            const host = this.requireHost();
+            host.discardUnservedCopy?.(packageName, versionId, produced.value);
+            host.releaseVersion(packageName, versionId, produced.value);
          }
-         if (swap === undefined) {
-            throw new PackageVersionError(
-               "VERSION_CONFLICT",
-               `Version ${versionId} of package ${packageName} changed while the bind loaded it; send the bind again.`,
-            );
-         }
+         throw error;
       }
-      if (swap.previous !== undefined) {
-         this.requireHost().releaseVersion(
-            packageName,
-            versionId,
-            swap.previous,
-         );
-      }
-      this.reportLoaded(packageName, versionId, fresh);
    }
 
    /** Run `fn` with one fetch per build manifest (VersionHost.shareManifestFetches). */
@@ -2136,10 +2189,15 @@ export class VersionService<P = unknown> {
       versionId: string,
       fn: () => Promise<T>,
    ): Promise<T> {
-      return lockFor(
-         this.versionLocks,
-         `${packageName}@${versionSpellingKey(versionId)}`,
-      ).runExclusive(fn);
+      // Inside a package load (a publish), the wait ends when it is cancelled.
+      return runExclusiveUnlessAborted(
+         lockFor(
+            this.versionLocks,
+            `${packageName}@${versionSpellingKey(versionId)}`,
+         ),
+         "waiting for the version's lock",
+         fn,
+      );
    }
 
    /**
@@ -2173,10 +2231,125 @@ export class VersionService<P = unknown> {
       dirName: string,
       fn: () => Promise<T>,
    ): Promise<T> {
-      return lockFor(
-         this.filesLocks,
-         `${packageName}@${dirName.toLowerCase()}`,
-      ).runExclusive(fn);
+      return runExclusiveUnlessAborted(
+         lockFor(this.filesLocks, `${packageName}@${dirName.toLowerCase()}`),
+         "waiting for the version's files",
+         fn,
+      );
+   }
+
+   /**
+    * Load a version again beside the copy served (a re-check of its
+    * inputs), and serve the new copy in its place only once it has loaded:
+    * the copy served serves on while it loads, and if the load fails.
+    * `retire` takes the copy replaced (the host releases it, or holds it for
+    * a build still running on it). Call it holding the version's lock.
+    */
+   async reloadBeside(
+      packageName: string,
+      versionId: string,
+      retire: (previous: P) => void,
+   ): Promise<P> {
+      // Read with the copy: an unload while the new one loads bumps it.
+      const generation = this.cache.generationOf(packageName, versionId);
+      const expected = await this.getVersion(packageName, versionId);
+      // One package load under its own deadline: a copy produced past it
+      // is released, and the copy served serves on.
+      const fresh = await this.loadOffCache(packageName, versionId);
+      try {
+         await this.replaceCopy(
+            packageName,
+            versionId,
+            fresh,
+            generation,
+            expected,
+            { afterUnload: "refuse", retire },
+         );
+      } catch (error) {
+         const host = this.requireHost();
+         host.discardUnservedCopy?.(packageName, versionId, fresh);
+         host.releaseVersion(packageName, versionId, fresh);
+         throw error;
+      }
+      return fresh;
+   }
+
+   /**
+    * Serve `fresh`, loaded off the cache, in place of the copy cached now,
+    * which `retire` takes (by default released: its connections drain as an
+    * eviction's do). A load in flight for the version is overtaken, as by
+    * an evict.
+    *
+    * Only if nothing took the version out of the cache since `generation`
+    * was read; otherwise, unless `afterUnload` says to serve it, this throws
+    * and the caller releases `fresh`. A delete or an archive did: 404, 410.
+    * A version published again since: 409. A memory unload did, with the row
+    * still the one loaded: under `afterUnload: "serve"` (a bind, whose copy
+    * the row now names) `fresh` serves; under `"refuse"` (a re-check) 503,
+    * and the version stays unloaded, so a copy loaded beside another never
+    * undoes the unload the memory governor made.
+    */
+   private async replaceCopy(
+      packageName: string,
+      versionId: string,
+      fresh: P,
+      generation: number,
+      expected: Version,
+      options: {
+         afterUnload: "serve" | "refuse";
+         retire?: (previous: P) => void;
+      },
+   ): Promise<void> {
+      const retire =
+         options.retire ??
+         ((previous: P) =>
+            this.requireHost().releaseVersion(
+               packageName,
+               versionId,
+               previous,
+            ));
+      let swap = this.cache.replaceIfGeneration(
+         packageName,
+         versionId,
+         fresh,
+         generation,
+      );
+      if (swap === undefined) {
+         const now = this.cache.generationOf(packageName, versionId);
+         const row = await this.registry.getVersion(
+            this.environmentId,
+            packageName,
+            versionId,
+         );
+         if (!row) throw versionNotFound(packageName, versionId);
+         if (row.archived) throw versionArchived(packageName, versionId);
+         const sameRow =
+            row.contentHash === expected.contentHash &&
+            row.createdAt.getTime() === expected.createdAt.getTime();
+         if (sameRow && options.afterUnload === "refuse") {
+            throw new PackageAdmissionRefusedError(
+               `Version ${versionId} of package ${packageName} was unloaded while it was loaded again; its next request loads it.`,
+            );
+         }
+         if (sameRow) {
+            swap = this.cache.replaceIfGeneration(
+               packageName,
+               versionId,
+               fresh,
+               now,
+            );
+         }
+         if (swap === undefined) {
+            throw new PackageVersionError(
+               "VERSION_CONFLICT",
+               options.afterUnload === "serve"
+                  ? `Version ${versionId} of package ${packageName} changed while the bind loaded it; send the bind again.`
+                  : `Version ${versionId} of package ${packageName} changed while it was loaded again; try again.`,
+            );
+         }
+      }
+      if (swap.previous !== undefined) retire(swap.previous);
+      this.reportLoaded(packageName, versionId, fresh);
    }
 
    /** Load a registered version for the cache, restoring a missing tree. */
@@ -2373,4 +2546,19 @@ function versionArchived(packageName: string, versionId: string) {
       "VERSION_ARCHIVED",
       `Version ${versionId} of package ${packageName} is archived. Unarchive it first.`,
    );
+}
+
+/**
+ * The {@link PackageLoadTimeoutError} that `error` is, or that it wraps (a
+ * manifest bind refused because its recompile ran out of time).
+ */
+function loadTimeoutOf(error: unknown): PackageLoadTimeoutError | undefined {
+   for (
+      let current: unknown = error, depth = 0;
+      current instanceof Error && depth < 8;
+      current = current.cause, depth++
+   ) {
+      if (current instanceof PackageLoadTimeoutError) return current;
+   }
+   return undefined;
 }

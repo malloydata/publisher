@@ -8,7 +8,7 @@
 > on the re-path ([§3](#the-binding-record)). The
 > rest is a design: every tag, code, route and event not named as built is a sketch until it is
 > built. It is the one rule that the [testing design](testing-design.md), the
-> [dbt roadmap](dbt-roadmap.md), dlt ingestion and [extracts](extracts.md) use for supplying a
+> [dbt roadmap](dbt-roadmap.md), [ingest](ingest-design.md) and [extracts](extracts.md) use for supplying a
 > source's data, and for what happens when the data under a published version changes. Each of them
 > cites this page rather than restating it. Where Publisher runs behind a host that places and
 > reloads versions, this page says what Publisher does and what it asks of the host.
@@ -188,6 +188,9 @@ return the contracts as `inferredContracts` (handle, columns, types, kinds), nev
   unloads the old copy before its load, so a placement whose load fails leaves the version unloaded
   until a request that needs it.
 - **Standalone,** with no host, Publisher keeps the contract in its own `publisher.db`, per version.
+  The contract a publish captures is written in the same transaction as the version's row, so a
+  published version never serves without it (0.25.2; before, a failed write or a crash after the
+  commit let the next load capture the warehouse as it was then).
 
 **A contract changes only on republish, and per draft checkpoint.** Refreshing a contract is a
 republish of the same files, which makes a new version.
@@ -285,8 +288,8 @@ today. Until it can, a package reads its own extracts as it does now, through th
 
 Each provider keeps its own ownership rule, defined on its own page; this page summarizes them.
 
-- **Ingest:** one package per sync, decided by the ownership marks on its tables. A second
-  package's ingest of the same sync is refused alone at load.
+- **Ingest:** one package per sync, named by the sync record (`syncs[].package`,
+  [ingest](ingest-design.md#3-the-streams-table)) (proposed). A second package's ingest of the same sync is refused alone at load.
 - **Extract:** none across packages, because the address is per package. Within a package, one
   declaration per target.
 - **dbt:** a relation shared by several packages has one owning package, the one whose
@@ -343,7 +346,11 @@ or refused.
   reads, the refusal walk and the binding check ([Appendix B](#appendix-b-where-bindings-and-contracts-must-reach)).
 - **A local refuse or heal is reported with the applied generation.** A later load or re-check
   reads each input fresh: it decides each handle it can read, and a handle it cannot fully read
-  keeps the verdict the record set. `GET …/inputs` and `POST …/checks` answer `appliedGeneration`
+  keeps the verdict the record set. **A refusal the record set stands** over that check, on every
+  later load (an eviction's reload among them) and re-check, until a newer record heals it
+  (0.25.2; before, a load whose check passed healed it while the replica still reported the
+  generation that refused it). A heal the record set is not applied again: a handle the load's own
+  check refuses stays refused. `GET …/inputs` and `POST …/checks` answer `appliedGeneration`
   beside the rows, and `/status` carries it on each version's entry and each `degraded` entry,
   so the host records the replica's report and routes to a replica once it reports the generation
   it sent ([§9](#9-decided-and-open), item 30).
@@ -460,10 +467,23 @@ no stored table satisfies. The freshness keys follow the annotation pass
   bind that names the same tables and moves only their freshness reuses the compiled models and
   reads no input; the next load or re-check checks them.
 - **On a re-check:** `POST …/versions/{v}/checks`, with `mode: refused` to re-check refused
-  handles, or `mode: gates` to read the collations gates compare. Publisher has no timer of its own.
+  handles, or `mode: gates` to read the collations gates compare.
+- **On Publisher's own timer** (0.25.1): a loaded version holding a refusal a missing table made
+  (`load-table-missing`) is re-checked by the same path as
+  `mode: refused`, first about two minutes after the refusal, then backing off, doubling each time
+  it is still refused, to every 30 minutes, each delay spread by a fifth either way; an environment
+  runs at most two at once. The intervals are fixed, not settings. Each re-check takes the
+  version's lock and is admitted by the memory governor like any load. When the table is back, the
+  version heals with no host action. The timer stops when the version heals or unloads; a version not loaded is re-checked
+  by its next load. The timer follows only a refusal this server's own check found: a refusal a host's
+  binding record set (I13, I16) starts none, since the host owns it and a reload whose check does not
+  finish keeps it, so the timer would only reload the version until the host heals it. A handle refused
+  by both keeps its timer while the server's own finding stands, and a host's heal stops it. A check
+  that finishes and passes heals a handle refused by both, clearing the host's refusal too, as any
+  finished check does.
 - **On a periodic sweep,** behind a host: the host runs it over degraded versions, and over every
-  version with a gate for `mode: gates`, with caps per connection. Standalone, there is no built-in
-  sweep; a cron job that calls the re-check gives one (below).
+  version with a gate for `mode: gates`, with caps per connection. Standalone, the timer above
+  covers refused tables; a cron job that calls the re-check sweeps on a cadence of its own (below).
 - **When new data arrives** ([§6](#6-drift-and-recovery)): the affected handles are checked again.
 - **At query time:** a warehouse rejection ("column does not exist") makes Publisher re-check the
   handles the query read, rate-limited per handle. A finding from this re-check carries
@@ -475,7 +495,11 @@ no stored table satisfies. The freshness keys follow the annotation pass
 
 **A periodic check, standalone.** `POST …/checks` with `mode: refused` ships in 0.25.0. In 0.25.0 a
 re-check loads the version again against its contract: held inputs compile from the contract, not
-the warehouse, and every input is read fresh for the check. A check that reads without
+the warehouse, and every input is read fresh for the check. Since 0.25.1 the new copy loads beside
+the one served, which serves on until the new copy takes its place; a re-check whose load fails or
+times out leaves the version served as it was. Under a memory governor that needs RSS below the
+low-water mark; above it, the re-check takes the copy out of service and reloads it in place, as in
+0.25.0, and a version whose reload fails loads on its next request. A check that reads without
 recompiling is a later follow-up. `mode: gates` is not supported yet: it answers 400 (decided
 2026-12-12). A crontab
 that re-checks refused handles every 15 minutes:
@@ -503,10 +527,13 @@ it compiles live and unchecked, as on a release before contracts. An extract's t
 same connection answers at its address, is held by the extract binder instead (`SOURCE_REFUSED`, with
 `detail.legacyReason` `EXTRACT_REFUSED` or `EXTRACT_AWAITING_BUILD`), and its readers' schema is kept in the contract for isolation (F-58).
 
-**A missing table is refused at once, for now.** Whether a `load-table-missing` waits for a short
-confirmation delay, a second check before the refusal, so that a table dropped and recreated by a
-deploy is not refused in between, is open ([§9](#9-decided-and-open), Decision 1). The collation
-rule below takes no delay either way.
+**A missing table is confirmed before it is refused** (0.25.1). A table whose read says it is not
+there is read again a few seconds later, on every load and re-check alike, and refused
+(`load-table-missing`) only if that second read still finds it missing. A table a deploy drops and
+recreates (a dbt create-or-replace) is back by then and is checked as read the second time; any
+other answer, or a load with too little time left before its deadline for the wait, leaves the
+input `load-check-incomplete`, keeping its verdict. The wait is fixed, not a setting, and only a
+load that reads a missing table waits. The collation rule below takes no delay.
 
 **The collation rule.** A column a gate compares must have a deterministic collation, or the gate
 could fail open. A column without one refuses that source at once, `load-gate-collation-unsafe`,
@@ -519,14 +546,23 @@ Snowflake) and from the dataset's catalog on BigQuery. A catalog it cannot read 
 `GET …/packages/{pkg}?reload=true&strict=`, and the manifest bind (`strict=false` only). A strict
 load refuses only on a finding with `severity: error`, and so does a host's publish gate built on
 it; a warning (`load-type-field-precision`, `load-contract-large`, and the package warnings a load
-reports today) is returned with the answer and never refuses. Publish, its dry run and a draft
-checkpoint are strict, under `strictPublish` ([§8](#8-how-publisher-builds-it)) when the request
-names no `strict`. Placement, manifest bind and the reload of an accepted version are not: an
-accepted version degrades rather than failing. A publish request that carries a `contractLocation`
-is a placement: its host captured the contract, so it accepted the version, and the worker may
-simply hold no row for it yet. From 0.25.1 `strictPublish` does not apply to it; it is strict only
-with `strict=true`. Before, a fresh or replacement worker answered such a placement 424 over an
-input that had drifted since, while the workers already holding the version served it degraded. The one exception is the host's **capture load** ([§2](#2-contracts)): a one-time
+reports today) is returned with the answer and never refuses. When to load strictly:
+
+- An explicit `strict=true` is always strict, on every load path that takes it.
+- A publish and its dry run with no `contractLocation` and no `strict` follow `strictPublish`
+  ([§8](#8-how-publisher-builds-it)), on by default. This includes a host's publish or re-publish
+  of a version without a contract: it answers 424 on drift unless it sends `strict=false`.
+- A **placement**, which here means a publish that carries a `contractLocation` and only that, is
+  not strict unless it sends `strict=true` (from 0.25.1). Its host captured the contract, so it
+  accepted the version, and the worker may simply hold no row for it yet. Before 0.25.1 a fresh or
+  replacement worker answered such a placement 424 over an input that had drifted since, while the
+  workers already holding the version served it degraded.
+- A manifest bind and the reload of an accepted version are not strict: an accepted version
+  degrades rather than failing.
+
+The recommended host pattern: the user's first publish strict (the default), and every placement,
+host publish or re-publish and reload with `strict=false`, except the one-time capture load
+(`strict=true`). The host's **capture load** ([§2](#2-contracts)) is a one-time
 reload with `strict=true` of a version that has no contract yet, or none it can read, whose answer returns the contract
 it captures; for a version with a readable stored capture of this content, it answers that one
 as it is. A compile failure is not drift. A strict publish fails on any compile error. On a
@@ -556,8 +592,8 @@ operator-only. `message` uses model names; physical names go in `detail`, with
 `load-curation-refused`, `load-virtual-source-bound-twice`) omits it. Malloy's message goes in
 `why` as written, and `why` is never parsed for a field name: a finding names a field only once
 Malloy supplies it structured ([Appendix D](#appendix-d-publisher-work-and-malloy-asks), Malloy
-ask 2). A refusal because a grant was revoked or a table is no longer visible to the connection
-carries `cause: connection`. For a contract finding the subject is the source and the handle is
+ask 2). A grant revoked is not a refusal since 0.25.1: the read says nothing of the table, so
+it is `load-check-incomplete` and the handle keeps its verdict. For a contract finding the subject is the source and the handle is
 `detail.virtualName`, so a rebind to another broken table keeps the same
 `id`. The `id` hash has a published test vector. Every code is in
 [Appendix A](#appendix-a-codes-and-warnings).
@@ -709,7 +745,7 @@ target, the record says `healed`, and the source serves. No reload: the path is 
 | A column is added to a table or query an inferred contract reads | the information finding `load-input-columns-added`, naming each column in `detail.columnsAdded`. Nothing is refused: the version's contract, fixed at publish, does not hold the column. Publish a new version to serve it. Never for a declared contract (`virtual('h')::T` or `table('t')::T`), whose type names its columns on purpose |
 | A field is added inside a record the contract covers | refused, until Malloy compares records by subset |
 | A column a gate compares loses its deterministic collation | `load-gate-collation-unsafe`, at once; collation is read per column where the warehouse exposes it (Postgres, Snowflake) and from the dataset's catalog on BigQuery, and an unreadable catalog is `load-table-unreadable` |
-| A grant is revoked, or a table is no longer visible to the connection | the handles read through it are refused, with `cause: connection`; if that is every part, the version is degraded, serving nothing |
+| A grant is revoked, or a table is no longer visible to the connection | `load-check-incomplete` (0.25.1): the handles keep their verdicts, and a query fails at the warehouse until the grant is back. On Postgres, whose schema read answers a missing grant as it does a missing table, it is `load-table-missing` |
 | The database is briefly unreachable | retried; never refused for an outage alone |
 | The upstream of a stored table breaks | the source keeps answering from its stored table, by [§5](#5-serving-and-refusal)'s rule; rebuilds fail |
 | The upstream of a plain source breaks | refused whole, with its dependents |
@@ -858,7 +894,9 @@ default:
 - `strictPublish` (`PUBLISHER_STRICT_PUBLISH`, `--strict-publish`): a publish loads strictly,
   refusing on an error-severity finding and returning warnings ([§4](#4-the-binding-check), "Strict
   loads"). A publish request's `strict` parameter overrides it for that request, and a request
-  carrying a `contractLocation`, a placement, is not strict unless it says `strict=true`.
+  carrying a `contractLocation`, a placement, is not strict unless it says `strict=true`. A host's
+  publish or re-publish of a version without a `contractLocation` gets `strictPublish`, so it sends
+  `strict=false`.
 - `refuseOnDrift` (`PUBLISHER_REFUSE_ON_DRIFT`, `--refuse-on-drift`): a published version whose
   binding check fails on a later load refuses only the sources the failure breaks, with
   `SOURCE_REFUSED`, and serves the rest. Drift never refuses a file: `MODEL_REFUSED` is only for a
@@ -988,11 +1026,10 @@ Decided:
 
 Open:
 
-1. **Decision 1 (open, for the maintainers): a confirmation delay before a missing table is
-   refused.** Options: (a) refuse `load-table-missing` at once, as this page says today; (b) wait a
-   short, configurable delay and check again before refusing, so a table a deploy drops and
-   recreates is not refused in between; (c) delay only on a re-check or a sweep, never on a
-   publish. The collation rule takes no delay under any option.
+1. **Decision 1 (decided for 0.25.1): a confirmation delay before a missing table is refused.**
+   Every load and re-check reads a missing table again after a fixed delay of a few seconds, not a
+   setting, and refuses only if it is still missing ([§4](#4-the-binding-check)). The collation
+   rule takes no delay.
 
 Decision 2, re-pointing a handle through the schema answer, was probed and confirmed; it is decided
 item 22.
@@ -1003,11 +1040,14 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
     mode), then stored tables under the contract and the push (I8, I13), with I10 and I11 as their
     own commits in the second.
 24. **A check that could not finish keeps the previous verdict.** An input the check could not
-    fully read by the load's deadline, or whose read failed without saying the table is gone or not
-    permitted (unreachable, busy, out of sessions, rate-limited, its statement timeout, or an error
-    Publisher does not know), reports the warning `load-check-incomplete`. A failed read refuses only
-    as `load-table-missing` or, on a permission denial, `load-table-unreadable`. It never heals a
-    refused handle and never refuses a bound one; on a first load it is bound, with the warning.
+    fully read by the load's deadline, or whose read failed without saying the table is gone
+    (unreachable, busy, out of sessions, rate-limited, its statement timeout, a permission denied, a
+    schema, dataset, database or catalog missing, a credential, extension or download failure, or an
+    error Publisher does not know), reports the warning `load-check-incomplete`. A failed read
+    refuses only as `load-table-missing`, when the database says that one table is not there
+    (0.25.1; 0.25.0 also refused a permission denial as `load-table-unreadable`, and read any "does
+    not exist" or "not found" as a missing table). It never heals a refused handle and never refuses
+    a bound one; on a first load it is bound, with the warning.
 25. **A `table('t')` and a `virtual('t')::T` of one handle are two inputs,** each held to its own
     contract, with one refused flag per handle: a failure under either refuses every reader of the
     handle.
@@ -1015,7 +1055,10 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
     the store) reports the warning `load-contract-unreadable` (cause `contract`) and the version
     compiles live, unchecked. It is captured again only by a reload with `strict=true`, which is
     allowed for it. A readable stored contract this server captured itself is never captured over: the
-    capture load answers it as it is.
+    capture load answers it as it is. When the store itself could not be read (a transient error,
+    not a stored contract that does not decode), the version is re-checked on Publisher's own timer,
+    with its backoff, until a load reads the store (0.25.2; before, it served unchecked until its
+    next load).
 27. **`MODEL_REFUSED` applies only where there is no previous model.** A reload whose file fails to
     compile keeps serving the model it compiled before, stale, as today.
 28. **I8's breaking changes ship in 0.25.0:** `stale_ok` retired, `EXTRACT_EXPIRED` replaced by
@@ -1071,9 +1114,9 @@ code upper-cased.
 | `load-type-field-mismatch` | error | a contract field is present with another Malloy type, or, for an inferred contract, a narrower native type or another kind | the same |
 | `load-type-field-widened` | warn | under an inferred contract, a column widened (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | nothing |
 | `load-type-field-precision` | warn | a declared `number` over a bigint, or over a decimal beyond 2^53; values beyond 2^53 are rounded. Never on an inferred contract | nothing |
-| `load-table-missing` | error | the bound table does not exist | the sources on the handle, with dependents |
-| `load-table-unreadable` | error | the database refuses to read the bound table: permission denied (a grant revoked, or the table no longer visible to the connection) | the same |
-| `load-connection-unavailable` | error | not reported by the binding check in 0.25.0: a read that fails without saying the table is gone or not permitted, an unreachable connection included, is `load-check-incomplete` | the same |
+| `load-table-missing` | error | the bound table does not exist: the database's own error for that one table (DuckDB's `Table with name … does not exist`, Postgres's `relation "…" does not exist` or db-postgres's empty schema read, BigQuery's `Not found: Table`, MySQL's `doesn't exist`, SQL Server's `Invalid object name`, Databricks's `TABLE_OR_VIEW_NOT_FOUND`, Trino's `Table '…' does not exist`, a local file not found), still missing on a second read a few seconds later (0.25.1) | the sources on the handle, with dependents |
+| `load-table-unreadable` | error | a declared contract's type check failed other than by a missing field or a type mismatch, or an extract the binder refused with no code of its own. Since 0.25.1 a read the database refused (permission denied, or Snowflake's `does not exist or not authorized`) is no longer reported as it: it is `load-check-incomplete` | the same |
+| `load-connection-unavailable` | error | not reported by the binding check in 0.25.0: a read that fails without saying the table is gone, an unreachable connection included, is `load-check-incomplete` | the same |
 | `load-table-unbuilt` | error | a stored table whose `freshness.fallback` is `refuse` has never been built here, so no stored table satisfies its source's contract | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check: never answered live ([§5](#5-serving-and-refusal)) |
 | `load-table-withdrawn` | error | a stored table whose `freshness.fallback` is `refuse` was built here but taken out of serving for drift or an incompatibility (its table no longer holds what its contract records, or could not be read) | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check, or a read finds it unchanged: never answered live ([§5](#5-serving-and-refusal)) |
 | `load-table-expired` | error | the bound stored table or extract generation is past its freshness bound (`dataAsOf + freshness.max`), on the clock | an extract or ingest source, with dependents, until a new build lands and passes the check; a warehouse-backed source answers live under `live` with a healthy upstream, and is refused under `refuse` or with a broken upstream ([§5](#5-serving-and-refusal)) |
@@ -1088,7 +1131,7 @@ code upper-cased.
 | `load-contract-unreadable` | warn | the version's contract (a recorded location, a stored contract, the store) could not be read; cause `contract`. The version compiles live, unchecked, and is never captured again on its own | nothing |
 | `load-virtual-type-conflict` (name pending: Kyle) | warn | two declarations of one `virtual()` handle type a column differently: the contract holds the first type, so only it is checked against the table | nothing |
 | `load-input-type-unchecked` | warn | a stored or captured contract is refused because a declared input's type holds a column the binding check cannot declare (a `json` column, say); names the input and the columns. The version compiles live and runs with no input checks. Remove the column from the declared type, or cast it to a type a `type:` can declare. A host's placement naming such a contract is refused with 400 | nothing |
-| `load-check-incomplete` | warn | the check could not read all of an input (its columns, or their native types) by the load's deadline, or its read failed without saying the table is gone or not permitted: the database or its connection was unreachable or failed for now (busy, out of sessions, rate-limited, resuming, its statement timeout), or the error is one Publisher does not know | nothing: the handle keeps the verdict it had |
+| `load-check-incomplete` | warn | the check could not read all of an input (its columns, or their native types) by the load's deadline, or its read failed without saying that one table is gone: the database or its connection was unreachable or failed for now (busy, out of sessions, rate-limited, resuming, its statement timeout), the read was refused (permission denied, or Snowflake's `does not exist or not authorized`, at any level), a schema, dataset, database or catalog is missing, a credential, extension, download or HTTP read failed, a declared input's check file found missing a table the check's own reads had found (0.25.1), or the error is one Publisher does not know | nothing: the handle keeps the verdict it had |
 | `load-input-columns-added` | info | under an inferred contract, the bound table or `.sql()` query has columns its schema did not have when the contract was captured; `detail.columnsAdded` names them. Publish a new version to serve them. Never on a declared contract, `virtual('h')::T` or `table('t')::T` | nothing |
 
 Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, and a gate's own 403. Since 0.25.0 an
