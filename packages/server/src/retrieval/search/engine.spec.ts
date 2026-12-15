@@ -994,22 +994,32 @@ describe("a bind that serves new data", () => {
       // `flights` reads no stored table: it refreshes on the package
       // default window. `cities` follows its bound data, unchanged.
       (pkg as Record<string, unknown>).getMaterializationConfig = () => ({
-         freshness: { window: "1s" },
+         freshness: { window: "1h" },
       });
-      await untilSemantic(harness.handlerFor(pkg), ask);
-      expect(reads).toEqual({ cities: 1, flights: 1 });
-      const state = fcjStateOf(harness.registry, pkg as Package);
-      expect(state?.status === "ready" && state.valuesDueAt).toBeGreaterThan(0);
+      // A frozen clock, so a slow runner cannot make the read due early.
+      const start = Date.now();
+      setSystemTime(new Date(start));
+      try {
+         await untilSemantic(harness.handlerFor(pkg), ask);
+         expect(reads).toEqual({ cities: 1, flights: 1 });
+         const state = fcjStateOf(harness.registry, pkg as Package);
+         const dueAt =
+            state?.status === "ready" ? state.valuesDueAt : undefined;
+         expect(dueAt).toBe(start + 3_600_000);
 
-      // Not due yet: a request rebuilds nothing.
-      kickFcjBuild(args);
-      expect(await landed()).toBe(true);
-      expect(reads).toEqual({ cities: 1, flights: 1 });
+         // Not due yet: a request rebuilds nothing.
+         kickFcjBuild(args);
+         expect(await landed()).toBe(true);
+         expect(reads).toEqual({ cities: 1, flights: 1 });
 
-      await new Promise((resolve) => setTimeout(resolve, 1_100));
-      kickFcjBuild(args);
-      expect(await landed()).toBe(true);
-      expect(reads).toEqual({ cities: 1, flights: 2 });
+         // Past the window: the next request reads the live dimension again.
+         setSystemTime(new Date(start + 3_600_000 + 1));
+         kickFcjBuild(args);
+         expect(await landed()).toBe(true);
+         expect(reads).toEqual({ cities: 1, flights: 2 });
+      } finally {
+         setSystemTime();
+      }
    });
 
    it("does nothing when the bind reaches no indexed dimension, or value search is off", async () => {
