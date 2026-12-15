@@ -130,7 +130,11 @@ import {
    type RetryPolicy,
 } from "../service/http_retry";
 import { sqlKey } from "@malloydata/malloy";
-import { inMetadataLane, withSessionScope } from "../service/sessions/scope";
+import {
+   inMetadataLane,
+   WAIT_DEADLINE_GRACE_MS,
+   withSessionScope,
+} from "../service/sessions/scope";
 import {
    loadDispatchHandle,
    loadPhaseSetter,
@@ -1380,7 +1384,11 @@ export class PackageLoadPool {
       return withSessionScope(
          {
             signal: job?.signal,
-            ...(job?.cutoffAt !== undefined ? { waitUntil: job.cutoffAt } : {}),
+            // Past the cutoff by a grace, so the job's own timeout answers
+            // first rather than a race with the broker's wait.
+            ...(job?.cutoffAt !== undefined
+               ? { waitUntil: job.cutoffAt + WAIT_DEADLINE_GRACE_MS }
+               : {}),
          },
          fn,
       );

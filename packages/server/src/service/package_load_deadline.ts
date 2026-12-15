@@ -29,7 +29,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { PackageLoadTimeoutError } from "../errors";
 import { logger } from "../logger";
 import { settings } from "../settings";
-import { withSessionScope, withSessionScopeSync } from "./sessions/scope";
+import {
+   WAIT_DEADLINE_GRACE_MS,
+   withSessionScope,
+   withSessionScopeSync,
+} from "./sessions/scope";
 
 /** One load's deadline, shared by every entry nested in it. */
 interface LoadDeadline {
@@ -204,7 +208,15 @@ export async function withPackageLoadDeadline<T>(
          // Its statements wait for a session until its deadline once it
          // starts, never sessions.waitMs (docs/database-sessions.md §4).
          withSessionScope(
-            { signal: controller.signal, waitUntil: () => load.deadlineAt },
+            {
+               signal: controller.signal,
+               // Past the deadline by a grace, so the load's own timeout
+               // answers first rather than a race with the broker's wait.
+               waitUntil: () =>
+                  load.deadlineAt === undefined
+                     ? undefined
+                     : load.deadlineAt + WAIT_DEADLINE_GRACE_MS,
+            },
             async () => {
                load.signal.throwIfAborted();
                const result = await fn();

@@ -57,7 +57,7 @@ import {
 import { packageLoadFailureStatus } from "../service/package";
 import { loadOutcomeOrThrow } from "../service/package_load_gates";
 import { withPackageLoadDeadline } from "../service/package_load_deadline";
-import { currentSessionScope } from "../service/sessions/scope";
+import { currentSessionScope, waitDeadlineOf } from "../service/sessions/scope";
 import { memoryDuckdbConfig } from "../test_helpers/memory_duckdb";
 import { installSettings, withSettings } from "../test_helpers/settings_env";
 import { writeTempPackage } from "../test_helpers/temp_package";
@@ -660,6 +660,35 @@ describe("PackageLoadPool (work for the main thread)", () => {
          await tearDown();
       }
    }, 20_000);
+
+   it("runs this thread's schema reads for a job waiting for a session until the job's cutoff, not sessions.waitMs (phase 2)", async () => {
+      fs.writeFileSync(
+         path.join(tempDir, "m.malloy"),
+         `source: s is duckdb.table('cutoff_t')\n`,
+      );
+      const seen: (number | undefined)[] = [];
+      const { duckdb, load, tearDown } = await setUp(
+         async () => {
+            seen.push(waitDeadlineOf(currentSessionScope()));
+         },
+         { jobTimeoutMs: 30_000 },
+      );
+      try {
+         await duckdb.runSQL(
+            "create or replace table cutoff_t as select 1 as a",
+         );
+         const started = performance.now();
+         await load(false);
+         expect(seen.length).toBeGreaterThan(0);
+         for (const until of seen) {
+            // Twice the compile budget out, past sessions.waitMs (10 s).
+            expect(until).toBeDefined();
+            expect(until! - started).toBeGreaterThan(30_000);
+         }
+      } finally {
+         await tearDown();
+      }
+   });
 
    it("starts a model once its own imports have compiled, not after unrelated ones (#1566)", async () => {
       // slow's table answers only once importer has asked for its own, and
