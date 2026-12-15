@@ -192,7 +192,8 @@ is never chosen.
   `decide_rules.query_move`.
 - **A query the change cannot have touched** was answered live before and
   with the change, and compiled to the same SQL on both sides. It is never
-  faster or slower: its move is the machine's noise, printed and stored as
+  faster or slower, and it is in no number the rule reads (the typical
+  query, below): its move is the machine's noise, printed and stored as
   the confirm's control. Each replay row keeps a hash of its query's SQL
   (`sql_sha`, from Publisher's compile route, since a query's answer carries
   no SQL). A query with no SQL recorded on a side counts as any live query.
@@ -211,7 +212,11 @@ is never chosen.
   candidate open), and the newest is the base. A first replay on a fresh server is often slow from a
   cold start, so it is never a base alone. A kept candidate's confirm replay
   is the first replay of the new base. A confirm counts only against a base
-  replayed the same way (cold, same workload, same repeats).
+  replayed the same way: Compare refuses a pair replayed with another
+  `cold`, `repeats` or `--as-of`, or against a base that did not finish, for
+  every caller (`compare_rules.SETTING_RULES`), and the candidate is then
+  undecided (`compare_unreadable`). A query whose text changed is not
+  compared.
 - Every number says how it is known: **exact** (counted), **predicted**
   (estimated by the simulator) or **not knowable** here.
 
@@ -232,19 +237,31 @@ decides:
 | An answer could not be checked: missing, cut off by the row limit, hashed at another precision, or answered by a stored table and never compared (an undeclared rewrite) | undecided (`answers_unchecked`) |
 | A query it was aimed at was set aside (its data moved) | undecided (`data_moved`) |
 | Nothing was left to compare | undecided (`nothing_compared`) |
+| A query it was aimed at was not measured in both replays: a replay narrowed with `--only` or `--slice` left it out, the base did not run it, or its answer was not compared | undecided (`aim_not_measured`) |
 | The host did not say what answered (no table shown, or an aimed query unknown) | undecided (`answerer_unknown`) |
 | No query it was aimed at got faster by more than the band, the floor and its noise | undecided (`no_measured_gain`) |
 | Otherwise: a query it was aimed at got faster | kept (`latency_rule_held`) |
 
-**A change is kept only with a measured gain where it aimed** (rule version
-3, `decide_rules.measured_gain`). The same answers from a stored table, with
+**A change is kept only with a measured gain where it aimed**
+(`decide_rules.measured_gain`). The same answers from a stored table, with
 nothing slower and nothing faster, show no harm and no gain: the candidate is
 undecided, never kept. A gain on a query it was not aimed at does not count.
-When the candidate names no query, the workload's typical query (the p50 over
-the queries timed on both sides, each counted as often as it runs) must get
-faster by more than the band, the floor and its own noise across the replays
-of the unchanged model. A candidate left undecided for no gain keeps its
-tables out of a pull request: replay it again on a quiet machine, or drop it.
+A candidate left undecided for no gain keeps its tables out of a pull
+request: replay it again on a quiet machine, or drop it.
+
+**The evidence must hold every query it aimed at** (rule version 4,
+`decide_rules.aims_not_measured`). Each aimed query ran in both replays and
+its answer was compared. One that did not is unknown, and the candidate is
+undecided, never kept on the rest: replay every query it aimed at.
+
+**With no query named, the typical query the change could touch decides.**
+It is the p50 over the queries timed on both sides that are not the control,
+each counted as often as it runs. It must get faster by more than the band,
+the floor and its own noise, which is the range of that same p50 over the
+replays of the unchanged model. A query the change cannot have touched never
+supplies the gain. With every timed query a control there is no gain to
+read. `R candidate` refuses a latency candidate that names no query, so this
+is the standalone boxes' and the routine's case.
 
 The nightly routine replays twice and keeps a candidate only
 when both replays keep it. Each replay is compared and decided by the function

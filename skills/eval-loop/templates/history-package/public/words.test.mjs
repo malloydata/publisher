@@ -537,7 +537,7 @@ test('the rules are read from the recorded run, and a value not recorded is left
     'Goal: lower the share of runs over 1 second, then the slowest 5% (p95), then the typical query (p50), in that order.',
     'Answers must not change: a change is not kept when any query returns other rows, fails, goes missing, or is cut off so its rows cannot be checked.',
     'Slower queries: a change is not kept when any one query it could touch gets slower by more than 20% and 30 ms and, for a query answered live, its own measured noise. A query answered live whose SQL did not change cannot have been touched: its move is the machine’s noise.',
-    'Faster queries: a change is kept only when a query it was aimed at gets faster by more than 20% and 30 ms and its own measured noise. With no query named, the typical query must. With the same answers and nothing measurably faster it is undecided, not kept.',
+    'Faster queries: a change is kept only when a query it was aimed at gets faster by more than 20% and 30 ms and its own measured noise, and every query it was aimed at was measured in both replays. With no query named, the typical query the change could touch must. With the same answers and nothing measurably faster it is undecided, not kept.',
     'Build budget: at most 1 hour of table builds a day.',
     'Freshness: tables refresh once a day, so data is at most 24 hours old.',
     'Each source’s target: its slowest 5% of runs under 1 second.',
@@ -1705,7 +1705,8 @@ test('a kept latency change leads with what got better, then what stayed the sam
   assert.equal(movedBy(2020, 823), 'faster')
   assert.match(LATENCY_KEEP_RULE, /slower by more than 20% and 30 ms/)
   assert.match(LATENCY_KEEP_RULE, /^A latency change is kept only when a stored table answered the queries it was aimed at/)
-  assert.match(LATENCY_KEEP_RULE, /a query it was aimed at got faster by more than 20% and 30 ms and its own measured noise \(with no query named, the typical query did\)/)
+  assert.match(LATENCY_KEEP_RULE, /a query it was aimed at got faster by more than 20% and 30 ms and its own measured noise \(with no query named, the typical query the change could touch did\)/)
+  assert.match(LATENCY_KEEP_RULE, /every query it was aimed at was measured in both replays/)
   assert.match(LATENCY_KEEP_RULE, /with the same answers and nothing measurably faster it is undecided, not kept\./)
   assert.doesNotMatch(LATENCY_KEEP_RULE, /written reason/)
 })

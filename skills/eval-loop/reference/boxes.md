@@ -363,12 +363,16 @@ items only; a Scorecard on both. So:
   aimed item set aside is not aimed.
 - Compare still refuses a pair whose instrument, search mode or status
   order differ, and a pair pinned before the hashes existed whose workload
-  versions differ.
+  versions differ. It refuses a replay pair measured with another `cold`,
+  `repeats` or `as_of` (in each Scorecard's `settings` total), and a base
+  that did not finish (`compare_rules.SETTING_RULES`).
 - Compare refuses a replay pair unless the candidate was scored against the baseline's rows
   (`--goldens-from <base measurement>`) and the baseline against its own. A candidate scored against
   its own rows agrees with itself, so a changed answer would not show
   (`compare_rules.goldens_refusal`). It refuses two simulation forecasts read off different base
-  replays (`compare_rules.forecast_refusal`).
+  replays or made by different Scorers (`compare_rules.forecast_refusal`).
+- A Comparison names the Candidate it is of (`candidate_id`: a forecast's, or the one a workflow
+  stored it for). Decide refuses any other (`decide_rules.candidate_refusal`).
 
 ## Agreement
 
@@ -405,11 +409,10 @@ keep rule (the decide flags), and:
 3. makes a new Decision for each Decision on the old Comparison, under the
    new keep rule or the one the old Decision stored, R's decisions included.
 
-Nothing is measured again and nothing is overwritten. The new values have
+Nothing is measured again or overwritten. The new values have
 new ids, and a new Decision is the candidate's next round. A change that
 needs a paid call is refused before anything is written: for the answer
-run, any Scorer setting but `tally` and `veto` needs new judge votes, and
-redo says "needs a judge run". `--measurement <id>` redoes from that
+run, any Scorer setting but `tally` and `veto` says "needs a judge run". `--measurement <id>` redoes from that
 Measurement's latest Scorecard.
 
 ## Serving a Subject again, and finishing a Measurement
@@ -448,20 +451,14 @@ speed does to the forecast for candidate `<cd>`:
    <after replay> --goldens-from <base replay>` prints Scorecard C, then
    `python3 box.py agree --record <dir> --a <B> --b <C> --b-reading stored`.
 
-**A judge prompt.** The answer run's Score reads the judge replies saved
-beside each transcript and stores them, with what judging cost, on each
-verdict. A new prompt needs new replies, and those are paid:
+**A judge prompt.** A new prompt needs new judge replies, and those are paid:
 
-1. What is free comes first: `python3 box.py redo --record <dir> --scorecard
-   <sc> --tally first` (or `--no-veto`) re-reads the stored replies and makes
-   the Scorecards, the Comparison and the Decisions again.
+1. Free first: `python3 box.py redo --record <dir> --scorecard <sc> --tally first`
+   (or `--no-veto`) re-reads the stored replies.
 2. For a new prompt, copy the run folder and judge the copy again with
-   `run_baseline.py --rebuild --rejudge` under the new prompt. This is a paid
-   run. `box.py redo --scorer-setting 'judgePromptSha="..."'` refuses it with
-   "needs a judge run".
+   `run_baseline.py --rebuild --rejudge` under the new prompt: a paid run.
 3. Measure and score the copy as usual (`box.py measure --instrument answer
-   --run <copy>`, then `box.py score`). It is a second Measurement of the
-   same transcripts, so of the same items.
+   --run <copy>`, then `box.py score`): a second Measurement of the same items.
 4. Set the two judges side by side: `python3 box.py agree --record <dir> --a
    <old scorecard> --b <new scorecard>`.
 

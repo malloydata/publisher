@@ -180,6 +180,10 @@ simulated time as a table's.
         held and nothing got slower, and no query it was aimed at got faster
         beyond the band, the floor and its noise. It is not kept. Replay it
         once more when the machine is quiet, or treat it as dropped.
+      - Undecided because a query it aimed at was not measured
+        (`aim_not_measured`): the confirm replay must run every query the
+        candidate aimed at. Replay it again with no `--only` or `--slice`
+        that leaves one out.
       Kept: calibrate (above), then go to step 4. A keep ends the loop: do
       not simulate or open another candidate. Dropped or undecided: put the
       model back (the watched package still holds the edit; `R measure`

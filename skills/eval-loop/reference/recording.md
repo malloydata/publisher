@@ -221,7 +221,11 @@ decision had one writer is refused by the resume: convert it once
 the model it keeps (the git trees on its workflow and candidate rows), the
 replays of that model, each candidate's base and noise replays, and the
 workload file each replay ran (`measurement.workload_path`), so a confirm
-replays the workload its base replayed.
+replays the workload its base replayed. A candidate confirmed with no state
+that knows it (`state.json` lost, or another run resumed since) is read from
+the record by the same functions (`record.stored_pin`): its base, its noise
+replays, its workload and the queries it aimed at. So it is decided as it
+would be with the state.
 The run's budget (`R begin --budget-usd`) and what it paid for that no run
 folder holds (`spend` rows) come back too, so the budget does not undercount.
 What the run folders hold is read from them: on another machine, where they

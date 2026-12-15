@@ -183,6 +183,11 @@ missing.
   question broke and the edits are dropped. A fail means it never always
   passed. Still short after 2 rounds, it stays undecided. You see the ids and
   the counts, never the answers.
+- A question the edits aimed at got no verdict on any try with them
+  (`aimed_unmeasured`): every try was void, or the check left it out. The
+  evidence must hold what the edits aimed at, so nothing is confirmed without
+  it. Read why each try was void, then measure the confirm check again. Edits
+  kept at search that an answer check covers are held to their own aims.
 - A held-out question passed every try before and got no verdict on any try
   with the edits (`held_out_unmeasured`). Nothing says it held, and more of
   the same tries measure nothing: read why each try was void, then measure
