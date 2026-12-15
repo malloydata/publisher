@@ -2941,9 +2941,19 @@ function applyRefusals<T extends Omit<FinishedBuildPlan, "connections">>(
    passes: readonly RefusalPass<T>[],
 ): T {
    return passes.reduce((current, pass) => {
-      const { findings, dropped, missingContainers, omitted } = pass(current);
+      const { findings, dropped, missingContainers, omitted, unomitted } =
+         pass(current);
       if (dropped.size === 0) return current;
-      const without = withoutSources(current, findings, dropped);
+      const withdrawn =
+         unomitted && unomitted.size > 0
+            ? {
+                 ...current,
+                 omittedSources: (current.omittedSources ?? []).filter(
+                    (o) => !("sourceID" in o) || !unomitted.has(o.sourceID),
+                 ),
+              }
+            : current;
+      const without = withoutSources(withdrawn, findings, dropped);
       // Left out without a refusal: the plan says it could not plan them.
       const kept =
          omitted && omitted.size > 0
@@ -3162,11 +3172,27 @@ function overMissingUpstreams(
       compiled.omittedSources ?? [],
       UPSTREAM_CHECK_INCOMPLETE,
    );
+   // Left out as incomplete by a pass above (its own upstream read turned
+   // away): still refused here when an upstream of it is refused, so a
+   // refusal is never masked by an incomplete check; its omission is then
+   // withdrawn (`unomitted`).
+   const omittedEarlier = Object.entries(full.tables).filter(
+      ([id]) => compiled.tables[id] === undefined && upstreamIncomplete(id),
+   );
+   const earlier = new Set(omittedEarlier.map(([id]) => id));
+   const unomitted = new Set<string>();
    let changed = true;
    while (changed) {
       changed = false;
-      for (const [sourceID, table] of Object.entries(compiled.tables)) {
-         if (dropped.has(sourceID)) continue;
+      for (const [sourceID, table] of [
+         ...Object.entries(compiled.tables),
+         ...omittedEarlier,
+      ]) {
+         // One left out as incomplete is looked at again: an upstream refused
+         // since refuses it, and a refusal is never masked by an incomplete
+         // check of another upstream.
+         if (dropped.has(sourceID) && !incomplete.has(sourceID)) continue;
+         let incompleteUpstream = false;
          const upstreamIDs =
             table.kind === "view" || table.kind === "rollup"
                ? (table.overStoredBase?.upstreamSourceIDs ?? [])
@@ -3203,19 +3229,24 @@ function overMissingUpstreams(
                         ? `it is refused (${verdict.refused.reason}: ${verdict.refused.message})`
                         : undefined;
             if (why === undefined) continue;
-            dropped.add(sourceID);
-            changed = true;
-            if (upstreamIncomplete(upstreamID) || incomplete.has(upstreamID)) {
-               incomplete.set(sourceID, UPSTREAM_CHECK_INCOMPLETE);
-               break;
+            if (
+               !refusedHere &&
+               (upstreamIncomplete(upstreamID) || incomplete.has(upstreamID))
+            ) {
+               incompleteUpstream = true;
+               continue;
             }
+            incomplete.delete(sourceID);
+            dropped.add(sourceID);
+            if (earlier.has(sourceID)) unomitted.add(sourceID);
+            changed = true;
             const name =
                upstream?.source.name ??
                parseSourceID(upstreamID)?.name ??
                upstreamID;
             findings.push(
                notBuiltFinding(
-                  compiled,
+                  earlier.has(sourceID) ? full : compiled,
                   sourceID,
                   UPSTREAM_TABLE_UNUSABLE_REASON,
                   `its upstream '${name}' declares a persisted table, but ${why}, ` +
@@ -3223,11 +3254,23 @@ function overMissingUpstreams(
                      "upstream from raw",
                ),
             );
+            incompleteUpstream = false;
             break;
+         }
+         // No upstream refused it: left out unrefused while one's check is
+         // incomplete.
+         if (
+            incompleteUpstream &&
+            !dropped.has(sourceID) &&
+            !earlier.has(sourceID)
+         ) {
+            dropped.add(sourceID);
+            incomplete.set(sourceID, UPSTREAM_CHECK_INCOMPLETE);
+            changed = true;
          }
       }
    }
-   return { findings, dropped, omitted: incomplete };
+   return { findings, dropped, omitted: incomplete, unomitted };
 }
 
 /**

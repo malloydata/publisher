@@ -28,6 +28,7 @@
  * Effects: none of its own beyond its collaborators'.
  */
 
+import { UPSTREAM_CHECK_INCOMPLETE } from "./domain/omitted_sources";
 import { mkSourceID, parseSourceID } from "../source_identity";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
@@ -474,13 +475,23 @@ export class PackageMaterialization {
     * sourceIDs; empty when the two agree.
     */
    refusalsPlannedBy(planned: ReadonlySet<string>): string[] {
-      const refused = this.plan.servingPlan()?.refusedSources ?? {};
-      return Object.entries(refused)
-         .filter(
-            ([sourceID, refusal]) =>
-               REREAD_REFUSALS.has(refusal.reason) && planned.has(sourceID),
-         )
-         .map(([sourceID]) => sourceID)
+      const plan = this.plan.servingPlan();
+      const refused = plan?.refusedSources ?? {};
+      // A source left out because its upstream check could not finish
+      // (`upstream_check_incomplete`) is one too: a run that plans it read
+      // what this plan could not.
+      const incomplete = (plan?.omittedSources ?? [])
+         .filter((o) => o.reason === UPSTREAM_CHECK_INCOMPLETE)
+         .map((o) => o.sourceID);
+      return [
+         ...new Set([
+            ...Object.entries(refused)
+               .filter(([, refusal]) => REREAD_REFUSALS.has(refusal.reason))
+               .map(([sourceID]) => sourceID),
+            ...incomplete,
+         ]),
+      ]
+         .filter((sourceID) => planned.has(sourceID))
          .sort();
    }
 

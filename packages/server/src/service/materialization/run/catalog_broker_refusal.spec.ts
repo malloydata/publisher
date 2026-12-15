@@ -15,7 +15,11 @@ import { ConnectionPoolExhaustedError } from "../../../errors";
 import { SessionBroker } from "../../sessions/broker";
 import { withPackageLoadDeadline } from "../../package_load_deadline";
 import { upstreamTableKey } from "../domain/upstream_schemas";
-import { readTableColumns, withCollations } from "./database_column_read";
+import {
+   readTableCollations,
+   readTableColumns,
+   withCollations,
+} from "./database_column_read";
 import { readUpstreamSchemas } from "./upstream_schema_read";
 
 /**
@@ -132,6 +136,39 @@ describe("a catalog read a full metadata lane turns away", () => {
          unread: "catalog_query_failed",
          brokerRefused: true,
       });
+   });
+});
+
+describe("a collation read the broker turns away, then fails on its own", () => {
+   it("is no longer marked brokerRefused", async () => {
+      let calls = 0;
+      const refusedKeys = new Set<string>();
+      await readTableCollations({
+         tables: [{ key: "t", connectionName: "pg", tableName: TABLE }],
+         connection: async () =>
+            ({
+               dialectName: "postgres",
+               runSQL: async () => {
+                  calls++;
+                  if (calls === 1) {
+                     throw ConnectionPoolExhaustedError.forSessions({
+                        connection: "pg",
+                        lane: "metadata",
+                        cap: 3,
+                        inUse: 1,
+                        waiting: 1,
+                        waitedMs: 50,
+                        cause: "lane",
+                     });
+                  }
+                  throw new Error("permission denied for table deals");
+               },
+            }) as never,
+         timeoutMs: 3_000,
+         brokerRefused: refusedKeys,
+      });
+      expect(calls).toBe(2);
+      expect([...refusedKeys]).toEqual([]);
    });
 });
 

@@ -484,6 +484,8 @@ export interface Refusals {
     * finish), each with its omission's reason (`BuildPlan.omittedSources`).
     */
    omitted?: ReadonlyMap<string, string>;
+   /** Sources a pass above left out unrefused that this pass refuses: their omissions are withdrawn. */
+   unomitted?: ReadonlySet<string>;
 }
 
 export const NO_REFUSALS: Refusals = { findings: [], dropped: new Set() };

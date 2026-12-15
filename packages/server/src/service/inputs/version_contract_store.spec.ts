@@ -1792,6 +1792,49 @@ describe("what a version's binding check reports", () => {
       ).toBe(false);
    });
 
+   it("re-derives an unversioned package's plan on its timer while an upstream check is incomplete", async () => {
+      // The environment's own method, over a package whose plan left a
+      // source out as upstream_check_incomplete.
+      const env = Object.create(Environment.prototype) as Record<
+         string,
+         unknown
+      > & { scheduleIncompleteUpstreamRefresh(pkg: unknown): void };
+      Object.assign(env, {
+         incompleteUpstreamRefreshes: new WeakMap(),
+         refusedRecheckBaseMs: 20,
+         refusedRecheckMaxMs: 20,
+         closed: false,
+         planRefreshesClosed: false,
+         isLoadedCopy: () => true,
+         servesOlderModel: () => false,
+      });
+      let incomplete = true;
+      let refreshed = 0;
+      const pkg = {
+         getVersionId: () => undefined,
+         getBuildPlan: () => ({
+            omittedSources: incomplete
+               ? [{ sourceID: "s@f", reason: "upstream_check_incomplete" }]
+               : [],
+         }),
+         markBuildPlanStale: () => undefined,
+         refreshBuildPlan: async () => {
+            refreshed++;
+            // The second re-derivation reads the table: planned.
+            if (refreshed >= 2) incomplete = false;
+            return true;
+         },
+      };
+      env.scheduleIncompleteUpstreamRefresh(pkg);
+      for (let i = 0; i < 100 && refreshed < 2; i++) {
+         await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(refreshed).toBe(2);
+      // Planned now: no further re-derivation is scheduled.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(refreshed).toBe(2);
+   });
+
    it("stops re-checking a version on its timer once it unloads", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));
       fs.rmSync(path.join(envPath, PKG, "1.0.0", "data", "t.csv"));

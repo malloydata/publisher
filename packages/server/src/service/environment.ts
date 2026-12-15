@@ -4245,6 +4245,60 @@ export class Environment {
          holdsIncompleteUpstreamCheck(loaded)
       );
    }
+   /**
+    * Each unversioned package whose plan left a source out as
+    * `upstream_check_incomplete`, with how many timed re-derivations found it
+    * still so and the next one's timer: a version is re-checked instead
+    * ({@link needsTimedRecheck}).
+    */
+   private readonly incompleteUpstreamRefreshes = new WeakMap<
+      Package,
+      { attempt: number; timer: ReturnType<typeof setTimeout> }
+   >();
+
+   /**
+    * Re-derive `pkg`'s plan on Publisher's own timer, backed off as the timed
+    * re-check is, while it is the unversioned copy served and its plan left a
+    * source out because the session broker turned away an upstream catalog
+    * read (`upstream_check_incomplete`): the re-derivation reads that table
+    * again and plans the source once it can. A version is re-checked by
+    * {@link scheduleRefusedRecheck} instead.
+    */
+   private scheduleIncompleteUpstreamRefresh(pkg: Package): void {
+      const prior = this.incompleteUpstreamRefreshes.get(pkg);
+      if (prior) clearTimeout(prior.timer);
+      if (
+         pkg.getVersionId() !== undefined ||
+         this.closed ||
+         this.planRefreshesClosed ||
+         !holdsIncompleteUpstreamCheck(pkg)
+      ) {
+         this.incompleteUpstreamRefreshes.delete(pkg);
+         return;
+      }
+      const attempt = prior ? prior.attempt + 1 : 0;
+      const timer = setTimeout(
+         () => {
+            if (this.planRefreshesClosed || !this.isLoadedCopy(pkg)) return;
+            pkg.markBuildPlanStale();
+            const again = () => this.scheduleIncompleteUpstreamRefresh(pkg);
+            void trackBackgroundWork(() =>
+               pkg.refreshBuildPlan({
+                  keepOnFailure: true,
+                  isStale: () => this.servesOlderModel(pkg),
+               }),
+            ).then(again, again);
+         },
+         refusedRecheckDelay(
+            attempt,
+            this.refusedRecheckBaseMs,
+            this.refusedRecheckMaxMs,
+         ),
+      );
+      timer.unref?.();
+      this.incompleteUpstreamRefreshes.set(pkg, { attempt, timer });
+   }
+
    /** The timed re-checks running now: at most {@link REFUSED_RECHECK_CONCURRENCY}. */
    private timedRechecksRunning = 0;
    /** The first re-check's delay, doubled each time one finds the table still refused. */
@@ -6561,6 +6615,7 @@ export class Environment {
          }
       }
       this.packages.set(packageName, pkg);
+      this.scheduleIncompleteUpstreamRefresh(pkg);
       this.transientRetries.succeeded(transientKey("load", packageName));
       // Counted here, when a loaded package is accepted and served: once per
       // load, after every gate and publish check, so a refused publish and a

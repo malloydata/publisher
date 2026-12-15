@@ -381,7 +381,12 @@ export async function readTableCollations(args: {
                   // Unread: the collations stay unknown. One the session
                   // broker turned away is sent again within the request,
                   // and said so if it never ran.
-                  if (!isBrokerRefusedRead(err)) return;
+                  if (!isBrokerRefusedRead(err)) {
+                     // A failure of its own after a refusal: no longer one
+                     // the broker alone turned away.
+                     for (const t of batch.keys) args.brokerRefused?.delete(t);
+                     return;
+                  }
                   for (const t of batch.keys) args.brokerRefused?.add(t);
                   const left = until - Date.now() - BROKER_RETRY_DELAY_MS;
                   if (left <= 0) return;
