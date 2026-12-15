@@ -3,8 +3,8 @@
 `search_cause_cases.json` holds the first search of each FeederWatch working question the first search did
 not find, on the base model, with hybrid ranking and the server's model picking the fields: the try that
 decides the question, the search's targets, the trace's rows about the fields the route needs and the
-fields that were served, and the route. Read through the history model served by Publisher
-(`search_tries`, `search_candidates`, `question_routes`) from a copy of the paid run's record.
+fields the response held, and the route. Read through the history model served by Publisher
+(`search_tries`, `search_candidates`, `question_routes`) from a converted copy of the paid run's record.
 """
 import json
 import pathlib
@@ -65,7 +65,8 @@ class TheRealCases(unittest.TestCase):
     def test_a_field_the_model_picked_and_the_response_left_out_is_the_server_s(self):
         got = cause("density-birds-2020", "season")
         self.assertEqual(got["cause"], "server_cut")
-        self.assertIn('ranked 3 for dimension "season"', got["said"])
+        self.assertEqual(got["said"], 'ranked 3 for dimension "season" (cosine rank 4, keyword rank 2): picked, then '
+                                      "left out: a source after the first keeps two fields a target")
         self.assertEqual(d.search_owner("server_cut"), "retrieval")
         self.assertIn("not the model's to fix", d.search_fixable("server_cut"))
 
