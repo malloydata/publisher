@@ -26,6 +26,7 @@ import {
    ConnectionError,
    ConnectionNotFoundError,
    databaseAccessFailure,
+   sessionBrokerRefusal,
    snowflakeObjectMissing,
    type SnowflakeHome,
    statementRejection,
@@ -2358,6 +2359,10 @@ export class ConnectionController {
       try {
          return await testConnectionConfig(connectionConfig);
       } catch (error) {
+         // This server had no database session for the test: 503
+         // CONNECTION_POOL_EXHAUSTED, never a failed test.
+         const refusal = sessionBrokerRefusal(error);
+         if (refusal) throw refusal;
          // The driver's text is the payload, not a leak: the caller supplied
          // this config and is being told why it does not work. Unlike the
          // 500/502 bodies the mapper generalizes, nothing in scope belongs to

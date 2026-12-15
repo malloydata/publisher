@@ -1595,6 +1595,26 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
 }
 
 /**
+ * The session broker's refusal anywhere in `error`'s cause chain, or
+ * undefined: a caller that reports failures as data (a connection test)
+ * passes it on, so it answers as every other route does.
+ */
+export function sessionBrokerRefusal(
+   error: unknown,
+): ConnectionPoolExhaustedError | undefined {
+   const seen = new Set<unknown>();
+   for (
+      let current: unknown = error;
+      current instanceof Error && !seen.has(current);
+      current = (current as { cause?: unknown }).cause
+   ) {
+      seen.add(current);
+      if (current instanceof ConnectionPoolExhaustedError) return current;
+   }
+   return undefined;
+}
+
+/**
  * Why the session broker had no session for a statement
  * (docs/database-sessions.md §5): the connection and lane it asked for, its
  * database's cap now, the sessions in use and the statements waiting there,
