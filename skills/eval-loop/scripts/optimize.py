@@ -59,10 +59,14 @@ Each candidate runs inside one lifecycle (proposed_edit). The model's files
 before the conductor edits are remembered, and when the candidate is left any
 way but kept (dropped, undecided, held, never opened, or cut short by the
 budget, a refusal, a failed agent or rerun, an error or an interrupt) the
-files are put back and the server serves them. The answer check of the edits
-kept at search runs inside the same lifecycle (unconfirmed_edits): left any
-way but confirmed, the model goes back to the one before them. So the working
-tree holds the last kept and confirmed model whenever this command returns.
+files are put back and the server serves them. An edit kept at search is
+served and not confirmed until an answer check covers it, so the whole loop
+of candidates runs inside a second lifecycle (unconfirmed_edits), and so does
+each answer check of such edits. Left with one of them not confirmed (the
+check dropped it or left it undecided, or the budget, a refusal, an error or
+an interrupt ended the run before the check decided), the model goes back to
+the one before the first of them. So the working tree holds the last kept and
+confirmed model whenever this command returns.
 
 Exit 0 when the run reached its end, 1 on a safety breach, 2 when the
 budget stopped it, 3 when it could not start, 4 when R refused a step this
@@ -111,6 +115,7 @@ class Run:
         self.ns = argparse.Namespace(out=a.out, set_dir=a.set_dir, workdir=a.workdir, env_file=a.env_file,
                                      transcript=[])
         self.log: list[str] = []
+        self.put_back: list[str] = []  # the unconfirmed edits the model was last said to be put back before
 
     def R(self, verb: str, *argv: str) -> int:
         """One R verb. A refusal is raised as Stop when it is a safety stop
@@ -364,12 +369,22 @@ def candidates(run: Run, why_gate: list[str]) -> None:
     kept at search get that answer check alone. `tried` counts the
     candidates that cost answer runs; the search loop bounds the rest
     (loop_rules.SEARCH), and so does `calls`."""
+    origin_tree = record.snapshot_tree(run.ns)
+    # From the first edit kept at search until its answer check decides, that edit is served and not
+    # confirmed. Every way out of this block (the budget, a refusal, an error, an interrupt, the loop
+    # ending) puts the model back before such edits (unconfirmed_edits).
+    with unconfirmed_edits(run, None, origin_tree):
+        each_candidate(run, why_gate, origin_tree)
+
+
+def each_candidate(run: Run, why_gate: list[str], origin_tree: str | None) -> None:
+    """The loop of candidates() and the answer check that ends it. Only candidates() calls it: an edit
+    kept here and not confirmed is undone by the lifecycle candidates() holds around this call."""
     a = run.a
     tried = calls = 0
     held: list[dict] = []
     ended = ""  # the conductor's reason to end the search phase with questions the first search did not find
     searching = False  # the last pass was in the search phase: said once when it ends
-    origin_tree = record.snapshot_tree(run.ns)
     while tried < a.max_candidates and calls < a.max_candidates + 2 * loop_rules.SEARCH["max_candidates"]:
         st = run.st()
         ph = record.loop_phase(run.ns, st)
@@ -591,29 +606,40 @@ def proposed_edit(run: Run, origin_tree: str | None):
 
 
 @contextlib.contextmanager
-def unconfirmed_edits(run: Run, due: list[str], origin_tree: str | None):
-    """The lifecycle of the answer check of edits kept at search (`due`, oldest
-    first). They are in the model's files and kept in the record, and not yet
-    confirmed. When the block is left with the check deciding anything but
-    kept (dropped, undecided, or cut short), the model goes back to the one
-    before the first of them: an edit no answer check confirmed never stays.
-    The newest one's files are recorded first, so R can serve them again."""
+def unconfirmed_edits(run: Run, due: list[str] | None, origin_tree: str | None):
+    """The lifecycle of edits that are kept in the record and in the model's files, and not yet confirmed:
+    the edits kept at search, until an answer check covers them. When the block is left with any of them
+    not confirmed (the check dropped them or left them undecided, or the run was cut short before or during
+    it), the model goes back to the one before the first of them: an edit no answer check confirmed never
+    stays. The newest one's files are recorded first, so R can serve them again.
+
+    `due` names the edits (oldest first) for one answer check of them (confirm). None is for the whole
+    loop of candidates: the edits are then whichever are kept and not confirmed when the block is left
+    (record.confirm_due), so no way out of the loop passes them by, whatever the loop does in between."""
     def settle(stopping: bool) -> bool:
         st = run.st()
-        if all(cid in (st.get("confirmed") or []) for cid in due):
+        ids = list(due) if due is not None else record.confirm_due(st)
+        if all(cid in (st.get("confirmed") or []) for cid in ids):
             return True
         by_id = {c["id"]: c for c in st.cands().values()}
-        first, top = by_id.get(due[0]) or {}, by_id.get(due[-1]) or {}
+        first, top = by_id.get(ids[0]) or {}, by_id.get(ids[-1]) or {}
         if top and not top.get("cand_tree"):
             record.record_tree(run.ns, st, top)
         if first and record.serve_command(run.ns):
             ok = record.serve_model(run.ns, st, first, "baseline")
         else:
             ok = restore_base(run, None, first.get("base_tree") or origin_tree)
-        if ok:
-            run.say(f"{', '.join(due)}: not confirmed, so the model is back to the one before them")
+        if ok and run.put_back != ids:
+            # Said once: the loop's own lifecycle puts the model back again after an answer check's did,
+            # since nothing it can read says the model was not served again in between.
+            run.say(f"{', '.join(ids)}: not confirmed, so the model is back to the one before them")
+            run.put_back = ids
         return ok
-    with undone_unless_kept(run, settle, lambda: f"the edits kept at search ({', '.join(due)})"):
+
+    def what() -> str:
+        ids = list(due) if due is not None else record.confirm_due(run.st())
+        return f"the edits kept at search ({', '.join(ids)})"
+    with undone_unless_kept(run, settle, what):
         yield
 
 
@@ -623,7 +649,8 @@ def restore_base(run: Run, cid: str | None, base_tree: str | None) -> bool:
     decide does this itself only when it served the reruns; with none, the
     edited files were left in place. False when it could not: the caller
     stops the run, since the next check would measure the rejected edit as
-    the base. Only proposed_edit and confirm call this."""
+    the base. Only the two lifecycles call this (proposed_edit,
+    unconfirmed_edits)."""
     st = run.st()
     c = next((x for x in st.cands().values() if x["id"] == cid), None) if cid else None
     if c is not None and record.serve_command(run.ns):
