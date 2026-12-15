@@ -5314,7 +5314,7 @@ components:
                     - GATEWAY_TIMEOUT
                   description: "`CONNECTION_FAILED`: the database could not be reached. `CONNECTION_AUTH_FAILED`: it refused the
                     credentials. `CONNECTION_SETUP_CRASHED`: the connection's own setup crashed its DuckDB engine.
-                    `CONNECTION_POOL_EXHAUSTED`: the database had no free session for the test, so it never tried the credentials.
+                    `CONNECTION_POOL_EXHAUSTED`: this server's session broker could not provide a session for the test (its cap, its login rate, or a cool-down after the database refused a login), so the credentials were not checked; it does not mean the database was full.
                     `GATEWAY_TIMEOUT`: it did not answer in time."
       readOnly: true
 

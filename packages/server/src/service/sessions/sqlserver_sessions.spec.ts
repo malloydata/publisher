@@ -1138,13 +1138,17 @@ describe("Malloy's SQL Server connection over the broker", () => {
          expect(FakeTds.made[1].closed).toBe(true);
          expect(FakeTds.made[0].closed).toBe(false);
          // Never reused, so the broker lends it no settings: its pool gives
-         // it the query lane's, with the lane's own request timeout. The
-         // catalog-read deadline is testConnectionConfig's, for Postgres and SQL Server.
+         // it the query lane's, with the catalog-read timeout as the scope
+         // passes it, so the query lane's own never cuts it short.
          expect(FakeTds.made[1].batches[0]).toBe(
             laneSettingsBatch("query", "test"),
          );
          expect(FakeTds.made[1].timeouts[0]).toBe(
-            laneRequestTimeoutMs("query", 0),
+            laneRequestTimeoutMs(
+               "query",
+               0,
+               settings.get("sessions.metadataStatementTimeoutMs"),
+            ),
          );
       } finally {
          await live.releaseConnections();
@@ -1282,6 +1286,7 @@ describe("Malloy's SQL Server connection over the broker", () => {
                connection.runRawSQL("SELECT 1"),
             ).catch((e: Error) => e);
             await tick(50);
+            const started = performance.now();
             const result = await testConnectionConfig({
                name: "mssql_deadline_probe",
                type: "sqlserver",
@@ -1292,11 +1297,35 @@ describe("Malloy's SQL Server connection over the broker", () => {
             expect(result.errorMessage).toContain(
                "Connection 'mssql_deadline_probe' has no free database session",
             );
+            // The deadline's own answer, well before the broker's 5 s wait.
+            expect(result.errorMessage).toContain("within 0.1 s");
+            expect(performance.now() - started).toBeLessThan(2_000);
             stop.abort();
             await running;
          } finally {
             stop.abort();
             await live.releaseConnections();
+            restore();
+         }
+      });
+
+      it("is not cut short by a lower query-lane statement timeout", async () => {
+         const fake = new FakeTds();
+         original._poolCreate = async () => fake;
+         const { restore } = installSettings({
+            env: { PUBLISHER_SESSIONS_QUERY_STATEMENT_TIMEOUT_MS: "5000" },
+         });
+         try {
+            const result = await testConnectionConfig({
+               name: "mssql_low_query_timeout",
+               type: "sqlserver",
+               sqlserverConnection,
+            } as never);
+            expect(result.status).toBe("ok");
+            expect(fake.timeouts[0]).toBe(
+               settings.get("sessions.metadataStatementTimeoutMs"),
+            );
+         } finally {
             restore();
          }
       });

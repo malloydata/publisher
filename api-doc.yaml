@@ -13910,11 +13910,13 @@ components:
           type: string
           description: >-
             Present when the failure is classified. Known value:
-            `CONNECTION_POOL_EXHAUSTED`, the database had no free session for
-            the test (its cap or queue was full, or none came free within
-            `sessions.waitMs`), so it never tried the credentials. Its absence
-            does not mean the credentials are wrong: only a failure with a
-            `reason` is classified.
+            `CONNECTION_POOL_EXHAUSTED`, this server's session broker could not
+            provide a session for the test (its cap or queue was full, its
+            login rate was spent, a cool-down followed a login the database
+            refused, or none came free within `sessions.waitMs`), so the
+            credentials were not checked. It does not mean the database was
+            full. Its absence does not mean the credentials are wrong: only a
+            failure with a `reason` is classified.
 
             Deliberately an open string rather than an enum, as `Error.reason`
             is: generators render an enum closed, so a second value would break

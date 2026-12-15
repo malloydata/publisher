@@ -3483,18 +3483,24 @@ export async function testConnectionConfig(
             connectionConfig.type === SQLSERVER.type
                ? settings.get("sessions.metadataStatementTimeoutMs")
                : 0;
-         await withSessionScope({ lane: "query", path: "test" }, () =>
-            deadlineMs > 0
-               ? withStatementDeadline(deadlineMs, test, (waitingForSession) =>
-                    waitingForSession
-                       ? new ConnectionPoolExhaustedError(
-                            `Connection '${connectionConfig.name}' has no free database session for its query lane: none came free within ${deadlineMs / 1000} s.`,
-                         )
-                       : new Error(
-                            `The connection test did not answer within ${deadlineMs / 1000} s`,
-                         ),
-                 )
-               : test(),
+         // statementTimeoutMs keeps the query lane's own timeout from cutting a SQL Server test below the deadline.
+         await withSessionScope(
+            { lane: "query", path: "test", statementTimeoutMs: deadlineMs },
+            () =>
+               deadlineMs > 0
+                  ? withStatementDeadline(
+                       deadlineMs,
+                       test,
+                       (waitingForSession) =>
+                          waitingForSession
+                             ? new ConnectionPoolExhaustedError(
+                                  `Connection '${connectionConfig.name}' has no free database session for its query lane: none came free within ${deadlineMs / 1000} s.`,
+                               )
+                             : new Error(
+                                  `The connection test did not answer within ${deadlineMs / 1000} s`,
+                               ),
+                    )
+                  : test(),
          );
       }
 
