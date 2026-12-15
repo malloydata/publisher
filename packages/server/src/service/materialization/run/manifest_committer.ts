@@ -121,6 +121,35 @@ export function notServed(step: string, loadError: string): Served {
 }
 
 /**
+ * The manifest at `manifestLocation`, read again, when it holds nothing the
+ * bind would refuse: the bind's own entry check (`splitManifestEntries`, run
+ * by the read) left no entry out. Best-effort: a failed read or a refused
+ * entry drops the read, for the caller's snapshot.
+ */
+async function rereadBound(
+   manifestLocation: string,
+): Promise<FetchedManifest | undefined> {
+   const named = redactLocation(manifestLocation);
+   try {
+      const read = await fetchManifestEntries(manifestLocation);
+      if (read.skippedEntries?.length) {
+         logger.warn(
+            "Build upstream resolution: the bound manifest now holds an entry the bind refuses; using the manifest as bound",
+            { manifestLocation: named, skipped: read.skippedEntries.length },
+         );
+         return undefined;
+      }
+      return read;
+   } catch (err) {
+      logger.warn(
+         "Build upstream resolution: bound manifest fetch failed; ignoring",
+         { manifestLocation: named, code: errorCodeOf(err) },
+      );
+      return undefined;
+   }
+}
+
+/**
  * A run's manifest, from commit to serving: it commits the manifest a build
  * assembled, binds it into the package models, rebinds every loaded slot of a
  * package from the store, and reads back the committed manifests a later run
@@ -478,11 +507,11 @@ export class ManifestCommitter {
     * never built an upstream can still reuse its table. A signed https
     * location is recorded without its signature and cannot be read again, so
     * it seeds from `snapshot`, the manifest the bind fetched; any other
-    * location is read again, and so is an https one with no snapshot.
-    * Adds bound upstreams not already carried and fills gaps in thin
+    * location is read again (and so is an https one with no snapshot), and
+    * the snapshot stands in for a read that fails or holds an entry the bind
+    * refuses. Adds bound upstreams not already carried and fills gaps in thin
     * references; an explicit `referenceManifest` field always wins. Sources
-    * this build produces are skipped. Best-effort: a fetch failure is
-    * ignored. Mutates `carried`.
+    * this build produces are skipped. Best-effort. Mutates `carried`.
     */
    async seedFromBoundManifest(
       carried: Record<string, ManifestEntry>,
@@ -492,23 +521,12 @@ export class ManifestCommitter {
    ): Promise<void> {
       const manifestLocation = pkg.getPackageMetadata().manifestLocation;
       if (!manifestLocation) return;
-      let fetched = manifestLocation.startsWith("https://")
+      // The scheme is case-insensitive, as the bind's read of it is.
+      let fetched = /^https:\/\//i.test(manifestLocation)
          ? snapshot
          : undefined;
-      if (!fetched) {
-         try {
-            fetched = await fetchManifestEntries(manifestLocation);
-         } catch (err) {
-            logger.warn(
-               "Build upstream resolution: bound manifest fetch failed; ignoring",
-               {
-                  manifestLocation: redactLocation(manifestLocation),
-                  code: errorCodeOf(err),
-               },
-            );
-            return;
-         }
-      }
+      fetched ??= (await rereadBound(manifestLocation)) ?? snapshot;
+      if (!fetched) return;
       // Storage entries carry their full shape; database ones are rebuilt from
       // the tableName manifest.
       const bound: Record<string, ManifestEntry> = {

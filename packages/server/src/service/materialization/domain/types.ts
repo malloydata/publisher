@@ -449,6 +449,8 @@ export interface FetchedManifest {
     * declined at bind.
     */
    extractEntries: Record<string, ManifestEntry>;
+   /** The entries the split left out as unusable (a name this server would not put in SQL), which the bind serves live. */
+   skippedEntries?: string[];
    /**
     * The sha256 (hex) of the manifest's bytes as fetched: what tells two
     * builds' manifests at one URI apart (`boundManifestDigest`). Absent for

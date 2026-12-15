@@ -337,6 +337,44 @@ describe("seedFromBoundManifest", () => {
       }
    });
 
+   it("drops a re-read holding an entry the bind refuses, and seeds from the snapshot instead", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "seed-bound-"));
+      try {
+         const file = path.join(dir, "manifest.json");
+         // Rewritten after the bind: one usable entry and one the bind refuses.
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               entries: {
+                  up: { physicalTableName: "up_now", connectionName: "w" },
+                  evil: { physicalTableName: "a\\b", connectionName: "w" },
+               },
+            }),
+         );
+         const carried: Record<string, ManifestEntry> = {};
+         await new ManifestCommitter({} as never).seedFromBoundManifest(
+            carried,
+            packageAt(file),
+            bound,
+            [],
+         );
+         expect(carried).toEqual({ up: seededUp });
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("reads the scheme of a signed https location in any case", async () => {
+      const carried: Record<string, ManifestEntry> = {};
+      await new ManifestCommitter({} as never).seedFromBoundManifest(
+         carried,
+         packageAt("HTTPS://signed.example.test/manifest.json"),
+         bound,
+         [],
+      );
+      expect(carried.up).toEqual(seededUp);
+   });
+
    it("falls back to reading the location when the https manifest has no snapshot", async () => {
       const carried: Record<string, ManifestEntry> = {};
       // The stripped location answers nothing here; the failure is ignored.

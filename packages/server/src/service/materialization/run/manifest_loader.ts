@@ -464,6 +464,7 @@ export function splitManifestEntries(
 ): FetchedManifest {
    const tableNameManifest: FreshnessManifest = {};
    const extractEntries: Record<string, ManifestEntry> = {};
+   const skippedEntries: string[] = [];
    for (const [sourceEntityId, entry] of Object.entries(entries)) {
       const physicalTableName = entry?.physicalTableName;
       if (!physicalTableName) {
@@ -480,6 +481,7 @@ export function splitManifestEntries(
       // parts, or an empty part. A quoted name that parses (an author's own manifestLocation
       // manifest, or a legacy one) is kept.
       if (!isUsableTableName(physicalTableName)) {
+         skippedEntries.push(sourceEntityId);
          if (!quiet) {
             logger.warn(
                "Manifest entry names a table this server cannot read safely (a backslash or control character, quotes that do not parse, or an empty part); skipping, so its source answers live",
@@ -516,5 +518,9 @@ export function splitManifestEntries(
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
       };
    }
-   return { tableNameManifest, extractEntries };
+   return {
+      tableNameManifest,
+      extractEntries,
+      ...(skippedEntries.length > 0 ? { skippedEntries } : {}),
+   };
 }
