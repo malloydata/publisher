@@ -460,7 +460,7 @@ catalog reads, behind a pooler too. A pooler's sessions run none of the connecti
 test's does.
 
 **Real cancel.** When a deadline fires or the caller aborts (a query's timeout, a client
-disconnect, a load's deadline, §12), the broker sends the database a cancel request for that
+disconnect, a load's deadline, §12, a materialization run's cancel or its package's retirement), the broker sends the database a cancel request for that
 statement (over TLS when the session uses TLS) and destroys the session. The `Promise.race`
 timeouts that only stopped waiting (`upstream_schema_read.ts`, `database_column_read.ts`,
 `target_container_read.ts`, `db_utils.ts`) became statement deadlines.

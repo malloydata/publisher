@@ -69,7 +69,24 @@ class Hogs {
 
    constructor(private readonly url: string) {}
 
-   async holdAll(): Promise<void> {
+   /**
+    * With `serverHoldsNone`, the server is known to hold no session first: a
+    * backend it closed at idle 0 can still be exiting, and frees its slot
+    * after the database has refused a hog.
+    */
+   async holdAll({ serverHoldsNone = false } = {}): Promise<void> {
+      if (serverHoldsNone) {
+         const probe = new Client({ connectionString: this.url });
+         probe.on("error", () => undefined);
+         await probe.connect();
+         this.clients.push(probe);
+         await eventually("the server's sessions have exited", async () => {
+            const { rows } = await probe.query(
+               "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()",
+            );
+            return rows[0].n === 0;
+         });
+      }
       for (let i = 0; i < 200; i++) {
          const client = new Client({ connectionString: this.url });
          client.on("error", () => undefined);
@@ -177,7 +194,7 @@ describe.skipIf(!POSTGRES_URL)(
             kind: "materialized",
          });
 
-         await hogs.holdAll();
+         await hogs.holdAll({ serverHoldsNone: true });
          try {
             await pg.reload();
          } catch (error) {
