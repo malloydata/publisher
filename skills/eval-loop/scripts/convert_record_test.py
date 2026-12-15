@@ -451,6 +451,53 @@ class ConvertReplies(unittest.TestCase):
                                ("gone", "fix"): [], ("gone", "keep"): []})
 
 
+class ConvertedIds(unittest.TestCase):
+    def test_a_converted_scorecard_keeps_its_id_and_its_findings_are_stored_under_it(self):
+        """The converter rewrites a stored value's fields to today's and keeps its id, since every row that
+        names the value names that id. Read back, the Scorecard took a new id made from the converted
+        fields, so `box.py diagnose` stored its findings under an id no scorecard row has, and the app
+        showed none of them (FeederWatch's converted record: sc-201d49c6e770e899 read back as
+        sc-249c460ce90bd7f2)."""
+        import dataclasses
+        import box
+        from boxes import fixtures, store
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        w, m, _, sc = fixtures.chain(root)
+        # As it was stored before the search outcome had its name: the score under `ladder`.
+        old = dataclasses.replace(sc, totals={**{k: v for k, v in sc.totals.items() if k != "search_outcome_score"},
+                                              "ladder": sc.totals["search_outcome_score"]})
+        self.assertNotEqual(old.id, sc.id)
+        rec = root / "record"
+        st = store.Store(rec, "p")
+        st.write_workload(w)
+        st.write_subject(fixtures.SUBJECT)
+        st.write_measurement(m, fixtures.SUBJECT, w)
+        st.write_scorecard(old)
+        (f,) = rec.glob("opt_scorecard__*.csv")
+        head, _, body = f.read_text().partition("\n")
+        f.write_text(head.replace("search_outcome_score", "ladder") + "\n" + body)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(convert_record.main([str(rec)]), 0)
+
+        def flat(table: str) -> list[dict]:
+            return [r for x in sorted(rec.glob(f"opt_{table}__*.csv")) for r in csv.DictReader(x.read_text().splitlines())]
+        (card,) = flat("scorecard")
+        self.assertEqual(card["scorecard_id"], old.id)
+        self.assertEqual(json.loads(card["totals_json"]), sc.totals)
+        # Read by its id, it is that value: the id is the one every row names.
+        self.assertEqual(store.Store(rec, "p").scorecard(old.id).id, old.id)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(box.main(["diagnose", "--record", str(rec), "--scorecard", old.id]), 0)
+        self.assertIn(f"diagnosed {old.id}: ", said.getvalue())
+        found = flat("finding")
+        self.assertTrue(found)
+        self.assertEqual({r["scorecard_id"] for r in found}, {old.id})
+        self.assertEqual([x.name for x in rec.glob("opt_finding__*.csv")],
+                         [f"{record.table_name('finding', old.id)}.csv"])
+
+
 class RouteOrigins(unittest.TestCase):
     def test_a_stored_route_s_copies_become_route_rows_of_their_own(self):
         base = {"routes_id": "rt-1", "qid": "q", "content_hash": "h", "workload_id": "w", "subject_id": "s"}

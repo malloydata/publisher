@@ -303,8 +303,8 @@ class Store:
                                         if x.get(c)}})
         r0 = got[0]
         order = [it["qid"] for it in items.values()]
-        return values.Routes(workload_id=r0["workload_id"], subject_id=r0["subject_id"],
-                             content_hash=r0["content_hash"], items=[items[q] for q in order])
+        return values.read_as(values.Routes(workload_id=r0["workload_id"], subject_id=r0["subject_id"],
+                                            content_hash=r0["content_hash"], items=[items[q] for q in order]), rid)
 
     def write_measurement(self, m: values.Measurement, s: values.Subject, w: values.Workload,
                           run_id: str = "", bookkeeping: dict[str, Any] | None = None,
@@ -412,7 +412,7 @@ class Store:
 
     def scorer(self, sid: str) -> values.Scorer:
         r = self.one("scorer", "scorer", scorer_id=sid)
-        return values.Scorer(instrument=r["instrument"], settings=json.loads(r["settings_json"]))
+        return values.read_as(values.Scorer(instrument=r["instrument"], settings=json.loads(r["settings_json"])), sid)
 
     def write_candidate(self, c: values.Candidate) -> str:
         diff = c.diff
@@ -568,11 +568,11 @@ class Store:
         r = self.one("agreement", "agreement", agreement_id=aid)
         items = [{"qid": i["qid"], "a_status": i["a_status"] or None, "b_status": i["b_status"] or None,
                   "a": i["a"], "b": i["b"]} for i in self.rows("agreement_item", agreement_id=aid)]
-        return values.Agreement(
+        return values.read_as(values.Agreement(
             a_scorecard_id=r["a_scorecard_id"], b_scorecard_id=r["b_scorecard_id"], a_instrument=r["a_instrument"],
             b_instrument=r["b_instrument"], a_reading=r["a_reading"], b_reading=r["b_reading"], items=items,
             counts={k: r[k] for k in ("both_pass", "both_fail", "only_a", "only_b", "undecided_a", "undecided_b")},
-            agree_share=r["agree_share"])
+            agree_share=r["agree_share"]), aid)
 
     def write_findings(self, sc_id: str, findings: list[values.Finding], batch: str = "") -> list[str]:
         """Every Finding of one Scorecard, as one batch named by the Scorecard
@@ -620,21 +620,22 @@ class Store:
             raise SystemExit(f"Refused: workload {wid} was never pinned with keys version {goldens_version}.")
         got = [x for x in self.rows("workload_item", workload_id=wid)
                if (x.get("set_sha") or r["set_sha"]) == r["set_sha"]]
-        return values.Workload(set_name=r["set_name"], version=r["set_sha"], items=[json.loads(x["item_json"]) for x in got],
-                               set_dir=r["set_dir"], items_version=r.get("items_version") or "",
-                               goldens_version=r.get("goldens_version") or "",
-                               shas=[{"qid": x["qid"], "item_sha": x["item_sha"], "golden_sha": x["golden_sha"]}
-                                     for x in got if x.get("item_sha")])
+        return values.read_as(values.Workload(
+            set_name=r["set_name"], version=r["set_sha"], items=[json.loads(x["item_json"]) for x in got],
+            set_dir=r["set_dir"], items_version=r.get("items_version") or "",
+            goldens_version=r.get("goldens_version") or "",
+            shas=[{"qid": x["qid"], "item_sha": x["item_sha"], "golden_sha": x["golden_sha"]}
+                  for x in got if x.get("item_sha")]), wid)
 
     def subject(self, sid: str) -> values.Subject:
         r = self.one("subject", "subject", subject_id=sid)
-        return values.Subject(content_hash=r["content_hash"], environment=r["environment"], package=r["package"],
-                              model_path=r["model_path"], mcp_url=r["mcp_url"], publisher=r["publisher"],
-                              search_mode=r["search_mode"], gate=r["gate"], version_id=r["version_id"] or None,
-                              model_repo=r.get("model_repo") or "", model_commit=r.get("model_commit") or "",
-                              model_diff=r.get("model_diff") or "", model_diff_sha=r.get("model_diff_sha") or "",
-                              model_untracked=json.loads(r["model_untracked_json"]) if r.get("model_untracked_json")
-                              else [])
+        return values.read_as(values.Subject(
+            content_hash=r["content_hash"], environment=r["environment"], package=r["package"],
+            model_path=r["model_path"], mcp_url=r["mcp_url"], publisher=r["publisher"],
+            search_mode=r["search_mode"], gate=r["gate"], version_id=r["version_id"] or None,
+            model_repo=r.get("model_repo") or "", model_commit=r.get("model_commit") or "",
+            model_diff=r.get("model_diff") or "", model_diff_sha=r.get("model_diff_sha") or "",
+            model_untracked=json.loads(r["model_untracked_json"]) if r.get("model_untracked_json") else []), sid)
 
     def measurement_row(self, mid: str) -> dict[str, Any]:
         """The `measurement` row of a Measurement id."""
@@ -687,23 +688,26 @@ class Store:
                   **inst.detail_in(json.loads(v["detail_json"])),
                   **({"item_sha": v["item_sha"], "golden_sha": v["golden_sha"]} if v.get("item_sha") else {})}
                  for v in self.rows("verdict", scorecard_id=sid)]
-        return values.Scorecard(
+        # Read by its id, it keeps it (values.read_as): a converted record's fields are today's, and its
+        # verdicts, findings and comparisons name the id it was stored under.
+        return values.read_as(values.Scorecard(
             instrument=r["instrument"], measurement_id=r["measurement_id"], golden_id=r["golden_id"],
             workload_id=r["workload_id"], workload_version=r["workload_version"], subject_id=r["subject_id"],
             search_mode=r["search_mode"], statuses=json.loads(r["statuses_json"]), items=items,
             totals=json.loads(r["totals_json"]), at=r["at"], candidate_id=r.get("candidate_id") or "",
             scorer_id=r.get("scorer_id") or "", items_version=r.get("items_version") or "",
-            goldens_version=r.get("goldens_version") or "", routes_id=r.get("routes_id") or "")
+            goldens_version=r.get("goldens_version") or "", routes_id=r.get("routes_id") or ""), sid)
 
     def candidate(self, cid: str) -> values.Candidate:
         r = self.one("candidate", "candidate", candidate_id=cid)
         e = self.one("model_edit", "candidate diff", edit_id=cid)
         aims = [x["qid"] for x in self.rows("candidate_target", candidate_id=cid)]
-        return values.Candidate(base_subject_id=r["base_subject_id"], diff=e["diff"], aims=aims, title=r["title"],
-                                tables=json.loads(r["tables_json"]) if r.get("tables_json") else [],
-                                edit_kind=r.get("edit_kind") or "", attested_source=r.get("attested_source") or "",
-                                unattested_why=(r.get("why") or "") if propose_rules.unattested(
-                                    r.get("edit_kind"), r.get("attested_source")) else "")
+        return values.read_as(values.Candidate(
+            base_subject_id=r["base_subject_id"], diff=e["diff"], aims=aims, title=r["title"],
+            tables=json.loads(r["tables_json"]) if r.get("tables_json") else [],
+            edit_kind=r.get("edit_kind") or "", attested_source=r.get("attested_source") or "",
+            unattested_why=(r.get("why") or "") if propose_rules.unattested(
+                r.get("edit_kind"), r.get("attested_source")) else ""), cid)
 
     def comparison(self, cid: str) -> values.Comparison:
         r = self.one("comparison", "comparison", comparison_id=cid)
@@ -716,35 +720,37 @@ class Store:
                   **({k: json.loads(i[k]) if k == "tags" else (i[k] if i[k] != "" else None)
                       for k in POOLED_FIELDS} if i.get("base_tries") is not None else {})}
                  for i in self.rows("comparison_item", comparison_id=cid)]
-        return values.Comparison(
+        return values.read_as(values.Comparison(
             instrument=r["instrument"], workload_version=r["workload_version"], search_mode=r["search_mode"],
             base_scorecard_id=r["base_scorecard_id"], candidate_scorecard_id=r["candidate_scorecard_id"],
             base_subject_id=r["base_subject_id"], candidate_subject_id=r["candidate_subject_id"], items=items,
             base_totals=json.loads(r["base_totals_json"]), candidate_totals=json.loads(r["candidate_totals_json"]),
             **{f: json.loads(r[f + "_json"]) for f in ("base_scorecard_ids", "candidate_scorecard_ids")
-               if r.get(f + "_json")})
+               if r.get(f + "_json")}), cid)
 
     def decision(self, did: str) -> values.Decision:
         r = self.one("decision", "decision", decision_id=did)
-        return values.Decision(
+        return values.read_as(values.Decision(
             comparison_id=r["comparison_id"], candidate_id=r["candidate_id"], result=r["result"],
             rule=json.loads(r["rule_json"]), aims=json.loads(r["aims_json"]),
             conditions=json.loads(r["conditions_json"]),
-            lost=json.loads(r["lost_json"]) if r.get("lost_json") else [], reason=r["detail"], at=r["at"])
+            lost=json.loads(r["lost_json"]) if r.get("lost_json") else [], reason=r["detail"], at=r["at"]), did)
 
     def findings(self, scorecard_id: str) -> list[values.Finding]:
         """The Findings Diagnose stored for a Scorecard, in the order it wrote them. Empty when it has not run."""
-        return [values.Finding(instrument=r["instrument"], scorecard_id=r["scorecard_id"],
-                               measurement_id=r["measurement_id"], need=r["need"], cause=r["cause"], code=r["code"],
-                               owner=r["owner"], items=json.loads(r["items_json"]), model=json.loads(r["model_json"]),
-                               at=r["at"], failure_group=r.get("failure_group") or "",
-                               subject_id=r.get("subject_id") or "")
-                for r in self.rows("finding", scorecard_id=scorecard_id)]
+        return [self._finding(r) for r in self.rows("finding", scorecard_id=scorecard_id)]
+
+    @staticmethod
+    def _finding(r: dict[str, Any]) -> values.Finding:
+        """A Finding from its row, under the id the row gives it: a candidate that aims at a finding names
+        that id, whatever a converter has since done to the row's fields."""
+        return values.read_as(values.Finding(
+            instrument=r["instrument"], scorecard_id=r.get("scorecard_id") or "",
+            measurement_id=r.get("measurement_id") or "", need=r["need"], cause=r["cause"], code=r["code"],
+            owner=r["owner"], items=json.loads(r["items_json"]), model=json.loads(r["model_json"]), at=r["at"],
+            failure_group=r.get("failure_group") or "", subject_id=r.get("subject_id") or ""),
+            r.get("finding_id") or "")
 
     def model_findings(self, subject_id: str) -> list[values.Finding]:
         """The model reader's Findings for one model version (DI2), in the order it wrote them."""
-        return [values.Finding(instrument=r["instrument"], scorecard_id="", measurement_id="", need=r["need"],
-                               cause=r["cause"], code=r["code"], owner=r["owner"], items=json.loads(r["items_json"]),
-                               model=json.loads(r["model_json"]), at=r["at"],
-                               failure_group=r.get("failure_group") or "", subject_id=r["subject_id"])
-                for r in self.rows("finding", subject_id=subject_id) if not r.get("scorecard_id")]
+        return [self._finding(r) for r in self.rows("finding", subject_id=subject_id) if not r.get("scorecard_id")]

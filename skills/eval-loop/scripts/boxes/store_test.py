@@ -111,6 +111,75 @@ class RoundTrip(unittest.TestCase):
             st.write_findings(sc.id, fs)
             self.assertEqual(st.findings(sc.id), fs)
 
+    def test_a_value_read_by_its_id_keeps_that_id_when_its_stored_fields_have_changed(self):
+        """A stored value's fields are not always the ones its id was made from: the converter rewrites an
+        old record's fields to today's and keeps each id, and R writes its own columns over a row. Every
+        row that names the value names the stored id, so a value read by an id is that value. A reader
+        that made the id again from what it read broke the join: `box.py diagnose` stored a converted
+        Scorecard's findings under an id no scorecard row had."""
+        import json
+        import record
+        with tempfile.TemporaryDirectory() as t:
+            w, m, _, sc = fixtures.chain(pathlib.Path(t))
+            st = Store(pathlib.Path(t) / "record", "p")
+            s = fixtures.SUBJECT
+            cand = values.Candidate(base_subject_id=s.id, diff="--- a\n+++ b\n-x\n+y\n", aims=["missed"], title="t")
+            c = compare.compare(sc, sc)
+            d = decide.decide(c, decide.SEARCH_RULE, cand.aims, cand.id, at="2026-12-11T00:00:00Z")
+            r = fixtures.routes(w)
+            g = values.Agreement(a_scorecard_id=sc.id, b_scorecard_id=sc.id, a_instrument="search", b_instrument="search",
+                                 a_reading="x", b_reading="y", items=[],
+                                 counts=dict.fromkeys(("both_pass", "both_fail", "only_a", "only_b", "undecided_a",
+                                                       "undecided_b"), 0), agree_share=1.0)
+            scorer = values.Scorer(instrument="search", settings={"a": 1})
+            from boxes import diagnose_search
+            fs = diagnose_search.diagnose(sc, m, at="2026-12-11T00:00:00Z")
+            self.assertTrue(fs)
+            st.write_workload(w)
+            st.write_subject(s)
+            st.write_measurement(m, s, w)
+            st.write_routes(r)
+            st.write_scorecard(sc)
+            st.write_candidate(cand)
+            st.write_comparison(c)
+            st.write_decision(d, c)
+            st.write_agreement(g)
+            st.write_scorer(scorer)
+            st.write_findings(sc.id, fs)
+            # One field of each value's row, changed as a converter would change it, under the same id.
+            changes = (("workload", "workload_id", w.id, "set_name", "another name"),
+                       ("subject", "subject_id", s.id, "package", "another-package"),
+                       ("route", "routes_id", r.id, "content_hash", "another-hash"),
+                       ("scorecard", "scorecard_id", sc.id, "totals_json", json.dumps({**sc.totals, "new_key": 1})),
+                       ("candidate", "candidate_id", cand.id, "title", "another title"),
+                       ("comparison", "comparison_id", c.id, "search_mode", "another-mode"),
+                       ("decision", "decision_id", d.id, "detail", "another reason"),
+                       ("agreement", "agreement_id", g.id, "a_reading", "another reading"),
+                       ("scorer", "scorer_id", scorer.id, "settings_json", json.dumps({"a": 2})),
+                       ("finding", "finding_id", fs[0].id, "cause", "another cause"))
+            for table, col, vid, field, new in changes:
+                rows = st.rows(table, **{col: vid})
+                self.assertTrue(rows, table)
+                batch = sc.id if table == "finding" else vid
+                own = set(record.columns(table)[1:])   # all but the row key the record adds
+                st.put(table, batch, [{**{k: v for k, v in x.items() if k in own}, field: new}
+                                      for x in (st.rows(table, scorecard_id=sc.id) if table == "finding" else rows)])
+            read = {"workload": st.workload(w.id), "subject": st.subject(s.id), "route": st.routes(r.id),
+                    "scorecard": st.scorecard(sc.id), "candidate": st.candidate(cand.id),
+                    "comparison": st.comparison(c.id), "decision": st.decision(d.id),
+                    "agreement": st.agreement(g.id), "scorer": st.scorer(scorer.id)}
+            for table, col, vid, field, new in changes[:-1]:
+                self.assertEqual(read[table].id, vid, table)
+            # The change was read: these are not the values that were written.
+            self.assertEqual((read["subject"].package, read["scorecard"].totals["new_key"], read["candidate"].title),
+                             ("another-package", 1, "another title"))
+            self.assertEqual([f.id for f in st.findings(sc.id)], [f.id for f in fs])
+            self.assertEqual(st.findings(sc.id)[0].cause, "another cause")
+            self.assertEqual(st.routes_of(None, s.id).id, r.id)
+            self.assertEqual(st.run_scorecard(m.id), None)
+            # A changed copy of a value read is a new value, with an id of its own.
+            self.assertNotEqual(dataclasses.replace(read["scorecard"], totals={}).id, sc.id)
+
     def test_a_search_check_of_searched_items_reads_back_with_its_id(self):
         """R's search check sends the searches a run sent, so each item says whose they are
         (searches_from). It was not stored, so box.py diagnose refused the scorecard R show named."""
