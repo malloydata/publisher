@@ -68,6 +68,7 @@ import {
    VersionRef,
 } from "../service/identity";
 import { requestTimeoutMs } from "../query_request_timeout";
+import { assertTestSeam } from "../test_seam";
 
 // Caps long-lived SSE streams so they cannot exhaust sockets or memory.
 // Generous: legitimate use is one stream per open dashboard tab.
@@ -76,6 +77,7 @@ let maxSseConnections = MAX_SSE_CONNECTIONS;
 
 /** Lower the live-reload stream cap, so a spec can reach it; undefined restores it. */
 export function setMaxSseConnectionsForTests(max: number | undefined): void {
+   assertTestSeam("setMaxSseConnectionsForTests");
    maxSseConnections = max ?? MAX_SSE_CONNECTIONS;
 }
 
