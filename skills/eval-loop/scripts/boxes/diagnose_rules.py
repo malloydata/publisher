@@ -300,7 +300,8 @@ def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidate
       targets         the first search's targets, each {"index", "type", "text", "kinds": the kinds of
                       field it can return}; none when the try sent no search
       candidates      the trace's rows for that search, each {"target_index", "rank", "id", "cosine_rank",
-                      "keyword_rank", "served", "picked_by_model", "cut_by"}; None when the call holds no trace
+                      "keyword_rank", "served", "for_target", "picked_by_model", "cut_by"}; None when the
+                      call holds no trace
       route           the route the try's reading names: its `source`, `needs`, `query`, `state`, `attested_by`
       picking         how the fields of the answer were picked (judged by the model, unjudged)
       rule_sentences  the sentences of the field's #(doc) the index does not hold: the server's own
@@ -371,9 +372,14 @@ def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidate
         return named("server_cut", _row_said({**picked[0], "cut_by": picked[0].get("cut_by") if picked[0].get("cut_by")
                                               in RESPONSE_CUTS else "left_out"}), rows=said)
 
+    def got(x: dict[str, Any]) -> bool:
+        """The response holds the row's field because of the row's own target (`for_target`, when the trace
+        says it; a trace that does not says only that the response holds it)."""
+        return bool(x["for_target"] if "for_target" in x else x.get("served"))
+
     def above(r: dict[str, Any]) -> list[dict[str, Any]]:
         """The fields of the route's source served for r's target, ranked above r."""
-        return sorted((x for x in rows if x.get("target_index") == r.get("target_index") and x.get("served")
+        return sorted((x for x in rows if x.get("target_index") == r.get("target_index") and got(x)
                        and str(x.get("id")).split(":")[1:2] == [source] and (x.get("rank") or 0) < (r.get("rank") or 0)),
                       key=lambda x: x.get("rank") or 0)
 
@@ -381,7 +387,7 @@ def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidate
         or [r for r in mine if (r.get("rank") or 99) <= SEARCH_TOP_RANKS and not above(r)]
     if asked:
         r = asked[0]
-        sib = [str(x.get("id")) for x in rows if x.get("target_index") == r.get("target_index") and x.get("served")
+        sib = [str(x.get("id")) for x in rows if x.get("target_index") == r.get("target_index") and got(x)
                and sibling_field(need, str(x.get("id")))]
         # The server's own report of what it indexed stands whoever picks. The skill's copy of the word
         # list holds only for a server with no model: with one, the model splits the doc and indexes it.
@@ -400,7 +406,7 @@ def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidate
     for t in targets:
         if can_return(t) or not (name & search_words(t.get("text"))):
             continue
-        served = [str(x.get("id")) for x in rows if x.get("target_index") == t.get("index") and x.get("served")]
+        served = [str(x.get("id")) for x in rows if x.get("target_index") == t.get("index") and got(x)]
         if not any(same(n, x) for n in needs for x in served):
             words = f"{t.get('type')} \"{t.get('text')}\""
             return named("asked_other_kind", f"{words} returned "

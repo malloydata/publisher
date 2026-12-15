@@ -332,6 +332,22 @@ class TheServersOwnTrace(unittest.TestCase):
         top = rows["measure:checklists:avg_birds_per_checklist"]
         self.assertEqual((top["served"], top["for_target"]), (True, True))
 
+    def test_a_server_that_reports_its_index_says_which_sentences_it_does_not_hold(self):
+        """A server that reports what it indexed (`fcj.indexed`) is read for the sentences of a doc it left
+        out. No released server sends it yet, so its shape is read loosely; one that sends none has no entry."""
+        from boxes import measure_rules as mr
+        self.assertNotIn("not_indexed", mr.trace_of(self.fx["no_model"], self.fx["no_model"]["response_ids"]))
+        said = "Number of distinct checklists, valid rows only."
+        for indexed in ([{"id": "measure:o:checklist_count", "text": "checklist count", "rule_sentences": [said]},
+                         {"id": "measure:o:birds", "text": "birds", "rule_sentences": []}],
+                        {"measure:o:checklist_count": {"text": "checklist count", "rules": [{"sentence": said}]},
+                         "measure:o:birds": {"text": "birds"}}):
+            fx = {**self.fx["no_model"], "retrieval_trace_full": {"fcj": {
+                **self.fx["no_model"]["retrieval_trace_full"]["fcj"], "indexed": indexed}}}
+            t = mr.trace_of(fx, fx["response_ids"])
+            self.assertEqual(t["not_indexed"], {"measure:o:checklist_count": said})
+        self.assertEqual(mr.not_indexed_of("not a list"), {})
+
     def test_the_two_cuts_are_the_server_s_numbers(self):
         # Copies of the server's constants. In this repository the server's file is beside the skills.
         import pathlib, re

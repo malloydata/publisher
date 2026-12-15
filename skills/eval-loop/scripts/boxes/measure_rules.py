@@ -167,6 +167,25 @@ def format_cuts(rerank: dict[str, Any]) -> dict[tuple[int, str], str]:
     return out
 
 
+def not_indexed_of(indexed: Any) -> dict[str, str]:
+    """{entity id: the sentences of its doc the index does not hold, joined by " | "} from a trace's
+    `fcj.indexed`, which a server that reports what it indexed sends: per node, the text indexed and the
+    sentences it filed as rules. Only a node with such a sentence has an entry. Read loosely, because no
+    released server sends it yet: a list of nodes or a mapping by id, each with `rule_sentences` (or
+    `rules`) as strings or as objects with a `sentence` or `text`."""
+    nodes = [{"id": k, **v} for k, v in indexed.items() if isinstance(v, dict)] if isinstance(indexed, dict) \
+        else [n for n in indexed or [] if isinstance(n, dict)] if isinstance(indexed, list) else []
+    out = {}
+    for n in nodes:
+        nid = n.get("id") or n.get("entity_id") or n.get("node")
+        said = [str(x.get("sentence") or x.get("text") or "") if isinstance(x, dict) else str(x)
+                for x in (n.get("rule_sentences") or n.get("rules") or [])]
+        said = [x.strip() for x in said if x and x.strip()]
+        if nid and said:
+            out[str(nid)] = " | ".join(said)
+    return out
+
+
 def trace_of(payload: Any, in_response: Iterable[str]) -> dict[str, Any] | None:
     """One answer's trace as the record keeps it, or None when the answer carries none. `in_response` is
     the entity ids the answer's cards hold: a candidate is `served` when the response holds it, never because
@@ -214,6 +233,9 @@ def trace_of(payload: Any, in_response: Iterable[str]) -> dict[str, Any] | None:
                         "on_cosine_list": lists.get("close"), "on_keyword_list": lists.get("keyword"), "candidates": rows})
     stages = ((payload.get("retrieval_trace") or {}).get("stages") or []) if isinstance(payload.get("retrieval_trace"), dict) else []
     return {"picking": picking, "kept_sources": kept, "targets": targets,
+            # What the server says its index does not hold, only from a server that reports what it indexed:
+            # Diagnose then reads the server's word, not the skill's copy of its word list.
+            **({"not_indexed": not_indexed_of(f["indexed"])} if "indexed" in f else {}),
             "model_calls": sum(s.get("llm_calls") or 0 for s in stages),
             "tokens_in": sum((s.get("tokens") or {}).get("input") or 0 for s in stages),
             "tokens_out": sum((s.get("tokens") or {}).get("output") or 0 for s in stages)}

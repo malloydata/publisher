@@ -119,6 +119,20 @@ class TheRule(unittest.TestCase):
                              rule_sentences=said)
         self.assertEqual(got["cause"], "ranked_below_cut")
 
+    def test_a_field_the_response_holds_for_another_target_did_not_answer_this_one(self):
+        """`served` says the response holds a field; `for_target` that this target put it there. A field of the
+        route's source that is in the response for another target is not what this target returned."""
+        need = "dimension:observations:country"
+        t = [{"index": 0, "type": "dimension", "text": "season", "kinds": ["dimension"]}]
+        other = {"target_index": 0, "rank": 2, "id": "dimension:observations:state_province", "served": True,
+                 "for_target": False, "cut_by": ""}
+        mine = {"target_index": 0, "rank": 4, "id": need, "served": False, "for_target": False, "cut_by": "not_picked"}
+        got = d.search_cause(need, targets=t, candidates=[other, mine], picking="judged")
+        # Nothing of its source was served for this target above it, and it ranked in the top ten.
+        self.assertEqual(got["cause"], "ranked_below_cut")
+        got = d.search_cause(need, targets=t, candidates=[{**other, "for_target": True}, mine], picking="judged")
+        self.assertEqual((got["cause"], got["with"]), ("never_asked", "dimension:observations:state_province"))
+
     def test_the_server_s_own_report_of_its_index_stands_whoever_picks(self):
         said = "Number of distinct checklists, valid rows only."
         got = d.search_cause(self.NEED, targets=self.T, candidates=[self.row(cut_by="not_picked")], picking="judged",

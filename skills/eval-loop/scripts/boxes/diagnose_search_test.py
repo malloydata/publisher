@@ -127,11 +127,13 @@ class NeverAskedOwner(unittest.TestCase):
         self.assertEqual(self.never_asked("set").owner, "dataset")
 
 
-def traced(payload, picking, targets):
+def traced(payload, picking, targets, **more):
     """`payload` with the server's own trace of the search: `targets` is [(type, text, [(id, picked)])],
-    each target's candidates in rank order. Every candidate's source is kept and offers it."""
+    each target's candidates in rank order. Every candidate's source is kept and offers it. `more` is what
+    else the trace holds (`indexed`, from a server that reports what it indexed)."""
     sources = sorted({c.split(":")[1] for _, _, cs in targets for c, _ in cs})
     return {**payload, "judge_model": "a-model" if picking == "judged" else "off", "retrieval_trace_full": {"fcj": {
+        **more,
         "search": [{"target_index": i, "target_type": kind, "text": text, "lists": {},
                     "candidates": [{"id": c, "rank": n, "ranks": {"close": n, "keyword": n}}
                                    for n, (c, _) in enumerate(cs, 1)]} for i, (kind, text, cs) in enumerate(targets)],
@@ -148,9 +150,10 @@ class WithTheServersTrace(unittest.TestCase):
     NAME, CODE, BIRDS = ("dimension:observations:species.common_name", "dimension:observations:species.species_level_code",
                          "measure:observations:birds_counted")
 
-    def check(self, returned, picking, targets, needs, **route_more):
+    def check(self, returned, picking, targets, needs, trace_more=None, warnings=None, **route_more):
         def send(args):
-            return traced(fixtures.response(*returned, text="species name"), picking, targets)
+            return traced({**fixtures.response(*returned, text="species name"), "warnings": warnings or []},
+                          picking, targets, **(trace_more or {}))
         w = values.Workload(set_name="s", version="v", items=[
             {"qid": "q", "question": "q", "split": "dev", "searchesFrom": "run", "tries": [{"run": "run-1", "calls": [
                 call(*[(kind, text) for kind, text, _ in targets])]}]}])
@@ -184,6 +187,24 @@ class WithTheServersTrace(unittest.TestCase):
         [f] = self.check([self.BIRDS], "judged", [("measure", "count of birds", [(self.BIRDS, True)])],
                          [site, self.BIRDS], query="run: observations -> { where: sites.site_id is null }")
         self.assertEqual((f.need, f.cause, f.items[0]["test"]), (site, "needs_absence", "sites.site_id is null"))
+
+    def test_a_server_that_reports_its_index_is_believed_whoever_picks(self):
+        said = "Number of birds, valid rows only."
+        targets = [("measure", "birds counted", [("measure:observations:birds_per_checklist", True), (self.BIRDS, False)])]
+        [f] = self.check(["measure:observations:birds_per_checklist"], "judged", targets, [self.BIRDS],
+                         trace_more={"indexed": [{"id": self.BIRDS, "text": "birds counted", "rule_sentences": [said]}]})
+        self.assertEqual((f.cause, f.items[0]["sentences"]), ("not_indexed", said))
+        # The same search on a server that reports nothing of its index: the trace's rank and cut decide.
+        [f] = self.check(["measure:observations:birds_per_checklist"], "judged", targets, [self.BIRDS])
+        self.assertEqual(f.cause, "ranked_below_cut")
+
+    def test_a_warning_of_the_response_is_quoted_in_the_evidence(self):
+        targets = [("measure", "birds counted", [("measure:observations:birds_per_checklist", True), (self.BIRDS, False)])]
+        [f] = self.check(["measure:observations:birds_per_checklist"], "unjudged", targets, [self.BIRDS],
+                         warnings=['Only the top 1 of 2 search matches for the measure target "birds counted" were considered.'])
+        self.assertEqual(f.cause, "ranked_below_cut")
+        self.assertEqual(f.items[0]["warnings"], ['Only the top 1 of 2 search matches for the measure target '
+                                                  '"birds counted" were considered.'])
 
     def test_with_no_routes_value_the_trace_still_names_the_cause(self):
         """box.py diagnose on a Scorecard whose Routes value is not at hand: no cause is read from a route."""
