@@ -116,10 +116,17 @@ source: run_ended is steps -> {
 }
 
 #(doc) Each workflow run's checks that were not voided, counted: a quality number counts only from a VALID check of every question (a focus check answered fewer); the baseline check of an improve run is carried whatever its verdict, to be shown marked.
-source: run_checks is checks -> {
+source: run_checks is checks extend {
+  join_one: rc is check_right_counts on rc.check_key = concat(workflow_run_id, '|', check_n::string)
+} -> {
   where: not voided
   group_by: workflow_run_id
   aggregate:
+    // questions right on every try of the check (check_right_counts): the run's answers right, in whole questions
+    quality_right_every is min(rc.right_every) { where: verdict = 'VALID' and selection = 'all' }
+    quality_right_some is max(rc.right_some) { where: verdict = 'VALID' and selection = 'all' }
+    baseline_right_every is min(rc.right_every) { where: role = 'baseline' }
+    baseline_right_some is max(rc.right_some) { where: role = 'baseline' }
     quality_low is min(passed_low) { where: verdict = 'VALID' and selection = 'all' }
     quality_high is max(passed_high) { where: verdict = 'VALID' and selection = 'all' }
     quality_out_of is max(cases) { where: verdict = 'VALID' and selection = 'all' }
@@ -180,6 +187,10 @@ source: run_facts is workflow extend {
       options_over_budget is count() { where: build_ms_per_day > max_build_ms_per_day }
   } on o.workflow_run_id = workflow_run_id
   dimension:
+    quality_right_every is k.quality_right_every
+    quality_right_some is k.quality_right_some
+    baseline_right_every is k.baseline_right_every
+    baseline_right_some is k.baseline_right_some
     quality_low is k.quality_low
     quality_high is k.quality_high
     quality_out_of is k.quality_out_of
@@ -544,7 +555,8 @@ source: workflows is workflow extend {
   // The runs table: one row per workflow run, with its numbers (run_facts) and one status per step kind.
   view: run_row is {
     group_by: workflow_run_id, title, target, origin, started_at, ended_at, base_version, request, agents_version,
-      caveat, facts.quality_low, facts.quality_high, facts.quality_out_of, facts.checks_valid, facts.checks_invalid,
+      caveat, facts.quality_right_every, facts.quality_right_some, facts.baseline_right_every, facts.baseline_right_some,
+      facts.quality_low, facts.quality_high, facts.quality_out_of, facts.checks_valid, facts.checks_invalid,
       facts.checks_unverified, facts.checks_total,
       facts.baseline_low, facts.baseline_high, facts.baseline_out_of, facts.baseline_valid, facts.baseline_checks,
       facts.latency_total_ms, facts.latency_queries, facts.latency_p50_ms, facts.latency_p95_ms,
@@ -563,6 +575,8 @@ source: workflows is workflow extend {
         candidates.candidate_status.undecided, candidates.candidate_status.stop_reason_label,
         candidates.candidate_status.base_a, candidates.candidate_status.base_b,
         candidates.candidate_status.cand_a, candidates.candidate_status.cand_b,
+        candidates.candidate_status.base_right_every, candidates.candidate_status.base_right_some,
+        candidates.candidate_status.cand_right_every, candidates.candidate_status.cand_right_some,
         candidates.candidate_status.out_of, candidates.candidate_status.screened_on_focus,
         candidates.candidate_status.status_label, candidates.candidate_status.kind_label,
         candidates.candidate_status.pr_number, candidates.candidate_status.pr_url,

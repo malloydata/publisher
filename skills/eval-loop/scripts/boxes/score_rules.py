@@ -362,9 +362,9 @@ SCORE_LINE = ("{right} of {asked} right", "the rate is {right} of {decided} ({ra
               "left out of the rate: {unsure} unsure")
 # The middle part when no answer passed or failed: there is no rate to show.
 NONE_DECIDED = "no answer was right or wrong, so no rate"
-# A number that averages a check's tries: the caller says right as their
-# average ("86.5 of 88 right on average"), and this says the rest in whole
-# answers over the tries, since nobody can have half an unsure answer.
+# A check of several tries: the caller says its questions right on every try
+# ("86 of 88 right on every try", compare_rules.series_line), and this says
+# what the tries left out of the rate, in whole answers over the tries.
 SCORE_TRIES = "over its {tries} tries, {unsure} unsure were left out of the rate"
 TRIES_WORDS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
 

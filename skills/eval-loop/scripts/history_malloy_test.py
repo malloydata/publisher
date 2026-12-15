@@ -1457,15 +1457,43 @@ class PageMore(Served):
                                                "is kept")
         self.assertEqual(kind["reason_why"], AUDIT_FOUND)
 
-    def test_each_check_s_questions_right_on_every_try_beside_the_average(self):
-        # Paid run 9, item 9: the app said 75.5 of 88 (the average of two tries) and the loop 74 (right on
-        # every try), and nothing said which is which. three_checks: the baseline got q1 and q2 right on try a
-        # and q1 on try b, so one question of four is right on every try, and the average is 1.5.
-        got = {r["check_n"]: (r["right_every_try"], r["questions"])
-               for r in self.run_view("void_run", "check_every_try", "by_check", "", "t")}
-        self.assertEqual(got, {1: (1, 4), 2: (3, 4), 3: (1, 4)})
+    def test_answers_right_is_the_questions_right_on_every_try_never_an_average(self):
+        # The owner, 2026-12-15: a question right on one try and wrong on another is a failure the loop fixes,
+        # never half a point. The app said 75.5 of 88, the average of two tries; the loop said 74, right on every
+        # try. three_checks: the baseline got q1 and q2 right on try a and q1 on try b. So one question of four
+        # is right, one is right on some tries, and no field holds 1.5.
+        got = {r["check_n"]: (r["right_every"], r["right_some"], r["answers"])
+               for r in SERVER.rows("void_run", "run: quality_history -> { where: target = 't'; select: check_n, "
+                                                "right_every, right_some, answers; order_by: check_n }")}
+        self.assertEqual(got[1], (1, 1, 4))
         (first,) = [r for r in self.run_view("void_run", "quality_history", "over_time", "", "t") if r["check_n"] == 1]
-        self.assertEqual(first["right_avg"], 1.5)
+        self.assertEqual((first["right_every"], first["right_some"], first["right_tries"]), (1, 1, "2, 1"))
+        self.assertEqual([k for k in first if "avg" in k], [])
+
+    def test_the_model_reads_a_question_s_tries_as_the_loop_s_commands_do(self):
+        # One rule, one home (compare_rules.series_reading, which R show and the keep rule read). For every
+        # check of every fixture record, the model's counts are that function's over the same stored answers.
+        from boxes import compare_rules
+        for record_name in ("void_run", "unsure", "rerun"):
+            checks = SERVER.rows(record_name, "run: quality_history -> { where: target = 't'; select: check_n, try_run_ids, "
+                                              "answers, right_every, right_some, right_never, no_reading; order_by: check_n }")
+            self.assertTrue(checks, record_name)
+            for c in checks:
+                runs = c["try_run_ids"].split(",")
+                rows = [r for run in runs for r in SERVER.rows(
+                    record_name, f"run: answers -> {{ where: run_id = '{run}'; select: qid, run_id, outcome_code, try_outcome; limit: 5000 }}")]
+                by: dict = {}
+                # An answer's outcome is its try's, as Score pairs them (score_rules.person_outcome): pass is a
+                # right try by some route, fail a wrong one. A row stored before a try had a name holds only that.
+                as_try = {"pass": "right", "fail": "wrong"}
+                for r in sorted(rows, key=lambda r: runs.index(r["run_id"])):
+                    by.setdefault(r["qid"], []).append(compare_rules.series_try(
+                        r.get("try_outcome") or as_try.get(r.get("outcome_code")), r.get("outcome_code")))
+                readings = [compare_rules.series_reading(v) for v in by.values()]
+                want = (len(by), sum(1 for x in readings if compare_rules.right_every_try(x)), readings.count("some_tries"),
+                        readings.count("steady_wrong"), readings.count(None))
+                self.assertEqual((c["answers"], c["right_every"], c["right_some"], c["right_never"], c["no_reading"]), want,
+                                 (record_name, c["check_n"]))
 
     def test_the_findings_made_without_a_score_of_the_target_and_of_one_run(self):
         every = self.run_view("page_more", "model_findings", "every", "", "t")
@@ -1982,14 +2010,18 @@ class BeforeAndAfter(Served):
     """The first and latest full measurement of the model people use, for quality, each saying which model it
     measured."""
 
-    def test_quality_first_and_latest_average_the_tries_and_add_up(self):
+    def test_quality_first_and_latest_count_whole_questions_and_add_up(self):
         got = SERVER.rows("rerun", "run: quality_history -> { where: target = 't'; select: check_n, in_use, is_first, "
-                                   "is_latest, right_avg, right_tries, total is wrong_avg + right_avg, "
-                                   "working_right_avg, holdout_right_avg, state_label, open_run_id; order_by: check_n }")
+                                   "is_latest, right_every, right_some, right_tries, "
+                                   "total is right_every + right_some + right_never + no_reading, "
+                                   "working_right_every, holdout_right_every, holdout_right_some, state_label, open_run_id; "
+                                   "order_by: check_n }")
+        # Check 2: the held-out question was right on try a and not on try b. It is not right; it is right on
+        # some tries. The old headline counted it a half (3.5 of 4).
         self.assertEqual([tuple(r.values()) for r in got], [
-            (1, True, True, False, 1.5, "2, 1", 4.0, 1.5, 0.0, "Before any change", f"q-{LWF}-1a"),
-            (2, True, False, True, 3.5, "4, 3", 4.0, 3.0, 0.5, "With Quality change 1", f"q-{LWF}-2a"),
-            (3, False, False, False, 1.0, "1, 1", 4.0, 1.0, 0.0, "Not kept: Quality change 2", f"q-{LWF}-3a")])
+            (1, True, True, False, 1, 1, "2, 1", 4, 1, 0, 0, "Before any change", f"q-{LWF}-1a"),
+            (2, True, False, True, 3, 1, "4, 3", 4, 3, 0, 1, "With Quality change 1", f"q-{LWF}-2a"),
+            (3, False, False, False, 1, 0, "1, 1", 4, 1, 0, 0, "Not kept: Quality change 2", f"q-{LWF}-3a")])
         # Each try adds up to its answers.
         tries = self.run_view("rerun", "quality_tries", "outcomes", "", "t")
         self.assertTrue(all(r["right_answers"] + r["unsure_answers"] + r["wrong_answers"]
@@ -1999,10 +2031,10 @@ class BeforeAndAfter(Served):
     def test_an_unsure_answer_is_its_own_count_and_decided_is_right_and_wrong(self):
         """The app's score line names unsure answers apart (score_rules.score_line), and its rate is right
         over decided. The fixture's old near match is wrong now (convert_record.py): no near match is counted."""
-        got = SERVER.rows("unsure", "run: quality_history -> { where: target = 't'; select: check_n, right_avg, "
-                                    "unsure_avg, wrong_avg, decided_avg, tries, unsure_total; "
-                                    "order_by: check_n }")
-        self.assertEqual(tuple(got[0].values()), (1, 1.5, 0.5, 2, 3.5, 2, 1))
+        got = SERVER.rows("unsure", "run: quality_history -> { where: target = 't'; select: check_n, right_total, "
+                                    "decided_total, tries, unsure_total; order_by: check_n }")
+        # Whole answers over its two tries: 3 right, 7 decided, 1 the judges were not sure of.
+        self.assertEqual(tuple(got[0].values()), (1, 3, 7, 2, 1))
 
     def test_a_check_with_a_voided_try_is_no_quality_measurement(self):
         """Try b of the kept change's check voided: try a alone, with the check's VALID verdict, became the

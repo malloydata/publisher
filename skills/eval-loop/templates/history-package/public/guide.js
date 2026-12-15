@@ -8,7 +8,7 @@
 // at the first measurement and right at the latest, after a kept change aimed at it; the latency guide the query that
 // took the most time at the first replay and is answered from a stored table at the latest. The pickers and the step
 // lists are plain functions (tested in words.test.mjs); the engine at the end is the only part that touches the page.
-import { avgText, secs, isTrue, verdictKey, diffFiles } from './words.js'
+import { countText, secs, isTrue, verdictKey, diffFiles } from './words.js'
 
 const arr = (x) => (Array.isArray(x) ? x : [])
 const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v))
@@ -183,7 +183,7 @@ export function annotationFor(diff, builds, queryId) {
 // `find` is { guide: name } (an element with data-guide="name"), with `qid`, `need`, `candidate` or `measurement` to
 // pick one of several (`query` too), `title: true` for its block's headline; or { diff: { file, from, to } } for lines
 // of a change's diff.
-const ofN = (p) => `${avgText(p.right_avg)} of ${p.answers}`
+const ofN = (p) => `${countText(p.right_every)} of ${p.answers}`
 const VERDICT = { wrong: 'wrong', human: 'left for a person to decide, so neither right nor wrong yet' }
 
 /**
@@ -209,7 +209,7 @@ export function qualitySteps(p) {
   const tries = String(p.first.right_tries || '').split(',').filter(Boolean).length
   const steps = [
     { at: ['overview'], find: { guide: 'quality-first-point' }, click: true,
-      say: `This is the first measurement: ${ofN(p.first)} answers right${tries > 1 ? `, the average of ${tries === 2 ? 'two' : tries} tries` : ''}. Click the point to open it.` },
+      say: `This is the first measurement: ${ofN(p.first)} ${tries > 1 ? `questions right on ${tries === 2 ? 'both of its two' : `every one of its ${tries}`} tries` : 'answers right'}. Click the point to open it.` },
     { at: ['measurement', p.first.open_run_id], find: { guide: 'not-right', qid: p.qid }, click: true,
       say: 'These are the answers it did not get right. We will follow this one. Click it to open the answer.' },
     { at: ['answer', p.firstKey], find: { guide: 'answer-pair' },
@@ -236,7 +236,7 @@ export function qualitySteps(p) {
     { at: ['answer', p.latestKey], find: { guide: 'answer-verdict', title: true },
       say: `Asked again at the latest measurement: right.${p.addition ? ` The agent’s query used \`${p.addition.name}\`.` : ''}${missedLater(p)}` },
     { at: ['overview'], find: { guide: 'quality-latest-number' },
-      say: `The loop does this for every question, and keeps a change only when more answers come out right: ${avgText(p.first.right_avg)} → ${ofN(p.latest)} here.` },
+      say: `The loop does this for every question, and keeps a change only when more answers come out right: ${countText(p.first.right_every)} → ${ofN(p.latest)} here.` },
   ]
   return steps
 }

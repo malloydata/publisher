@@ -86,9 +86,10 @@ test('a range of times carries its unit once, and never runs into the next word'
   assert.equal(secsChange(null, 610), null)
   for (const r of [secsRange(5820, 7603), secsRange(null, 7603)]) assert.doesNotMatch(r, /\d s[a-z]/)
 })
-test('a quality candidate shows the whole set for each try', () => {
-  const c = { effect_kind: 'measured', effect_from: 'candidate', effect_unit: 'questions', base_a: 72, cand_a: 77, base_b: 70, cand_b: 75, out_of: 80 }
-  assert.equal(effectText(c), '72 → 77 and 70 → 75 of 80')
+test('a quality candidate shows the whole set in questions right on every try', () => {
+  const c = { effect_kind: 'measured', effect_from: 'candidate', effect_unit: 'questions', base_a: 72, cand_a: 77, base_b: 70, cand_b: 75, base_right_every: 68, cand_right_every: 74, out_of: 80 }
+  // In questions right on every try, never one arrow a try and never an average.
+  assert.equal(effectText(c), '68 → 74 of 80')
   assert.equal(delta(5), '+5')
   assert.equal(delta(-2), '−2')
   assert.equal(delta(0), 'no change')
@@ -157,7 +158,7 @@ test('the recently asked headline is null with no asks, so the app falls back to
   assert.ok(!rangesOverlap({ low: 0.1, high: 0.3 }, { low: 0.5, high: 0.9 }))
 })
 test('a focus candidate and a confirm check say what their effect counts', () => {
-  assert.equal(effectText({ effect_kind: 'measured', effect_from: 'candidate', effect_unit: 'questions', base_a: 14, cand_a: 17, base_b: 14, cand_b: 17, out_of: 17, screened_on_focus: 'true' }), '14 → 17 and 14 → 17 of 17 focus questions')
+  assert.equal(effectText({ effect_kind: 'measured', effect_from: 'candidate', effect_unit: 'questions', base_a: 14, cand_a: 17, base_b: 14, cand_b: 17, base_right_every: 14, cand_right_every: 17, out_of: 17, screened_on_focus: 'true' }), '14 → 17 of 17 focus questions')
   assert.equal(effectText({ effect_kind: 'measured', effect_from: 'confirm_check', effect_unit: 'questions', effect_before: 36, effect_before_of: 40, effect_after: 39, effect_after_of: 40 }), '36 of 40 → 39 of 40 on every question, with every kept candidate')
 })
 
@@ -202,24 +203,24 @@ test('what a run was asked is one line: the workflow, the target and its limits'
 })
 test('what a run found is one plain sentence', async () => {
   const kinds = (...ks) => ks.map(([kind, status, reason_label]) => ({ kind, kind_label: kind.replace('_', ' '), status, status_label: status, reason_label }))
-  assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'done']), checks_total: 2, measurements_taken: 4, baseline_low: 18, baseline_high: 19, baseline_out_of: 20, baseline_valid: 1,
-    candidates: [{ candidate_id: 'c1', kind: 'quality', status: 'dropped' }] }), 'Nothing kept: before its change: 18.5 of 20 right on average (two tries: 18 and 19); one change tried, not kept.')
+  assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'done']), checks_total: 2, measurements_taken: 4, baseline_low: 18, baseline_high: 19, baseline_right_every: 17, baseline_out_of: 20, baseline_valid: 1,
+    candidates: [{ candidate_id: 'c1', kind: 'quality', status: 'dropped' }] }), 'Nothing kept: before its change: 17 of 20 right on every try (two tries: 18 and 19); one change tried, not kept.')
   // A change not kept says why, from its decision's reason; two with the same reason are one count.
   assert.equal(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 3, latency_p50_ms: 26, latency_p95_ms: 823,
     candidates: [{ candidate_id: 'c1', kind: 'latency', status: 'dropped', reason: 'slower' }, { candidate_id: 'c2', kind: 'latency', status: 'kept' }] }),
     'Typical query 26 ms, slowest 5% 823 ms; one change kept; one change tried, not kept: a call the change could touch was slower with its tables by more than the band and the floor and its own measured noise.')
-  assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'done']), checks_total: 2, measurements_taken: 4, baseline_low: 18, baseline_high: 19, baseline_out_of: 20, baseline_valid: 1,
+  assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'done']), checks_total: 2, measurements_taken: 4, baseline_low: 18, baseline_high: 19, baseline_right_every: 17, baseline_out_of: 20, baseline_valid: 1,
     candidates: [{ candidate_id: 'c1', kind: 'quality', status: 'dropped', reason: 'score_rises' }, { candidate_id: 'c2', kind: 'quality', status: 'dropped', reason: 'score_rises' }, { candidate_id: 'c3', kind: 'quality', status: 'dropped' }] }),
-    'Nothing kept: before its change: 18.5 of 20 right on average (two tries: 18 and 19); 2 changes tried, not kept: the working questions did not pass more often with it: net was 0 or less; one change tried, not kept.')
+    'Nothing kept: before its change: 17 of 20 right on every try (two tries: 18 and 19); 2 changes tried, not kept: the working questions did not pass more often with it: net was 0 or less; one change tried, not kept.')
   assert.equal(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 1, latency_p50_ms: 1082, latency_p95_ms: 4167, options_scored: 6, options_faster: 0, candidates: [] }),
     'Nothing kept: typical query 1.08 s, slowest 5% 4.17 s; none of the 6 sets of tables scored was predicted to make a query faster.')
   assert.equal(runOutcome({ kinds: kinds(['improve_latency', 'done']), measurements_taken: 1, latency_p50_ms: 1082, latency_p95_ms: 4167, options_scored: 6, options_faster: 3,
     candidates: [{ candidate_id: 'c1', kind: 'latency', status: 'predicted' }] }), 'Typical query 1.08 s, slowest 5% 4.17 s; one change proposed.')
-  assert.equal(runOutcome({ kinds: kinds(['measure_quality', 'done']), checks_total: 1, measurements_taken: 2, quality_low: 70, quality_high: 75, quality_out_of: 82, candidates: [] }), '72.5 of 82 right on average (two tries: 70 and 75).')
+  assert.equal(runOutcome({ kinds: kinds(['measure_quality', 'done']), checks_total: 1, measurements_taken: 2, quality_low: 70, quality_high: 75, quality_right_every: 68, quality_out_of: 82, candidates: [] }), '68 of 82 right on every try (two tries: 70 and 75).')
   // A run that ended without doing anything says so, and is one the Runs list folds away.
   const lost = { kinds: kinds(['improve_quality', 'lost']), candidates: [] }
   assert.equal(runOutcome(lost), 'Stopped early: it was cut off before it recorded anything.')
-  assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'lost']), checks_total: 1, baseline_low: 19, baseline_high: 19, baseline_out_of: 20, baseline_valid: 1, candidates: [] }),
+  assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'lost']), checks_total: 1, baseline_low: 19, baseline_high: 19, baseline_right_every: 19, baseline_out_of: 20, baseline_valid: 1, candidates: [] }),
     'Nothing kept: before its change: 19 of 20 right; no change was tried. Then it was cut off: improve quality never recorded an end.')
   assert.equal(stoppedEarly(lost), true)
   assert.equal(runOutcome({ kinds: kinds(['measure_quality', 'stopped', 'the logs could not be read']), candidates: [] }), 'Stopped early: the logs could not be read.')
@@ -256,13 +257,13 @@ test('text cut when it was stored is told from text that was not', () => {
 })
 
 test('an edit shows its token change beside its effect, and a large rise is said', () => {
-  const c = { effect_kind: 'measured', effect_from: 'candidate', base_a: 3, cand_a: 5, base_b: 3, cand_b: 4, out_of: 10,
+  const c = { effect_kind: 'measured', effect_from: 'candidate', base_a: 3, cand_a: 5, base_b: 3, cand_b: 4, base_right_every: 3, cand_right_every: 4, out_of: 10,
     baseline_tokens_per_answer: 110, candidate_tokens_per_answer: 210.4, token_change: 0.9127, token_rise_large: 'true' }
   assert.equal(tokenChangeText(c), 'tokens per answer 110 → 210 (+91%, a large rise)')
-  assert.equal(effectWithTokens(c), '3 → 5 and 3 → 4 of 10; tokens per answer 110 → 210 (+91%, a large rise)')
+  assert.equal(effectWithTokens(c), '3 → 4 of 10; tokens per answer 110 → 210 (+91%, a large rise)')
   assert.equal(tokenChangeText({ ...c, token_change: -0.1, token_rise_large: false }), 'tokens per answer 110 → 210 (-10%)')
   assert.equal(tokenChangeText({ ...c, candidate_tokens_per_answer: null }), null)
-  assert.equal(effectWithTokens({ ...c, baseline_tokens_per_answer: null }), '3 → 5 and 3 → 4 of 10')
+  assert.equal(effectWithTokens({ ...c, baseline_tokens_per_answer: null }), '3 → 4 of 10')
 })
 
 test('what search found leads, in the words of score_retrieval.split_line', () => {
@@ -405,8 +406,8 @@ test('the Overview says what each loop is measured on, where it is now, and what
   assert.equal(measuredOnQuality({ live: 0 }), null)
   assert.equal(measuredOnLatency({ queries: 18, runs: 104, sources: 3 }), 'the 18 queries people ran, 104 times a day, on 3 sources')
   assert.equal(measuredOnLatency({ runs: 0 }), null)
-  assert.equal(overviewQualityLine({ base_a: 33, base_b: 35, cand_a: 37, cand_b: 37, out_of: 40 }), '37 of 40 answers right, up from 33 to 35.')
-  assert.equal(overviewQualityLine({ base_a: 37, base_b: 37, cand_a: 37, cand_b: 37, out_of: 40 }), '37 of 40 answers right, the same as before.')
+  assert.equal(overviewQualityLine({ base_right_every: 33, cand_right_every: 37, out_of: 40 }), '37 of 40 answers right, up from 33.')
+  assert.equal(overviewQualityLine({ base_right_every: 37, cand_right_every: 37, out_of: 40 }), '37 of 40 answers right, the same as before.')
   assert.equal(overviewQualityLine({ cand_a: null }), null)
   assert.equal(overviewLatencyLine({ baseline_p50_ms: 98, confirm_p50_ms: 11, baseline_p95_ms: 1850, confirm_p95_ms: 400 }),
     'A typical query takes 11 ms, down from 98 ms. The slowest 5%: 400 ms, down from 1.85 s.')
@@ -651,12 +652,12 @@ test('the Latency page leads with the newest confirmed change, and a refused one
 })
 
 test('a kept or confirmed change leads the headline only when it came after the newest measurement', () => {
-  const q = { kind: 'quality', candidate_id: 'w_c2', title: 'Candidate 2', status: 'kept', last_event_at: '2026-12-09T19:46:36Z', base_a: 35, base_b: 33, cand_a: 37, cand_b: 37, out_of: 40 }
+  const q = { kind: 'quality', candidate_id: 'w_c2', title: 'Candidate 2', status: 'kept', last_event_at: '2026-12-09T19:46:36Z', base_a: 35, base_b: 33, cand_a: 37, cand_b: 37, base_right_every: 33, cand_right_every: 37, out_of: 40 }
   const rejected = { ...q, candidate_id: 'w_c1', status: 'dropped', last_event_at: '2026-12-09T19:50:00Z' }
   assert.equal(keptAfter([q, rejected], 'quality', '2026-12-09T19:16:03Z'), q)
   assert.equal(keptAfter([q], 'quality', '2026-12-09T20:00:00Z'), null)
-  assert.equal(keptQualityLine(q), 'Kept Candidate 2: 33 to 35 of 40 answers right before it, 37 of 40 with it (two tries each).')
-  assert.equal(keptQualityLine({ ...q, cand_a: null }), null)
+  assert.equal(keptQualityLine(q), 'Kept Candidate 2: 33 of 40 answers right before it, 37 of 40 with it (right on every try).')
+  assert.equal(keptQualityLine({ ...q, cand_right_every: null }), null)
   const l = { kind: 'latency', candidate_id: 'w_l1', title: 'Candidate 1', status: 'kept', last_event_at: '2026-12-09T19:10:09Z', baseline_p50_ms: 98, baseline_p95_ms: 1849, confirm_p50_ms: 11, confirm_p95_ms: 400 }
   assert.equal(keptAfter([l], 'latency', '2026-12-09T19:05:00Z'), l)
   assert.equal(keptLatencyLine(l), 'Kept: Candidate 1, built and checked: typical query 98 ms → 11 ms, slowest 5% 1.85 s → 400 ms, each against a replay without it on the same server.')
@@ -838,19 +839,19 @@ test('a candidate that was not kept says why in one plain sentence, not the raw 
 
 test('each page leads with one plain sentence of at most about 25 words', async () => {
   const { qualitySentence, latencySentence, overviewSentence, recordingLine, LEAD_MAX_WORDS, wordCount } = await import('./words.js')
-  const q = (more) => ({ kind: 'quality', base_a: 35, base_b: 33, cand_a: 37, cand_b: 37, out_of: 40, ...more })
+  const q = (more) => ({ kind: 'quality', base_a: 35, base_b: 33, cand_a: 37, cand_b: 37, base_right_every: 33, cand_right_every: 37, out_of: 40, ...more })
   const pair = (more) => ({ kept: true, label: 'kept: a stored table answered the queries it was aimed at, every answer held, a query it was aimed at got faster, and no query the change could touch got slower: each beyond the band, the floor and its own measured noise', before: { p50: 98, p95: 1849 }, after: { p50: 11, p95: 400 }, ...more })
-  assert.equal(qualitySentence(q({ status: 'kept' }), 'a fix to one field’s description'), 'A fix to one field’s description took answers right from 33–35 to 37 of 40.')
-  assert.equal(qualitySentence(q({ status: 'dropped', screened_on_focus: true, base_a: 12, base_b: 13, cand_a: 13, cand_b: 13, out_of: 15 })), 'Not kept: answers right went from 12–13 to 13 of 15 focus questions.')
+  assert.equal(qualitySentence(q({ status: 'kept' }), 'a fix to one field’s description'), 'A fix to one field’s description took answers right from 33 to 37 of 40.')
+  assert.equal(qualitySentence(q({ status: 'dropped', screened_on_focus: true, base_right_every: 12, cand_right_every: 13, out_of: 15 })), 'Not kept: answers right went from 12 to 13 of 15 focus questions.')
   assert.equal(latencySentence(pair()), 'Stored tables made queries faster: typical 98 ms to 11 ms, slowest 5% 1.85 s to 400 ms.')
   assert.equal(latencySentence(pair({ kept: false, label: 'not kept: a query was refused' })), 'Not kept because a query was refused, though the typical query went from 98 ms to 11 ms.')
-  assert.equal(overviewSentence(q({ status: 'kept' }), pair()), 'Answers right went from 33–35 to 37 of 40, and the typical query from 98 ms to 11 ms.')
+  assert.equal(overviewSentence(q({ status: 'kept' }), pair()), 'Answers right went from 33 to 37 of 40, and the typical query from 98 ms to 11 ms.')
   assert.equal(overviewSentence(null, pair()), 'The typical query went from 98 ms to 11 ms.')
   assert.equal(overviewSentence(null, null), 'No candidate has been kept yet.')
   // Every shape a lead takes, at its longest: one sentence, short.
   const leads = [
     ...[['kept'], ['dropped'], ['undecided', 'golden_read'], ['open'], ['undecided']].map(([status, reason]) => qualitySentence(q({ status, reason, screened_on_focus: true }), 'a change to two sources’ descriptions')),
-    qualitySentence(q({ status: 'kept', base_a: null })),
+    qualitySentence(q({ status: 'kept', base_right_every: null })),
     ...['not kept: a query was refused', 'not kept: an answer changed', 'not kept: an answer could not be checked', 'tried, not decided yet'].map((label) => latencySentence(pair({ kept: false, label, before: { p50: 12345, p95: 123456 } }))),
     latencySentence(pair({ before: { p50: 12345, p95: 123456 } })),
     overviewSentence(q({ status: 'kept', screened_on_focus: true }), pair({ before: { p50: 12345, p95: 123456 } })),
@@ -1321,15 +1322,15 @@ test('an answer’s needs say what search returned, and the right answer reads p
   assert.equal(workedOutLine(false), 'Worked out two ways from the raw data, without the model, and the two disagree.')
 })
 
-test('a run is said in a sentence, a measurement of two tries as their average', async () => {
-  const { averageOfTries, rightOnAverage, runLead } = await import('./words.js')
-  assert.equal(averageOfTries(81, 74), '77.5')
-  assert.equal(averageOfTries(84, 84), '84')
-  assert.equal(averageOfTries(null, null), null)
-  assert.equal(rightOnAverage(81, 74, 88), '77.5 of 88 right on average (two tries: 81 and 74)')
-  assert.equal(rightOnAverage(81, null, 88), '81 of 88 right')
-  const q = [{ candidate_id: 'c1', kind: 'quality', status: 'kept', base_a: 81, base_b: 74, cand_a: 84, cand_b: 83, out_of: 88 }]
-  assert.equal(runLead(q, () => 'Quality change 1'), 'Before its change the model got 77.5 of 88 right on average (two tries: 81 and 74). It tried 1 change and kept it: Quality change 1, which got 83.5 of 88 right on average (two tries: 84 and 83).')
+test('a run is said in a sentence, a measurement of two tries as its questions right on every try', async () => {
+  // The owner, 2026-12-15: a question right on one try and wrong on another is a failure, never half a point.
+  const { rightEveryTry, runLead } = await import('./words.js')
+  assert.equal(rightEveryTry(74, 88, 81, 74), '74 of 88 right on every try (two tries: 81 and 74)')
+  assert.equal(rightEveryTry(84, 88, 84, null), '84 of 88 right')            // one try: nothing to add
+  assert.equal(rightEveryTry(null, 88, 81, 74), null)                         // no count: nothing is made up from the tries
+  assert.equal((await import('./words.js')).averageOfTries, undefined)
+  const q = [{ candidate_id: 'c1', kind: 'quality', status: 'kept', base_a: 81, base_b: 74, base_right_every: 72, cand_a: 84, cand_b: 83, cand_right_every: 82, out_of: 88 }]
+  assert.equal(runLead(q, () => 'Quality change 1'), 'Before its change the model got 72 of 88 right on every try (two tries: 81 and 74). It tried 1 change and kept it: Quality change 1, which got 82 of 88 right on every try (two tries: 84 and 83).')
   const l = [{ candidate_id: 'a', kind: 'latency', status: 'dropped', reason: 'slower', baseline_p50_ms: 25 }, { candidate_id: 'b', kind: 'latency', status: 'kept', baseline_p50_ms: 25, confirm_p50_ms: 26 }]
   assert.equal(runLead(l, (c) => c.candidate_id), 'Before its change the typical query took 25 ms. It tried 2 changes and kept one: b. The typical query stayed about the same (25 ms → 26 ms).')
   assert.equal(runLead([{ candidate_id: 'x', kind: 'quality', status: 'dropped' }]), 'It tried 1 change and kept none.')
@@ -1348,8 +1349,8 @@ test('the queries a run was asked to make fast: a failed or unmeasured one is ne
 })
 test('a change is said in one sentence, and a query inside the noise is about the same', async () => {
   const { changeLead, storedWords } = await import('./words.js')
-  assert.equal(changeLead({ kind: 'quality', base_a: 84, base_b: 83, cand_a: 87, cand_b: 86, out_of: 88 }, { edit: { files: 'a,b,c,d', added: 22, removed: 3 } }),
-    'It changed 4 files (22 lines added, 3 removed) and took answers right from 83.5 to 86.5 of 88.')
+  assert.equal(changeLead({ kind: 'quality', base_a: 84, base_b: 83, cand_a: 87, cand_b: 86, base_right_every: 83, cand_right_every: 86, out_of: 88 }, { edit: { files: 'a,b,c,d', added: 22, removed: 3 } }),
+    'It changed 4 files (22 lines added, 3 removed) and took answers right from 83 to 86 of 88.')
   assert.equal(changeLead({ kind: 'latency', status: 'kept', baseline_p50_ms: 709, confirm_p50_ms: 26 }, { built: 12 }), 'With it, the typical query went from 709 ms to 26 ms.')
   assert.equal(changeLead({ kind: 'latency', status: 'dropped', reason: 'slower' }, { r: { total: { of: 'tiles', n: 10, before: 1480, after: 15000 }, lost: [1, 2, 3, 4, 5] } }),
     'It was not kept: with its tables, at least one query got slower by more than the noise allowance. In total, the dashboard’s 10 tiles went 1.48 s → 15.0 s, because 5 queries that a stored table answered before ran live with it.')
@@ -1372,37 +1373,38 @@ test('a set of tables is named by its change, and its reasons lose their codes',
 })
 
 // ---- First and latest (history.malloy quality_history / latency_history), said one way on every page ----
-test('the headline is first → latest, each the average of its tries, with the tries one line away', async () => {
-  const { avgText, triesWords, qualityHeadWords, qualityTriesLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, runChange, runTries } = await import('./words.js')
-  assert.equal(avgText(77.5), '77.5')
-  assert.equal(avgText(86), '86')
-  assert.equal(avgText(null), null)
+test('the headline is first → latest, each the questions right on every try, with the tries one line away', async () => {
+  // The owner, 2026-12-15: "i thought we did min(2 runs score) instead of average". A question right on one try and
+  // wrong on another is a failure the loop fixes, never half a point. No number here is an average of tries.
+  const { countText, triesWords, qualityHeadWords, qualityTriesLine, rightSomeLine, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, runChange, runTries } = await import('./words.js')
+  assert.equal(countText(86), '86')
+  assert.equal(countText(null), null)
   assert.equal(triesWords('81, 74'), 'two tries: 81 and 74')
   assert.equal(triesWords('81'), null)
-  const q = (over) => ({ answers: 88, right_avg: 77.5, right_tries: '81, 74', working_answers: 63, working_right_avg: 54, holdout_answers: 25, holdout_right_avg: 23.5, state_label: 'Before any change', ...over })
-  const pts = [q({ is_first: true }), q({ right_avg: 83.5, right_tries: '84, 83' }), q({ is_latest: true, right_avg: 86.5, right_tries: '87, 86', working_right_avg: 61.5, holdout_right_avg: 25, state_label: 'With Quality change 2' })]
+  const q = (over) => ({ answers: 88, right_every: 74, right_some: 7, right_tries: '81, 74', working_answers: 63, working_right_every: 53, holdout_answers: 25, holdout_right_every: 21, state_label: 'Before any change', ...over })
+  const pts = [q({ is_first: true }), q({ right_every: 82, right_some: 3, right_tries: '84, 83' }), q({ is_latest: true, right_every: 86, right_some: 1, right_tries: '87, 86', working_right_every: 61, holdout_right_every: 25, state_label: 'With Quality change 2' })]
   const w = qualityHeadWords(pts)
-  assert.deepEqual([w.first, w.latest], ['77.5 of 88', '86.5 of 88'])
-  assert.equal(`${w.parts[0]}${w.first}${w.parts[1]}${w.latest}${w.parts[2]}`, 'Answers right went from 77.5 of 88 at the first measurement to 86.5 of 88 at the latest.')
-  assert.equal(qualityTriesLine(pts), 'Two tries each: 81 and 74 at first, 87 and 86 at the latest.')
-  // Working and holdout add up to the headline: 54 + 23.5 = 77.5, 61.5 + 25 = 86.5.
-  assert.equal(splitLine(pts, 'working'), 'Working questions: 54 → 61.5 of 63')
-  assert.equal(splitLine(pts, 'holdout'), 'Holdout questions: 23.5 → 25 of 25')
+  assert.deepEqual([w.first, w.latest], ['74 of 88', '86 of 88'])
+  assert.equal(`${w.parts[0]}${w.first}${w.parts[1]}${w.latest}${w.parts[2]}`, 'Answers right went from 74 of 88 at the first measurement to 86 of 88 at the latest.')
+  assert.equal(qualityTriesLine(pts), 'A question counts as right only when every try got it right. Each try on its own: 81 and 74 right at first, 87 and 86 at the latest.')
+  // Right on some tries and not all: failures, said once in plain words.
+  assert.equal(rightSomeLine(pts), 'Right on some tries and not all: 7 questions at first, 1 at the latest. Each is a failure to fix, never half a point.')
+  assert.equal(rightSomeLine([q({ is_first: true, is_latest: true, right_some: 2 })]), 'Right on some tries and not all: 2 questions. Each is a failure to fix, never half a point.')
+  assert.equal(rightSomeLine([q({ is_first: true, right_some: 0 }), q({ is_latest: true, right_some: 0 })]), null)
+  // Working and holdout add up to the headline: 53 + 21 = 74, 61 + 25 = 86.
+  assert.equal(splitLine(pts, 'working'), 'Working questions: 53 → 61 of 63')
+  assert.equal(splitLine(pts, 'holdout'), 'Holdout questions: 21 → 25 of 25')
   // One try: no tries line. One measurement: "at the only measurement". No holdout: no holdout line.
-  const one = [q({ right_avg: 81, right_tries: '81', holdout_answers: 0 })]
+  const one = [q({ right_every: 81, right_some: 0, right_tries: '81', holdout_answers: 0 })]
   assert.equal(qualityTriesLine(one), null)
-  // Paid run 9, item 9: the app said 75.5 of 88 and the loop said 74 of 88, and nothing said which is which.
-  const { everyTryLine } = await import('./words.js')
-  const at = { workflow_run_id: 'w9', check_n: 1, right_tries: '77,74', right_avg: 75.5, answers: 88, started_at: '2026-12-14T15:08:00Z', is_first: true, is_latest: true }
-  const every = [{ workflow_run_id: 'w9', check_n: 1, questions: 88, right_every_try: 74 }, { workflow_run_id: 'w8', check_n: 1, questions: 88, right_every_try: 80 }]
-  assert.equal(everyTryLine([at], every), 'Right on every try: 74 of 88. The loop’s own commands print this count; the headline is the average of the tries, so a question right on one try of two counts a half there.')
-  assert.equal(everyTryLine([{ ...at, right_tries: '77' }], every), null)   // one try: the two numbers are the same
-  assert.equal(everyTryLine([at], []), null)                                // no count stored for its check
+  assert.equal((await import('./words.js')).everyTryLine, undefined)
+  assert.equal((await import('./words.js')).avgText, undefined)
   assert.equal(qualityHeadWords(one).only, true)
   assert.equal(splitLine(one, 'holdout'), null)
-  assert.equal(splitLine(one, 'working'), 'Working questions: 54 of 63')
+  assert.equal(splitLine(one, 'working'), 'Working questions: 53 of 63')
   assert.equal(qualityHeadWords([]), null)
-  assert.deepEqual(qualityPointTip(pts[2]), ['With Quality change 2', '86.5 of 88 right on average (two tries: 87 and 86)', 'Working 61.5 of 63 · Holdout 25 of 25'])
+  assert.deepEqual(qualityPointTip(pts[2]), ['With Quality change 2', '86 of 88 right on every try (two tries: 87 and 86)', '1 right on some tries and not all', 'Working 61 of 63 · Holdout 25 of 25'])
+  assert.deepEqual(qualityPointTip(one[0]), ['Before any change', '81 of 88 right', 'Working 53 of 63'])
   // Query time, first → latest; the slowest 5% on the line under it.
   const l = [{ is_first: true, p50_ms: 709, p95_ms: 11477 }, { is_latest: true, p50_ms: 26, p95_ms: 823 }]
   const lw = latencyHeadWords(l)
@@ -1416,9 +1418,9 @@ test('the headline is first → latest, each the average of its tries, with the 
   assert.deepEqual(chartTimes(['2026-12-09T05:46:56Z', '2026-12-10T05:46:56Z']), ['Dec 9, 05:46', 'Dec 10, 05:46'])
   assert.deepEqual([timeTick(26), timeTick(316.2), timeTick(1000), timeTick(3162), timeTick(11477)], ['26 ms', '320 ms', '1 s', '3.2 s', '11 s'])
   // One improve run, its own start → end, said with the run; equal-looking times are about the same.
-  const rq = [{ workflow_run_id: 'a', answers: 88, right_avg: 77.5, right_tries: '81, 74' }, { workflow_run_id: 'a', answers: 88, right_avg: 83.5, right_tries: '84, 83' }]
-  assert.equal(runChange(rq, 'a', 'quality'), 'answers right 77.5 → 83.5 of 88')
-  assert.equal(runTries(rq, 'a'), 'Each number is the average of its tries: 81 and 74, then 84 and 83.')
+  const rq = [{ workflow_run_id: 'a', answers: 88, right_every: 74, right_tries: '81, 74' }, { workflow_run_id: 'a', answers: 88, right_every: 82, right_tries: '84, 83' }]
+  assert.equal(runChange(rq, 'a', 'quality'), 'answers right 74 → 82 of 88')
+  assert.equal(runTries(rq, 'a'), 'A question counts as right only when every try got it right. Each try on its own: 81 and 74, then 84 and 83.')
   assert.equal(runChange(rq, 'b', 'quality'), null)
   const rl = [{ workflow_run_id: 'b', p50_ms: 25, p95_ms: 2017 }, { workflow_run_id: 'b', p50_ms: 26, p95_ms: 823 }]
   assert.equal(runChange(rl, 'b', 'latency'), 'typical query about the same (25 ms → 26 ms), slowest 5% 2.02 s → 823 ms')
@@ -1426,8 +1428,8 @@ test('the headline is first → latest, each the average of its tries, with the 
 
 // ---- The guides (guide.js): which question and which query they follow ----
 const { pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps } = await import('./guide.js')
-const FIRST = { open_run_id: 'q-1a', right_avg: 77.5, answers: 88, right_tries: '81, 74' }
-const LATEST = { open_run_id: 'q-9a', right_avg: 86.5, answers: 88, right_tries: '87, 86' }
+const FIRST = { open_run_id: 'q-1a', right_every: 74, answers: 88, right_tries: '81, 74' }
+const LATEST = { open_run_id: 'q-9a', right_every: 86, answers: 88, right_tries: '87, 86' }
 const QMARKERS = [{ kind: 'quality', candidate_id: 'c1', change_n: 1, candidate_name: 'Quality change 1: species totals' }, { kind: 'quality', candidate_id: 'c3', change_n: 3, candidate_name: 'Quality change 2: sites with cats' }, { kind: 'latency', candidate_id: 'c2', change_n: 2, candidate_name: 'Latency change 1: tables' }]
 const ans = (qid, outcome, extra = {}) => ({ key: `run|${qid}|0`, qid, outcome, verdict: outcome === 'right' ? 'match' : 'no_match', question: `Q ${qid}?`, ...extra })
 const aim = (qid, candidate_id, bf, cf) => ({ qid, candidate_id, is_target: true, base_failed: bf, base_attempts: 5, candidate_failed: cf, candidate_attempts: 5 })
@@ -1559,7 +1561,7 @@ test('the quality guide\'s steps say what really happened', () => {
     missed: { need: 'measure:observations:site_count', name: 'site_count', kind: 'measure', source: 'observations' }, addition: { name: 'sites_with_cats', file: 'm/f.malloy', doc: true, kind: 'measure', from: 3, to: 4 } }
   const steps = qualitySteps(pick)
   assert.equal(steps.length, 8)
-  assert.equal(steps[0].say, 'This is the first measurement: 77.5 of 88 answers right, the average of two tries. Click the point to open it.')
+  assert.equal(steps[0].say, 'This is the first measurement: 74 of 88 questions right on both of its two tries. Click the point to open it.')
   assert.deepEqual(steps[1].find, { guide: 'not-right', qid: 'cats' })
   assert.match(steps[3].say, /`site_count`, a measure on observations\. Search did not return it/)
   // The field search missed is not the one the change added: the step says so, and that the answer used the new one.
@@ -1572,7 +1574,7 @@ test('the quality guide\'s steps say what really happened', () => {
   // The change added the very field search missed.
   assert.equal(qualitySteps({ ...pick, missed: { ...pick.missed, name: 'sites_with_cats' } })[5].say, 'This change added a new field, `sites_with_cats`, with a description that says what it counts. The later answer used it.')
   assert.deepEqual(steps[5].find, { diff: pick.addition })
-  assert.equal(steps.at(-1).say, 'The loop does this for every question, and keeps a change only when more answers come out right: 77.5 → 86.5 of 88 here.')
+  assert.equal(steps.at(-1).say, 'The loop does this for every question, and keeps a change only when more answers come out right: 74 → 86 of 88 here.')
   // No missed field and no addition the later answer used: the steps say so, and point at the change's summary.
   const plain = qualitySteps({ ...pick, missed: null, addition: null })
   assert.equal(plain[3].say, 'Search returned everything this answer needed. The agent still built the answer wrong.')
@@ -1650,8 +1652,8 @@ test('a field named only in a returned source’s description is found, and the 
 
 test('a measurement is all its tries, and a link to it opens its first try', async () => {
   const { measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, failuresCard } = await import('./words.js')
-  const rows = [{ open_run_id: 'q-1a', try_run_ids: 'q-1a,q-1b', right_tries: '81, 74', right_avg: 77.5, answers: 88, is_first: true },
-    { open_run_id: 'q-2a', try_run_ids: 'q-2a,q-2b', right_tries: '87, 86', right_avg: 86.5, answers: 88, is_latest: true }]
+  const rows = [{ open_run_id: 'q-1a', try_run_ids: 'q-1a,q-1b', right_tries: '81, 74', right_every: 74, answers: 88, is_first: true },
+    { open_run_id: 'q-2a', try_run_ids: 'q-2a,q-2b', right_tries: '87, 86', right_every: 86, answers: 88, is_latest: true }]
   assert.deepEqual(measurementTries(rows[1]), ['q-2a', 'q-2b'])
   assert.deepEqual(measurementTries({ open_run_id: 'r' }), ['r'])
   assert.equal(firstMeasurement(rows).opens, 'q-1a')
@@ -1659,7 +1661,7 @@ test('a measurement is all its tries, and a link to it opens its first try', asy
   assert.equal(latestMeasurement([]), null)
   const m = measurementOfTry(rows, 'q-2b')
   assert.equal(m.index, 1)
-  assert.equal(tryPlace(m).join(''), 'This is try 2 of 2 of one measurement. Try 1 got 87 of 88 right; the measurement’s number is the average of its tries, 86.5 of 88.')
+  assert.equal(tryPlace(m).join(''), 'This is try 2 of 2 of one measurement. Try 1 got 87 of 88 right; the measurement counts a question right only when every try got it right: 86 of 88.')
   assert.equal(tryPlace(measurementOfTry([{ open_run_id: 'x' }], 'x')), null)
   assert.equal(measurementOfTry(rows, 'nope'), null)
   // Whole answers over the tries, never half a one.
@@ -1832,24 +1834,24 @@ test('the app says a measurement the way R does, and names what is neither right
   // From its answers, as the measurement page has them: a person's override wins, as verdictKey says.
   const ans = [...Array(8)].map(() => ({ outcome: 'right' })).concat([{ outcome: 'no verdict' }, { outcome: 'no verdict' }, { outcome: 'wrong' }, { outcome: 'wrong' }])
   assert.equal(measurementScoreLine(ans), '8 of 12 right; the rate is 8 of 10 (80%).')
-  // A check of two tries: the headline keeps "8 of 12" on average; beside it, the rest in whole answers over the tries,
-  // in R check's words. Nobody can have half an unsure answer.
-  const pt = { answers: 12, tries: 2, right_avg: 8, decided_avg: 10.5, unsure_avg: 0.5, unsure_total: 1, is_latest: true }
+  // A check of two tries: the headline is its questions right on every try; beside it, what the tries left out of
+  // the rate, in whole answers over the tries, in R check's words.
+  const pt = { answers: 12, tries: 2, right_every: 8, right_total: 17, decided_total: 21, unsure_total: 1, is_latest: true }
   assert.equal(scoreLine({ unsure: 1 }, 0, 2), 'over its two tries, 1 unsure were left out of the rate')
   assert.equal(qualityScoreLine([pt]), 'At the latest measurement, over its two tries, 1 unsure were left out of the rate.')
-  assert.equal(qualityScoreLine([{ answers: 12, right_avg: 8 }]), null)
+  assert.equal(qualityScoreLine([{ answers: 12, right_every: 8 }]), null)
   assert.equal(runChange([{ ...pt, workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 8 of 12; over its two tries, 1 unsure were left out of the rate')
-  assert.equal(runChange([{ answers: 12, right_avg: 6, workflow_run_id: 'w' }, { ...pt, workflow_run_id: 'w' }], 'w', 'quality'),
+  assert.equal(runChange([{ answers: 12, right_every: 6, workflow_run_id: 'w' }, { ...pt, workflow_run_id: 'w' }], 'w', 'quality'),
     'answers right 6 → 8 of 12; at the latest, over its two tries, 1 unsure were left out of the rate')
   // With no unsure answer over the tries there is nothing to say beside the number: no line on the Overview, and
   // an improve run's line ends at its numbers.
-  const clean = { ...pt, unsure_avg: 0, unsure_total: 0 }
+  const clean = { ...pt, unsure_total: 0 }
   assert.equal(scoreLine({ unsure: 0 }, 0, 2), null)
   assert.equal(qualityScoreLine([clean]), null)
   assert.equal(runChange([{ ...clean, workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 8 of 12')
-  assert.equal(runChange([{ answers: 12, right_avg: 6, workflow_run_id: 'w' }, { ...clean, workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 6 → 8 of 12')
+  assert.equal(runChange([{ answers: 12, right_every: 6, workflow_run_id: 'w' }, { ...clean, workflow_run_id: 'w' }], 'w', 'quality'), 'answers right 6 → 8 of 12')
   // A measurement of one try keeps the whole line, in whole answers already.
-  const one = { answers: 12, tries: 1, right_avg: 8, decided_avg: 10, unsure_avg: 0, unsure_total: 0, is_latest: true }
+  const one = { answers: 12, tries: 1, right_every: 8, right_total: 8, decided_total: 10, unsure_total: 0, is_latest: true }
   assert.equal(qualityScoreLine([one]), 'At the latest measurement: the rate is 8 of 10 (80%).')
 })
 
@@ -2436,7 +2438,7 @@ test('the glossary holds the words search first and the framework brought, and o
 
 test('a kept change is marked at the first point that measured its model, never at the base', () => {
   // The base check (state_n null: before any change) and one check that measured changes 1, 2 and 4 together.
-  const points = [{ state_n: null, right_avg: 75.5 }, { state_n: 3, right_avg: 88 }]
+  const points = [{ state_n: null, right_every: 74 }, { state_n: 3, right_every: 88 }]
   const markers = [{ kind: 'quality', change_n: 3, candidate_id: 'c4', candidate_name: 'Quality change 4: Name the full species' },
     { kind: 'quality', change_n: 1, candidate_id: 'c1', candidate_name: 'Quality change 1: season' },
     { kind: 'quality', change_n: 2, candidate_id: 'c2', candidate_name: 'Quality change 2: counts' },

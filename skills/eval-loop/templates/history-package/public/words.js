@@ -47,7 +47,7 @@ const latencyKeepWords = () => `A latency change is kept only when a stored tabl
 export const GLOSSARY = [
   { term: 'Run', match: ['runs'], plain: 'One request to the eval loop, start to finish: for example "improve quality on this package".' },
   { term: 'Measurement', match: ['measurements'], plain: 'One pass over the questions (each answered once and judged) or over the workload queries (each timed).' },
-  { term: 'Check', match: ['checks', 'try 1', 'try 2', 'tries'], plain: 'The same model measured twice, try 1 and try 2, so a lucky answer is not taken for a real change. A number from a check is the average of its two tries.' },
+  { term: 'Check', match: ['checks', 'try 1', 'try 2', 'tries'], plain: 'The same model measured twice, try 1 and try 2, so a lucky answer is not taken for a real change. A question counts as right only when both tries got it right.' },
   { term: 'Verdict', plain: 'The judge’s call on one answer: right or wrong, or, when the judges disagreed or were not sure, left for a person to decide. A close answer is wrong, and says how it was wrong. The share right is right answers over right and wrong ones: one left for a person is neither right nor wrong, and is counted on its own.' },
   { term: 'Right answer', match: ['key', 'keys', 'golden', 'golden'], plain: 'The answer a question should get, fixed ahead of time. Who settles it depends on the question: the data (two different queries on the raw data that agree), the model’s own definition (checked against the raw data), a definition or a figure a person gave, or nobody (then a right answer says which reading it took). The judge compares each answer’s result with it.' },
   { term: 'Route', match: ['routes', 'another route'], plain: 'One way to answer a question on one version of the model: the source a query starts from, the joins it goes through and the fields it reads. A right answer lists the routes it expects. An answer that gets the right value another way is still right, and says “by another route”.' },
@@ -352,13 +352,22 @@ export const listedOf = (shown, total, word, many) => (total != null && Number(t
 /** "+5", "−2" or "no change": how many more questions a try got right. */
 export const delta = (n) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : 'no change')
 /**
+ * A change's answers right before it and with it: the questions right on EVERY try of each side, whole
+ * (history.malloy candidate_right_counts, the loop's own reading of a question's tries). A question right on one
+ * try and wrong on another is not right. Null when either side has no count.
+ */
+export function rightBeforeAndWith(c) {
+  const before = num(c?.base_right_every), after = num(c?.cand_right_every)
+  return before === null || after === null ? null : { before, after }
+}
+/**
  * A candidate's effect, as the model decided it: measured, else predicted; null for none. A quality candidate is
- * shown over the whole set for each try: "72 → 77 and 70 → 75 of 80".
+ * shown over the whole set, in questions right on every try: "70 → 75 of 80".
  */
 export function effectText(c) {
   if (!c || !c.effect_kind) return null
-  const tries = [[c.base_a, c.cand_a], [c.base_b, c.cand_b]].filter(([b, k]) => b != null && k != null)
-  if (c.effect_kind === 'measured' && c.effect_from === 'candidate' && tries.length) return `${tries.map(([b, k]) => `${b} → ${k}`).join(' and ')}${c.out_of == null ? '' : ` of ${c.out_of}`}${isTrue(c.screened_on_focus) ? ' focus questions' : ''}`
+  const right = rightBeforeAndWith(c)
+  if (c.effect_kind === 'measured' && c.effect_from === 'candidate' && right) return `${right.before} → ${right.after}${c.out_of == null ? '' : ` of ${c.out_of}`}${isTrue(c.screened_on_focus) ? ' focus questions' : ''}`
   // A prediction kept in money is not shown: the app says what a change costs in time and bytes.
   if (c.effect_unit !== 'ms' && c.effect_unit !== 'questions') return null
   const f = c.effect_unit === 'ms' ? secs : (v) => v
@@ -568,15 +577,15 @@ export function keptAfter(cands, kind, at) {
   const kept = (cands || []).filter((c) => c.kind === kind && c.candidate_id && KEPT_STATUSES.includes(c.status) && (!at || new Date(c.last_event_at) > new Date(at)))
   return kept.reduce((a, c) => (!a || new Date(c.last_event_at) > new Date(a.last_event_at) ? c : a), null)
 }
-const tries = (a, b) => (a === b || b === null || b === undefined ? `${a}` : `${Math.min(a, b)} to ${Math.max(a, b)}`)
 /**
  * A kept quality edit as a headline, from its own check of every question beside the baseline check it beat:
- * "Kept Candidate 2: 33 to 35 of 40 answers right before it, 37 of 40 with it (two tries each)." Null when the
+ * "Kept Candidate 2: 33 of 40 answers right before it, 37 of 40 with it (right on every try)." Null when the
  * candidate carries no such check (one kept on focus questions only).
  */
 export function keptQualityLine(c) {
-  if (!c || c.base_a === null || c.base_a === undefined || c.cand_a === null || c.cand_a === undefined || !c.out_of) return null
-  return `Kept ${c.title || c.candidate_id}: ${tries(c.base_a, c.base_b)} of ${c.out_of} answers right before it, ${tries(c.cand_a, c.cand_b)} of ${c.out_of} with it (two tries each).`
+  const right = rightBeforeAndWith(c)
+  if (!c || !right || !c.out_of) return null
+  return `Kept ${c.title || c.candidate_id}: ${right.before} of ${c.out_of} answers right before it, ${right.after} of ${c.out_of} with it (right on every try).`
 }
 /**
  * A kept latency change as a headline, against the replay of the model without it on the same server:
@@ -845,9 +854,10 @@ export function runOutcome(w, change = {}) {
   }
   const improved = (kind) => kinds.some((k) => k.kind === kind)
   const out = []
-  // Two tries of one model are said as their average, with the tries beside it.
-  const base = rightOnAverage(w.baseline_low, w.baseline_high, w.baseline_out_of)
-  const q = rightOnAverage(w.quality_low, w.quality_high, w.quality_out_of)
+  // Two tries of one model are said as its questions right on every try, with the tries beside it.
+  const two = (lo, hi) => (lo != null && hi != null && Number(lo) !== Number(hi) ? [lo, hi] : [null, null])
+  const base = rightEveryTry(w.baseline_right_every, w.baseline_out_of, ...two(w.baseline_low, w.baseline_high))
+  const q = rightEveryTry(w.quality_right_every, w.quality_out_of, ...two(w.quality_low, w.quality_high))
   if (change.quality) out.push(change.quality)
   else if (improved('improve_quality') && base) out.push(`before its change: ${base}${w.baseline_valid ? '' : ' (not a valid check)'}`)
   else if (q) out.push(q)
@@ -1042,18 +1052,16 @@ export function marksOn(times, changes) {
 }
 /** A small count in words: "one", "two", ... "ten", then digits. */
 export const numberWord = (n) => ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'][n] ?? String(n)
-/** "up from 33 to 35", "down from 0.10 s", "the same as before". */
+/** "up from 33", "down from 0.10 s", "the same as before". */
 const fromWords = (now, before, lower) => (before === now ? 'the same as before' : `${lower ? 'down' : 'up'} from ${before}`)
 /**
- * The Overview's "Now" for quality, from a kept candidate's runs: "37 of 40 answers right, up from 33 to 35." Null
+ * The Overview's "Now" for quality, from a kept candidate's runs: "37 of 40 answers right, up from 33." Null
  * when it has no runs on both sides.
  */
 export function overviewQualityLine(c) {
-  if (!c || c.base_a == null || c.cand_a == null || !c.out_of) return null
-  const now = tries(c.cand_a, c.cand_b)
-  const before = tries(c.base_a, c.base_b)
-  const lower = Math.max(c.cand_a, c.cand_b ?? c.cand_a) < Math.min(c.base_a, c.base_b ?? c.base_a)
-  return `${now} of ${c.out_of} answers right, ${fromWords(now, before, lower)}.`
+  const right = rightBeforeAndWith(c)
+  if (!c || !right || !c.out_of) return null
+  return `${right.after} of ${c.out_of} answers right, ${fromWords(right.after, right.before, right.after < right.before)}.`
 }
 /**
  * The Overview's "Now" for latency, from a kept set of tables: "A typical query takes 0.01 s, down from 0.10 s. The
@@ -1634,20 +1642,19 @@ export const BEFORE_LINE = 'Before is measured again beside the change it is com
 /** A lead sentence is at most this many words. */
 export const LEAD_MAX_WORDS = 25
 export const wordCount = (t) => String(t ?? '').trim().split(/\s+/).filter(Boolean).length
-/** Two tries of one model: "37", or "33–35" when they differ. */
-export const triesRange = (a, b) => (b == null || a === b ? `${a}` : `${Math.min(a, b)}–${Math.max(a, b)}`)
 /** What a candidate's tries measured: "of 40", or "of 15 focus questions". */
 const outOf = (c) => `of ${c.out_of}${isTrue(c.screened_on_focus) ? ' focus questions' : ''}`
 /**
  * A quality candidate's lead: what changed, and whether it helped. `what` is keptWhat's words for its diff ("a fix
- * to one field's description"), or null. "A fix to one field's description took answers right from 33–35 to 37 of
- * 40." Null with no candidate.
+ * to one field's description"), or null. "A fix to one field's description took answers right from 33 to 37 of
+ * 40." Answers right are the questions right on every try. Null with no candidate.
  */
 export function qualitySentence(c, what = null) {
   if (!c) return null
   if (voided(c)) return 'Not counted: its run was voided, because the golden audit found a call that names a place a held-out golden is kept.'
-  if (c.base_a == null || c.cand_a == null || !c.out_of) return 'Not measured yet.'
-  const moved = `from ${triesRange(c.base_a, c.base_b)} to ${triesRange(c.cand_a, c.cand_b)} ${outOf(c)}`
+  const right = rightBeforeAndWith(c)
+  if (!right || !c.out_of) return 'Not measured yet.'
+  const moved = `from ${right.before} to ${right.after} ${outOf(c)}`
   if (KEPT_STATUSES.includes(c.status)) return `${cap1(what || 'This candidate')} took answers right ${moved}.`
   if (c.status === 'dropped') return `Not kept: answers right went ${moved}.`
   return `Not decided yet: answers right went ${moved}.`
@@ -1739,10 +1746,11 @@ export function latencySentence(p) {
 }
 /**
  * The Overview's lead, from the newest kept quality candidate and the newest kept latency pair: "Answers right went
- * from 33–35 to 37 of 40, and the typical query from 0.10 s to 0.01 s."
+ * from 33 to 37 of 40, and the typical query from 0.10 s to 0.01 s."
  */
 export function overviewSentence(c, p) {
-  const q = c && c.base_a != null && c.cand_a != null && c.out_of ? `answers right went from ${triesRange(c.base_a, c.base_b)} to ${triesRange(c.cand_a, c.cand_b)} ${outOf(c)}` : null
+  const right = rightBeforeAndWith(c)
+  const q = right && c.out_of ? `answers right went from ${right.before} to ${right.after} ${outOf(c)}` : null
   const t = p ? timesShown(p.before.p50, p.after.p50) || [secs(p.before.p50), secs(p.after.p50)] : null
   const l = !p ? null : t[0] === t[1] ? `the typical query stayed at ${t[0]}`
     : `the typical query ${q ? 'from' : 'went from'} ${t[0]} to ${t[1]}`
@@ -2574,19 +2582,16 @@ export function settledLines(r, conventions = []) {
 }
 
 // ---- A run, in a sentence ----
-/** The average of a measurement's tries: "77.5", or "81" when it is whole. Null with no try. */
-export function averageOfTries(a, b) {
-  const xs = [a, b].filter((x) => x !== null && x !== undefined).map(Number)
-  if (!xs.length) return null
-  const m = xs.reduce((s, x) => s + x, 0) / xs.length
-  return Number.isInteger(m) ? String(m) : m.toFixed(1)
-}
-/** "77.5 of 88 right on average (two tries: 81 and 74)"; "81 of 88 right" for one try or two that agree. */
-export function rightOnAverage(a, b, n) {
-  const avg = averageOfTries(a, b)
-  if (avg === null) return null
-  const out = n === null || n === undefined ? avg : `${avg} of ${n}`
-  return a !== null && a !== undefined && b !== null && b !== undefined && Number(a) !== Number(b) ? `${out} right on average (two tries: ${a} and ${b})` : `${out} right`
+/**
+ * A measurement's answers right, in words: "74 of 88 right on every try (two tries: 81 and 74)", or "81 of 88 right"
+ * for one try. `every` is its questions right on EVERY try; `a` and `b` are each try's own count, said beside it.
+ * Null with no count: nothing is made up from the tries.
+ */
+export function rightEveryTry(every, n, a = null, b = null) {
+  if (every === null || every === undefined) return null
+  const out = n === null || n === undefined ? `${Number(every)}` : `${Number(every)} of ${n}`
+  const two = a !== null && a !== undefined && b !== null && b !== undefined
+  return two ? `${out} right on every try (two tries: ${a} and ${b})` : `${out} right`
 }
 /**
  * What an improve run did, in a sentence or two: the model before its change, how many changes it tried, which it
@@ -2600,12 +2605,12 @@ export function runLead(cands, name = (c) => c.title || c.candidate_id) {
   // candidate's base is replayed again beside it, so the first one's can differ.
   const first = kept.length === 1 && kept[0].kind === list[0].kind ? kept[0] : list[0]
   const out = []
-  if (first.kind === 'quality' && first.base_a != null) out.push(`Before its change the model got ${rightOnAverage(first.base_a, first.base_b, first.out_of)}.`)
+  if (first.kind === 'quality' && first.base_right_every != null) out.push(`Before its change the model got ${rightEveryTry(first.base_right_every, first.out_of, first.base_a, first.base_b)}.`)
   if (first.kind === 'latency' && first.baseline_p50_ms != null) out.push(`Before its change the typical query took ${secs(first.baseline_p50_ms)}${first.baseline_p95_ms != null ? ` and the slowest 5% ${secs(first.baseline_p95_ms)}` : ''}.`)
   const tried = `It tried ${plural(list.length, 'change')}`
   if (!kept.length) out.push(`${tried} and kept none.`)
   else {
-    const said = kept.map((c) => (c.kind === 'quality' && c.cand_a != null ? `${name(c)}, which got ${rightOnAverage(c.cand_a, c.cand_b, c.out_of)}` : name(c)))
+    const said = kept.map((c) => (c.kind === 'quality' && c.cand_right_every != null ? `${name(c)}, which got ${rightEveryTry(c.cand_right_every, c.out_of, c.cand_a, c.cand_b)}` : name(c)))
     out.push(`${tried} and kept ${kept.length === list.length ? (list.length > 1 ? 'all of them' : 'it') : kept.length === 1 ? 'one' : kept.length}: ${said.join('; ')}.`)
     // A latency change: what got better first, then what stayed about the same (latencyMoves).
     if (kept.length === 1 && kept[0].kind === 'latency') { const m = latencyMoves(kept[0]); if (m) out.push(m) }
@@ -2618,8 +2623,8 @@ export function runLead(cands, name = (c) => c.title || c.candidate_id) {
 
 // ---- One change, in a sentence ----
 /**
- * What a change did, in one sentence. Quality: the files it changed and answers right before and with it (each the
- * average of two tries). Latency: the tables it built and the typical query before and with them, or, when it was not
+ * What a change did, in one sentence. Quality: the files it changed and answers right before and with it (the
+ * questions right on every try). Latency: the tables it built and the typical query before and with them, or, when it was not
  * kept, what got slower and why. `edit` is its model_edits row; `built` how many tables its replay built; `r` its
  * latency result (latencyResult).
  */
@@ -2628,9 +2633,8 @@ export function changeLead(c, { edit = null, built = null, r = null } = {}) {
   if (c.kind === 'quality') {
     const files = String(edit?.files || '').split(',').filter(Boolean).length
     const what = files ? `It changed ${plural(files, 'file')} (${plural(Number(edit.added || 0), 'line')} added, ${Number(edit.removed || 0)} removed)` : 'It changed the model'
-    const before = averageOfTries(c.base_a, c.base_b)
-    const after = averageOfTries(c.cand_a, c.cand_b)
-    return before !== null && after !== null ? `${what} and took answers right from ${before} to ${after}${c.out_of != null ? ` of ${c.out_of}` : ''}.` : `${what}.`
+    const right = rightBeforeAndWith(c)
+    return right ? `${what} and took answers right from ${right.before} to ${right.after}${c.out_of != null ? ` of ${c.out_of}` : ''}.` : `${what}.`
   }
   if (droppedAnswers(c)) return 'It was not kept: with its tables a query failed or returned different rows, or the replay could not check an answer (a query missing, a result cut off, or nothing compared). A faster wrong answer is never kept.'
   if (droppedSlower(c)) {
@@ -2712,10 +2716,11 @@ export function leftLive(rows) {
 
 // ---- First and latest: the one before and after of the Overview, Quality and Latency pages ----
 // "Before" is the first full measurement in the record, "after" the latest, both of the model people use
-// (history.malloy quality_history and latency_history). A measurement tried more than once is said as the average
-// of its tries, with the tries one line away. One improve run's own before and after is named with the run.
-/** An average as it is said: "81", or "77.5" when it is not whole. Null for none. */
-export function avgText(v) {
+// (history.malloy quality_history and latency_history). A measurement's answers right are its questions right on
+// EVERY try, whole, with each try's own count one line away: a question right on one try and wrong on another is a
+// failure the loop fixes, never half a point. One improve run's own before and after is named with the run.
+/** A count as it is said: "81"; one decimal for a number that is not whole ("3.5 turns each"). Null for none. */
+export function countText(v) {
   const n = num(v)
   if (n === null || !Number.isFinite(n)) return null
   const r = Math.round(n * 10) / 10
@@ -2738,7 +2743,7 @@ export function firstAndLatest(points) {
   return { first, latest, n: list.length }
 }
 /**
- * A measurement is all its tries; its number is their average. These say which runs a measurement's tries are (a
+ * A measurement is all its tries; its number is the questions right on every one of them. These say which runs a measurement's tries are (a
  * quality_history or latency_history row: try_run_ids, else open_run_id), and which one a link to it opens: the
  * first. Every page that says "the first measurement" or "the latest measurement" goes through them.
  */
@@ -2760,7 +2765,8 @@ export function measurementOfTry(rows, runId) {
 }
 /**
  * One try's place in its measurement, in a sentence, for its page: "This is try 1 of 2. Try 2 got 86 of 88 right; the
- * measurement's number is their average, 86.5 of 88." `links(i)` turns try i (0-based) into a link node or text.
+ * measurement counts a question right only when every try got it right: 85 of 88." `links(i)` turns try i (0-based)
+ * into a link node or text.
  * Null for a measurement of one try.
  */
 export function tryPlace(m, links = (i) => `Try ${i + 1}`) {
@@ -2769,7 +2775,7 @@ export function tryPlace(m, links = (i) => `Try ${i + 1}`) {
   const others = m.tries.map((_, i) => i).filter((i) => i !== m.index)
   const out = [`This is try ${m.index + 1} of ${m.tries.length} of one measurement. `]
   others.forEach((i, k) => out.push(k ? ', ' : '', links(i), right[i] != null && m.row.answers != null ? ` got ${right[i]} of ${m.row.answers} right` : ''))
-  if (m.row.right_avg != null && m.row.answers != null) out.push(`; the measurement’s number is the average of its tries, ${avgText(m.row.right_avg)} of ${m.row.answers}.`)
+  if (m.row.right_every != null && m.row.answers != null) out.push(`; the measurement counts a question right only when every try got it right: ${countText(m.row.right_every)} of ${m.row.answers}.`)
   else out.push('.')
   return out
 }
@@ -2778,7 +2784,7 @@ export function tryPlace(m, links = (i) => `Try ${i + 1}`) {
  * fills it: "8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 2 unsure". `p` is { right, asked,
  * decided, unsure }, whole answers of one try. `from` 1 leaves out the first part, for a sentence that already
  * says how many were right. With `tries` above one, `p` holds unsure added up over the tries, and the line is
- * the one a number averaged over tries carries beside it: "over its two tries, 1 unsure were left out of the rate".
+ * the one a measurement of several tries carries beside its count: "over its two tries, 1 unsure were left out of the rate".
  * A page says what was left out of the rate only when something was: with no unsure answer, the part that counts
  * them is left off, and the line for several tries is null. (R prints the count every time; a page does not.)
  */
@@ -2788,7 +2794,7 @@ export function scoreLine(p, from = 0, tries = 1) {
   const none = !(Number(p.unsure) > 0)
   if (tries > 1) return none ? null : line.tries.replace(/\{(\w+)\}/g, (_, k) => ({ tries: numberWord(tries), unsure: p.unsure })[k])
   const decided = Number(p.decided) || 0
-  const said = { right: avgText(p.right ?? 0), asked: avgText(p.asked ?? 0), decided: avgText(decided), unsure: avgText(p.unsure ?? 0), rate: decided ? `${Math.round((100 * Number(p.right)) / decided)}%` : '' }
+  const said = { right: countText(p.right ?? 0), asked: countText(p.asked ?? 0), decided: countText(decided), unsure: countText(p.unsure ?? 0), rate: decided ? `${Math.round((100 * Number(p.right)) / decided)}%` : '' }
   const parts = line.parts.map((t, i) => (none && /\{unsure\}/.test(t) ? null : i === 1 && !decided ? line.none_decided : t.replace(/\{(\w+)\}/g, (_, k) => said[k])))
   return parts.slice(from).filter(Boolean).join('; ')
 }
@@ -2797,10 +2803,10 @@ export function scoreLine(p, from = 0, tries = 1) {
  * of several, what it left out of the rate, in whole answers over its tries. Null for a point that does not carry it.
  */
 const pointScoreRest = (p) => {
-  if (!p || p.decided_avg == null) return null
+  if (!p || p.decided_total == null) return null
   const tries = Number(p.tries) || 1
   return tries > 1 ? scoreLine({ unsure: p.unsure_total }, 0, tries)
-    : scoreLine({ right: p.right_avg, decided: p.decided_avg, unsure: p.unsure_avg }, 1)
+    : scoreLine({ right: p.right_total, decided: p.decided_total, unsure: p.unsure_total }, 1)
 }
 /** Beside the quality headline: what the latest measurement left out of the rate (and its rate, for one try). Null when it has none. */
 export function qualityScoreLine(points) {
@@ -2817,44 +2823,48 @@ export function measurementScoreLine(rows) {
   return `${scoreLine({ right: n('right'), asked: list.length, decided: n('right') + n('wrong'), unsure: n('human') })}.`
 }
 /**
- * The quality headline's words: { first, latest } each "77.5 of 88", and the sentence's other parts. With one
- * measurement, `latest` alone. Null with none.
+ * The quality headline's words: { first, latest } each "74 of 88", the questions right on EVERY try of the
+ * measurement, and the sentence's other parts. With one measurement, `latest` alone. Null with none.
  */
 export function qualityHeadWords(points) {
   const f = firstAndLatest(points)
   if (!f) return null
-  const said = (p) => `${avgText(p.right_avg)} of ${p.answers}`
+  const said = (p) => `${countText(p.right_every)} of ${p.answers}`
   if (f.n === 1 || f.first === f.latest) return { only: true, latest: said(f.latest), parts: ['Answers right: ', ' at the only measurement so far.'] }
   return { first: said(f.first), latest: said(f.latest), parts: ['Answers right went from ', ' at the first measurement to ', ' at the latest.'] }
 }
-/** The small line under the quality headline: "Two tries each: 81 and 74 at first, 87 and 86 at the latest." Null when no measurement had two. */
+/** The rule the headline counts by, said where each try's own count is shown. */
+export const RIGHT_EVERY_TRY = 'A question counts as right only when every try got it right.'
+/**
+ * The small line under the quality headline: the rule, then each try's own count: "A question counts as right only
+ * when every try got it right. Each try on its own: 81 and 74 right at first, 87 and 86 at the latest." Null when no
+ * measurement had two tries.
+ */
 export function qualityTriesLine(points) {
   const f = firstAndLatest(points)
   if (!f) return null
   const a = triesOf(f.first.right_tries), b = triesOf(f.latest.right_tries)
   const and = (t) => `${t.slice(0, -1).join(', ')} and ${t.at(-1)}`
-  if (f.first === f.latest) return b.length > 1 ? `The average of ${numberWord(b.length)} tries: ${and(b)}.` : null
+  if (f.first === f.latest) return b.length > 1 ? `${RIGHT_EVERY_TRY} Each try on its own: ${and(b)} right.` : null
   if (a.length < 2 && b.length < 2) return null
-  const at = (t, when) => (t.length > 1 ? `${and(t)} ${when}` : `${t[0] ?? 'one try'} ${when}`)
-  const same = a.length === b.length && a.length > 1
-  return `${same ? `${cap1(numberWord(a.length))} tries each` : 'Each is the average of its tries'}: ${at(a, 'at first')}, ${at(b, 'at the latest')}.`
+  const at = (t, when) => (t.length > 1 ? `${and(t)}${when}` : `${t[0] ?? 'one try'}${when}`)
+  return `${RIGHT_EVERY_TRY} Each try on its own: ${at(a, ' right at first')}, ${at(b, ' at the latest')}.`
 }
 /**
- * Which number is which, under the quality headline: "Right on every try: 74 of 88. The loop’s own commands print this
- * count; the headline is the average of the tries." `points` are quality_history over_time rows and `rows`
- * check_every_try by_check rows. Said only for a latest measurement of more than one try whose check has the count:
- * with one try the two numbers are the same.
+ * The questions right on some tries and not all, under the quality headline: "Right on some tries and not all: 7
+ * questions at first, 1 at the latest. Each is a failure to fix, never half a point." Null when no measurement had one.
  */
-export function everyTryLine(points, rows) {
+export function rightSomeLine(points) {
   const f = firstAndLatest(points)
-  if (!f || triesOf(f.latest.right_tries).length < 2) return null
-  const mine = (Array.isArray(rows) ? rows : []).find((r) => r.workflow_run_id === f.latest.workflow_run_id && Number(r.check_n) === Number(f.latest.check_n))
-  if (!mine || mine.right_every_try == null || !Number(mine.questions)) return null
-  return `Right on every try: ${Number(mine.right_every_try)} of ${Number(mine.questions)}. The loop’s own commands print this count; the headline is the average of the tries, so a question right on one try of two counts a half there.`
+  if (!f) return null
+  const a = num(f.first.right_some) ?? 0, b = num(f.latest.right_some) ?? 0
+  if (!a && !b) return null
+  const said = f.first === f.latest ? plural(b, 'question') : `${plural(a, 'question')} at first, ${b} at the latest`
+  return `Right on some tries and not all: ${said}. Each is a failure to fix, never half a point.`
 }
 /**
- * One split's line under the headline, first → latest: "Working questions: 54 → 61.5 of 63". Null when the split has
- * no questions. `key` is 'working' or 'holdout' (the views' column prefix).
+ * One split's line under the headline, first → latest: "Working questions: 53 → 61 of 63", in questions right on
+ * every try. Null when the split has no questions. `key` is 'working' or 'holdout' (the views' column prefix).
  */
 export function splitLine(points, key) {
   const f = firstAndLatest(points)
@@ -2862,7 +2872,7 @@ export function splitLine(points, key) {
   const n = num(f.latest[`${key}_answers`])
   if (!n) return null
   const name = key === 'working' ? 'Working questions' : 'Holdout questions'
-  const a = avgText(f.first[`${key}_right_avg`]), b = avgText(f.latest[`${key}_right_avg`])
+  const a = countText(f.first[`${key}_right_every`]), b = countText(f.latest[`${key}_right_every`])
   return f.first === f.latest || a === null ? `${name}: ${b} of ${n}` : `${name}: ${a} → ${b} of ${n}`
 }
 /** The latency headline's words, the typical query before any kept change → latest. Null with none. */
@@ -2938,16 +2948,17 @@ export function editCommitWords(e, c = {}) {
 /** What a point of the quality chart says on hover, after its time: which model, the number, the splits. */
 export function qualityPointTip(p) {
   const n = p.answers
-  const right = `${avgText(p.right_avg)} of ${n} right${triesWords(p.right_tries) ? ` on average (${triesWords(p.right_tries)})` : ''}`
-  const splits = [num(p.working_answers) ? `Working ${avgText(p.working_right_avg)} of ${p.working_answers}` : null, num(p.holdout_answers) ? `Holdout ${avgText(p.holdout_right_avg)} of ${p.holdout_answers}` : null].filter(Boolean)
-  return [p.state_label, right, splits.join(' · '), isTrue(p.measured_again) ? 'The same model as the point before, measured again.' : ''].filter(Boolean)
+  const right = `${countText(p.right_every)} of ${n} right${triesWords(p.right_tries) ? ` on every try (${triesWords(p.right_tries)})` : ''}`
+  const some = num(p.right_some) ? `${num(p.right_some)} right on some tries and not all` : ''
+  const splits = [num(p.working_answers) ? `Working ${countText(p.working_right_every)} of ${p.working_answers}` : null, num(p.holdout_answers) ? `Holdout ${countText(p.holdout_right_every)} of ${p.holdout_answers}` : null].filter(Boolean)
+  return [p.state_label, right, some, splits.join(' · '), isTrue(p.measured_again) ? 'The same model as the point before, measured again.' : ''].filter(Boolean)
 }
 /** What a point of the latency chart says on hover. */
 export function latencyPointTip(p) {
   return [p.state_label, `Typical query ${secs(p.p50_ms)}; slowest 5% ${secs(p.p95_ms)}`, isTrue(p.measured_again) ? 'The same model as the point before, replayed again.' : ''].filter(Boolean)
 }
 /**
- * One improve run, from its first measurement to its last of the model people use: "Answers right 77.5 → 83.5 of 88",
+ * One improve run, from its first measurement to its last of the model people use: "Answers right 74 → 82 of 88",
  * or for latency "typical query 0.71 s → 0.03 s, slowest 5% 11.5 s → 2.02 s". Null when the run measured nothing.
  * `points` are the history's over_time rows; a run's own before and after are its first and last of them.
  */
@@ -2958,18 +2969,18 @@ export function runChange(points, workflowRunId, kind) {
   if (kind === 'quality') {
     const n = b.answers
     const rest = pointScoreRest(b)
-    return a === b ? `answers right ${avgText(b.right_avg)} of ${n}${rest ? `; ${rest}` : ''}` : `answers right ${avgText(a.right_avg)} → ${avgText(b.right_avg)} of ${n}${rest ? `; at the latest, ${rest}` : ''}`
+    return a === b ? `answers right ${countText(b.right_every)} of ${n}${rest ? `; ${rest}` : ''}` : `answers right ${countText(a.right_every)} → ${countText(b.right_every)} of ${n}${rest ? `; at the latest, ${rest}` : ''}`
   }
   const pair = (x, y) => { const t = timesShown(x, y); return !t ? null : t[0] === t[1] ? `about the same (${t[0]})` : movedBy(x, y) === 'same' ? `about the same (${t[0]} → ${t[1]})` : `${t[0]} → ${t[1]}` }
   if (a === b) return `typical query ${secs(b.p50_ms)}, slowest 5% ${secs(b.p95_ms)}`
   return `typical query ${pair(a.p50_ms, b.p50_ms)}, slowest 5% ${pair(a.p95_ms, b.p95_ms)}`
 }
-/** The tries behind runChange's numbers, for its hover: "Two tries each: 81 and 74, then 84 and 83." Null for latency or one try. */
+/** The tries behind runChange's numbers, for its hover: the rule, then each try's own count. Null for latency or one try. */
 export function runTries(points, workflowRunId) {
   const mine = (points || []).filter((p) => p.workflow_run_id === workflowRunId)
   const t = mine.map((p) => triesOf(p.right_tries)).filter((x) => x.length > 1)
   if (!t.length) return null
-  return `Each number is the average of its tries: ${t.map((x) => `${x.slice(0, -1).join(', ')} and ${x.at(-1)}`).join(', then ')}.`
+  return `${RIGHT_EVERY_TRY} Each try on its own: ${t.map((x) => `${x.slice(0, -1).join(', ')} and ${x.at(-1)}`).join(', then ')}.`
 }
 
 // ---- An agent's answer, from its markdown ----

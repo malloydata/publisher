@@ -67,7 +67,7 @@ Inside another workflow, rebuild last: after its `R end` and after `R push`
    `attention -> needs_person`, `model_edits -> every`, `workflows -> run_row`, `workflows -> run_total`,
    `candidates -> candidate_row`, `candidates -> status_counts`, `questions -> by_question`,
    `options -> by_option`, `query_pairs -> by_query`, `set_events -> by_day`, `set_measured -> by_run`,
-   `candidate_evidence -> story`, `recently_asked -> by_check`, `check_every_try -> by_check`,
+   `candidate_evidence -> story`, `recently_asked -> by_check`,
    `log_samples -> by_window`, `timings -> latest_replay`, `timings -> traffic_by_source`,
    `timings -> traffic_by_query`, `needs -> totals`, `needs -> by_source`,
    `needs -> by_entity`, `questions -> most_asked`, `domain_results -> by_domain`,

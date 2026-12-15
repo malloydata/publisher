@@ -244,25 +244,6 @@ source: live_checks is checks -> {
   select: workflow_run_id, target, check_n, role, candidate_id, verdict, `at`, in_use
 }
 
-#(doc) Each check's questions right on every try: of the questions it scored, how many passed every try that scored them. This is the count the loop's own commands print ("74 of 88 right on every try"). The history's headline number is the other one, the average of the tries, so a question right on one try of two counts a half there and nothing here.
-source: check_every_try is live_checks extend {
-  join_many: q is check_question_results on q.workflow_run_id = workflow_run_id and q.check_n = check_n
-} -> {
-  group_by: workflow_run_id, target, check_n
-  aggregate:
-    questions is q.count()
-    right_every_try is q.count() { where: q.fails = 0 }
-} extend {
-  primary_key: every_key
-  dimension: every_key is concat(workflow_run_id, '|', check_n::string)
-  #(doc) Every check of a target.
-  view: by_check is {
-    select: workflow_run_id, target, check_n, questions, right_every_try
-    order_by: workflow_run_id, check_n
-    limit: 5000
-  }
-}
-
 #(doc) The stored questions people asked in the seven days before each check, with their asks and users.
 source: check_asked is live_checks extend {
   join_many: ca is case_ask on ca.target = target and ca.last_seen >= `at` - 7 days and ca.first_seen <= `at`

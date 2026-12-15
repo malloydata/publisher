@@ -176,6 +176,18 @@ got its fields: `first_search`, `later_search`, `listing`, `never`,
 
         run: search_candidates -> needed_and_cut + { where: check_run = '<run>' }
 
+16. Answers right at each full measurement: the questions right on EVERY
+    try (`right_every`), which is the one count of answers right, and those
+    right on some tries and not all (`right_some`), which are failures to
+    fix. No number is an average of tries. It is the reading `R show`
+    prints (`compare_rules.series_reading`).
+
+        run: quality_history -> {
+          where: target = '<target>'
+          select: started_at, state_label, answers, right_every, right_some, right_tries
+          order_by: started_at
+        }
+
 ## Writing a source of the model
 
 One rule keeps every pair of sources joinable. A `where:` is never written

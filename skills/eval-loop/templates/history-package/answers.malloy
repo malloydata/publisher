@@ -543,7 +543,7 @@ source: question_stability is answer extend {
   }
 }
 
-#(doc) Each question's tries on one model version (`model_key`: the package's content hash, else its version), over the full answer measurements that were not voided. Never a rerun of chosen questions: these are the tries of the model's checks. `tries` were scored (right or wrong), `right_tries` were right.
+#(doc) Each question's tries on one model version (`model_key`: the package's content hash, else its version), over the full answer measurements that were not voided. Never a rerun of chosen questions: these are the tries of the model's checks. `tries` had an outcome (right, wrong, or left for a person by judges that were not sure), `right_tries` were right: the tries as the loop's own reading of a question counts them (changes.malloy check_question_tries).
 source: model_question_tries is answer extend {
   join_one: m is measurement_named on m.run_id = run_id
 } -> {
@@ -551,7 +551,7 @@ source: model_question_tries is answer extend {
   where: m.kind = 'quality' and not m.voided and m.is_full
     and ((m.content_hash ?? '') != '' or (m.base_version ?? '') != '')
   group_by: target, qid, model_key is pick m.content_hash when (m.content_hash ?? '') != '' else m.base_version ?? ''
-  aggregate: tries is count() { where: scored }, right_tries is count() { where: outcome_code = 'pass' }
+  aggregate: tries is count() { where: outcome_code = 'pass' | 'fail' | 'unsure' }, right_tries is count() { where: outcome_code = 'pass' }
 } extend {
   primary_key: tries_key
   dimension: tries_key is concat(target, '|', model_key, '|', qid)
@@ -561,11 +561,11 @@ source: model_question_tries is answer extend {
 source: search_answers is search_items extend {
   join_one: t is model_question_tries on t.tries_key = concat(target, '|', model_key, '|', qid)
   dimension:
-    #(doc) Scored tries of the question on the model version the search check read.
+    #(doc) Tries of the question with an outcome, on the model version the search check read.
     answer_tries is t.tries ?? 0
     #(doc) How many of them were right.
     answer_right_tries is t.right_tries ?? 0
-    #(doc) every, some or none of its scored tries were right; null with no scored try on this model version.
+    #(doc) every, some or none of its tries were right; null with no try on this model version. `some` is a failure to fix, never half a point.
     answers_right is
       pick null when (t.tries ?? 0) = 0
       pick 'every' when t.right_tries = t.tries
