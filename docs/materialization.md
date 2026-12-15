@@ -1126,7 +1126,8 @@ is `incompatible`. A type is compared by the rule an input's binding check uses
 ([inputs §4](inputs.md#4-the-binding-check)): one spelled another way (case, spacing, a synonym
 such as `INT8` for `BIGINT` or `character varying` for `text`) or losslessly widened (a wider
 integer or decimal, a longer text) holds as built, and a widening is reported as the warning
-`load-type-field-widened` on `/status` `inputFindings`, as an input's is. A collation is compared
+`load-type-field-widened` on `/status` `inputFindings`, as an input's is. An integer read now as a
+float is not: each value holds, but a sum over the float rounds past 2^53, so it is `column_retyped`. A collation is compared
 by case on Postgres, whose collation names are case sensitive, and without regard to case
 elsewhere. So a reader that spells a type or a collation another way never withdraws a table; one with no contract is `contract_missing`. Both are left out whole and answer
 live; neither is ever cast or narrowed into serving. Both are non-terminal, never a plan-time
