@@ -24,6 +24,7 @@ import {
    type PackageLoadInputs,
    type VersionContract,
 } from "./contract";
+import { ContractLocationUnreadableError } from "../../errors";
 import { readContractLocation } from "./contract_location";
 import { ContractSchemas } from "./contract_schemas";
 
@@ -177,16 +178,28 @@ describe("an unusable contract's warning", () => {
             `bad-${label.replace(/\W+/g, "_")}.json`,
          );
          fs.writeFileSync(file, JSON.stringify({ schema: make() }));
-         // Refused (no formatVersion), or read with the input left out.
+         // Refused (no formatVersion), or read with the input left out:
+         // each case's own outcome first, then what it says.
          const read = await readContractLocation(file).catch(
             (e: unknown) => e as Error,
          );
-         const said =
-            read instanceof Error
-               ? read.message
-               : read.contract === undefined
-                 ? read.undecodable
-                 : skippedInputsText(read.skipped);
+         let said: string;
+         if (label === "formatVersion") {
+            expect(read).toBeInstanceOf(ContractLocationUnreadableError);
+            said = (read as Error).message;
+         } else {
+            expect(read).not.toBeInstanceOf(Error);
+            const decoded = read as Exclude<typeof read, Error>;
+            if (decoded.contract === undefined) {
+               throw new Error(`read as no contract: ${decoded.undecodable}`);
+            }
+            // Only the tampered input is left out; the rest are kept.
+            expect(decoded.skipped).toHaveLength(1);
+            expect(decoded.contract.inputs).toHaveLength(
+               contract.inputs.length - 1,
+            );
+            said = skippedInputsText(decoded.skipped);
+         }
          expect(said.length).toBeGreaterThan(0);
          expect(said).not.toContain(MARKER);
       });

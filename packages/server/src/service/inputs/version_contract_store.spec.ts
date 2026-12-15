@@ -1483,7 +1483,7 @@ describe("a contract this release cannot fully decode", () => {
       ]);
    });
 
-   it("counts a stored contract with an input left out as the version's: a capture load answers it and writes nothing", async () => {
+   it("counts a stored contract with an input left out as the version's: a capture load answers its machine form whole and writes nothing", async () => {
       await publish(await newEnvironment(), twoTables("1.0.0"));
       const row = await store.getVersionContract(ENV_ID, PKG, "1.0.0");
       const stored = JSON.parse(row!.contract!) as Record<string, unknown>;
@@ -1498,11 +1498,11 @@ describe("a contract this release cannot fully decode", () => {
       const writes = spyOn(store, "putCapturedVersionContract");
       try {
          const answer = await env.captureVersionContract(PKG, version);
-         expect(
-            (answer.contract?.schema.inputs as { handle: string }[]).map(
-               (i) => i.handle,
-            ),
-         ).toEqual(["'data/b.csv'"]);
+         // The rows are what this release read; the machine form is the
+         // stored one, whole, so a worker that reads it says what it left
+         // out rather than holding a contract that never named it.
+         expect(answer.inputs?.map((i) => i.handle)).toEqual(["'data/b.csv'"]);
+         expect(answer.contract?.schema).toEqual(stored);
          expect(writes).not.toHaveBeenCalled();
       } finally {
          writes.mockRestore();

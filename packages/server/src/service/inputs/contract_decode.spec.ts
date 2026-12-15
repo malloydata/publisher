@@ -144,6 +144,31 @@ describe("a contract decoded input by input", () => {
       expect(skipped.map((s) => s.index)).toEqual([0, 2]);
    });
 
+   it("leaves out an input named twice when one entry is malformed: neither is its one baseline", () => {
+      const malformed = { ...table("a"), columns: "not a list" };
+      const { contract: kept, skipped } = decodeContractInputs(
+         contract(table("a"), table("b"), malformed),
+      );
+      expect(kept.inputs.map((i) => i.handle)).toEqual(["b"]);
+      expect(skipped.map((s) => s.index)).toEqual([0, 2]);
+   });
+
+   it("names a duplicate only by text that reads as a handle", () => {
+      const x = table("x");
+      const odd = {
+         ...x,
+         connectionName: "lake\nforged",
+         schema: { ...x.schema, connection: "lake\nforged" },
+      };
+      const { skipped } = decodeContractInputs(contract(odd, odd));
+      expect(skipped.map((s) => s.index)).toEqual([0, 1]);
+      for (const s of skipped) {
+         expect(s.connectionName).toBeUndefined();
+         expect(s.why).not.toContain("\n");
+         expect(s.why).not.toContain("forged");
+      }
+   });
+
    it("tells a later formatVersion from a document with none", () => {
       expect(() =>
          decodeContractInputs({ ...contract(table("a")), formatVersion: 2 }),
