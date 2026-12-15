@@ -20,8 +20,10 @@
  * source over it, so it builds from the warehouse: no edge. (A query over a
  * named query-shaped `#@ persist` source reads its table instead,
  * bare_persist_synonym.spec.ts.) An extension (`ma` over
- * `pa`) builds over its parent's table, and an inlined join's stored source
- * (`pb` in `ma`) is inlined from its warehouse SQL, so it adds none. A
+ * `pa`) builds over its parent's table, and so does an inlined join's
+ * stored source (`pb` in `ma`): the build reads its table and names it,
+ * after the parent (docs/inputs.md, Appendix D, I10); a join the build only
+ * references adds none. A
  * persisted view and a rollup on an extension that only inherits its base's
  * declaration read the base's table. A change to any of these is a plan
  * change to list, made here in the commit that says why.
@@ -84,7 +86,7 @@ source: ma is pa extend { join_one: pb on pb.id = id
   dimension: e2 is pb.e
 }
 `,
-      graphs: [["pa <-", "pb <-", "ma <- pa"]],
+      graphs: [["pa <-", "pb <-", "ma <- pa, pb"]],
    },
    {
       name: "a #(materialize) over a #@ persist source referencing a join to another",

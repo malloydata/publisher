@@ -155,7 +155,7 @@ export interface LoadInputsRequest {
    /** The check file of the contract's declared inputs, written on the main thread. */
    checkFile?: CheckFile;
    /**
-    * `INPUT_CHECK_MODE`: under `observe`, every input compiles live, as
+    * The check mode (the `refuseOnDrift` setting): under `observe`, every input compiles live, as
     * before contracts; under `enforce`, every input the contract holds
     * compiles against it.
     */
@@ -176,6 +176,11 @@ export interface LoadInputsResult {
     * only: nothing is refused.
     */
    findings?: FindingDraft[];
+   /**
+    * The inputs the check read, by connection and handle: one it did not
+    * read (no compiled model reads it) keeps the verdict it had.
+    */
+   checked?: { connectionName: string; handle: string }[];
 }
 
 // ──────────────────────────────────────────────────────────────────────

@@ -172,6 +172,7 @@ describe("a bound manifest's repeated merge key on an entry a run carries", () =
                      advancedBy: "run-1",
                   },
                   mergeKeyNotUnique: { mergeKeys: ["id"] },
+                  schema: [{ name: "id", type: "number" }],
                },
             },
          }),
@@ -243,6 +244,28 @@ describe("a bound manifest's repeated merge key on an entry a run carries", () =
          ]),
       );
       expect(same.up?.mergeKeyNotUnique).toEqual({ mergeKeys: ["id"] });
+   });
+
+   it("never pairs another table a reference names with the bound table's columns", async () => {
+      for (const ref of [
+         { physicalTableName: "up_t2", connectionName: "warehouse" },
+         { physicalTableName: "up_t", connectionName: "other" },
+      ]) {
+         const carried = await seeded(
+            referenceManifestToEntries([{ sourceEntityId: "up", ...ref }]),
+         );
+         expect(carried.up?.schema).toBeUndefined();
+      }
+      const same = await seeded(
+         referenceManifestToEntries([
+            {
+               sourceEntityId: "up",
+               physicalTableName: "up_t",
+               connectionName: "warehouse",
+            },
+         ]),
+      );
+      expect(same.up?.schema?.map((c) => c.name)).toEqual(["id"]);
    });
 
    it("drops it when the host's reference names another build of the table", async () => {

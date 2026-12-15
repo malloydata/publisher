@@ -9,3 +9,4 @@
 .args__table { width: 100%; }
 .code { margin: 0; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 6px; background: var(--hover); color: var(--ink); font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .muted { color: var(--muted); }
+.request summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-bottom: 8px; }

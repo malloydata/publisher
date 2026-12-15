@@ -40,7 +40,7 @@ afterAll(() => {
 });
 const replies: Record<string, { servedFrom: string; executionTimeMs: number }> =
    {
-      alice: { servedFrom: "storage", executionTimeMs: 5 },
+      alice: { servedFrom: "extract", executionTimeMs: 5 },
       bob: { servedFrom: "database", executionTimeMs: 900 },
    };
 g.window ??= { d3: {} };
@@ -86,7 +86,7 @@ describe("what the kit records about each answer", () => {
 
       user = "alice";
       expect(core.answeredFor(q)).toEqual({
-         servedFrom: "storage",
+         servedFrom: "extract",
          ms: 5,
          path: null,
       });

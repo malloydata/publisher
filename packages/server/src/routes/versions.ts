@@ -63,6 +63,38 @@ export function registerVersionRoutes(
          ),
       ),
    );
+   app.get(
+      `${pkg}/versions/:version/inputs`,
+      route((req) =>
+         controller.getInputs(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.version,
+         ),
+      ),
+   );
+   app.put(
+      `${pkg}/versions/:version/inputs`,
+      route((req) =>
+         controller.putInputs(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.version,
+            req.body,
+         ),
+      ),
+   );
+   app.post(
+      `${pkg}/versions/:version/checks`,
+      route((req) =>
+         controller.checkInputs(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.version,
+            req.body,
+         ),
+      ),
+   );
    app.put(
       `${pkg}/versions/:version/manifest`,
       route((req) =>

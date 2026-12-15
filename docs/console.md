@@ -172,6 +172,14 @@ is a Console convenience.
   versions, in the environment the server watches (`--watch-env`). A package with no versions that
   is not watched shows only what it publishes. A published version shows only what it publishes, and a hidden file there says
   it is not on the published surface. The Code view runs nothing.
+- **Work on a private file** — in a package you can edit (the same rule), the **Model** view of a
+  file `index.malloy` does not export works as it does for a published file: it lists the file's
+  sources and runs their views and queries. A line above it says the file is private to the
+  package, and links to the published sources that people and agents outside it query through
+  `index.malloy`. `#(authorize)` and access filters still apply to every query. Discovery is
+  unchanged: `get_context` and the package's listing for everyone else still show only what
+  `index.malloy` publishes. In a published version, or a package the server does not watch, the
+  Model view of a hidden file answers the server's 404, as before.
 - **Read a legacy notebook** — a `.malloynb` in a package renders as a linear report: its markdown,
   and its query cells run inline, including `# dashboard` views (KPI tiles + nested charts). The
   format is deprecated and the bundled examples no longer ship one, but the viewer stays for packages

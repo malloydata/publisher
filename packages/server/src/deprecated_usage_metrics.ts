@@ -22,7 +22,9 @@
  *   that declares `#(filter)` annotations (`service/deprecated/*`).
  * - A run: each build instruction whose ignored `destination` names a
  *   managed connection's stored table (`build_instruction_destination`,
- *   service/materialization/run/materialization_service.ts).
+ *   service/materialization/run/materialization_service.ts), and each
+ *   extract's build instruction that names its generation by the deprecated
+ *   `extract.generation` alone (`extract_generation`, at the run's create).
  * - A startup: each deprecated setting name in use, a variable, flag or file
  *   key the configuration design renamed, as `config:<old name>` (server.ts).
  *
@@ -30,6 +32,7 @@
  */
 
 import { lazyCounter, resetInstrumentsForTesting } from "./telemetry";
+import { assertTestSeam } from "./test_seam";
 
 export type DeprecatedFeature =
    | "console_alias"
@@ -44,6 +47,7 @@ export type DeprecatedFeature =
    | "package_patch"
    | "environment_reload"
    | "build_instruction_destination"
+   | "extract_generation"
    | `config:${string}`;
 
 const counter = lazyCounter(
@@ -62,5 +66,6 @@ export function recordDeprecatedUsage(
 
 /** Drop the memoized instrument so a test can install a fresh MeterProvider. */
 export function resetDeprecatedUsageMetricsForTest(): void {
+   assertTestSeam("resetDeprecatedUsageMetricsForTest");
    resetInstrumentsForTesting();
 }

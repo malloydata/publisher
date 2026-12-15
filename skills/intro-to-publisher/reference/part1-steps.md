@@ -34,8 +34,15 @@ Build nothing yet: the person sees the data, then the starter, before anything c
 - `show.url`: the package page, http://localhost:4000/default/feederwatch
 - Say: this is where we start. One source over the file, and one count of rows. A source is
   one table as the model describes it. Next, I build the model into this same file.
+- Say also, in one or two plain sentences, what the two model files are: `feederwatch.malloy`
+  holds the model and is private to the package; `index.malloy` is the package's front door,
+  which says which sources people and agents may query. The file's **Code** tab is where to
+  watch the model being written.
+- `show.summary`: "This is where we start: one source over the file, and a count of rows." and
+  "`feederwatch.malloy` is private to the package: `index.malloy` says which sources people
+  and agents may query."
 - The list:
-  1. Under **Models**, click `feederwatch.malloy`.
+  1. Under **Models**, click `feederwatch.malloy`. It opens on its **Code** tab.
   2. Read the code: one `source:` and a count of rows.
   3. In Claude Code, type *build it* when you have read it.
 - If the package page lists only `index.malloy`, show
@@ -48,8 +55,9 @@ Before you start, write the working state (SKILL.md, "Update the tour bar"):
 - `show.url`: http://localhost:4000/default/feederwatch/feederwatch.malloy?view=code . In watch
   mode the code view reloads on each save, so the person watches the file fill in. This file is
   private, so its page is for code only: never point the person at its **Model** button.
-- `show.summary`: "I'm building the model into feederwatch.malloy." and "Watch the code fill in
-  as I save."
+- `show.summary`: "I'm building the model into `feederwatch.malloy`. Watch the code fill in as
+  I save." and "This file is private to the package: `index.malloy` says which sources people
+  and agents may query."
 - `show.working`: `label` "Building the model, about 5 minutes", `meanwhile` "Open
   data/species.parquet and data/sites.parquet to see the other two tables.", `since` now.
 
@@ -66,6 +74,18 @@ these kinds of things:
 - A **ratio measure** beside the plain totals, for instance birds per checklist beside birds
   counted and checklists.
 - A **`#(doc)` on every field**, in plain words, with an example value.
+- **Valid rows only, written once.** Rows FeederWatch has not validated (`VALID` is 0) hold
+  impossible counts, such as 266,666,666 House Finches. Put `where: VALID = 1` on the base
+  source, as `examples/feederwatch/observations_base.malloy` does, never in each measure or view,
+  and say it in the source's `#(doc)`. 2d shows it in the SQL.
+- **Only the named fields are published.** Each modeled field sits beside the raw column it
+  reads, and a person or an agent could pick the raw one by mistake: `HOW_MANY` beside
+  `birds_counted`, `PROJ_PERIOD_ID` (which names a season by the year it ends) beside `season`,
+  `SUBNATIONAL1_CODE` beside `state_province`. Hide every raw column and publish the named,
+  described fields, as `examples/feederwatch/` does: `##! experimental.access_modifiers`, then
+  `include { internal: * }` before the `extend` (`observations_base.malloy`), with a `public:`
+  list for a raw column worth publishing as it is (`sites.malloy`). An internal column still
+  works inside the model, so the fields built on it keep working. 2d shows the result.
 - **A count of species counts full species only.** The species table holds more than species:
   "this or that" pairs (a slash in the name), "sp." entries, hybrids, and subspecies groups
   that belong to a parent species. Counting every code gives 472 where 394 are full species.
@@ -130,32 +150,67 @@ step 4 shows that search.
 ### 2d. A tour of the finished model
 
 Write the next page without `working`, on the model page of the published source, not on
-`feederwatch.malloy` (a private file, whose **Model** button is an error page). Give the plain
-words, the four fields by name and the `#(doc)` lines above in the chat as you show this page.
-The names below are the ones you wrote in `modeling-notes.md`.
+`feederwatch.malloy` (a private file: show it only as code).
+Give the plain words, the four fields by name and the `#(doc)` lines above in the chat as you
+show this page. The names below are the ones you wrote in `modeling-notes.md`.
 
 - `show.url`: the model page, http://localhost:4000/default/feederwatch/index.malloy?source=<source>
 - `show.summary`, for example: "Dimensions slice, measures total, joins connect tables, views
   are saved queries." and "Each field's description is what a search reads to find it."
 - The list:
-  1. Under **Views**, click `<the nested view>` to run it.
-  2. On the open view, click the **<>** (Malloy) button, then **SQL**.
-  3. Click `feederwatch` in the path at the top, then under **Models** click the model file, or
-     in Claude Code type *next* and I'll open it.
+  1. Read down **Dimensions**: only the named fields, none of the raw codes from the file.
+  2. Under **Views**, click `<the nested view>`, then on the open view **<>** (Malloy) and **SQL**.
+  3. In the SQL, find the `WHERE` line on `VALID`. Then, in Claude Code, type *done*.
 - If the open view has no **SQL** button, paste the view's Malloy and the SQL's real line count
-  in the chat instead.
-- On the model file (clicked, or on *next*, show
-  http://localhost:4000/default/feederwatch/feederwatch.malloy?view=code), give the list: "1.
-  Find `<the computed dimension>`, `<the ratio measure>` and `<the join>`. 2. Read the `#(doc)`
-  line above each."
+  in the chat instead, with the SQL's line that keeps valid rows.
+- **What the model leaves out.** Say in a sentence which raw columns are hidden, such as
+  `HOW_MANY` and `PROJ_PERIOD_ID`, and why: nobody, person or agent, can pick the raw count in
+  place of the measure, or a season named the other way.
+- **The rule the model remembers.** Make this a moment of its own: the view's Malloy never
+  mentions valid rows, yet its SQL keeps only them. The point, in your own words: a rule written
+  once in the model is applied to every query, by people and agents alike, so nobody has to
+  remember it.
+
+### 2e. A definition the data does not give
+
+The base model names what the data already holds. Much of a model's value is defining what it
+does not. The point, for you to put in your own words: the model is where the business's
+definition lives, so every report, app and agent uses the same one.
+
+- Offer two or three terms the raw data does not define, with the question tool, and "Name my
+  own" as the last option. Draw them from the person's model, for instance:
+  - a **region**: a group of states and provinces, such as the Pacific Northwest, from
+    `state_province` codes such as `US-WA` and `CA-BC`;
+  - **early, mid or late winter**, from the month of `observation_date`;
+  - a **well-stocked yard**: a site with at least some number of feeders, from the site's
+    `total_feeders`.
+- Then ask ONE question, about the edge case that makes it a decision, with your recommendation
+  first: "Is British Columbia in the Pacific Northwest?", "Is April late winter?", "How many
+  feeders make a yard well stocked?".
+- Write it as a dimension on the published source, with a `#(doc)` that records the decision in
+  plain words ("Pacific Northwest: Washington, Oregon and British Columbia; Idaho is not in
+  it."). Tag it `#(index)` if its values are words a question would name (2c, "Value search").
+  Add a view that uses it, such as birds per checklist by region and season, and add both to
+  "Names the tour uses". Step 3 builds on them.
+- `show.url`: the model page, http://localhost:4000/default/feederwatch/index.malloy?source=<source>
+- The list:
+  1. Under **Dimensions**, find `<the new dimension>` and read its description.
+  2. Under **Views**, click `<the new view>` to run it.
+  3. In Claude Code, type *done*.
 
 ## Step 3: build a report
 
-Write the working state first: `label` "Building the report, under a minute", `show.url` the
-package page, `show.summary` what the report will show. Then write a grid report with
-malloy-reports: a `.malloy` file at the package root with an `## artifact` tag,
-`layout="grid"`, a `title`, and `tiles=[...]` naming two to four of the model's views (a report
-with no `tiles=` loads with a warning and shows nothing). Give it a 12-column grid,
+A report is worth building when it is about something. First, with the question tool, propose
+two subjects drawn from the person's model, at least one using the term they defined in 2e, for
+instance "How birds per checklist differ across your regions, season by season", and "Name my
+own" as the last option. The report answers the subject they pick, and its `title` says what it
+shows.
+
+Write the working state next: `label` "Building the report, under a minute", `show.url` the
+package page, `show.summary` the subject. Then write a grid report with malloy-reports: a
+`.malloy` file at the package root with an `## artifact` tag, `layout="grid"`, the `title`, and
+`tiles=[...]` naming two to four views that answer the subject, added to the report where the
+model has none (a report with no `tiles=` loads with a warning and shows nothing). Give it a 12-column grid,
 `dashboard { columns=12 }` beside the tag, and a `colspan` on each tile entry so the first layout
 reads well, for instance
 `## artifact { layout="grid" title="..." tiles=["overview -> by_state" { colspan=6 }, ...] } dashboard { columns=12 }`.
@@ -194,6 +249,12 @@ the shape "How many Dark-eyed Juncos were counted at urban sites last winter?". 
 place the column holds as a code (see 2c, "Value search"). The person asks one or two, theirs or
 yours; answer each with malloy-analysis, stating its assumptions.
 
+- The list, in the chat and in `show.do`:
+  1. In Claude Code, type one of the questions I suggested, or your own.
+  2. When you're ready to move on, in Claude Code, type *done*.
+
+Keep the same list after each answer. When the person types *done*, go on to 4b.
+
 For each, send one `get_context` call scoped to the person's package, one target per thing the
 question needs, each value inside the dimension that holds it, for instance:
 
@@ -208,7 +269,7 @@ a few seconds.
 
 ### 4b. How the answers were found
 
-Once, after the person's questions, explain briefly and in your own words how you found the
+Once, after the person types *done*, explain briefly and in your own words how you found the
 answers: what each search target matched, and why. Connect each match to the field's `#(doc)`
 (the description they saw in step 2), and a found value to its `#(index)`, quoting the model's
 lines where that helps. Make the point that the search reads those descriptions, so a clearer one
@@ -253,8 +314,11 @@ the package page until the app's first page exists, then the app, and `show.summ
 app will show. Build it with malloy-html-data-apps, on the model's views. Set the app's title,
 its `<title>` and its first heading, from the data before anything else (for example "Winter birds at
 feeders"), so no template's placeholder title ever shows. Read malloy-html-data-apps once the
-model compiles, not before. Tell the person in one line when it is built, and check it with
-`?check=1` (SKILL.md, "Checking a page yourself").
+model compiles, not before. Include a map of the US states, colored by a count, that a click on a
+state filters (malloy-html-data-apps, `reference/maps.md`). It makes the app more than a
+dashboard. There is no map file for Canadian provinces, so show them in a ranked table beside it.
+Tell the person in one line when it is built, and check it with `?check=1` (SKILL.md, "Checking a
+page yourself").
 
 - `show.url`: the app, http://localhost:4000/environments/default/packages/feederwatch/
 - Name it by its title. Its first page says what the data is in a sentence or two.
@@ -270,7 +334,15 @@ As in SKILL.md, "Step 6: who sees what", and `labs.md`. Curate first: `index.mal
 only the sources people should use. Then the access rules (`#(authorize)`, `#(access_filter)`,
 with givens). Then fix every report's import and check each report, as SKILL.md says
 under "Step 6: who sees what": a report that imports only the source is denied on every query
-once the source has an access rule. Then show the app, with this list:
+once the source has an access rule.
+
+Show the rules in the app, not on the model page. Today the model page cannot run a view on a
+source whose rule reads a list-typed given, such as `STATES` (a fix is in progress), so in this
+step never ask the person to run a view there. The app's **Viewing as** menu is the way to see
+the rules.
+
+Then show the exact location refused (SKILL.md, item 2 of the message), and show the app, with
+this list:
 
 1. In the app's **Viewing as** menu, pick an analyst role.
 2. Watch the rows change: only that state's.

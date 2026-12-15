@@ -64,6 +64,7 @@ import {
    AuthorizeGrammarError,
    parseAuthorizeGrammarBody,
 } from "./authorize_grammar";
+import { assertTestSeam } from "../test_seam";
 
 /**
  * A caller-text pattern for an `authorize` annotation, and deliberately a
@@ -240,6 +241,7 @@ let warnedNoParser = false;
 export function setMalloyParserLoaderForTest(
    loader?: () => MakeMalloyParser | null,
 ): void {
+   assertTestSeam("setMalloyParserLoaderForTest");
    parserLoader = loader ?? loadMalloyParser;
    makeMalloyParser = undefined;
    warnedNoParser = false;

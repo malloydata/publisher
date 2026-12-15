@@ -151,9 +151,13 @@ export class MaterializationScheduler {
       const seen = new Set<string>();
       const sweep = { fired: 0 };
 
+      // Each step checks `stopped`: once a shutdown begins, the sweep reads
+      // no more of a store that is closing.
       for (const env of this.host.getLoadedEnvironments()) {
+         if (this.stopped) return;
          const environmentName = env.getEnvironmentName();
          for (const pkg of env.getLoadedPackages()) {
+            if (this.stopped) return;
             const packageName = pkg.getPackageName();
             await this.sweepOne(
                { environmentName, packageName },
@@ -163,6 +167,7 @@ export class MaterializationScheduler {
                nowMs,
             );
          }
+         if (this.stopped) return;
          const versions = env.getVersionService();
          if (!versions) continue;
          let active: Version[];
@@ -177,6 +182,7 @@ export class MaterializationScheduler {
             continue;
          }
          for (const version of active) {
+            if (this.stopped) return;
             await this.sweepOne(
                {
                   environmentName,
@@ -211,6 +217,7 @@ export class MaterializationScheduler {
       sweep: { fired: number },
       nowMs: number,
    ): Promise<void> {
+      if (this.stopped) return;
       const { environmentName, packageName, versionId } = target;
       const key =
          versionId === undefined
@@ -218,6 +225,9 @@ export class MaterializationScheduler {
             : `${environmentName}::${packageName}@${versionId}`;
       try {
          const schedule = await cronOf();
+         // A stop() while the schedule was read (a version's manifest)
+         // arms nothing: arming reads the store.
+         if (this.stopped) return;
          if (schedule === null) {
             // Not a standalone-schedulable package (no cron, orchestrated,
             // or invalid policy/cron) — drop any stale arming state.

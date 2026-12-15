@@ -278,23 +278,28 @@ describe("a self-instructed run with sources that cannot be keyed", () => {
          hosted.status,
          (hosted as { error?: unknown }).error ?? null,
       ]).toEqual(["MANIFEST_FILE_READY", null]);
-      // The host protocol records a refused instruction as its entry's
-      // error, with no table.
+      // The host protocol records a refused instruction as a failure, with
+      // no entry.
       const meta = (hosted as { metadata?: { sourcesRefused?: number } })
          .metadata;
       expect(meta?.sourcesRefused).toBe(1);
-      type Entry = { sourceName?: string; error?: string; schema?: unknown };
+      type Entry = { sourceName?: string; schema?: unknown };
       const manifest = hosted.manifest as
-         | { entries?: Record<string, Entry> }
+         | {
+              entries?: Record<string, Entry>;
+              failures?: Record<
+                 string,
+                 { sourceName?: string; reason: string }
+              >;
+           }
          | undefined;
       const entries: Entry[] = Object.values(manifest?.entries ?? {});
-      expect(entries).toHaveLength(2);
-      const forced = entries.find((e) => e.sourceName === "forced");
-      expect(forced?.error).toContain("cannot be keyed");
-      expect(forced?.schema).toBeUndefined();
-      const a = entries.find((e) => e.sourceName === "a");
-      expect(a?.error).toBeUndefined();
-      expect(a?.schema).toBeDefined();
+      expect(entries.map((e) => e.sourceName)).toEqual(["a"]);
+      expect(entries[0].schema).toBeDefined();
+      const forced = Object.values(manifest?.failures ?? {}).find(
+         (f) => f.sourceName === "forced",
+      );
+      expect(forced?.reason).toContain("cannot be keyed");
    });
 
    for (const n of NORMAL) {

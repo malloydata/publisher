@@ -86,6 +86,19 @@ export function withSessionScope<T>(
    return scopes.run({ ...scopes.getStore(), ...patch }, fn);
 }
 
+/** `fn` with `signal`, and the scope's own if any, cancelling its statement on the database; the build scope carries none so its cleanup still gets a session. */
+export function withCancelSignal<T>(
+   signal: AbortSignal | undefined,
+   fn: () => Promise<T>,
+): Promise<T> {
+   if (!signal) return fn();
+   const outer = scopes.getStore()?.signal;
+   return withSessionScope(
+      { signal: outer ? AbortSignal.any([outer, signal]) : signal },
+      fn,
+   );
+}
+
 /** `fn` with its statements in `lane`, sent by `path`. */
 export function withSessionLane<T>(
    lane: Lane,
@@ -111,13 +124,9 @@ export function inMetadataLane<T>(
    );
 }
 
-/** `fn`, synchronously, with its statements in `lane`: for a call that returns an iterator. */
-export function withSessionLaneSync<T>(
-   lane: Lane,
-   path: string,
-   fn: () => T,
-): T {
-   return scopes.run({ ...scopes.getStore(), lane, path }, fn);
+/** `fn`, synchronously, with `patch` laid over the current scope. */
+export function withSessionScopeSync<T>(patch: SessionScope, fn: () => T): T {
+   return scopes.run({ ...scopes.getStore(), ...patch }, fn);
 }
 
 /**

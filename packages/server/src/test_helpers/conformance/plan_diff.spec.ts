@@ -854,6 +854,10 @@ describe("diffPlans", () => {
                { window: "1h", fallback: "live" },
                { window: "1h", fallback: "stale_ok" },
             ],
+            [
+               { window: "1h", fallback: "refuse" },
+               { window: "1h", fallback: "live" },
+            ],
             [{ window: "soon" }, { window: "1h" }],
          ]) {
             expect(
@@ -1274,13 +1278,17 @@ describe("each expected class holds to its definition", () => {
       const base = snapshot({
          sources: {
             "base@<pkg>/m.malloy": at(
-               { window: "5s", fallback: "stale_ok" },
+               { window: "5s", fallback: "live" },
                "base",
             ),
-            "twin@<pkg>/m.malloy": at(null, "twin"),
+            "twin@<pkg>/m.malloy": at(
+               { window: "10s", fallback: "refuse" },
+               "twin",
+            ),
          },
       });
-      const folded = { window: "5s", fallback: "live" };
+      // The narrowest window and the strictest fallback.
+      const folded = { window: "5s", fallback: "refuse" };
       const candidate = snapshot({
          sources: {
             "base@<pkg>/m.malloy": at(folded, "base"),
@@ -1295,11 +1303,11 @@ describe("each expected class holds to its definition", () => {
       const other = snapshot({
          sources: {
             "base@<pkg>/m.malloy": at(
-               { window: "5s", fallback: "stale_ok" },
+               { window: "5s", fallback: "live" },
                "base",
             ),
             "twin@<pkg>/m.malloy": at(
-               { window: "5s", fallback: "stale_ok" },
+               { window: "5s", fallback: "live" },
                "twin",
             ),
          },

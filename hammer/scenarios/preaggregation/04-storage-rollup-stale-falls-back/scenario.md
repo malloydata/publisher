@@ -10,9 +10,10 @@ SPDX-License-Identifier: MIT
 
 # A stale rollup leaves the serving set, and the query is answered from the base
 
-Freshness is orthogonal to placement: a rollup bound stale past its window with
-`fallback=live` is left out of the query's pinned tables exactly as an authored
-persisted source is, and the query is answered from the base instead.
+Freshness is orthogonal to placement: a rollup bound past the bound its declared
+window gives, with a declared `fallback="live"`, is left out of the query's pinned
+tables exactly as an authored persisted source is, and the query is answered from
+the base instead.
 
 Worth its own scenario because a rollup's fallback takes a different path from an
 ordinary source's. When a stored source is left out, the served copy keeps that source
@@ -21,9 +22,9 @@ rollup leg has no table to read and declines (`rollup_stale`), and the query is
 answered from the base. Two different mechanisms reaching the same place, and only one
 of them is exercised by `freshness-window`.
 
-`stale_ok` is checked first, so the two outcomes are distinguished by the fallback rather
-than by the window: the same stale entry serves the stored answer under one policy and
-recomputes under the other.
+The declaration alone decides: the host stamps the same 1s window and `stale_ok` on
+both binds, as a host did before 0.25.0, and neither is read. The two outcomes are
+distinguished by the table's `dataAsOf` against the declared window alone.
 
 ## Publisher
 
@@ -42,7 +43,7 @@ recomputes under the other.
 
 source: orders is orders_pg.table('public.pf_orders') extend {
   measure:
-    #(rollup) grain=["category"]
+    #(rollup) grain=["category"] freshness.window="1h" freshness.fallback="live"
     total is amount.sum()
 }
 ```
@@ -70,14 +71,15 @@ So a recompute (`1150`) differs from what the rollup stored.
 | ------------ | ------------- | ---------- |
 | 99           | books         | 1000       |
 
-## Bind pf (asof=2000-01-01T00:00:00Z, fresh=1, fallback=stale_ok)
+## Bind pf (fresh=1, fallback=stale_ok)
 
-Stale past its window, but the policy says a stale rollup is still worth serving.
+The entry keeps the `dataAsOf` its build recorded: minutes old, inside the declared
+1h window. The host's 1s window and `stale_ok` are ignored.
 
 ## Query by category (again)
 
-Still `150` — `stale_ok` keeps the rollup's table in the query's pin and the stored
-answer is returned.
+Still `150` — within the declared window the rollup's table is in the query's pin and
+the stored answer is returned.
 
 Expect:
 
@@ -86,9 +88,10 @@ Expect:
 | books    | 150   |
 | tools    | 200   |
 
-## Bind pf (asof=2000-01-01T00:00:00Z, fresh=1, fallback=live)
+## Bind pf (asof=2000-01-01T00:00:00Z, fresh=999999999, fallback=stale_ok)
 
-The same stale entry under the policy that refuses it.
+The same entry with its data as of the year 2000: past the declared bound (2h),
+whatever the host's wide window says.
 
 ## Query by category (again)
 

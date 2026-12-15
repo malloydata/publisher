@@ -262,7 +262,7 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    requests run it on Linux only) and the main-thread regression check against the anchor release.
    Each marks the commit it tested with a commit status, `publisher/cross-platform` and
    `publisher/main-thread`, success or failure. A gate passes only when its own jobs ran and passed:
-   macOS and Windows both, not just a green run. A run takes about an hour, so only one runs at a
+   macOS and Windows both, not just a green run. A run takes about 20 minutes, so only one runs at a
    time: a push that arrives meanwhile waits, a newer push takes its place, and when the run ends
    the next one tests the newest commit, which holds every change since. A push that ships nothing
    starts no run, and `main` never waits for one.

@@ -255,6 +255,21 @@ describe("listPackageTree", () => {
    });
 });
 
+describe("listPackageTree's checkpoint", () => {
+   it("stops the walk when the checkpoint throws", async () => {
+      const stop = new Error("cancelled");
+      let calls = 0;
+      const walk = await listPackageTree(pkg, () => {
+         calls += 1;
+         if (calls > 1) throw stop;
+      }).then(
+         () => "read whole",
+         (error: unknown) => error,
+      );
+      expect(walk).toBe(stop);
+   });
+});
+
 describe("compiledTextReader and compiledImports", () => {
    // The shape a compiled modelDef carries: the model's own file through a
    // declaration's location, and its import tree.

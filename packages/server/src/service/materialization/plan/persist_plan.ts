@@ -113,7 +113,6 @@ export function persistLineFindings(
    return findings;
 }
 
-/** Each of a source's own `#@` lines that does not parse, as a finding. */
 function unparseableFindings(
    notes: readonly { text: string; at?: unknown }[],
    name: string,

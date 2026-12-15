@@ -45,6 +45,20 @@ source: daily_ext is daily extend { dimension: big_day is total > 100 }
 source: by_region is orders -> { group_by: region; aggregate: n is count() }
 `;
 
+/**
+ * `model` with `daily` declaring a one-minute window, answered live past its
+ * bound: a table's freshness is its declaration's alone, so a test that
+ * needs a stale table declares one.
+ */
+function windowed(model: string): string {
+   const declared = '#@ persist name="daily"';
+   if (!model.includes(declared)) throw new Error("no daily to window");
+   return model.replace(
+      declared,
+      `${declared} freshness.window="1m" freshness.fallback="live"`,
+   );
+}
+
 let rootDir: string;
 let envPath: string;
 
@@ -291,13 +305,9 @@ describe("the path report over database #@ persist (read as #(materialize))", ()
    });
 
    it("reports a table past its freshness window as STALE", async () => {
-      const pkg = await loadPackage();
+      const pkg = await loadPackage(windowed(MODEL));
       await buildAndBind(pkg, {
-         daily: {
-            dataAsOf: "2020-01-01T00:00:00.000Z",
-            freshnessWindowSeconds: 60,
-            freshnessFallback: "live",
-         },
+         daily: { dataAsOf: "2020-01-01T00:00:00.000Z" },
       });
       const report = await pathOf(
          pkg,
@@ -595,10 +605,9 @@ describe("a table past its freshness window, bound by a host's reload", () => {
       await pkg.reloadAllModels(entries as never);
    }
 
-   const STALE = (fallback: "live") => ({
+   // Past `daily`'s declared one-minute window and its bound.
+   const STALE = (_fallback: "live") => ({
       dataAsOf: "2020-01-01T00:00:00.000Z",
-      freshnessWindowSeconds: 60,
-      freshnessFallback: fallback,
    });
 
    async function run(pkg: Package, query: string) {
@@ -652,7 +661,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
       for (const fallback of ["live"] as const) {
          it(`answers live, not from the table [${mode}, fallback ${fallback}]`, async () => {
             await underMode(mode);
-            const pkg = await loadPackage();
+            const pkg = await loadPackage(windowed(MODEL));
             // Live first, before any table exists.
             expect((await run(pkg, DAILY_QUERY)).compactResult).toEqual(
                DAILY_LIVE as never,
@@ -679,18 +688,14 @@ describe("a table past its freshness window, bound by a host's reload", () => {
 
       it(`still answers from a table within its window [${mode}]`, async () => {
          await underMode(mode);
-         const pkg = await loadPackage();
+         const pkg = await loadPackage(windowed(MODEL));
          const dailyId = entityIdOf(pkg, "daily");
          await bindThroughReload(pkg, [
             {
                entityId: dailyId,
                table: "built_daily_sentinel",
                sql: DAILY_SENTINEL,
-               extra: {
-                  dataAsOf: new Date().toISOString(),
-                  freshnessWindowSeconds: 3600,
-                  freshnessFallback: "live",
-               },
+               extra: { dataAsOf: new Date().toISOString() },
             },
          ]);
          const res = await run(pkg, DAILY_QUERY);
@@ -710,7 +715,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
       // author's model left none, which read as "use the Runtime's".
       it(`answers live when the only fresh table is a rollup [${mode}]`, async () => {
          await underMode(mode);
-         const pkg = await loadPackage(STRIP_ROLLUP_MODEL);
+         const pkg = await loadPackage(windowed(STRIP_ROLLUP_MODEL));
          const [rollupId] = [...rollupEntityIds(pkg)];
          const rollup = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
             (s) => s.sourceEntityId === rollupId,
@@ -749,7 +754,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
 
       it(`answers live when the only fresh table is a persisted view's [${mode}]`, async () => {
          await underMode(mode);
-         const pkg = await loadPackage(STRIP_VIEW_MODEL);
+         const pkg = await loadPackage(windowed(STRIP_VIEW_MODEL));
          // A persisted view is planned as its synthesized build source.
          const viewId = entityIdOf(pkg, "orders__by_region__view");
          const view = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
@@ -791,7 +796,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
    for (const mode of ["on"] as const) {
       it(`runs a notebook cell whose model has no persistence flag, beside a bound table [${mode}]`, async () => {
          await underMode(mode);
-         const pkg = await loadPackage(MODEL, {
+         const pkg = await loadPackage(windowed(MODEL), {
             "flagless.malloy": `source: plain is duckdb.sql("SELECT 1 AS x")`,
             "persisting.malloynb": `>>>malloy\nimport "model.malloy"\n${DAILY_QUERY}\n`,
             "flagless.malloynb": `>>>malloy\nimport "flagless.malloy"\nrun: plain -> { aggregate: c is count() }\n`,
@@ -804,11 +809,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
                entityId: dailyId,
                table: "built_daily_sentinel",
                sql: DAILY_SENTINEL,
-               extra: {
-                  dataAsOf: new Date().toISOString(),
-                  freshnessWindowSeconds: 3600,
-                  freshnessFallback: "live",
-               },
+               extra: { dataAsOf: new Date().toISOString() },
             },
          ]);
          const flagless = pkg.getModel("flagless.malloynb");
@@ -862,7 +863,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
          await underMode(mode);
          writePackageFiles(
             path.join(envPath, "pkg"),
-            { "model.malloy": MODEL },
+            { "model.malloy": windowed(MODEL) },
             { manifest: { name: "pkg", description: "fixture" } },
          );
          const env = await Environment.create("testEnv", envPath, []);
@@ -883,11 +884,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
                entityId: byRegion.sourceEntityId,
                table: "built_by_region",
                sql: byRegion.sql,
-               extra: {
-                  dataAsOf: new Date().toISOString(),
-                  freshnessWindowSeconds: 3600,
-                  freshnessFallback: "live",
-               },
+               extra: { dataAsOf: new Date().toISOString() },
             },
          ]);
          const preview = async (query: string) =>

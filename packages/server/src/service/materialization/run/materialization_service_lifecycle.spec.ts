@@ -35,6 +35,7 @@ import { logger } from "../../../logger";
 import { reportSourceBuilt } from "./run_telemetry";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
 import { startMetricsHarness } from "../../../test_helpers/metrics_harness";
+import { resetDeprecatedUsageMetricsForTest } from "../../../deprecated_usage_metrics";
 
 /**
  * The run lifecycle of MaterializationService: create (auto-run and
@@ -581,6 +582,89 @@ describe("MaterializationService", () => {
                `Ledger entry for table '${address}__g1' names storageDestinationName 'credible', which is retired: a stored table builds only in its source's own connection.`,
             );
             expect(ctx.repository.createMaterialization.called).toBe(false);
+         });
+
+         it("warns and counts an extract's instruction that names its generation only as the deprecated extract.generation", async () => {
+            const address = "orders__x0123456789abcdef";
+            setPackage(ctx.environmentStore, {
+               getBuildPlan: () => null,
+               getExtractPlan: () => [
+                  {
+                     sourceEntityId: address,
+                     sourceID: "orders_extract@a.malloy",
+                     target: "credible.orders",
+                     connection: "credible",
+                     address,
+                     queryName: "orders_extract",
+                     modelPath: "a.malloy",
+                     line: 3,
+                     destination: { name: "credible", schema: "extracts" },
+                     originConnection: "duckdb",
+                     originDialect: "duckdb",
+                     sql: "SELECT 1",
+                     columns: [{ name: "id", type: "number" }],
+                     upstreams: [],
+                     upstreamAddresses: {},
+                     exactCompare: [],
+                  },
+               ],
+            });
+            ctx.repository.getActiveMaterialization.resolves(null);
+            ctx.repository.createMaterialization.resolves(
+               makeMaterialization({ status: "PENDING" }),
+            );
+            const harness = await startMetricsHarness();
+            resetDeprecatedUsageMetricsForTest();
+            const warn = sinon.spy(logger, "warn");
+            const args = (c: sinon.SinonSpyCall) => c.args as unknown[];
+            const deprecation =
+               "An extract's build instruction named its generation as extract.generation. Deprecated: send BuildInstruction.generation";
+            try {
+               const create = (generation: Partial<BuildInstruction>) =>
+                  serviceWith(ctx, {
+                     runBuild: sinon.stub().resolves(),
+                  }).createMaterialization("my-env", "pkg", {
+                     buildInstructions: [
+                        {
+                           sourceEntityId: address,
+                           materializedTableId: "m1",
+                           physicalTableName: `${address}__g1`,
+                           destination: "credible",
+                           ...generation,
+                        } as BuildInstruction,
+                     ],
+                  });
+               // The top-level field, alone or beside an equal alias: no warning.
+               await create({ generation: 1 });
+               await create({ generation: 1, extract: { generation: 1 } });
+               expect(
+                  warn.getCalls().filter((c) => args(c)[0] === deprecation),
+               ).toHaveLength(0);
+               expect(
+                  await harness.collectCounter(
+                     "publisher_deprecated_usage_total",
+                     { feature: "extract_generation" },
+                  ),
+               ).toBe(0);
+               // The alias alone: one warning, counted.
+               await create({ extract: { generation: 1 } });
+               expect(
+                  warn
+                     .getCalls()
+                     .filter((c) => args(c)[0] === deprecation)
+                     .map((c) => args(c)[1]),
+               ).toEqual([{ packageName: "pkg", count: 1 }]);
+               expect(
+                  await harness.collectCounter(
+                     "publisher_deprecated_usage_total",
+                     { feature: "extract_generation" },
+                  ),
+               ).toBe(1);
+            } finally {
+               warn.restore();
+               resetDeprecatedUsageMetricsForTest();
+               await harness.shutdown();
+            }
          });
 
          it("rejects a manifest reference naming a storage destination", async () => {

@@ -52,12 +52,7 @@ import {
 import { logger } from "../../../logger";
 import { errMessage } from "../../../utils";
 import { recordEligibilityRefused } from "./run_telemetry";
-import {
-   packageTableSuffix,
-   versionedTableName,
-   versionTableSuffix,
-   type WriteTarget,
-} from "../../versions/materialization_scope";
+import type { WriteTarget } from "../../versions/materialization_scope";
 import {
    assertNoUnboundParameter,
    assertPlacementNamed,
@@ -424,12 +419,6 @@ function selfTableName(
 const READABLE_TAIL = /__p[0-9a-f]{8}$/;
 
 /**
- * How a persisted query's readable name ended before its label dropped the
- * build source's `__query` (`<query>__query`, sanitized to `<query>_query`).
- */
-const LEGACY_QUERY_LABEL_END = "_query";
-
-/**
  * Whether a table an earlier run of this package built for the same source,
  * in the same place, at `recorded`, keeps that name rather than taking
  * `fresh`: when `recorded` is a readable name this scheme gave it (all
@@ -457,15 +446,6 @@ function keepsReadableName(
       return false;
    }
    const head = (leaf: string) => leaf.replace(READABLE_TAIL, "");
-   // A persisted query's table named before its label dropped the build
-   // source's `__query` (`…__q_query__p…`): renamed, and rebuilt, once.
-   if (
-      isPersistedQuerySourceID(persistSource.sourceID) &&
-      head(was.leaf).endsWith(LEGACY_QUERY_LABEL_END) &&
-      !head(now.leaf).endsWith(LEGACY_QUERY_LABEL_END)
-   ) {
-      return false;
-   }
    // A `name=` that sets the prefix (under `scope: version`, or a rollup's
    // in any package) keeps the table's name only while the prefix is the
    // same; a readable name's own prefix (with `__`) stands for none.
@@ -489,40 +469,6 @@ function keepsReadableName(
       }
    }
    return true;
-}
-
-/**
- * The name Publisher gave `persistSource`'s table before readable names: the
- * name as written with the package's suffix (`__p<8 hex>` of the environment
- * and package), or under `scope: version` the version's, on every name. A
- * `name=` the author chose outside `scope: version` had none, and is
- * undefined here. Re-derived from this package's own identity, so a match
- * proves the table was this package's default-named one.
- */
-function previousTableName(
-   compiled: RunPlan,
-   persistSource: PersistSource,
-   naming: SelfTableNaming,
-): string | undefined {
-   const written = selfAssignTableName(persistSource);
-   if (naming.ownedVersion !== undefined) {
-      return versionedTableName(
-         written,
-         versionTableSuffix({
-            environmentName: naming.environmentName,
-            packageName: naming.packageName,
-            version: naming.ownedVersion,
-         }),
-      );
-   }
-   if (hasAuthorTableName(compiled, persistSource)) return undefined;
-   return versionedTableName(
-      written,
-      packageTableSuffix({
-         environmentName: naming.environmentName,
-         packageName: naming.packageName,
-      }),
-   );
 }
 
 /**
@@ -614,9 +560,8 @@ function freshTableNames(
 
 /**
  * The table name an auto-run gives one source, and what decided it: whether
- * the author chose it (`name=`), the source's prior entry and whether it is in
- * the same place (not in a storage destination), and the name Publisher gave it before readable names
- * when the run moves it off that name.
+ * the author chose it (`name=`), and the source's prior entry and whether it
+ * is in the same place (not in a storage destination).
  */
 function tableNameDecision(
    compiled: RunPlan,
@@ -630,8 +575,6 @@ function tableNameDecision(
    named: boolean;
    prior: ManifestEntry | undefined;
    sameDestination: boolean;
-   previous: string | undefined;
-   renaming: boolean;
    tableName: string;
 } {
    // Orchestrated builds use the host-supplied `physicalTableName`. A
@@ -644,16 +587,6 @@ function tableNameDecision(
    const prior = priorEntries[sourceEntityId];
    const sameDestination =
       !!prior?.physicalTableName && !entryDestination(prior);
-   // The table an earlier run built under the name Publisher gave it
-   // before readable names (see previousTableName).
-   const previous =
-      naming && sameDestination && !named
-         ? previousTableName(compiled, persistSource, naming)
-         : undefined;
-   const renaming =
-      previous !== undefined &&
-      prior!.physicalTableName === previous &&
-      previous !== fresh;
    // Sticky: a table an earlier run built under a readable name keeps it,
    // so a moved or renamed file, or a source that comes to share the
    // address, does not rebuild it under another (see keepsReadableName).
@@ -661,7 +594,6 @@ function tableNameDecision(
       naming &&
       !named &&
       sameDestination &&
-      !renaming &&
       keepsReadableName(
          prior!.physicalTableName,
          fresh,
@@ -676,8 +608,6 @@ function tableNameDecision(
       named,
       prior,
       sameDestination,
-      previous,
-      renaming,
       tableName,
    };
 }
@@ -1064,16 +994,15 @@ export function deriveSelfInstructions(
       if (seen.has(sourceEntityId)) continue;
       seen.add(sourceEntityId);
 
-      const { named, prior, sameDestination, previous, renaming, tableName } =
-         tableNameDecision(
-            compiled,
-            persistSource,
-            sourceEntityId,
-            priorEntries,
-            freshNames.get(sourceEntityId)!,
-            takenByAnother,
-            naming,
-         );
+      const { named, prior, sameDestination, tableName } = tableNameDecision(
+         compiled,
+         persistSource,
+         sourceEntityId,
+         priorEntries,
+         freshNames.get(sourceEntityId)!,
+         takenByAnother,
+         naming,
+      );
       if (
          naming &&
          !named &&
@@ -1096,20 +1025,11 @@ export function deriveSelfInstructions(
          sourceEntityId,
       });
 
-      // An incremental source keeps a table named before readable names
-      // until it is reseeded: its ledger is keyed by the table's name, so
-      // moving it would re-seed it in full, the costliest build there is.
-      // Any other source is rebuilt under its readable name, and the old
-      // table reclaimed once the run commits and is served.
-      const logicalName =
-         renaming && deltaEligible && !incremental?.forceRefresh
-            ? previous!
-            : tableName;
       // The table a delta advances, held like any prior wherever its entry
       // was recorded.
       const inPlace = advancedTableEntry(deltaEligible, prior, {
          sourceEntityId,
-         logicalName,
+         logicalName: tableName,
          options,
       });
       const materialize = compiled.tables[persistSource.sourceID]?.materialize;
@@ -1127,7 +1047,7 @@ export function deriveSelfInstructions(
       );
       const instruction = selfInstruction(
          sourceEntityId,
-         logicalName,
+         tableName,
          mustRebuild && deltaEligible,
       );
       // A source whose name or place changed is rebuilt, the old table
@@ -1137,7 +1057,7 @@ export function deriveSelfInstructions(
             compiled,
             persistSource,
             prior,
-            logicalName,
+            logicalName: tableName,
             sourceEntityId,
             sameDestination,
             mustRebuild,
@@ -1152,7 +1072,7 @@ export function deriveSelfInstructions(
          carriedInstructions.set(sourceEntityId, instruction);
          // A table at the author's `name=` may have been written by
          // another package since (or before the mark existed).
-         if (named && prior!.physicalTableName === logicalName) {
+         if (named && prior!.physicalTableName === tableName) {
             recheck[sourceEntityId] = instruction;
          }
          // The package's in-memory sandbox loses every table on a restart.
@@ -1166,7 +1086,7 @@ export function deriveSelfInstructions(
       // (Reclaimer.reclaimRenamedTables).
       const superseded =
          naming &&
-         supersededTable(prior, persistSource, sourceEntityId, logicalName);
+         supersededTable(prior, persistSource, sourceEntityId, tableName);
       if (superseded) renamed.push(superseded);
       // A delta appends to the table it holds, so the run keeps its rows.
       // A forced run too: only `reseed` rebuilds an incremental source.

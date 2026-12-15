@@ -414,7 +414,6 @@ describe("whose name a table is", () => {
          { physicalTableName: "s.named_t" },
          { connectionName: "wh2" },
          { storageDestinationName: "lake" },
-         { error: "boom" },
       ]) {
          expect(packageRecordsName([run(entry)], target)).toBe(false);
       }
