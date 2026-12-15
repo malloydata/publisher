@@ -3143,16 +3143,41 @@ export const cutWords = (code) => (code ? searchRules().cut?.[code] ?? String(co
 /** The cuts the server makes after the picking: the field was picked, and the response did not hold it. */
 const LEFT_OUT = ['later_source', 'target_limit', 'left_out']
 /** A candidate's Served cell: served is what the response of that call held, never what was picked. */
-export const servedWords = (r) => (isTrueish(r?.served) ? 'Yes' : LEFT_OUT.includes(r?.cut_by) ? 'No: the response left it out' : 'No')
+export const servedWords = (r) => (isTrueish(r?.served) ? (r?.for_target === false ? 'Yes, for another target' : 'Yes') : LEFT_OUT.includes(r?.cut_by) ? 'No: the response left it out' : 'No')
 /**
- * A question's candidate rows (search_candidates -> of_target) of its LATEST search check, as the tables a page
- * draws: { check_run, picking, tries: [{ attempt, calls: [{ seq, targets: [{ target_index, target_type, target_text, rows }] }] }] }.
+ * The search checks that hold a trace for a question, newest first, from its candidate rows
+ * (search_candidates -> of_target): [{ check_run, started_at, model_version, search_mode, picking }]. A page offers
+ * each as a choice, so the same call can be read with no model picking and with the model.
+ */
+export function traceChecks(rows) {
+  const seen = new Map()
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (!seen.has(r.check_run)) seen.set(r.check_run, { check_run: r.check_run, started_at: r.started_at, model_version: r.model_version, search_mode: r.search_mode, picking: r.picking })
+  }
+  return [...seen.values()].sort((a, b) => String(b.started_at).localeCompare(String(a.started_at)) || String(b.check_run).localeCompare(String(a.check_run)))
+}
+/**
+ * A check by how its searches were ranked and who picked the fields: "Embeddings, fields picked by the server's
+ * model". From its stored search mode ("semantic+model", measure_rules.search_mode_said); a check stored with none
+ * says who picked by its trace alone.
+ */
+export function traceCheckName(c) {
+  const mode = String(c?.search_mode ?? '')
+  const picker = mode ? (mode.endsWith('+model-in-part') ? 'degraded' : mode.endsWith('+model') ? 'model' : 'none') : c?.picking === 'judged' ? 'model' : 'none'
+  const said = [mode ? rankedWords(mode.split('+')[0]) : '', pickedWords(picker)].filter(Boolean).join(', ')
+  return `${said.charAt(0).toUpperCase()}${said.slice(1)}`
+}
+/**
+ * A question's candidate rows (search_candidates -> of_target) of ONE search check, as the tables a page draws:
+ * { check_run, picking, tries: [{ attempt, calls: [{ seq, targets: [{ target_index, target_type, target_text, rows }] }] }] }.
+ * `check` names the check (a `check_run` of traceChecks); with none, or one the rows do not hold, the newest.
  * Null with no row.
  */
-export function traceTables(rows) {
+export function traceTables(rows, check = null) {
   const all = Array.isArray(rows) ? rows : []
   if (!all.length) return null
-  const latest = all.reduce((a, r) => (String(r.started_at) > String(a.started_at) ? r : a), all[0])
+  const checks = traceChecks(all)
+  const latest = checks.find((c) => c.check_run === check) ?? checks[0]
   const mine = all.filter((r) => r.check_run === latest.check_run)
   const tries = []
   for (const r of mine) {
@@ -3183,6 +3208,7 @@ export function traceWhy(target) {
     const lists = [r.cosine_rank ? `${r.cosine_rank} by closeness of meaning` : null, r.keyword_rank ? `${r.keyword_rank} by keywords` : null].filter(Boolean).join(', ')
     const where = `${r.field_name} ranked ${r.fused_rank} of the ${target.target_type}s for “${target.target_text}”${lists ? ` (${lists})` : ''}`
     const rule = r.rule_sentences && r.picking !== 'judged' ? ` The index does not hold this sentence of its description, because the word “${r.rule_words}” files it as a rule: “${r.rule_sentences}”` : ''
+    if (isTrueish(r.served) && r.for_target === false) return `${where} and is in the response for another target of this call, not for this one.${rule}`
     return isTrueish(r.served) ? `${where} and was served.${rule}` : `${where} and was not served: ${cutWords(r.cut_by)}.${rule}`
   }).join(' ')
 }

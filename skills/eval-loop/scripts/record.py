@@ -1433,6 +1433,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("fused_rank", "integer", V), ("entity_id", "varchar", V), ("kind", "varchar", V), ("source", "varchar", V),
         ("field", "varchar", V), ("cosine", "double", V), ("facet", "varchar", V), ("cosine_rank", "integer", V),
         ("bm25", "double", V), ("keyword_rank", "integer", V), ("kept", "boolean", V), ("served", "boolean", V),
+        # Served is of the call: the response held it. for_target says it held it because of this target.
+        ("for_target", "boolean", V),
         ("picked_by_model", "boolean", V), ("cut_by", "varchar", (*measure_rules.CUT_WORDS, ""))]),
 }
 

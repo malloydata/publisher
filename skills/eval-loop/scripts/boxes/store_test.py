@@ -48,8 +48,8 @@ class RoundTrip(unittest.TestCase):
             self.assertEqual((need["fused_rank"], need["kind"], need["source"], need["field"], need["cosine"], need["facet"],
                               need["cosine_rank"], need["bm25"], need["keyword_rank"]),
                              (3, "measure", "sites", "avg_feeders", 0.6976, "derived", 1, 1.9788, 5))
-            self.assertEqual((need["kept"], need["served"], need["picked_by_model"], need["cut_by"]),
-                             (True, False, None, "top_hits"))
+            self.assertEqual((need["kept"], need["served"], need["for_target"], need["picked_by_model"], need["cut_by"]),
+                             (True, False, False, None, "top_hits"))
             # A server that sends no trace: the check is stored, with no candidate row.
             st2 = Store(pathlib.Path(t) / "record2", "p")
             m2 = measure_search.measure([item], fixtures.SUBJECT, w.id, lambda args: {"retrieval": "lexical", "sources": []})

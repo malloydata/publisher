@@ -175,8 +175,9 @@ def trace_of(payload: Any, in_response: Iterable[str]) -> dict[str, Any] | None:
     model calls and tokens the answer cost, and per target its candidates in fused rank order, each
     {"rank", "id", "cosine", "facet" (the embedding row that gave the cosine), "cosine_rank", "bm25",
     "keyword_rank", "kept" (its own source was kept and offers it), "served" (the response holds it, for this
-    target or another), "picked_by_model" (for this target; None with no model), "cut_by" (CUT_WORDS, "" when
-    served)}."""
+    target or another), "for_target" (the response holds it because of THIS target: it was picked for it, by
+    the model or as a top hit, and no cut of the last step took it), "picked_by_model" (for this target; None
+    with no model), "cut_by" (CUT_WORDS, "" when served)}."""
     full = payload.get("retrieval_trace_full") if isinstance(payload, dict) else None
     f = full.get("fcj") if isinstance(full, dict) else None
     if not isinstance(f, dict) or not isinstance(f.get("search"), list):
@@ -206,6 +207,7 @@ def trace_of(payload: Any, in_response: Iterable[str]) -> dict[str, Any] | None:
             rows.append({"rank": c.get("rank"), "id": cid, "cosine": c.get("cosine"), "facet": c.get("facet"),
                          "cosine_rank": ranks.get("close"), "bm25": c.get("bm25"), "keyword_rank": ranks.get("keyword"),
                          "kept": cid in offered, "served": cid in held,
+                         "for_target": cid in held and cid in picked and (i, cid) not in cuts,
                          "picked_by_model": (cid in picked) if judged else None, "cut_by": cut})
         lists = t.get("lists") or {}
         targets.append({"index": i, "type": t.get("target_type"), "text": t.get("text"),

@@ -262,11 +262,12 @@ class WhatTheServerRanked(unittest.TestCase):
             "target_type": "measure", "target_text": "number of sites", "picking": "unjudged", "fused_rank": rank,
             "entity_id": eid, "kind": "measure", "source": eid.split(":")[1], "field": eid.split(":")[2], "cosine": cos,
             "facet": "derived", "cosine_rank": cr, "bm25": bm, "keyword_rank": kr, "kept": True, "served": served,
-            "picked_by_model": None, "cut_by": cut}
+            "for_target": served, "picked_by_model": None, "cut_by": cut}
         with contextlib.redirect_stdout(io.StringIO()):
             record.write(d, "measurement", "s1", [{"run_id": f"s-{wf}-base1", "measurement_id": "ms-1", "workflow_run_id": wf,
                                                    "target": "t", "instrument": "search", "subject_id": "sb-1",
-                                                   "content_hash": "c0ffee", "started_at": "2026-12-14T00:00:00+00:00"}])
+                                                   "content_hash": "c0ffee", "started_at": "2026-12-14T00:00:00+00:00",
+                                                   "retrieval_mode": "semantic"}])
             record.write(d, "scorecard", "sc1", [{"scorecard_id": "sc-1", "measurement_id": "ms-1", "target": "t",
                                                   "instrument": "search", "subject_id": "sb-1"}])
             record.write(d, "search_need", "sc1", [{"scorecard_id": "sc-1", "measurement_id": "ms-1", "target": "t", "qid": "q",
@@ -287,6 +288,8 @@ class WhatTheServerRanked(unittest.TestCase):
                           (2, "sites.described_site_count", False, 2, 2, True, None),
                           (3, "observations.site_count", True, 1, 5, False, "top_hits")])
         need = rows[2]
+        # How the check was ranked and who picked, so a page can offer each check that holds a trace by name.
+        self.assertEqual(need["search_mode"], "semantic")
         self.assertEqual((need["target_type"], need["target_text"], need["picking"], need["cosine"], need["bm25"], need["doc"],
                           need["rule_sentences"], need["rule_words"]),
                          ("measure", "number of sites", "unjudged", 0.5671, 0.7184,

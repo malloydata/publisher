@@ -44,7 +44,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   groupTries, tryWords, wasCut, withoutMoney, searchHead, searchNotRightLine, notRightWords, groupsLine, SPLIT_LEAD, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, newestSimulation, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, unpairedLine, entityName, settledAt, settledWords, runSearchLine, timelinePhases, bySearchSide, STILL_LIVE,
-  LOOPS_LINE, NO_SEARCH_CHECK, NO_SEARCH_IN_RECORD, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS, searchHeadline, searchSentence, searchSentences, attestedLabel, traceTables, traceRows, traceWhy, traceTargetTitle, servedWords, keptOffAim, cutWords, NO_TRACE, searchTone, searchStatusOrder, rankedWords, replacedWords, editCommitWords, answersRightWords, searchSplit, searchStatusOf, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState, beforeAnswers, searchOnLine,
+  LOOPS_LINE, NO_SEARCH_CHECK, NO_SEARCH_IN_RECORD, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS, searchHeadline, searchSentence, searchSentences, attestedLabel, traceTables, traceChecks, traceCheckName, traceRows, traceWhy, traceTargetTitle, servedWords, keptOffAim, cutWords, NO_TRACE, searchTone, searchStatusOrder, rankedWords, replacedWords, editCommitWords, answersRightWords, searchSplit, searchStatusOf, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState, beforeAnswers, searchOnLine,
   searchModeLine, lexicalWarning, auditWords, OWNER, noWorkingWords, fasterBy, timesShown, sameShown, notKeptSentence, BEFORE_LINE, recordingLine,
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
@@ -2846,26 +2846,39 @@ function questionPage(s) {
     })),
     blocks(block({
       kicker: 'What search ranked for it', period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.questionRanked(qid), Q.questionSearch(qid)],
-      what: 'For each search the agent sent at the latest search check, every field the model server ranked for each target, in the server’s own order: how close in meaning it was (cosine), its keyword score (BM25), its rank on each of those two lists, and whether the response served it. It is the server’s own trace, which the free search check asks for and keeps. A needed field is one a right way to answer the question reads.',
+      what: 'For each search the agent sent at a search check (the newest, or the one you choose from those that hold a trace), every field the model server ranked for each target, in the server’s own order: how close in meaning it was (cosine), its keyword score (BM25), its rank on each of those two lists, and whether the response served it. It is the server’s own trace, which the free search check asks for and keeps. A needed field is one a right way to answer the question reads.',
       draw: ([rows, checks], body) => {
         // A record with no search check has nothing to say; one with a check and no trace says so in one line.
         if (!arr(checks).length) return hide(body)
-        const t = traceTables(arr(rows))
-        if (!t) return put(body, missing(NO_TRACE))
-        const judged = t.picking === 'judged'
-        const columns = [{ label: 'Rank', cell: (r) => String(r.fused_rank), num: true },
-          { label: 'Field', cell: (r) => h('div', null, h('strong', { text: r.field_name }), isTrue(r.needed) ? tone(' needed', 'watch') : '',
-            r.doc ? h('div', { class: 'lead2__say', text: r.doc }) : '',
-            r.rule_sentences && !judged ? h('div', { class: 'lead2__say', text: `Not indexed (the word “${r.rule_words}” files it as a rule): ${r.rule_sentences}` }) : '') },
-          { label: 'Cosine', cell: (r) => (r.cosine == null ? '' : Number(r.cosine).toFixed(4)), num: true },
-          { label: 'Cosine rank', cell: (r) => (r.cosine_rank == null ? '' : String(r.cosine_rank)), num: true },
-          { label: 'BM25', cell: (r) => (r.bm25 == null ? '' : Number(r.bm25).toFixed(4)), num: true },
-          { label: 'Keyword rank', cell: (r) => (r.keyword_rank == null ? '' : String(r.keyword_rank)), num: true },
-          ...(judged ? [{ label: 'Picked by the model', cell: (r) => (isTrue(r.picked_by_model) ? 'Yes' : 'No') }] : []),
-          { label: 'Served', cell: (r) => (isTrue(r.served) ? tone(servedWords(r), 'good') : h('span', { title: cutWords(r.cut_by), text: servedWords(r) })) }]
-        put(body, h('p', { class: 'lead2__say', text: judged ? 'The server’s model picked the fields of these answers.' : 'No model picked the fields of these answers: the server served each target’s top 2 measures and top 5 dimensions.' }),
-          ...t.tries.flatMap((tr) => tr.calls.flatMap((c) => c.targets.map((g) => part(`Try ${tr.attempt}, call ${c.seq}: ${traceTargetTitle(g)}`, [
-            h('p', { class: 'lead2__say', text: traceWhy(g) }), plainTable(traceRows(g.rows), columns)])))))
+        const have = traceChecks(arr(rows))
+        if (!have.length) return put(body, missing(NO_TRACE))
+        // Each check that holds a trace for this question is a choice, the newest first: the same call can be read
+        // with no model picking and with the model.
+        const KICKER = 'What search ranked for it'
+        const bar = h('div', { class: 'chips', 'data-table': KICKER }, h('span', { class: 'chips__label', text: 'Search check' }))
+        const holder = h('div')
+        const paint = () => {
+          const t = traceTables(arr(rows), picked.get(KICKER))
+          bar.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.key === t.check_run)))
+          const judged = t.picking === 'judged'
+          const columns = [{ label: 'Rank', cell: (r) => String(r.fused_rank), num: true },
+            { label: 'Field', cell: (r) => h('div', null, h('strong', { text: r.field_name }), isTrue(r.needed) ? tone(' needed', 'watch') : '',
+              r.doc ? h('div', { class: 'lead2__say', text: r.doc }) : '',
+              r.rule_sentences && !judged ? h('div', { class: 'lead2__say', text: `Not indexed (the word “${r.rule_words}” files it as a rule): ${r.rule_sentences}` }) : '') },
+            { label: 'Cosine', cell: (r) => (r.cosine == null ? '' : Number(r.cosine).toFixed(4)), num: true },
+            { label: 'Cosine rank', cell: (r) => (r.cosine_rank == null ? '' : String(r.cosine_rank)), num: true },
+            { label: 'BM25', cell: (r) => (r.bm25 == null ? '' : Number(r.bm25).toFixed(4)), num: true },
+            { label: 'Keyword rank', cell: (r) => (r.keyword_rank == null ? '' : String(r.keyword_rank)), num: true },
+            ...(judged ? [{ label: 'Picked by the model', cell: (r) => (isTrue(r.picked_by_model) ? 'Yes' : 'No') }] : []),
+            { label: 'Served', cell: (r) => (isTrue(r.served) ? tone(servedWords(r), 'good') : h('span', { title: cutWords(r.cut_by), text: servedWords(r) })) }]
+          holder.replaceChildren()
+          put(holder, h('p', { class: 'lead2__say', 'data-trace-check': t.check_run, text: `${measurementName(t.check_run)}. ${judged ? 'The server’s model picked the fields of these answers.' : 'No model picked the fields of these answers: the server served each target’s top 2 measures and top 5 dimensions.'}` }),
+            ...t.tries.flatMap((tr) => tr.calls.flatMap((c) => c.targets.map((g) => part(`Try ${tr.attempt}, call ${c.seq}: ${traceTargetTitle(g)}`, [
+              h('p', { class: 'lead2__say', text: traceWhy(g) }), plainTable(traceRows(g.rows), columns)])))))
+        }
+        for (const c of have) bar.append(h('button', { type: 'button', class: 'chip', 'data-key': c.check_run, title: measurementName(c.check_run), onclick: () => (picked.set(KICKER, c.check_run), paint()) }, traceCheckName(c), h('span', { text: `${when(c.started_at)} · model ${String(c.model_version ?? '').slice(0, 8)}` })))
+        put(body, have.length > 1 ? bar : null, holder)
+        paint()
       },
     })),
     fold('Details: where it came from, the tries that disagreed, the diagnosis', blocks(

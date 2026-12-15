@@ -6,7 +6,7 @@ import { setRules, rule, testWords, flipWords, leftOutLines } from './words.js'
 // The rules the app shows, as the history model writes them (rules.json, from eval-loop/scripts/boxes/decide_rules.py).
 const RULES_FILE = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
 setRules(RULES_FILE)
-import { keptMarks, keptMarkLabel, searchOnLine, searchHeadline, searchSentence, traceTables, keptOffAim, servedWords, traceRows, traceWhy, traceTargetTitle, cutWords, NO_TRACE, replacedWords, answersRightWords, searchSplit, searchStatusOf, editCommitWords, restsOn as restsOnOf, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS } from './words.js'
+import { keptMarks, keptMarkLabel, searchOnLine, searchHeadline, searchSentence, traceTables, traceChecks, traceCheckName, keptOffAim, servedWords, traceRows, traceWhy, traceTargetTitle, cutWords, NO_TRACE, replacedWords, answersRightWords, searchSplit, searchStatusOf, editCommitWords, restsOn as restsOnOf, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS } from './words.js'
 import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
   SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
   DETAIL_PAGES, crumbText, backText, backFromGlossary, workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
@@ -2589,6 +2589,10 @@ test('what the server ranked for a question: the needed field, where it ranked o
   assert.equal(servedWords(cutRow), 'No: the response left it out')
   assert.equal(servedWords({ served: false, cut_by: 'not_picked' }), 'No')
   assert.equal(servedWords({ served: true }), 'Yes')
+  // In the response, and not because of this target: another target of the call got it.
+  assert.equal(servedWords({ served: true, for_target: false }), 'Yes, for another target')
+  assert.equal(servedWords({ served: true, for_target: true }), 'Yes')
+  assert.match(traceWhy({ ...target, rows: [{ ...cutRow, served: true, cut_by: null, for_target: false }] }), /and is in the response for another target of this call, not for this one\.$/)
   // A long list shows its first 15 and every needed field below them.
   const long = Array.from({ length: 30 }, (_, i) => row('s', 'x', i + 1, `s.f${i}`, i + 1, i + 1, false, 'top_hits', { needed: i === 27 }))
   assert.deepEqual(traceRows(long).map((r) => r.fused_rank), [...Array.from({ length: 15 }, (_, i) => i + 1), 28])
@@ -2606,4 +2610,26 @@ test('a search change kept on questions it did not aim at says so', () => {
   assert.equal(keptOffAim('b', moves), null)
   assert.equal(keptOffAim('', moves), null)
   assert.equal(keptOffAim('a', []), null)
+})
+
+test('a question page offers each search check that holds a trace, named by how it was ranked and who picked', () => {
+  // The owner wants to read the same call with no model and with the model. Each check that holds a trace for the
+  // question is a choice, the newest first, and the tables are of the one chosen.
+  const row = (check, at, mode, picking, field) => ({ check_run: check, started_at: at, model_version: 'c0ffee', search_mode: mode, picking,
+    qid: 'q', attempt: 1, seq: 1, target_index: 0, target_type: 'measure', target_text: 'x', fused_rank: 1, field_name: field, served: true })
+  const rows = [row('s-lx', '2026-12-15T07:00:00Z', 'lexical', 'unjudged', 'a.f'), row('s-smm', '2026-12-15T07:20:00Z', 'semantic+model', 'judged', 'a.g'),
+    row('s-sm', '2026-12-15T07:10:00Z', 'semantic', 'unjudged', 'a.h'), row('s-smm', '2026-12-15T07:20:00Z', 'semantic+model', 'judged', 'a.i')]
+  const checks = traceChecks(rows)
+  assert.deepEqual(checks.map((c) => [c.check_run, c.search_mode]), [['s-smm', 'semantic+model'], ['s-sm', 'semantic'], ['s-lx', 'lexical']])
+  assert.deepEqual(checks.map(traceCheckName), ['Embeddings, fields picked by the server’s model'.replace('’', "'"),
+    'Embeddings, top hits only (no model picked the fields)', 'Lexical, top hits only (no model picked the fields)'])
+  // The tables of the chosen check; the newest when none is chosen, or when the choice is not among them.
+  assert.equal(traceTables(rows).check_run, 's-smm')
+  assert.equal(traceTables(rows, 's-lx').check_run, 's-lx')
+  assert.deepEqual(traceTables(rows, 's-lx').tries[0].calls[0].targets[0].rows.map((r) => r.field_name), ['a.f'])
+  assert.equal(traceTables(rows, 'gone').check_run, 's-smm')
+  // A model that picked for some answers only, and a check stored with no mode (it says who picked by its trace).
+  assert.equal(traceCheckName({ search_mode: 'lexical+model-in-part' }), 'Lexical, the server’s model picked the fields of some answers and not of others'.replace('’', "'"))
+  assert.equal(traceCheckName({ search_mode: null, picking: 'judged' }), 'Fields picked by the server’s model'.replace('’', "'"))
+  assert.deepEqual(traceChecks([]), [])
 })

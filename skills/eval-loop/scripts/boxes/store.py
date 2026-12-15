@@ -184,7 +184,8 @@ def candidate_rows(run_id: str, target: str, events: list[dict[str, Any]]) -> li
                             "kind": kind, "source": source, "field": field, "cosine": c.get("cosine"),
                             "facet": c.get("facet"), "cosine_rank": c.get("cosine_rank"), "bm25": c.get("bm25"),
                             "keyword_rank": c.get("keyword_rank"), "kept": bool(c.get("kept")),
-                            "served": bool(c.get("served")), "picked_by_model": c.get("picked_by_model"),
+                            "served": bool(c.get("served")), "for_target": c.get("for_target"),
+                            "picked_by_model": c.get("picked_by_model"),
                             "cut_by": c.get("cut_by") or ""})
     return out
 

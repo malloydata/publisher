@@ -319,6 +319,18 @@ class TheServersOwnTrace(unittest.TestCase):
         rows = {c["id"]: c for c in mr.trace_of(a, ["dimension:a:f0", "dimension:a:f9"])["targets"][0]["candidates"]}
         self.assertEqual((rows["dimension:a:f9"]["picked_by_model"], rows["dimension:a:f9"]["served"], rows["dimension:a:f9"]["cut_by"]),
                          (False, True, ""))
+        # The row says so: the response holds it, and not for this target. The one this target got says that.
+        self.assertEqual((rows["dimension:a:f9"]["for_target"], rows["dimension:a:f0"]["for_target"]), (False, True))
+
+    def test_for_this_target_holds_with_no_model_too(self):
+        # With no model the picks are each target's top hits. A field served for another target of the call,
+        # and ranked below this target's top hits, is not this target's.
+        from boxes import measure_rules as mr
+        fx = self.fx["no_model"]
+        rows = {c["id"]: c for c in mr.trace_of(fx, fx["response_ids"] + ["measure:sites:avg_feeders"])["targets"][0]["candidates"]}
+        self.assertEqual((rows["measure:sites:avg_feeders"]["served"], rows["measure:sites:avg_feeders"]["for_target"]), (True, False))
+        top = rows["measure:checklists:avg_birds_per_checklist"]
+        self.assertEqual((top["served"], top["for_target"]), (True, True))
 
     def test_the_two_cuts_are_the_server_s_numbers(self):
         # Copies of the server's constants. In this repository the server's file is beside the skills.
