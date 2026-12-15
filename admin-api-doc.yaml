@@ -1403,7 +1403,7 @@ components:
         rowCount:
           type: integer
           format: int64
-          description: "The table's live rows as of this read, exact: read from the catalog's metadata, never estimated and never counted by scanning. Absent when the metadata does not account for every row"
+          description: "The table's live rows, exact, never estimated. On a table read, as of that read, from the catalog's metadata and never counted by scanning; absent when the metadata does not account for every row. A PUT answers with its own load's count instead (see that operation)"
         partitionedBy:
           type: array
           description: The table's partition spec in key order; empty when it is not partitioned

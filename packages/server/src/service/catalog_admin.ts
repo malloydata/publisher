@@ -544,6 +544,13 @@ export class CatalogAdmin {
          ) {
             return stats.rowCount;
          }
+         logger.debug("The catalog's metadata gives no exact row count", {
+            table: `${catalog}.${schema}.${table}`,
+            reason:
+               stats && "unsupported" in stats
+                  ? stats.unsupported
+                  : "deletes the catalog does not account for",
+         });
       } catch (error) {
          logger.warn("The catalog's metadata gave no row count", {
             error: redactSecrets(errMessage(error), "operator"),

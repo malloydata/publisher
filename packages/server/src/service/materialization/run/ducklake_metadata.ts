@@ -79,10 +79,11 @@ export async function metadataReader(
                ? `${ident(metadataSchema)}.${ident(table)}`
                : ident(table),
          lit: postgresLiteral,
-         // `pg_tables` lists a table the role cannot read too, so one it cannot read is not taken for absent.
+         // `pg_tables` lists a table the role cannot read too, so one it cannot read is not taken for absent; an
+         // unqualified name resolves through the whole search_path, so the check searches the same schemas.
          exists: (name) =>
-            "EXISTS (SELECT 1 FROM pg_catalog.pg_tables WHERE schemaname = " +
-            `${metadataSchema ? postgresLiteral(metadataSchema) : "current_schema()"} AND tablename = ${name})`,
+            "EXISTS (SELECT 1 FROM pg_catalog.pg_tables WHERE schemaname " +
+            `${metadataSchema ? `= ${postgresLiteral(metadataSchema)}` : "= ANY (current_schemas(false))"} AND tablename = ${name})`,
          run: (sql) =>
             rows(
                `SELECT * FROM postgres_query('${escapeSQL(database)}', '${escapeSQL(sql)}')`,
