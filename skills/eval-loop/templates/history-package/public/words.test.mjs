@@ -6,7 +6,7 @@ import { setRules, rule, testWords, flipWords, leftOutLines } from './words.js'
 // The rules the app shows, as the history model writes them (rules.json, from eval-loop/scripts/boxes/decide_rules.py).
 const RULES_FILE = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
 setRules(RULES_FILE)
-import { keptMarks, keptMarkLabel, searchOnLine, searchHeadline, searchSentence, traceTables, servedWords, traceRows, traceWhy, traceTargetTitle, cutWords, NO_TRACE, replacedWords, answersRightWords, searchSplit, searchStatusOf, editCommitWords, restsOn as restsOnOf, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS } from './words.js'
+import { keptMarks, keptMarkLabel, searchOnLine, searchHeadline, searchSentence, traceTables, keptOffAim, servedWords, traceRows, traceWhy, traceTargetTitle, cutWords, NO_TRACE, replacedWords, answersRightWords, searchSplit, searchStatusOf, editCommitWords, restsOn as restsOnOf, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS } from './words.js'
 import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
   SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
   DETAIL_PAGES, crumbText, backText, backFromGlossary, workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
@@ -2594,4 +2594,16 @@ test('what the server ranked for a question: the needed field, where it ranked o
   assert.deepEqual(traceRows(long).map((r) => r.fused_rank), [...Array.from({ length: 15 }, (_, i) => i + 1), 28])
   assert.equal(traceTables([]), null)
   assert.match(NO_TRACE, /^This record holds no trace of what the server ranked for this question/)
+})
+
+test('a search change kept on questions it did not aim at says so', () => {
+  // The owner's ruling of 2026-12-15: if it helps, keep it. The rule keeps a change that moved any question up and
+  // none down, and the page says when the questions it aimed at are not among them.
+  const moves = [{ qid: 'b', moved: 'gained' }, { qid: 'c', moved: 'gained' }, { qid: 'd', moved: 'same' }]
+  assert.equal(keptOffAim('a', moves), 'It was kept on 2 questions it did not aim at. The question it aimed at did not move.')
+  assert.equal(keptOffAim('a,e', moves.slice(0, 1)), 'It was kept on 1 question it did not aim at. The 2 questions it aimed at did not move.')
+  // An aimed question among those that moved up, no aim at all, or nothing moved up: nothing to say.
+  assert.equal(keptOffAim('b', moves), null)
+  assert.equal(keptOffAim('', moves), null)
+  assert.equal(keptOffAim('a', []), null)
 })

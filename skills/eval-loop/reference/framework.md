@@ -361,7 +361,8 @@ how the searches were ranked (lexical or embeddings), and two numbers ranked dif
 The search check sends each stored try's calls again, each under its own scope, on the edited model, and
 reads the same measure. So it says, for free, what an answer run on that model would read if the agent
 searched the same way. It waits until the server ranks a search, and a check with a call that errored is
-not compared.
+not compared. A change is kept there when any question moved up the ladder and none moved down, whether
+or not it aimed at the ones that moved.
 
 ### A question's series of tries
 

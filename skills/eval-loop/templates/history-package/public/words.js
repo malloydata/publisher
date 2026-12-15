@@ -3186,6 +3186,17 @@ export function traceWhy(target) {
     return isTrueish(r.served) ? `${where} and was served.${rule}` : `${where} and was not served: ${cutWords(r.cut_by)}.${rule}`
   }).join(' ')
 }
+/**
+ * Said of a change kept at the search check on questions it did not aim at (the search rule keeps a change that
+ * moved any question up the ladder and none down): `aimed` is its target_qids, `moves` its comparison's rows.
+ * Null when an aimed question is among those that moved up, when it aimed at none, or when nothing moved up.
+ */
+export function keptOffAim(aimed, moves) {
+  const mine = String(aimed ?? '').split(',').map((q) => q.trim()).filter(Boolean)
+  const up = (Array.isArray(moves) ? moves : []).filter((m) => m.moved === 'gained').map((m) => m.qid)
+  if (!mine.length || !up.length || mine.some((q) => up.includes(q))) return null
+  return `It was kept on ${plural(up.length, 'question')} it did not aim at. The ${mine.length === 1 ? 'question it aimed at' : `${mine.length} questions it aimed at`} did not move.`
+}
 /** Whether a sentence row is of a check convert_record.py made from one stored before this measure. */
 export const searchConverted = (c) => Number(c?.converted_tries ?? 0) > 0
 /** What a converted check is, as a sentence (rules.json search.sentence.converted). */

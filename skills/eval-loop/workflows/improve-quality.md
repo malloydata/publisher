@@ -146,9 +146,11 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       question that needed a listing is the plainest sign of a search
       failure worth fixing: the agent read a source's whole field list
       because no search returned the field, and that does not scale to a
-      large package. A change is kept when a question it aimed at moved up
-      the ladder (never, a listing, a later search, the first search) and
-      no question moved down. The rule is Diagnose's
+      large package. A change is kept when any question moved up the
+      ladder (never, a listing, a later search, the first search) and no
+      question moved down, whether or not the questions it aimed at moved:
+      if it helps, it is kept. When none of its aimed questions moved up,
+      the decision says so and it stays kept. The rule is Diagnose's
       (`search_fixable` in `scripts/boxes/diagnose_rules.py`): not returned,
       only under a sibling source, or only on a copy that gives another
       answer, for a field some answerer searched for. `R show` lists any

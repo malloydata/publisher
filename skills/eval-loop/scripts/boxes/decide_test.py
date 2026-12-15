@@ -12,20 +12,50 @@ def comparison(base_items, cand_items, base_ladder=None, cand_ladder=None):
                            scorecard(cand_items, totals={"ladder": cand_ladder}, measurement_id="ms-2"))
 
 
-def decided(base, cand, aims, **totals):
-    return decide.decide(comparison(base, cand, **totals), decide.SEARCH_RULE, aims, "cd-1")
+def decided(base, cand, aims, hidden=(), **totals):
+    return decide.decide(comparison(base, cand, **totals), decide.SEARCH_RULE, aims, "cd-1", hidden=hidden)
 
 
 class TheSearchRule(unittest.TestCase):
-    """Version 3: an edit kept at the search check improved at least one question it aimed at, and moved
-    no question down the ladder (never, a listing, a later search, the first search)."""
+    """Version 4, the owner's ruling of 2026-12-15 ("if it helps, keep it"): an edit is kept at the search
+    check when any question moved up the ladder (never, a listing, a later search, the first search) and no
+    question moved down, whether or not the questions it aimed at moved."""
 
     def test_kept_when_an_aimed_question_moved_up_and_none_moved_down(self):
         d = decided([("a", "listing", 1 / 3), ("b", "first_search", 1.0)],
                     [("a", "first_search", 1.0), ("b", "first_search", 1.0)], ["a"])
-        self.assertEqual((d.result, d.lost, d.rule["version"]), ("kept", [], 3))
-        self.assertEqual(d.reason, "kept: every item judged on both sides or neither; no aimed item got worse, "
-                                   "and 1 of 1 improved: a; no question moved down the ladder")
+        self.assertEqual((d.result, d.lost, d.rule["version"]), ("kept", [], 4))
+        self.assertEqual(d.reason, "kept: every item judged on both sides or neither; 1 question(s) moved up the "
+                                   "ladder: a (1 of the 1 it aimed at); no question moved down the ladder")
+        self.assertEqual(decide.reason_code(d), "search_rule_held")
+
+    def test_kept_on_questions_it_did_not_aim_at_and_the_decision_says_so(self):
+        # The storefront case: a change aimed at one question moved four others up and moved none down.
+        # Under version 3 it was dropped. It helped, so it is kept, and the decision says what it was kept on.
+        d = decided([("a", "never", 0.0), ("b", "listing", 1 / 3), ("c", "listing", 1 / 3)],
+                    [("a", "never", 0.0), ("b", "first_search", 1.0), ("c", "later_search", 2 / 3)], ["a"])
+        self.assertEqual((d.result, d.lost), ("kept", []))
+        self.assertEqual(d.reason, "kept: every item judged on both sides or neither; moved up on questions it did "
+                                   "not aim at: b, c; its aimed questions did not move; no question moved down the "
+                                   "ladder")
+
+    def test_still_dropped_when_it_helped_some_and_moved_one_down(self):
+        d = decided([("a", "never", 0.0), ("b", "listing", 1 / 3), ("c", "first_search", 1.0)],
+                    [("a", "never", 0.0), ("b", "first_search", 1.0), ("c", "listing", 1 / 3)], ["a"])
+        self.assertEqual((d.result, d.lost), ("dropped", ["c"]))
+        self.assertEqual(decide.reason_code(d), "no_question_moved_down")
+
+    def test_a_held_out_question_that_moved_is_counted_and_never_named(self):
+        base = [("a", "never", 0.0), ("h1", "listing", 1 / 3), ("h2", "first_search", 1.0), ("w", "listing", 1 / 3)]
+        up = decided(base, [("a", "never", 0.0), ("h1", "first_search", 1.0), ("h2", "first_search", 1.0), ("w", "first_search", 1.0)],
+                     ["a"], hidden={"h1", "h2"})
+        self.assertEqual(up.result, "kept")
+        self.assertIn("moved up on questions it did not aim at: w and 1 held out;", up.reason)
+        self.assertNotIn("h1", up.reason)
+        down = decided(base, [("a", "first_search", 1.0), ("h1", "listing", 1 / 3), ("h2", "never", 0.0), ("w", "listing", 1 / 3)],
+                       ["a"], hidden={"h1", "h2"})
+        self.assertEqual((down.result, down.lost), ("dropped", ["h2"]))
+        self.assertEqual(down.reason, "dropped: 1 question(s) moved down the ladder: 1 held out; items lost (1): 1 held out")
 
     def test_each_step_up_the_ladder_is_an_improvement(self):
         ladder = ["never", "listing", "later_search", "first_search"]
@@ -50,25 +80,24 @@ class TheSearchRule(unittest.TestCase):
         down = decided([("a", "listing", 2 / 3), ("b", "never", 0.0)], [("a", "listing", 1 / 3), ("b", "listing", 1 / 3)], ["b"])
         self.assertEqual((down.result, down.lost), ("dropped", ["a"]))
 
-    def test_dropped_when_no_aimed_question_improved(self):
+    def test_dropped_when_no_question_moved_up(self):
         items = [("a", "never", 0.0), ("b", "first_search", 1.0)]
         d = decided(items, items, ["a"])
-        self.assertEqual((d.result, d.reason), ("dropped", "dropped: no aimed item improved (1 aimed)"))
+        self.assertEqual((d.result, d.reason), ("dropped", "dropped: no question moved up the ladder"))
+        self.assertEqual(decide.reason_code(d), "a_question_moved_up")
 
     def test_an_aimed_question_that_stays_does_not_block_a_real_gain(self):
         d = decided([("spend", "never", 0.0), ("net", "never", 0.0)], [("spend", "later_search", 2 / 3), ("net", "never", 0.0)],
                     ["spend", "net"])
         self.assertEqual(d.result, "kept")
 
-    def test_with_no_question_named_the_ladder_total_must_rise(self):
+    def test_with_no_question_named_the_same_rule_holds(self):
         items = [("a", "listing", 1 / 3)]
-        self.assertEqual(decided(items, [("a", "first_search", 1.0)], [], base_ladder=1 / 3, cand_ladder=1.0).result, "kept")
-        d = decided(items, items, [], base_ladder=1 / 3, cand_ladder=1 / 3)
-        self.assertEqual((d.result, d.reason), ("dropped", "dropped: no aimed items, so ladder did not rise "
-                                                           "(0.333 -> 0.333)"))
+        d = decided(items, [("a", "first_search", 1.0)], [])
+        self.assertEqual((d.result, d.reason), ("kept", "kept: every item judged on both sides or neither; 1 question(s) "
+                                                        "moved up the ladder: a; no question moved down the ladder"))
         d = decided(items, items, [])
-        self.assertEqual((d.result, d.reason), ("undecided", "undecided: no aimed items, so ladder is missing on "
-                                                             "the base"))
+        self.assertEqual((d.result, d.reason), ("dropped", "dropped: no question moved up the ladder"))
 
     def test_an_item_judged_on_one_side_only_is_undecided_whatever_else_failed(self):
         d = decided([("a", "undecided", None), ("b", "first_search", 1.0)],
@@ -89,7 +118,7 @@ class RoutesRewritten(unittest.TestCase):
     def test_the_model_gained_a_definition_search_does_not_return_yet_is_not_worse(self):
         d = decided([("a", "no_route", None)], [("a", "never", 0.0)], ["a"])
         self.assertEqual((d.result, d.lost), ("dropped", []))
-        self.assertEqual(d.reason, "dropped: no aimed item improved (1 aimed); not found before or with it, and what "
+        self.assertEqual(d.reason, "dropped: no question moved up the ladder; not found before or with it, and what "
                                    "there is to find changed with the model: a (no_route -> never)")
 
     def test_the_model_lost_a_definition_of_a_question_that_never_got_its_field_is_no_improvement(self):

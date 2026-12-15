@@ -6856,7 +6856,10 @@ def measure_search(a, st: State) -> int:
     c = compare_box.compare(current, sc)
     store.write_comparison(c)
     cand = oc[1]
-    d = decide_box.decide(c, decide_box.SEARCH_RULE, cand.get("targets") or [], cid, at=now())
+    # A held-out question that moved is counted in the decision's reason and never named in it: R prints the
+    # reason, and the agent running the loop reads it.
+    held_out = {q for q, split in case_splits(a.set_dir).items() if split not in WORKING_SPLITS}
+    d = decide_box.decide(c, decide_box.SEARCH_RULE, cand.get("targets") or [], cid, at=now(), hidden=held_out)
     store.write_decision(d, c, loop=search_loop.bar(search_account(a, st, (d, c, sc)), d.result == "kept"))
     sr["decisions"].append([d.id, c.id])
     cand["search"] = {"result": d.result, "decision": d.id, "comparison": c.id, "scorecard": sc.id}

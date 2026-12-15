@@ -15,6 +15,9 @@ one of the checks below, which read only the comparison:
                 How an item moved is Compare's: its status first, then its
                 score. With no aimed items, the `otherwise` total check
                 applies instead.
+  any_gained    at least one item moved `gained`, as Compare moved it,
+                aimed at or not. The detail names the items, says how many
+                of the aimed ones are among them, and says so when none is.
   no_move       no item moved from a status in `from` to one in `to`. An
                 item the candidate does not hold has the status `unjudged`
                 names, when the condition names one. `said` gives the words
@@ -85,31 +88,34 @@ from boxes.decide_rules import speed  # noqa: F401  (the one speed test; query_r
 
 # The search check's keep rule. Its version is stored with each decision.
 #
-# 3 (2026-12-14): an edit kept at the search check improved at least one
-# question it aimed at, and moved no question down. A question's place is the
-# search ladder's (score_rules.SEARCH_LADDER): never, below a listing, below a
-# later search, below the first search. It is read on EVERY stored try of the
-# question: the question stands on the lowest rung any of its tries reached,
-# and between two questions on the same lowest rung the mean height of the
-# tries decides (score_search, `status` and `score`; compare.score_move). So
-# a question moved up when its worst try moved up, or its worst try stayed
-# and another rose; and down when its worst try fell, or stayed while another
-# fell. With no question named, the mean height over every judged question
-# must rise. "Found behind a field the route does not need" (shaky) and
-# exact recall are gone from the rule: neither says the agent had less work.
-# The owner confirmed this rule on 2026-12-14.
+# 4 (2026-12-15, the owner's ruling: "if it helps, keep it"): an edit is kept
+# at the search check when ANY question moved up the ladder and no question
+# moved down, whether or not the questions it aimed at moved. When none of
+# its aimed questions is among those that moved up, the decision says so and
+# stays kept. It is dropped when no question moved up, and when any moved
+# down. A question's place is the search ladder's
+# (score_rules.SEARCH_LADDER): never, below a listing, below a later search,
+# below the first search. It is read on EVERY stored try of the question: the
+# question stands on the lowest rung any of its tries reached, and between
+# two questions on the same lowest rung the mean height of the tries decides
+# (score_search, `status` and `score`; compare.score_move). So a question
+# moved up when its worst try moved up, or its worst try stayed and another
+# rose; and down when its worst try fell, or stayed while another fell.
+#
+# 3 (2026-12-14): at least one question it AIMED at moved up, and no question
+# moved down; with no question named, the mean height had to rise. A change
+# that helped only questions it did not aim at was dropped.
 #
 # 2: a question search found before that is not found with the edit is lost,
 # whatever it became.
-SEARCH_RULE_VERSION = 3
+SEARCH_RULE_VERSION = 4
 SEARCH_RULE: dict[str, Any] = {
     "name": "search_check_keep",
     "instrument": "search",
     "version": SEARCH_RULE_VERSION,
     "conditions": [
         {"name": "every_item_judged", "check": "all_judged", "required": True},
-        {"name": "aimed_items_improve", "check": "aimed_scores",
-         "otherwise": {"total": "ladder", "op": "rose"}},
+        {"name": "a_question_moved_up", "check": "any_gained"},
         {"name": "no_question_moved_down", "check": "none_lost",
          "said": {"held": "no question moved down the ladder",
                   "failed": "question(s) moved down the ladder"}},
@@ -162,6 +168,16 @@ def rerouted(c: values.Comparison, i: dict[str, Any]) -> bool:
         and a not in spec.found and b not in spec.found
 
 
+def names_of(qids: list[str], hidden: frozenset[str] | set[str] = frozenset(), each=str) -> str:
+    """Items by name, for a reason a person or the agent running the loop reads: one in `hidden` (a held-out
+    question) is counted and never named. `each` says one shown item (its id, or its id and what it moved
+    between)."""
+    shown = [each(q) for q in qids if q not in hidden]
+    n = len(qids) - len(shown)
+    held = f"{n} held out" if n else ""
+    return ", ".join(shown) + (f" and {held}" if shown and held else held)
+
+
 def no_aims(cond: dict[str, Any], c: values.Comparison, aside: list[str]) -> tuple[bool | None, str]:
     o = cond["otherwise"]
     ok, detail = total_check(c, o["total"], o["op"])
@@ -170,8 +186,8 @@ def no_aims(cond: dict[str, Any], c: values.Comparison, aside: list[str]) -> tup
     return ok, f"no aimed items, so {detail}"
 
 
-def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str],
-             keep: dict[str, Any] | None = None) -> tuple[bool | None, str]:
+def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str], keep: dict[str, Any] | None = None,
+             hidden: frozenset[str] | set[str] = frozenset()) -> tuple[bool | None, str]:
     check = cond["check"]
     aside = [q for q in aims if any(i["qid"] == q and i["moved"] == "set_aside" for i in c.items)]
     aims = [q for q in aims if q not in aside]
@@ -211,6 +227,24 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str],
         if not rose:
             return False, f"no aimed item improved ({len(aims)} aimed){said}"
         return True, f"no aimed item got worse, and {len(rose)} of {len(aims)} improved: {', '.join(rose)}{said}"
+    if check == "any_gained":
+        up = [i["qid"] for i in judged(c) if i["moved"] == "gained"]
+        by = {i["qid"]: i for i in c.items}
+        changed = [f"{q} ({by[q]['base_status']} -> {by[q]['candidate_status']})"
+                   for q in aims if q in by and rerouted(c, by[q])]
+        said = (f"; not found before or with it, and what there is to find changed with the model: "
+                f"{', '.join(changed)}" if changed else "")
+        if aside:
+            said += f"; aimed at and set aside, so not read: {', '.join(aside)}"
+        if not up:
+            return False, f"no question moved up the ladder{said}"
+        mine = [q for q in aims if q in up]
+        if aims and not mine:
+            # Kept all the same when nothing moved down: it helped. The decision says what it was kept on.
+            return True, (f"moved up on questions it did not aim at: {names_of(up, hidden)}; its aimed questions "
+                          f"did not move{said}")
+        return True, (f"{len(up)} question(s) moved up the ladder: {names_of(up, hidden)}"
+                      + (f" ({len(mine)} of the {len(aims)} it aimed at)" if aims else "") + said)
     if check == "all_judged":
         one = [i["qid"] for i in c.items if i["moved"] == "undecided"]
         if one:
@@ -233,8 +267,9 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str],
         hit = [i for i in judged(c) if i["moved"] == "lost"]
         said = cond.get("said") or {}
         if hit:
-            named = ", ".join(f"{i['qid']} ({i['base_status']} -> {i['candidate_status']})" for i in hit)
-            return False, f"{len(hit)} {said.get('failed') or 'item(s) got worse'}: {named}"
+            by = {i["qid"]: i for i in hit}
+            which = names_of(list(by), hidden, lambda q: f"{q} ({by[q]['base_status']} -> {by[q]['candidate_status']})")
+            return False, f"{len(hit)} {said.get('failed') or 'item(s) got worse'}: {which}"
         return True, said.get("held") or "no item got worse"
     if check == "total_above":
         x = c.candidate_totals.get(cond["total"])
@@ -270,24 +305,28 @@ def evaluate(cond: dict[str, Any], c: values.Comparison, aims: list[str],
     if check == "latency_keep":
         return latency_condition(cond, c, aims)
     raise ValueError(f"Invalid keep rule condition {cond.get('name')!r}: unknown check {check!r}. "
-                     f"Fix: use all_judged, aimed_gained, aimed_scores, no_move, none_lost, total, total_above, no_status, "
+                     f"Fix: use all_judged, any_gained, aimed_gained, aimed_scores, no_move, none_lost, total, total_above, no_status, "
                      f"no_slower, answer_keep or latency_keep.")
 
 
 def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = None,
-           candidate_id: str = "", at: str = "", keep: dict[str, Any] | None = None) -> values.Decision:
+           candidate_id: str = "", at: str = "", keep: dict[str, Any] | None = None,
+           hidden: frozenset[str] | set[str] | tuple[str, ...] = frozenset()) -> values.Decision:
     """The Decision: `rule` applied to Comparison `c` for the items the
     candidate aimed at. `keep` is the answer keep rule's reading of this same
     Comparison when the caller already holds it (accept.py writes it into its
     result beside the Comparison): the answer conditions are then read from
-    it, not worked out again (keep_answer.read). It changes nothing else."""
+    it, not worked out again (keep_answer.read). It changes nothing else.
+    `hidden` are the items a reason must not name (the held-out questions): a
+    reason counts them. The Decision's `lost` still holds every lost item."""
+    hidden = frozenset(hidden)
     if rule.get("instrument") != c.instrument:
         raise ValueError(f"Refused: rule {rule.get('name')!r} is for the {rule.get('instrument')} instrument, "
                          f"and the comparison is of {c.instrument}.")
     aims = list(aims or [])
     conds = []
     for cond in rule["conditions"]:
-        got = evaluate(cond, c, aims, keep)
+        got = evaluate(cond, c, aims, keep, hidden)
         # A condition that applies a rule with its own reason codes
         # (latency_keep) adds the code R records beside its words.
         conds.append({"name": cond["name"], "held": got[0], "detail": got[1], **({"code": got[2]} if len(got) > 2 else {})})
@@ -305,7 +344,7 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
         result = "dropped" if first["held"] is False else "undecided"
         reason = f"{result}: {first['detail']}"
         if result == "dropped" and lost:
-            reason += f"; items lost ({len(lost)}): {', '.join(lost)}"
+            reason += f"; items lost ({len(lost)}): {names_of(lost, hidden)}"
     elif rule.get("in_order"):
         result = "kept"
         reason = "kept: " + "; ".join(x["detail"] for x in conds)
@@ -316,7 +355,7 @@ def decide(c: values.Comparison, rule: dict[str, Any], aims: list[str] | None = 
         result = "dropped"
         reason = "dropped: " + "; ".join(x["detail"] for x in conds if x["held"] is False)
         if lost:
-            reason += f"; items lost ({len(lost)}): {', '.join(lost)}"
+            reason += f"; items lost ({len(lost)}): {names_of(lost, hidden)}"
     elif any(x["held"] is None for x in conds):
         result = "undecided"
         reason = "undecided: " + "; ".join(x["detail"] for x in conds if x["held"] is None)

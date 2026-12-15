@@ -311,6 +311,10 @@
   "retrieval": "The search tool"
  },
  "reasons": {
+  "a_question_moved_up": {
+   "result": "dropped",
+   "words": "search got better for no question"
+  },
   "aborted": {
    "result": "undecided",
    "words": "most calls of its After replay failed"
@@ -473,7 +477,7 @@
   },
   "search_rule_held": {
    "result": "kept",
-   "words": "kept at the search check: search got better for the questions it was aimed at and moved no question down"
+   "words": "kept at the search check: search got better for at least one question and moved no question down"
   },
   "search_undecided": {
    "result": "undecided",
@@ -622,6 +626,7 @@
    "search_rule_held",
    "search_gain_held",
    "every_item_judged",
+   "a_question_moved_up",
    "aimed_items_improve",
    "no_question_moved_down",
    "search_undecided"

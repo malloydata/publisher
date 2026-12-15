@@ -3508,6 +3508,26 @@ class SearchFirstTest(Base):
     def phase(self):
         return json.loads(self.R("show", "--json")[1])["phase"]
 
+    def test_a_search_change_that_helps_questions_it_did_not_aim_at_is_kept_and_says_so(self):
+        # The owner's ruling of 2026-12-15, "if it helps, keep it" (search rule version 4). The edit is aimed
+        # at q3, which needs the city. It returns the region and not the city: q0, q1 and q2 move up, q3 does
+        # not, and nothing moves down. Version 3 dropped it. A held-out question that moved is counted in the
+        # reason R prints and never named.
+        self.baseline()
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q3", "--title", "helps others")
+        self.served = "good"
+        splits = record.case_splits(self.set)
+        with mock.patch.object(record, "case_splits", lambda d: {**splits, "q1": "holdout"}):
+            self.R("measure", "--search")
+        c1 = self.state()["candidates"]["1"]
+        self.assertEqual((c1["last"], c1["search"]["result"], c1["selection"]), ("kept", "kept", "search"))
+        self.assertIn("moved up on questions it did not aim at: q0, q2 and 1 held out; its aimed questions did not "
+                      "move; no question moved down the ladder", self.err)
+        self.assertNotIn("q1", self.err.split("moved up on questions it did not aim at")[1].split("\n")[0])
+        d = [r for r in self.rows("opt_decision__") if r["result"] == "kept"]
+        self.assertEqual([(r["rule"], r["rule_version"], r["reason"]) for r in d], [("search_check_keep", "4", "search_rule_held")])
+
     def test_search_first_drops_for_free_keeps_tries_again_and_asks_for_the_answer_check(self):
         self.baseline()
         wf = self.state()["workflow"]

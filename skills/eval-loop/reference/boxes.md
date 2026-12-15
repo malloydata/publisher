@@ -147,9 +147,9 @@ The number is said in one sentence, per stored try (`score_rules.search_sentence
 reads the same measure off its own agent's calls (`score_search.reading`), and reads a right try by its
 own final query's fields too (`score_answer.own_route`).
 
-The keep rule is `decide.SEARCH_RULE`, written as data, version 3: every item is judged on both sides or
-neither (else the decision is undecided); no aimed item moved down the ladder and at least one moved up
-(with none named, the `ladder` total rises); and no item moved down. An item moved when its status did, or
+The keep rule is `decide.SEARCH_RULE`, written as data, version 4: every item is judged on both sides or
+neither (else undecided); at least one item moved up the ladder, aimed at or not (the
+decision says so when no aimed item did); and no item moved down. An item moved when its status did, or
 its score on the same status. An item with no route on one side and `never` on the other is neither better
 nor worse: what there is to find changed with the model. Compare refuses two Scorecards whose searches were
 ranked differently (lexical against embeddings).
@@ -486,7 +486,7 @@ nothing else. It takes:
    verdict with its item's hashes (`values.stamp`) and names the Scorer and
    the two versions on the Scorecard.
 3. A keep rule in `boxes/decide.py`, using the checks Decide has
-   (`all_judged`, `aimed_gained`, `aimed_scores`, `no_move`, `total`,
+   (`all_judged`, `any_gained`, `aimed_gained`, `aimed_scores`, `no_move`, `total`,
    `total_above`, `no_status`, `no_slower`, `answer_keep`). Add a check only
    when no rule can be written without one.
 4. `SPEC = instruments.Instrument(...)` in the Score module: its name, its
