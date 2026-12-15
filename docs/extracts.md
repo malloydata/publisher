@@ -50,7 +50,13 @@ the rules below, but it is not the primary model: nothing checks the string agai
 Every model in the package reads the copy, not only the file that declares the extract. A load
 reads each `.malloy` file in the package for its declarations, so a model that reaches a target
 through an import of an import, or by its table name without importing it, is answered from the
-copy too. An entry model does not need to import a file for its extracts to serve.
+copy too. Two exceptions:
+
+- A file under a directory whose name starts with a dot (`.drafts/a.malloy`) is read only when a
+  model imports it. Its extracts are not declared otherwise.
+- A view target (`s -> v`) is answered from the copy only in a model that imports the declaring
+  file whole. A model that imports only `s` from it is refused, since the copy's query is not in
+  its scope. Its message names the file to import whole.
 
 **Terms.** The *origin* is the connection the extract query reads. The *destination* is the
 DuckLake catalog the copy is written into: the storage destination over the managed connection
