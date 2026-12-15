@@ -413,6 +413,16 @@ HARNESS_ROW_LIMIT = 100_000
 ROW_LIMIT_ENV = "PUBLISHER_DEFAULT_QUERY_ROW_LIMIT"
 
 
+# The chat model that picks the fields of a get_context answer (the server's `retrieval.llm`), by the
+# variables that set it, and the Google credentials a vertex model reads. Only the provider and the model
+# are ever printed: the others are a secret, a project, a region or a path.
+LLM_PREFIX = "PUBLISHER_RETRIEVAL_LLM_"
+LLM_PROVIDER, LLM_MODEL = LLM_PREFIX + "PROVIDER", LLM_PREFIX + "MODEL"
+OLD_LLM_KEY = "LLM_API_KEY"   # deprecated alias of the model's key, still read by the server
+PICKER_SETTINGS = (LLM_PROVIDER, LLM_MODEL, LLM_PREFIX + "PROJECT_ID", LLM_PREFIX + "LOCATION", LLM_PREFIX + "API_KEY",
+                   LLM_PREFIX + "BASE_URL", LLM_PREFIX + "CREDENTIAL_FILE", "GOOGLE_APPLICATION_CREDENTIALS")
+
+
 # The server's logs store holds every earlier query and tool call on that
 # server, and its built-in `logs` environment serves them, so an answerer could
 # look up how an earlier attempt answered. The environment also changes what a
@@ -423,10 +433,20 @@ ROW_LIMIT_ENV = "PUBLISHER_DEFAULT_QUERY_ROW_LIMIT"
 LOGS_ENV = "PUBLISHER_LOGS_ENABLED"
 
 
-def server_env(base: dict[str, str], root: pathlib.Path, derived: bool) -> dict[str, str]:
-    """The environment every harness server starts with."""
+def server_env(base: dict[str, str], root: pathlib.Path, derived: bool, picker: bool = True) -> dict[str, str]:
+    """The environment every harness server starts with. The settings of the chat model that picks the
+    fields of a get_context answer (PICKER_SETTINGS) go to the server when they are set, so a model server
+    the harness starts picks with the model by default. `picker` False keeps the model's own settings from
+    a server no answerer searches (the truth server): a model there would be paid for at every index
+    build. The Google credentials stay, since a package may read a warehouse with them."""
     env = {**base, ("PUBLISHER_ROOT" if derived else "SERVER_ROOT"): str(root),
            LOGS_ENV: "false"}
+    for name in PICKER_SETTINGS:
+        if (base.get(name) or "").strip():
+            env[name] = base[name]
+    if not picker:
+        for name in [k for k in env if k.startswith(LLM_PREFIX) or k == OLD_LLM_KEY]:
+            del env[name]
     if not derived:
         env[ROW_LIMIT_ENV] = str(HARNESS_ROW_LIMIT)
     return env
@@ -618,9 +638,6 @@ def has_embedding_key(env: dict[str, str]) -> bool:
     return any((env.get(k) or "").strip() for k in (EMBEDDING_KEY, OLD_EMBEDDING_KEY))
 
 
-LLM_PROVIDER = "PUBLISHER_RETRIEVAL_LLM_PROVIDER"
-
-
 def picker_note(env: dict[str, str], config: dict | None) -> str | None:
     """The line for a server with no chat model to pick the fields of a get_context answer
     (`retrieval.llm`, by the environment or the config file), or None. With none the server serves each
@@ -630,6 +647,70 @@ def picker_note(env: dict[str, str], config: dict | None) -> str | None:
         return None
     return ("  ! get_context is serving each target's top 2 measures and top 5 dimensions: no model picks. "
             "Set PUBLISHER_RETRIEVAL_LLM_PROVIDER, _MODEL and _API_KEY to turn the picker on.")
+
+
+def picker_line(env: dict[str, str], config: dict | None) -> str:
+    """What a start says about who picks the fields: the provider and the model when a chat model is
+    configured, with the NAMES of the model's other settings that are set, else `picker_note`. No value of a
+    key, a project, a region or a path is ever in it."""
+    if picker_note(env, config):
+        return picker_note(env, config)
+    said = "  the server's model picks the fields of get_context answers: "
+    if (env.get(LLM_PROVIDER) or "").strip():
+        also = [k for k in PICKER_SETTINGS if k not in (LLM_PROVIDER, LLM_MODEL) and (env.get(k) or "").strip()]
+        model = (env.get(LLM_MODEL) or "").strip() or f"no {LLM_MODEL} (the server needs one with a provider)"
+        return said + f"{env[LLM_PROVIDER].strip()}, {model}" + (f" (also set: {', '.join(also)})" if also else "")
+    llm = (config or {}).get("retrieval", {}).get("llm") or {}
+    return said + f"{llm.get('provider')}, {llm.get('model') or 'no model named'} (from publisher.config.json)"
+
+
+# How many times, and how far apart, a start asks the server which mode it ended up in. A server whose
+# index is still building answers `indexing`; the wait for the index itself is `--warm-retrieval`'s.
+MODE_TRIES, MODE_PAUSE_S = 10, 1.0
+
+
+def search_mode_line(mcp_port: int, environment: str, package: str, env: dict[str, str], config: dict | None,
+                     call=None, pause: float = MODE_PAUSE_S, tries: int = MODE_TRIES) -> tuple[str, str]:
+    """(mode, line): the search mode the server ended up in, read off one get_context answer and never off a
+    setting. The mode is the one a search check stores (measure_rules.search_mode_said): how the search was
+    ranked, with `+model` when the server's model picked the fields. When the model's settings are set and
+    the answer was not picked by a model, the line says so: a flag, never a refusal. ("", line) when the
+    server ranked no search in `tries` asks."""
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    from boxes import measure_rules
+    if call is None:
+        import run_baseline
+        call = run_baseline.mcp_call
+    payload, why = None, "it sent no answer"
+    for n in range(tries):
+        try:
+            got = call(f"http://localhost:{mcp_port}/mcp", "get_context", warm_arguments(environment, package), timeout=120)
+        except Exception as e:  # noqa: BLE001
+            got, why = None, f"the call failed ({str(e)[:120]})"
+        if isinstance(got, dict) and got.get("retrieval") in measure_rules.RANKED_WORDS:
+            payload = got
+            break
+        if isinstance(got, dict):
+            why = f"it answered retrieval: {got.get('retrieval')!r}"
+        if n + 1 < tries:
+            time.sleep(pause)
+    if payload is None:
+        return "", (f"  ! search mode not read: the server ranked no search in {tries} asks ({why}). Each "
+                    f"measurement reads it from its own answers")
+    picked = measure_rules.picked(payload)
+    mode = measure_rules.search_mode_said([(payload["retrieval"], picked)])
+    ranked = f"ranked by {measure_rules.RANKED_WORDS[payload['retrieval']]}"
+    wanted = picker_note(env, config) is None
+    if picked == "model":
+        return mode, f"  search mode: {mode} ({ranked}, fields picked by the server's model {payload.get('judge_model')})"
+    if picked == "degraded":
+        return mode, (f"  ! search mode: {mode} ({ranked}): the model's settings are set and its picking step did not "
+                      f"answer for this search, so its fields were top hits. Fix: check its key and the server's "
+                      f"log, then start it again")
+    if wanted:
+        return mode, (f"  ! search mode: {mode} ({ranked}, top hits only): the model's settings are set and the answer "
+                      f"names no model, so the server did not take them. Fix: read the server's log, then start it again")
+    return mode, f"  search mode: {mode} ({ranked}, top hits only: no model picks)"
 
 
 def retrieval_note(env: dict[str, str]) -> str | None:
@@ -740,7 +821,8 @@ def main(argv: list[str] | None = None) -> int:
         a.mcp_port = a.mcp_port or cfg.get(a.role, "mcp_port")
         a.warm_retrieval = a.warm_retrieval or warm_by_default(
             a.role, a.no_warm_retrieval, os.environ)
-        if a.role == "model" and a.warm_retrieval:
+        if a.role == "model":
+            # Named for the warm-up, and for the line that says which search mode the server ended up in.
             a.environment = a.environment or cfg.get("model", "environment")
             a.package = a.package or cfg.get("model", "package")
     elif not a.server_root:
@@ -818,7 +900,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"history package: {laid}")
     changed, previous = (write_config(root, role_config(cfg, a.role))
                          if cfg is not None else (False, None))
-    env = server_env(os.environ, root, derived)
+    env = server_env(os.environ, root, derived, picker=a.role != "truth")
     if cfg is not None and a.role == "model" and cfg.get("model", "versioning") is not None:
         # Unset leaves the server's default (on, from 0.13).
         env["PUBLISHER_PACKAGE_VERSIONING"] = "on" if cfg.versioned() else "off"
@@ -841,8 +923,7 @@ def main(argv: list[str] | None = None) -> int:
             served_config = json.loads((root / "publisher.config.json").read_text())
         except (OSError, ValueError):
             served_config = None
-        if picker_note(env, served_config):
-            print(picker_note(env, served_config))
+        print(picker_line(env, served_config))
     cmd = server_cmd(server, root, a.port, a.mcp_port, seed, derived,
                      simulate=a.materialize_simulate)
     if a.materialize_simulate:
@@ -896,6 +977,9 @@ def main(argv: list[str] | None = None) -> int:
                 # embedding provider is ready, as lexical, and the line says so.
                 if status not in ("ready", "lexical"):
                     return 3
+            if a.role != "truth" and a.environment and a.package:
+                # The mode it ended up in, from an answer: what R pins and every search number names.
+                print(search_mode_line(a.mcp_port, a.environment, a.package, env, served_config)[1])
             return 0
         time.sleep(1)
     # Stopped, not left running. A server still starting may or may not have

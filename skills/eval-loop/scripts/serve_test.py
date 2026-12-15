@@ -16,7 +16,9 @@ import io
 import contextlib
 import itertools
 import json
+import os
 import pathlib
+import signal
 import sys
 import tempfile
 import unittest
@@ -675,6 +677,143 @@ class ServerEnv(unittest.TestCase):
             self.assertEqual(env["PUBLISHER_LOGS_ENABLED"], "false")
         self.assertEqual(serve.server_env({}, pathlib.Path("/r"), True)["PUBLISHER_ROOT"], "/r")
         self.assertEqual(serve.server_env({}, pathlib.Path("/r"), False)["SERVER_ROOT"], "/r")
+
+
+class ThePickerIsOnWhenItsSettingsAre(unittest.TestCase):
+    """The owner's ruling of 2026-12-15: a server the harness starts picks with the server's model whenever
+    the model's settings are in the environment. The harness passes them on by name, says which mode the
+    server ended up in, and never prints a value that is a secret or names a project or a path."""
+    VERTEX = {"PUBLISHER_RETRIEVAL_LLM_PROVIDER": "vertex", "PUBLISHER_RETRIEVAL_LLM_MODEL": "a-chat-model",
+              "PUBLISHER_RETRIEVAL_LLM_PROJECT_ID": "my-project", "PUBLISHER_RETRIEVAL_LLM_LOCATION": "a-region",
+              "GOOGLE_APPLICATION_CREDENTIALS": "/keys/adc.json"}
+
+    def test_every_setting_of_the_model_reaches_the_model_server(self):
+        every = {k: f"v-{n}" for n, k in enumerate(serve.PICKER_SETTINGS)}
+        env = serve.server_env({**every, "OTHER": "x"}, pathlib.Path("/r"), True)
+        for k, v in every.items():
+            self.assertEqual(env[k], v, k)
+        self.assertEqual(set(serve.PICKER_SETTINGS), {
+            "PUBLISHER_RETRIEVAL_LLM_PROVIDER", "PUBLISHER_RETRIEVAL_LLM_MODEL", "PUBLISHER_RETRIEVAL_LLM_PROJECT_ID",
+            "PUBLISHER_RETRIEVAL_LLM_LOCATION", "PUBLISHER_RETRIEVAL_LLM_API_KEY", "PUBLISHER_RETRIEVAL_LLM_BASE_URL",
+            "PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE", "GOOGLE_APPLICATION_CREDENTIALS"})
+
+    def test_the_truth_server_gets_no_model(self):
+        # No answerer searches the truth server, and a model there would be paid for at every index build.
+        # The Google credentials stay: a truth package may read a warehouse with them.
+        env = serve.server_env({**self.VERTEX, "PUBLISHER_RETRIEVAL_LLM_API_KEY": "s3cret"}, pathlib.Path("/r"), True,
+                               picker=False)
+        self.assertEqual([k for k in env if k.startswith("PUBLISHER_RETRIEVAL_LLM_")], [])
+        self.assertEqual(env["GOOGLE_APPLICATION_CREDENTIALS"], "/keys/adc.json")
+
+    def test_the_start_says_the_model_is_on_and_prints_no_secret_project_or_path(self):
+        env = {**self.VERTEX, "PUBLISHER_RETRIEVAL_LLM_API_KEY": "s3cret", "PUBLISHER_RETRIEVAL_LLM_BASE_URL": "https://h/v1"}
+        line = serve.picker_line(env, None)
+        self.assertEqual(line, "  the server's model picks the fields of get_context answers: vertex, a-chat-model "
+                               "(also set: PUBLISHER_RETRIEVAL_LLM_PROJECT_ID, PUBLISHER_RETRIEVAL_LLM_LOCATION, "
+                               "PUBLISHER_RETRIEVAL_LLM_API_KEY, PUBLISHER_RETRIEVAL_LLM_BASE_URL, "
+                               "GOOGLE_APPLICATION_CREDENTIALS)")
+        for value in ("s3cret", "my-project", "a-region", "/keys/adc.json", "https://h/v1"):
+            self.assertNotIn(value, line)
+        # Named in the config file instead: said as that, with no value read from the environment.
+        self.assertEqual(serve.picker_line({}, {"retrieval": {"llm": {"provider": "openai", "model": "m"}}}),
+                         "  the server's model picks the fields of get_context answers: openai, m (from "
+                         "publisher.config.json)")
+        # With none, the line a person already knows, and the server starts all the same.
+        self.assertEqual(serve.picker_line({}, None), serve.picker_note({}, None))
+        self.assertIn("no model picks", serve.picker_line({"PUBLISHER_RETRIEVAL_LLM_MODEL": "m"}, None))
+
+    def answers(self, *payloads):
+        sent = []
+        it = iter(payloads)
+
+        def call(url, tool, args, timeout=None, headers=None):
+            sent.append((url, tool, args))
+            return next(it)
+        return call, sent
+
+    def test_the_readiness_line_says_the_mode_the_server_ended_up_in(self):
+        on = {"retrieval": "semantic", "judge_model": "vertex/a-chat-model", "ranking": "relevance", "sources": []}
+        call, sent = self.answers({"retrieval": "indexing"}, on)
+        mode, line = serve.search_mode_line(4987, "e", "p", self.VERTEX, None, call=call, pause=0)
+        self.assertEqual((mode, line), ("semantic+model", "  search mode: semantic+model (ranked by embeddings, fields "
+                                                         "picked by the server's model vertex/a-chat-model)"))
+        self.assertEqual([(u, t) for u, t, _ in sent], [("http://localhost:4987/mcp", "get_context")] * 2)
+        # No settings: lexical, top hits only.
+        call, _ = self.answers({"retrieval": "lexical", "judge_model": "off", "sources": []})
+        self.assertEqual(serve.search_mode_line(4987, "e", "p", {}, None, call=call, pause=0),
+                         ("lexical", "  search mode: lexical (ranked by keywords, top hits only: no model picks)"))
+
+    def test_settings_that_are_set_and_a_model_that_did_not_pick_is_said_plainly(self):
+        # A dead key: the server starts, ranks, and its model's step does not answer. Not a refusal: a line.
+        off = {"retrieval": "semantic", "judge_model": "vertex/a-chat-model", "ranking": "search", "sources": [],
+               "warnings": ["The final ranking step did not answer."]}
+        call, _ = self.answers(off)
+        mode, line = serve.search_mode_line(4987, "e", "p", self.VERTEX, None, call=call, pause=0)
+        self.assertEqual(mode, "semantic+model-in-part")
+        self.assertIn("! search mode: semantic+model-in-part", line)
+        self.assertIn("the model's settings are set and its picking step did not answer", line)
+        self.assertIn("check its key", line)
+        # Settings set, and the answer names no model: the server did not take them.
+        call, _ = self.answers({"retrieval": "lexical", "judge_model": "off", "sources": []})
+        mode, line = serve.search_mode_line(4987, "e", "p", self.VERTEX, None, call=call, pause=0)
+        self.assertEqual(mode, "lexical")
+        self.assertIn("! search mode: lexical", line)
+        self.assertIn("the model's settings are set and the answer names no model", line)
+
+    def test_a_start_passes_the_settings_on_and_says_the_mode_and_prints_no_secret(self):
+        # End to end with a fake server: a process that says it is ready, and a get_context that answers
+        # as a server whose model picked.
+        import run_baseline
+        d = a_set(TOML)
+        root = pathlib.Path(tempfile.mkdtemp(prefix="serve-root-"))
+        pub = pathlib.Path(tempfile.mkdtemp(prefix="serve-pub-"))
+        (pub / "dist").mkdir()
+        (pub / "dist" / "server.mjs").write_text("")
+        ready = [sys.executable, "-c", "import time; print('PUBLISHER_READY load_errors=0', flush=True); time.sleep(30)"]
+        seen, asked = {}, []
+        real_popen = serve.subprocess.Popen
+
+        def spy(cmd, **kwargs):
+            seen.update(kwargs["env"])
+            return real_popen(cmd, **kwargs)
+
+        def answer(url, tool, args, timeout=None, headers=None):
+            asked.append((url, args["scopes"]))
+            return {"retrieval": "lexical", "judge_model": "vertex/a-chat-model", "ranking": "relevance", "sources": []}
+        env = {**self.VERTEX, "PUBLISHER_RETRIEVAL_LLM_API_KEY": "s3cret"}
+        out = io.StringIO()
+        try:
+            with mock.patch.dict(os.environ, env), mock.patch.object(serve, "listening", return_value=False), \
+                 mock.patch.object(serve, "alive", return_value=True), mock.patch.object(serve, "server_cmd", return_value=ready), \
+                 mock.patch.object(serve.subprocess, "Popen", side_effect=spy), \
+                 mock.patch.object(run_baseline, "mcp_call", answer), contextlib.redirect_stdout(out):
+                code = serve.main(["--role", "model", "--set", str(d), "--server-root", str(root),
+                                   "--publisher-dir", str(pub), "--wait", "20", "--no-warm-retrieval"])
+        finally:
+            pid = json.loads((root / "publisher.pid").read_text())["pid"] if (root / "publisher.pid").exists() else None
+            if pid:
+                os.killpg(pid, signal.SIGTERM)
+        said = out.getvalue()
+        self.assertEqual(code, 0, said)
+        for k, v in env.items():
+            self.assertEqual(seen.get(k), v, k)
+        self.assertIn("the server's model picks the fields of get_context answers: vertex, a-chat-model", said)
+        self.assertIn("  search mode: lexical+model (ranked by keywords, fields picked by the server's model "
+                      "vertex/a-chat-model)", said)
+        self.assertLess(said.index("serving: "), said.index("search mode: "))
+        self.assertEqual(len(asked), 1)
+        for value in ("s3cret", "my-project", "a-region", "/keys/adc.json"):
+            self.assertNotIn(value, said)
+
+    def test_a_server_that_never_ranks_the_probe_says_the_mode_was_not_read(self):
+        call, sent = self.answers(*[{"retrieval": "indexing"}] * 3)
+        mode, line = serve.search_mode_line(4987, "e", "p", {}, None, call=call, pause=0, tries=3)
+        self.assertEqual((mode, len(sent)), ("", 3))
+        self.assertIn("search mode not read", line)
+
+        def boom(url, tool, args, timeout=None, headers=None):
+            raise OSError("refused")
+        self.assertIn("search mode not read", serve.search_mode_line(4987, "e", "p", {}, None, call=boom, pause=0, tries=2)[1])
 
 
 if __name__ == "__main__":

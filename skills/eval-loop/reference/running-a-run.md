@@ -88,7 +88,8 @@ eval.py check --set <set>
 #    Readiness and the retrieval reasons (indexing, lexical, no-credential, credential-withheld,
 #    vectors-rebuilding, vectors-rebuild-failed, cooldown) are in reference/pinning-a-run.md.
 #    Semantic retrieval needs PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY in the server's
-#    environment; the Publisher does not read OPENAI_API_KEY.
+#    environment; the Publisher does not read OPENAI_API_KEY. The chat model that picks
+#    the fields is on when its settings are exported (reference/setting-up-a-set.md).
 eval.py serve model --set <set> --warm-retrieval \
   [--allow-proxy]   # required for a `publisher`-type (proxied) connection
 eval.py serve truth --set <set> [--allow-proxy]

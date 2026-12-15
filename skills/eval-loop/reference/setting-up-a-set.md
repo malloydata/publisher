@@ -41,6 +41,28 @@ after each edit.
   build`) is used when there is one.
 - `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` exported, for semantic retrieval.
   Without it the model server ranks lexically and says so on start.
+- The chat model that picks the fields of a `get_context` answer, exported
+  the same way. `serve` passes these to the model server whenever they are
+  set, so the model picks by default. With none set the server returns each
+  target's top 2 measures and top 5 dimensions, `serve` says so, and the
+  run goes on. For a Vertex model:
+
+      export PUBLISHER_RETRIEVAL_LLM_PROVIDER=vertex
+      export PUBLISHER_RETRIEVAL_LLM_MODEL=<chat model name>
+      export PUBLISHER_RETRIEVAL_LLM_PROJECT_ID=<your Google Cloud project>
+      export PUBLISHER_RETRIEVAL_LLM_LOCATION=<its region>
+      export GOOGLE_APPLICATION_CREDENTIALS=<path to a credentials file>
+
+  Another provider takes `PUBLISHER_RETRIEVAL_LLM_API_KEY`, and
+  `_BASE_URL` when it is OpenAI-compatible; `_CREDENTIAL_FILE` names a
+  file that holds the key. `serve` prints the provider and the model and
+  only the names of the rest. When the server is ready it prints the
+  search mode it ended up in, read from an answer: `semantic+model`, say,
+  or `lexical`. The run pins that mode. A server started in another mode
+  later in the run is refused, and a check measured in one mode is never
+  compared with a check measured in another. With a model picking, a
+  search check is no longer free: each search costs a few model calls.
+  The truth server is never given the model.
 
 ## 1. Make the set directory
 
