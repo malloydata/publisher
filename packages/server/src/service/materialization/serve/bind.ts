@@ -29,7 +29,7 @@ import {
    isRollupOrigin,
    type TableOrigin,
 } from "../domain/table_plans";
-import { capabilitiesOf } from "../domain/dialect";
+import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import {
    compatible,
    declaredMoves as contractDeclaredMoves,
@@ -37,6 +37,7 @@ import {
    servableContract,
 } from "../domain/column_contract";
 import {
+   spelledNativeType,
    isZonedTimestamp,
    capturedOfNative,
    storedColumnsOfOutput,
@@ -534,29 +535,31 @@ export function applyObservedColumns(args: {
          left.add(id);
          continue;
       }
-      const read: ObservedColumns = observed.get(id) ?? {
+      const observedRead: ObservedColumns = observed.get(id) ?? {
          unread: "not_read",
       };
-      if ("unread" in read) {
-         // A read the session broker turned away says nothing of the table:
-         // it keeps serving on the contract its build recorded, read again
-         // by the unread retry, and is never moved to live for it.
-         if (read.brokerRefused) {
-            unread.push({
-               sourceEntityId: id,
-               reason: read.unread,
-               kept: true,
-            });
-            entries[id] = entry;
-            continue;
-         }
+      if ("unread" in observedRead && !observedRead.brokerRefused) {
          unread.push({
             sourceEntityId: id,
-            reason: read.unread,
+            reason: observedRead.unread,
          });
          left.add(id);
          continue;
       }
+      // A read the session broker turned away says nothing of the table: it
+      // is judged as its contract recorded it (its previous verdict), so
+      // every check that needs no warehouse read still runs (a declaration
+      // that moved, a DuckLake column held as a DOUBLE), and a table kept is
+      // read again by the unread retry, never moved to live for it.
+      const keptReason =
+         "unread" in observedRead ? observedRead.unread : undefined;
+      const read =
+         "unread" in observedRead ? asRecorded(contract) : observedRead;
+      const keep = () => {
+         if (keptReason !== undefined) {
+            unread.push({ sourceEntityId: id, reason: keptReason, kept: true });
+         }
+      };
       // The one comparator: the table as read now against its contract.
       // A table that no longer matches is left out, never cast or narrowed.
       const verdict = compatible(contract, read);
@@ -633,10 +636,12 @@ export function applyObservedColumns(args: {
                },
                leftOutColumns: asDouble,
             };
+            keep();
             continue;
          }
       }
       entries[id] = entry;
+      keep();
    }
    const bindings = args.bindings.flatMap((b): Binding[] => {
       if (left.has(b.virtualHandle)) return [];
@@ -675,6 +680,36 @@ export function applyObservedColumns(args: {
       unread,
       contractMissing,
       incompatible,
+   };
+}
+
+/**
+ * A table as its column contract recorded it, for one whose read the
+ * session broker turned away: each column with the native type its build
+ * captured. A DuckLake 128-bit integer, which the build recorded as the
+ * DOUBLE its files hold with `gateExact` false (`deriveContract`), is read
+ * as `storedAsDouble`, so it is left out of every read as a read would
+ * leave it.
+ */
+function asRecorded(
+   contract: NonNullable<ReturnType<typeof servableContract>>,
+): Extract<ObservedColumns, { columns: unknown }> {
+   return {
+      dialect: contract.dialect,
+      columns: contract.columns.map((c) => {
+         const spelled = spelledNativeType(c.nativeType, contract.dialect);
+         const asDouble =
+            // DuckLake's tables are in the DuckDB family's dialect.
+            contract.dialect === STORAGE_DIALECT &&
+            !c.gateExact &&
+            spelled === "DOUBLE";
+         return {
+            name: c.name,
+            ...(spelled ? { type: spelled } : {}),
+            nativeType: c.nativeType,
+            ...(asDouble ? { storedAsDouble: true as const } : {}),
+         };
+      }),
    };
 }
 
