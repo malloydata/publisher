@@ -67,6 +67,7 @@ on:
       - "packages/server/src/service/governance/ir/extract_query_shape.ts"
       - "packages/server/src/service/environment.ts"
       - "packages/server/src/storage/**"
+      - "packages/server/src/service/environment_store_unusable.spec.ts"
       - "packages/server/tests/component/materialization_key_check_rebind.component.spec.ts"
       - "packages/server/tests/component/materialization_stale_chain.component.spec.ts"
       - "packages/server/tests/component/materialization_cancel_postgres_statement.component.spec.ts"
@@ -192,6 +193,7 @@ on:
       - "packages/server/src/service/governance/ir/extract_query_shape.ts"
       - "packages/server/src/service/environment.ts"
       - "packages/server/src/storage/**"
+      - "packages/server/src/service/environment_store_unusable.spec.ts"
       - "packages/server/tests/component/materialization_key_check_rebind.component.spec.ts"
       - "packages/server/tests/component/materialization_stale_chain.component.spec.ts"
       - "packages/server/tests/component/materialization_cancel_postgres_statement.component.spec.ts"
@@ -486,7 +488,7 @@ jobs:
           PUBLISHER_TEST_POSTGRES_URL: "postgresql://postgres:postgres@localhost:5432/postgres"
         run: |
           cd packages/server
-          bun test --timeout 300000 ./src/storage/postgres
+          bun test --timeout 300000 ./src/storage/postgres ./src/service/environment_store_unusable.spec.ts
 
       # The storage suite again with the catalog on this job's Postgres: the
       # repository specs open their catalog through test_helpers/spec_catalog,

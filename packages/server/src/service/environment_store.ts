@@ -1379,7 +1379,7 @@ export class EnvironmentStore
             throw new StoreUnusableError(
                reason,
                detail,
-               "store.onUnusable=recreate does not set the server root aside while store.postgresUrl is set: the records in Postgres name the package files under publisher_data/. To recover: move publisher.db and its .wal out of the server root (with store.postgresUrl they hold only what the models rebuild) and start again.",
+               "store.onUnusable=recreate does not set the server root aside with store.backend=postgres: the records in Postgres name the package files under publisher_data/. To recover: move publisher.db and its .wal out of the server root (with store.backend=postgres they hold only what the models rebuild) and start again.",
             );
          }
          if (mode !== "recreate" || !RECREATABLE.has(reason)) {
