@@ -2884,6 +2884,14 @@ export class Reclaimer {
       const environmentName = environment.getEnvironmentName();
       try {
          const environmentId = await this.resolveEnvironmentId(environmentName);
+         // A host-driven version (host-owned, or bound to a host manifest)
+         // serves its host's tables, never its runs': left alone.
+         const row = await this.repository.getVersion(
+            environmentId,
+            packageName,
+            versionId,
+         );
+         if (row && (row.hostOwned || row.manifestPath !== null)) return;
          const kept = async () =>
             (
                (await readRunHistory(
@@ -2916,7 +2924,17 @@ export class Reclaimer {
             destinationFor: (name: string) => {
                try {
                   return environment.getStorageDestination(name);
-               } catch {
+               } catch (error) {
+                  logger.warn(
+                     "An unarchived version's storage destination is not configured: its tables are left as recorded",
+                     {
+                        environmentName,
+                        packageName,
+                        versionId,
+                        storageDestinationName: name,
+                        code: errorCodeOf(error),
+                     },
+                  );
                   return undefined;
                }
             },
@@ -2931,15 +2949,32 @@ export class Reclaimer {
             (this.deps.destinationProbeTimeoutMs ??
                DESTINATION_PROBE_TIMEOUT_MS);
          const gone = new Set<string>();
+         let unchecked = 0;
          for (const [place, e] of tables) {
             const exists = await destinationTableExists(
                siteContext,
                entryDestination(e)!,
                e.physicalTableName,
-               async (site, name) =>
-                  capabilitiesOf(site.dialect).catalogHidesTables
-                     ? undefined
-                     : tableExistsAt(site, name),
+               async (site, name) => {
+                  if (capabilitiesOf(site.dialect).catalogHidesTables) {
+                     return undefined;
+                  }
+                  try {
+                     return await tableExistsAt(site, name);
+                  } catch (error) {
+                     logger.warn(
+                        "Could not probe an unarchived version's destination table: it is left as recorded",
+                        {
+                           environmentName,
+                           packageName,
+                           versionId,
+                           storageDestinationName: entryDestination(e),
+                           code: errorCodeOf(error),
+                        },
+                     );
+                     return undefined;
+                  }
+               },
                Math.max(1, deadline - Date.now()),
             );
             if (Date.now() >= deadline) {
@@ -2949,6 +2984,7 @@ export class Reclaimer {
                );
                return;
             }
+            if (exists === undefined) unchecked++;
             if (exists !== false) continue;
             gone.add(place);
             logger.warn(
@@ -2960,6 +2996,12 @@ export class Reclaimer {
                   physicalTableName: e.physicalTableName,
                   storageDestinationName: entryDestination(e),
                },
+            );
+         }
+         if (unchecked > 0) {
+            logger.warn(
+               "Some of an unarchived version's destination tables could not be checked: they are left as recorded",
+               { environmentName, packageName, versionId, unchecked },
             );
          }
          if (gone.size === 0) return;

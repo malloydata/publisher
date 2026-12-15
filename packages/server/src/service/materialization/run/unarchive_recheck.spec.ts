@@ -26,6 +26,7 @@ import {
    SUPERSEDED_TABLES_KEY,
 } from "../../versions/materialization_scope";
 import type { ManifestEntry } from "../domain/types";
+import { logger } from "../../../logger";
 import { Reclaimer } from "./reclaimer";
 
 const KEPT = "orders__x0123456789abcdef";
@@ -91,12 +92,15 @@ async function recheck(
       config,
       environmentPath,
       timeoutMs,
+      row,
    }: {
       destination?: boolean;
       /** Another destination than the lake, at `environmentPath`. */
       config?: Record<string, unknown>;
       environmentPath?: string;
       timeoutMs?: number;
+      /** The version's row, as the store holds it. */
+      row?: { hostOwned: boolean; manifestPath: string | null };
    } = {},
 ): Promise<{
    runs: Materialization[];
@@ -105,6 +109,10 @@ async function recheck(
    const stored = new Map(runs.map((m) => [m.id, structuredClone(m)]));
    const repository = {
       getEnvironmentByName: async () => ({ id: "env-1" }),
+      getVersion: async () => ({
+         archived: true,
+         ...(row ?? { hostOwned: false, manifestPath: null }),
+      }),
       listMaterializations: async () => [...stored.values()],
       updateMaterialization: async (
          id: string,
@@ -179,11 +187,41 @@ describe("re-checking an unarchived version's destination tables", () => {
       expect(superseded(after.runs[0])).toEqual([]);
    });
 
-   it("leaves a table recorded when the destination cannot be reached", async () => {
-      const after = await recheck([run("1", "1.0.0", [generation(GONE)])], {
-         destination: false,
-      });
-      expect(superseded(after.runs[0])).toEqual([]);
+   it("leaves a table recorded when the destination cannot be reached, and says so", async () => {
+      const warn = spyOn(logger, "warn");
+      try {
+         const after = await recheck([run("1", "1.0.0", [generation(GONE)])], {
+            destination: false,
+         });
+         expect(superseded(after.runs[0])).toEqual([]);
+         const messages = warn.mock.calls.map((c) => String(c[0]));
+         expect(messages).toContain(
+            "An unarchived version's storage destination is not configured: its tables are left as recorded",
+         );
+         const summary = warn.mock.calls.find((c) =>
+            String(c[0]).startsWith("Some of an unarchived version's"),
+         );
+         expect((summary as unknown[] | undefined)?.[1]).toMatchObject({
+            unchecked: 1,
+         });
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
+   it("leaves a host-driven version's runs alone: host-owned, or bound to a host manifest", async () => {
+      for (const row of [
+         { hostOwned: true, manifestPath: null },
+         { hostOwned: false, manifestPath: "gs://host/m.json" },
+      ]) {
+         const after = await recheck([run("1", "1.0.0", [generation(GONE)])], {
+            row,
+         });
+         expect(superseded(after.runs[0])).toEqual([]);
+      }
+      // The same run on a standalone version is marked.
+      const standalone = await recheck([run("1", "1.0.0", [generation(GONE)])]);
+      expect(superseded(standalone.runs[0])).toEqual([`${GONE}__g1`]);
    });
 
    it("reads a plain DuckDB destination read-only: a missing file is unknown, and is not created", async () => {
