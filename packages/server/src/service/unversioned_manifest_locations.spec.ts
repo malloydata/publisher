@@ -37,9 +37,6 @@ beforeEach(async () => {
 
 afterEach(async () => {
    await env.closeAllConnections().catch(() => undefined);
-   await fs
-      .chmod(path.join(envPath, "broken", "publisher.json"), 0o644)
-      .catch(() => undefined);
    await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
 });
 
@@ -97,7 +94,11 @@ describe("Environment.unversionedManifestLocations", () => {
 
    it("rejects on a publisher.json it cannot read, and the reclaim then keeps everything", async () => {
       unloadedSlot("broken", { manifestLocation: "s3://m/broken.json" });
-      await fs.chmod(path.join(envPath, "broken", "publisher.json"), 0o000);
+      // A read error any runner sees, root included (mode bits are not):
+      // publisher.json is a directory, so reading it fails EISDIR.
+      const manifestFile = path.join(envPath, "broken", "publisher.json");
+      await fs.rm(manifestFile);
+      await fs.mkdir(manifestFile);
       await expect(env.unversionedManifestLocations()).rejects.toThrow();
 
       // The reclaim over this environment: generation 1 is superseded, but
