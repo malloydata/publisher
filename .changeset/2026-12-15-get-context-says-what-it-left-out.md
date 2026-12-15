@@ -12,4 +12,4 @@ most fields picked), not whichever card is served first, and its fields count fi
 target's limit. Without a chat model, a doc's first sentence is always searched,
 even when it says "only" or "must". The full retrieval trace gains `indexed`: the text each offered
 field was searched by, and the doc sentences filed as rules. The model GET leaves out `modelDef`
-past 64 MiB instead of answering 500. See docs/configuration.md, "Rerank", "Format" and "Trace".
+when the server cannot write it as JSON, instead of answering 500. See docs/configuration.md, "Rerank", "Format" and "Trace".

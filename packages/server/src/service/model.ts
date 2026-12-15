@@ -386,34 +386,16 @@ function withViewNamed(
    };
 }
 
-/** Most characters the model GET's `modelDef` may have; past it the field is left out. */
-export const MAX_SERVED_MODEL_DEF_CHARS = 64 * 1024 * 1024;
-
-class TooLongForStringify extends Error {}
-
 /**
- * `JSON.stringify(value)`, or undefined when the text is longer than
- * `maxChars` characters (or than the runtime's own string limit). The
- * length is estimated from the keys and values as the text is built, so a
- * value far past the limit stops early instead of being built whole first.
- * The estimate leaves out escapes and punctuation, so it never stops early
- * by mistake; the finished text's own length decides the rest.
+ * `JSON.stringify(value)`, or undefined when the runtime cannot build the
+ * text (`RangeError`: longer than its string limit, or nested past its
+ * stack). Any other error is thrown as before.
  */
-export function stringifyWithin(
-   value: unknown,
-   maxChars: number,
-): string | undefined {
-   let chars = 0;
+export function stringifyOrUndefined(value: unknown): string | undefined {
    try {
-      const text = JSON.stringify(value, (key: string, v: unknown) => {
-         chars += key.length + (typeof v === "string" ? v.length : 1);
-         if (chars > maxChars) throw new TooLongForStringify();
-         return v;
-      });
-      return text !== undefined && text.length > maxChars ? undefined : text;
+      return JSON.stringify(value);
    } catch (error) {
-      if (error instanceof TooLongForStringify || error instanceof RangeError)
-         return undefined;
+      if (error instanceof RangeError) return undefined;
       throw error;
    }
 }
@@ -4224,27 +4206,20 @@ export class Model {
    }
 
    /**
-    * The model GET's `modelDef` text, or undefined when it would pass
-    * {@link MAX_SERVED_MODEL_DEF_CHARS}. Malloy keeps a source's base and
-    * joins whole inside every source built on it, so a model of many layered
-    * sources can serialize to more than a string may hold; it is counted as
-    * it is built and left out rather than built whole. Queries never read it.
+    * The model GET's `modelDef` text, or undefined when the runtime cannot
+    * build it. Written as JSON, every source repeats in full each source it
+    * joins or is built from, so a model of deeply layered sources (a few MB
+    * in memory) can come to more than a string may hold, and building it
+    * failed the whole route with a 500. Queries never read it.
     */
    private servedModelDefText(
       published: Set<string> | undefined,
    ): string | undefined {
-      const text = stringifyWithin(
-         this.publishedModelDef(published),
-         MAX_SERVED_MODEL_DEF_CHARS,
-      );
+      const text = stringifyOrUndefined(this.publishedModelDef(published));
       if (text === undefined) {
          logger.warn(
-            "The model's definition is too large to serve: the model GET leaves out modelDef",
-            {
-               packageName: this.packageName,
-               modelPath: this.modelPath,
-               maxChars: MAX_SERVED_MODEL_DEF_CHARS,
-            },
+            "The model's definition is too large to write as JSON: the model GET leaves out modelDef",
+            { packageName: this.packageName, modelPath: this.modelPath },
          );
          return undefined;
       }
