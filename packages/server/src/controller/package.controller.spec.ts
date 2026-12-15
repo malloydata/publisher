@@ -988,13 +988,15 @@ describe("PackageController.reloadPackage", () => {
 
       expect(result.mode).toBe("reinstalled");
       expect(installPackage.calledOnce).toBe(true);
-      // The location is re-recorded and the manifest binding re-applied
-      // inside the install, or the package would serve live until the next
-      // drift check rebinds it. Nothing else the served copy carried is: the
-      // description, surface and policy are the re-fetched tree's to declare,
-      // and re-applying them would run publish-time checks after the swap.
+      // The location is re-recorded, and the install keeps the manifest
+      // binding (`reload`), reading it under the package lock, or the package
+      // would serve live until the next drift check rebinds it. Nothing else
+      // the served copy carried is: the description, surface and policy are
+      // the re-fetched tree's to declare, and re-applying them would run
+      // publish-time checks after the swap.
       expect(installPackage.firstCall.args[2]).toEqual({
-         update: { location, manifestLocation },
+         update: { location },
+         reload: true,
       });
    });
 });

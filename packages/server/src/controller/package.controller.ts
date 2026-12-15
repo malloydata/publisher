@@ -654,14 +654,10 @@ export class PackageController {
                   location,
                   stagingPath,
                ),
-            {
-               update: {
-                  location,
-                  ...(resident.manifestLocation
-                     ? { manifestLocation: resident.manifestLocation }
-                     : {}),
-               },
-            },
+            // The manifest is the served copy's when the swap takes the
+            // lock, not the one read above with none, which a PATCH since
+            // may have changed.
+            { update: { location }, reload: true },
          );
          return {
             metadata: reinstalled.getPackageMetadata(),
