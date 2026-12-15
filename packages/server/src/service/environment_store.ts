@@ -883,6 +883,14 @@ export class EnvironmentStore
       }
    }
 
+   /** The package hooks, and the row a request's package change writes. */
+   private attachPackageHooks(env: Environment): void {
+      this.attachHooks(env, PACKAGE_HOOKS);
+      env.setPackageRowHook((packageName) =>
+         this.addPackageToDatabase(env.getEnvironmentName(), packageName),
+      );
+   }
+
    private attachHooks(
       env: Environment,
       names: readonly EnvironmentLevelHook[],
@@ -1299,7 +1307,7 @@ export class EnvironmentStore
             environmentInstance.markStorageDestinationsUnknown();
          }
          environmentInstance.setMemoryGovernor(this.memoryGovernor);
-         this.attachHooks(environmentInstance, PACKAGE_HOOKS);
+         this.attachPackageHooks(environmentInstance);
          // Its version rules, with the storage-binding resolver every package
          // here restores its serve bindings through.
          await this.bindVersionRegistry(environmentInstance, dbEnvironment.id);
@@ -2853,7 +2861,7 @@ export class EnvironmentStore
          environment.storageDestinations || [],
       );
       newEnvironment.setMemoryGovernor(this.memoryGovernor);
-      this.attachHooks(newEnvironment, PACKAGE_HOOKS);
+      this.attachPackageHooks(newEnvironment);
 
       if (!newEnvironment.metadata) newEnvironment.metadata = {};
       newEnvironment.metadata.location = absoluteEnvironmentPath;

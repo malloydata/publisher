@@ -99,10 +99,6 @@ export interface EnvironmentAdmin extends EnvironmentCatalog {
 
 /** Package publish and delete, for the package routes. */
 export interface PackageAdmin extends PackageLookup, ConfigFreezeReader {
-   addPackageToDatabase(
-      environmentName: string,
-      packageName: string,
-   ): Promise<void>;
    /** Returns the ids of the versions it deleted (see deletePackage). */
    deletePackageFromDatabase(
       environmentName: string,

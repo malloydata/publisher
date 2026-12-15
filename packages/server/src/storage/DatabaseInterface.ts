@@ -9,6 +9,27 @@ import type {
 import type { MarkRule } from "../service/materialization/domain/watermark";
 import type { CatalogQueries } from "./catalog_driver";
 import type { RevisionedWrite } from "./revision";
+import type { ConnectionRecord } from "./records/connection";
+import type { EnvironmentRecord } from "./records/environment";
+import type { PackageRecord } from "./records/package";
+import type { StorageDestination } from "./records/storage_destination";
+import type {
+   NewVersion,
+   Version,
+   VersionRestoreStatus,
+} from "./records/version";
+
+// The stored records live in storage/records/; re-exported for the store's
+// callers.
+export type { ConnectionRecord } from "./records/connection";
+export type { EnvironmentRecord } from "./records/environment";
+export type { PackageRecord } from "./records/package";
+export type { StorageDestination } from "./records/storage_destination";
+export type {
+   NewVersion,
+   Version,
+   VersionRestoreStatus,
+} from "./records/version";
 
 // The materialization domain types live in service/materialization/domain/types.ts;
 // the ones the store's callers import from here are re-exported.
@@ -455,141 +476,12 @@ export interface EnvironmentChange {
    prune?: { connections?: boolean; storageDestinations?: boolean };
 }
 
-export interface EnvironmentRecord {
-   id: string;
-   name: string;
-   path: string;
-   description?: string;
-   createdAt: Date;
-   updatedAt: Date;
-   /** Each update adds 1; v1's ETag, and the If-Match a write names. */
-   revision: number;
-}
-
-export interface PackageRecord {
-   id: string;
-   environmentId: string;
-   name: string;
-   /** Null when cleared; absent when never set. */
-   description?: string | null;
-   manifestPath: string;
-   createdAt: Date;
-   updatedAt: Date;
-   /** Each update adds 1; v1's ETag, and the If-Match a write names. */
-   revision: number;
-   /**
-    * The package's `latest` version, or null when it has none. Moved only by
-    * the version calls (`commitPublish`, `setLatestVersion`); `createPackage`
-    * and `updatePackage` never write it.
-    */
-   latestVersion?: string | null;
-}
-
-/**
- * One published, immutable version of a package. Its files never change after
- * publish; its lifecycle state, `latest` stamps and manifest binding do.
- */
-/** Why a missing version's folder is not fetched again (Version.restoreStatus). */
-export type VersionRestoreStatus = "hash_mismatch";
-
-export interface Version {
-   /** The semantic version, exactly as the version's publisher.json declared it. */
-   versionId: string;
-   environmentId: string;
-   packageName: string;
-   /** The version's folder under the package: the version with `+` as `_`. */
-   dirName: string;
-   /** SHA-256 (hex) over the version's files at publish. */
-   contentHash: string;
-   /** The location it was published from, exactly as given; re-fetched from. */
-   sourceLocation: string | null;
-   /** The build manifest the version is bound to; null serves live. */
-   manifestPath: string | null;
-   /**
-    * A host has bound the version to a manifest that bound, or built it (a
-    * run with `buildInstructions`). Its binding is then the host's: with no
-    * manifest it serves live, never this server's own run store. Never
-    * cleared.
-    */
-   hostOwned: boolean;
-   /**
-    * `hash_mismatch`: the version's folder went missing and its location no
-    * longer hashes to what was published, so it is not fetched again until
-    * the version is placed again (a publish of the same content). Absent or
-    * null otherwise.
-    */
-   restoreStatus?: VersionRestoreStatus | null;
-   /** Taken out of service: never loaded or served. */
-   archived: boolean;
-   archivedAt: Date | null;
-   /** When it last became the package's `latest`. */
-   promotedAt: Date | null;
-   /** When it last stopped being the package's `latest`. */
-   demotedAt: Date | null;
-   /** The description from the version's own publisher.json. */
-   description: string | null;
-   gitCommitSha: string | null;
-   gitRef: string | null;
-   createdAt: Date;
-   updatedAt: Date;
-   /** Each update adds 1; v1's ETag, and the If-Match a write names. */
-   revision: number;
-}
-
-/** What a publish records; the rest of a Version is set by the registry. */
-export type NewVersion = Pick<
-   Version,
-   | "versionId"
-   | "environmentId"
-   | "packageName"
-   | "dirName"
-   | "contentHash"
-   | "sourceLocation"
-   | "manifestPath"
-   | "description"
-> &
-   /** Whether the publish bound a host manifest; false when absent. */
-   Partial<Pick<Version, "hostOwned">>;
-
 /**
  * Decides, from the package's current `latest` (null when it has none),
  * whether a version should become `latest`. Evaluated inside the registry
  * transaction, so the `latest` it sees is the one the write replaces.
  */
 export type PromoteRule = (currentLatest: string | null) => boolean;
-
-export interface ConnectionRecord {
-   id: string;
-   environmentId: string;
-   name: string;
-   type: "bigquery" | "postgres" | "duckdb" | "mysql" | "snowflake" | "trino";
-   config: Record<string, unknown>;
-   createdAt: Date;
-   updatedAt: Date;
-   /** Each update adds 1; v1's ETag, and the If-Match a write names. */
-   revision: number;
-}
-
-/**
- * A warehouse materialization builds write to and materialized queries are
- * served from. Stored apart from {@link ConnectionRecord} because it is not one: it is
- * never resolvable by name from a model, and its name lives in its own namespace
- * (so a row here and a connection row may share a name and mean two different
- * warehouses). `type` is a plain string rather than a union because the set of
- * warehouses a destination may be is enforced where destinations are validated,
- * not by the store.
- */
-export interface StorageDestination {
-   id: string;
-   environmentId: string;
-   name: string;
-   type: string;
-   config: Record<string, unknown>;
-   createdAt: Date;
-   updatedAt: Date;
-   /** Each update adds 1; v1's ETag, and the If-Match a write names. */
-   revision: number;
-}
 
 export interface Materialization {
    id: string;
