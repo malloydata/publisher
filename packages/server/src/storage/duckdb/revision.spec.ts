@@ -98,6 +98,25 @@ describe("revision (v1's ETag and If-Match)", () => {
       expect(archived.revision).toBe(3);
    });
 
+   it("starts a run at 1 and adds 1 for each change of it, not for a lease renewal", async () => {
+      const env = await environment();
+      const run = await repo.createMaterialization(env.id, "pkg", "PENDING");
+      expect(run.revision).toBe(1);
+      const started = await repo.updateMaterialization(run.id, {
+         status: "MANIFEST_ROWS_READY",
+      });
+      expect(started.revision).toBe(2);
+      // A heartbeat, not a change of the run: its revision stays.
+      await repo.renewMaterializationLease(run.id);
+      expect((await repo.getMaterializationById(run.id))?.revision).toBe(2);
+      const done = await repo.updateMaterializationFrom(
+         run.id,
+         { status: "FAILED", error: "x" },
+         ["MANIFEST_ROWS_READY"],
+      );
+      expect(done?.revision).toBe(3);
+   });
+
    it("writes an update that names the record's current revision, and refuses one that names an older one, writing nothing", async () => {
       const env = await environment();
       const updated = await repo.updateEnvironment(

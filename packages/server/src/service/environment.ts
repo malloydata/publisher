@@ -950,9 +950,10 @@ export class Environment {
    /**
     * Apply a create-or-PATCH body. `persist`, when given, writes what the
     * body changed (the readme, and each list it carries as the list's new
-    * state) before anything else changes: under the connection lock, after
-    * every check that can refuse, and before the README file and memory, so a
-    * write that fails leaves the environment as it was.
+    * state), under the connection lock and after every check that can
+    * refuse. The README file is written first and put back if that write
+    * fails; memory changes last, so a write that fails leaves the
+    * environment as it was.
     */
    public async update(
       payload: ApiEnvironment,
@@ -2666,8 +2667,9 @@ export class Environment {
    private static loadsRunning = 0;
 
    /**
-    * Attach (or detach with `null`) a callback run each time a package enters
-    * the package map (boot, add, install, reload). It must only schedule work.
+    * Attach (or detach with `null`) the write of a package's row, awaited
+    * after a request adds or changes that package; boot, install and reload
+    * never run it.
     */
    public setPackageRowHook(
       hook: ((packageName: string) => Promise<void>) | null,
@@ -2675,6 +2677,10 @@ export class Environment {
       this.packageRowHook = hook;
    }
 
+   /**
+    * Attach (or detach with `null`) a callback run each time a package enters
+    * the package map (boot, add, install, reload). It must only schedule work.
+    */
    public setPackageLoadedHook(hook: ((pkg: Package) => void) | null): void {
       this.packageLoadedHook = hook;
    }

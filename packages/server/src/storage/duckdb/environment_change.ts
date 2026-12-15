@@ -29,8 +29,11 @@ export async function applyEnvironmentChange(
       const now = new Date().toISOString();
       if (change.description !== undefined) {
          await tx.run(
-            "UPDATE environments SET description = ?, revision = coalesce(revision, 1) + 1, updated_at = ? WHERE id = ?",
-            [change.description, now, environmentId],
+            // Only a description that differs (no README and an empty one
+            // are the same), so an unchanged readme does not move the
+            // revision.
+            "UPDATE environments SET description = ?, revision = coalesce(revision, 1) + 1, updated_at = ? WHERE id = ? AND coalesce(description, '') <> coalesce(?, '')",
+            [change.description, now, environmentId, change.description],
          );
       }
       if (change.connections !== undefined) {

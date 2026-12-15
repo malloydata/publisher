@@ -15,6 +15,7 @@ const TABLES = [
    "connections",
    "storage_destinations",
    "versions",
+   "materializations",
 ];
 
 export const revisions: Migration = {

@@ -2060,9 +2060,11 @@ export class EnvironmentStore
       if (existingEnvironment) {
          // Only a readme that differs: an unchanged load writes nothing, so
          // the row's revision (v1's ETag) does not move under a client.
+         // No README and an empty one are the same description.
          if (
             environmentDescription !== undefined &&
-            environmentDescription !== existingEnvironment.description
+            (environmentDescription || null) !==
+               (existingEnvironment.description || null)
          ) {
             await repository.updateEnvironment(existingEnvironment.id, {
                description: environmentDescription,

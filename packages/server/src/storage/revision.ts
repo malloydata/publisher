@@ -13,6 +13,7 @@ export const REVISIONED_TABLES: ReadonlySet<string> = new Set([
    "connections",
    "storage_destinations",
    "versions",
+   "materializations",
 ]);
 
 /**
