@@ -8,22 +8,22 @@
  * leaves the package's binder on the binding the served models were compiled
  * under.
  *
- * Driven on a real Package in a real Environment; the reload is held in its
- * report discovery, a main-thread phase after the compile, until its
- * deadline passes.
+ * Driven on a real Package in a real Environment; the reload's client leaves
+ * once its report discovery, a main-thread phase after the compile, starts.
  */
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { PackageLoadTimeoutError } from "../errors";
-import { installSettings } from "../test_helpers/settings_env";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { Environment } from "./environment";
 import { ExtractBinder, extractBinderOf } from "./extracts/extract_binding";
 import { parsePackageName } from "./identity";
 import { Package } from "./package";
-import { packageLoadSignal } from "./package_load_deadline";
+import {
+   packageLoadSignal,
+   withPackageLoadDeadline,
+} from "./package_load_deadline";
 
 const MODEL = `source: ones is duckdb.sql("SELECT 1 AS x")\n`;
 
@@ -70,9 +70,14 @@ describe("an in-place reload's extract binding", () => {
          discoverReportsIn: (...args: unknown[]) => Promise<unknown>;
       };
       const original = proto.discoverReportsIn;
+      // A client that leaves once discovery has started: the cancel lands
+      // in that phase, however long the compile before it took.
+      const client = new AbortController();
+      const left = new Error("the client left");
       const discovery = spyOn(proto, "discoverReportsIn").mockImplementation(
          async function (this: unknown, ...args: unknown[]) {
             const signal = packageLoadSignal();
+            client.abort(left);
             await new Promise<void>((resolve) => {
                if (!signal || signal.aborted) resolve();
                else signal.addEventListener("abort", () => resolve());
@@ -80,19 +85,17 @@ describe("an in-place reload's extract binding", () => {
             return original.apply(this, args);
          },
       );
-      const { restore } = installSettings({
-         env: { PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS: "1500" },
-      });
       try {
-         const failure = await pkg
-            .reloadAllModels({})
-            .catch((error: unknown) => error);
-         expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+         const failure = await withPackageLoadDeadline(
+            "pkg",
+            () => pkg.reloadAllModels({}),
+            { disconnect: client.signal },
+         ).catch((error: unknown) => error);
+         expect(failure).toBe(left);
          expect(discovery).toHaveBeenCalledTimes(1);
          expect(adopt).not.toHaveBeenCalled();
          expect(pkg.getModel("m.malloy")).toBe(served);
       } finally {
-         restore();
          discovery.mockRestore();
          adopt.mockRestore();
       }
