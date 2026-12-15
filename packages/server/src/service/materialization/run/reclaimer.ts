@@ -2729,16 +2729,21 @@ export class Reclaimer {
       }
       // Every snapshot something still names stays: a run off the line's, a
       // registered manifest's, and each generation the line keeps.
-      const droppedSet = new Set(dropped);
+      // Indexed once by table, so the history is scanned in one pass.
+      const droppedGenerations = new Map<string, Set<number | undefined>>();
+      for (const d of dropped) {
+         const key = recordedTableKey(d);
+         const gens = droppedGenerations.get(key) ?? new Set();
+         gens.add(entryGeneration(d));
+         droppedGenerations.set(key, gens);
+      }
       const lineKept = line.flatMap((m) =>
          Object.values(m.manifest?.entries ?? {}).filter(
             (e) =>
                isExtractGeneration(e) &&
-               ![...droppedSet].some(
-                  (d) =>
-                     recordedTableKey(d) === recordedTableKey(e) &&
-                     entryGeneration(d) === entryGeneration(e),
-               ),
+               !droppedGenerations
+                  .get(recordedTableKey(e))
+                  ?.has(entryGeneration(e)),
          ),
       );
       await expireDroppedGenerations(
