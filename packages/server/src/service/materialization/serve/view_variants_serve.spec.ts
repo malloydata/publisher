@@ -244,11 +244,9 @@ describe("PersistedViewServe (database)", () => {
             Record<string, unknown>,
          ];
          expect(message).toBe("A persisted-view variant did not compile");
-         // Why it did not compile, so an operator can tell why it answers live.
-         expect(meta).toMatchObject({
-            errorCode: "variant_unavailable",
-            error: "no context",
-         });
+         // Why it did not compile, as a code: no error text reaches a log.
+         expect(meta).toMatchObject({ errorCode: "variant_unavailable" });
+         expect(meta).not.toHaveProperty("error");
       } finally {
          warn.restore();
       }
@@ -399,7 +397,7 @@ describe("PersistedViewServe (a table altered outside its build)", () => {
 });
 
 describe("compileFailureLogFields", () => {
-   it("keeps the compiler's reasons and cuts every fragment of the model and the query", () => {
+   it("logs a compile failure as a code, with no compiler text", () => {
       // Malloy's own shape: a FILE line, each diagnostic, then the offending
       // line quoted with a caret under it.
       const error = [
@@ -411,10 +409,7 @@ describe("compileFailureLogFields", () => {
          "line 4: 'ACME-42' cannot be compared with \"hidden_col\"",
       ].join("\n");
       const fields = compileFailureLogFields(error);
-      expect(fields).toEqual({
-         errorCode: "compile_error",
-         error: "… is not defined; … cannot be compared with …",
-      });
+      expect(fields).toEqual({ errorCode: "compile_error" });
       const logged = JSON.stringify(fields);
       for (const fragment of [
          "secret_model",
@@ -424,18 +419,17 @@ describe("compileFailureLogFields", () => {
          "orders",
          "carrier",
          "where:",
+         "not defined",
+         "compared",
       ]) {
          expect(logged).not.toContain(fragment);
       }
    });
 
-   it("cuts quotes from a reason of this module's own, and keeps only its first line", () => {
+   it("logs a reason of this module's own as a code too", () => {
       expect(
          compileFailureLogFields("unreadable source `m.malloy`\nmore text"),
-      ).toEqual({
-         errorCode: "variant_unavailable",
-         error: "unreadable source …",
-      });
+      ).toEqual({ errorCode: "variant_unavailable" });
       expect(compileFailureLogFields(undefined)).toEqual({
          errorCode: "unknown",
       });

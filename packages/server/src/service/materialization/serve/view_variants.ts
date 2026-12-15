@@ -548,32 +548,19 @@ ${viewBody}
    }
 }
 
-/** Every quoted span of a message: what a compiler quotes is model or query text. */
-const QUOTED = /`[^`]*`|'[^']*'|"[^"]*"/g;
-
 /**
- * A variant's compile failure as a log may carry it: a code, and the
- * compiler's reasons with every quoted span (an identifier, a literal) cut
- * and no file, line excerpt or caret, so neither the model's text nor the
- * query's reaches the log. Text with no compiler diagnostic in it (one of
- * this module's own reasons) keeps its first line, its quotes cut too.
- * Exported for its spec.
+ * A variant's compile failure as a log may carry it: a code only. The
+ * compiler's text quotes the model's and the query's text, and the
+ * never-log rule (never_log_rule.spec.ts) keeps an error's text out of a
+ * log in any form. Exported for its spec.
  */
 export function compileFailureLogFields(error: string | undefined): {
    errorCode: string;
-   error?: string;
 } {
    if (error === undefined) return { errorCode: "unknown" };
-   const reasons = [...error.matchAll(/^line \d+: (.+)$/gm)].map((m) =>
-      m[1].trim(),
-   );
-   const cut = (text: string) => text.replace(QUOTED, "…").trim();
-   return reasons.length > 0
-      ? { errorCode: "compile_error", error: reasons.map(cut).join("; ") }
-      : {
-           errorCode: "variant_unavailable",
-           error: cut(error.split("\n", 1)[0]),
-        };
+   return /^line \d+: /m.test(error)
+      ? { errorCode: "compile_error" }
+      : { errorCode: "variant_unavailable" };
 }
 
 /**
@@ -736,8 +723,8 @@ export async function readStoredVariant(args: {
       const fields = {
          modelPath: args.modelPath,
          view: args.subject,
-         // Why, so an operator can tell why it answers live, with no model
-         // or query text in it (compileFailureLogFields).
+         // Why, as a code only: the compiler's text quotes model and query
+         // text (compileFailureLogFields).
          ...compileFailureLogFields(variant.error),
       };
       if (warnedFailures.has(variant)) {
