@@ -379,6 +379,13 @@ def fake_result(rules: dict, final: bool, extra: dict | None = None) -> dict:
     return {"result": result, "reason": reason}
 
 
+def no_temp_names(text: str) -> str:
+    """`text` with each temp folder's random name taken out (`tmpq9an_gwe` becomes `<tmp>`). A test that
+    says a short id such as "q9" is nowhere in what a command printed checks this: the output holds the
+    temp folder's path, whose random letters held "q9" once, so the plain check failed at random."""
+    return re.sub(r"tmp[a-z0-9_]{8}", "<tmp>", text)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         # On for this test wherever it runs, and put back by tearDown (and by a cleanup, when setUp fails).
@@ -1705,7 +1712,7 @@ class CandidateChecksTest(ModelRepoBase):
         self.edit("the answer is 77391")
         msg = self.refused("candidate", "--targets", "q1", "--title", "t", "--why", "any")
         self.assertIn("an edit states a held-out answer in the line", msg)
-        self.assertNotIn("q9", msg)
+        self.assertNotIn("q9", no_temp_names(msg))
 
     def test_a_target_another_owner_holds_is_left_out(self):
         self.baseline()
@@ -2904,7 +2911,7 @@ class SearchFirstTest(Base):
         shown = said["box.py diagnose"]
         self.assertIn("q1 (never returned: no call returned it)", shown)
         for q in self.SEALED:
-            self.assertNotIn(q, shown)
+            self.assertNotIn(q, no_temp_names(shown))
         # Each finding says how many held-out questions it also covers, and no more.
         self.assertIn("and 1 held-out question(s), not shown", shown)
         # R show names the command, and counts the held-out questions on a finding.

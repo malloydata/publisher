@@ -1189,6 +1189,15 @@ class PiecesTest(record_test.Base):
             json.dumps({"qid": q, "question": f"question {q}?", "split": "holdout" if q == "q9" else "dev",
                         "golden": GOLD}) + "\n" for q in QIDS))
 
+    def test_a_temp_folder_s_random_name_is_not_read_as_a_question_s_id(self):
+        """R show prints the temp folder's path, and its random name was `tmpq9an_gwe` once: the check below
+        that no held-out id is printed then failed, with nothing wrong."""
+        said = "rows in /var/folders/g2/T/tmpq9an_gwe/out\nq2: check 1 fail fail"
+        self.assertIn("q9", said)
+        self.assertNotIn("q9", record_test.no_temp_names(said))
+        # An id that is printed is still seen.
+        self.assertIn("q9: check 1", record_test.no_temp_names("rows in /T/tmpab12cd_9/out\nq9: check 1 fail"))
+
     def test_show_gives_scores_verdicts_clusters_and_what_is_next_and_no_held_out_name(self):
         self.fake.verdicts = {}
         self.fake.default = {**{q: "match" for q in QIDS}, "q2": "no_match", "q9": "no_match"}
@@ -1200,14 +1209,14 @@ class PiecesTest(record_test.Base):
         self.assertIn("check 1 (baseline, the base): VALID", out)
         self.assertIn("holdout 0 of 1", out)
         self.assertIn("q2: check 1 fail fail", out)
-        self.assertNotIn("q9", out)
+        self.assertNotIn("q9", record_test.no_temp_names(out))
         self.assertIn("i1 MISSING (X7) owner model: q1, q2", out)
         # The workflow's next step after the baseline check (a judge check is stored here): the search check.
         self.assertIn("waiting for: the search check of the base: R measure --search", out)
         self.R("candidate", "--targets", "q2", "--title", "t", "--edit-kind", "describe")
         rep = json.loads(self.R("show", "--json")[1])
         self.assertEqual(rep["waiting_for"], [f"{wf}_c1: its check (R measure, R measure, R check)"])
-        self.assertNotIn("q9", json.dumps(rep["working"]))
+        self.assertNotIn("q9", record_test.no_temp_names(json.dumps(rep["working"])))
 
     def test_publish_recording_waits_for_the_end_and_builds_in_a_subprocess(self):
         self.baseline(task="measure-quality")
