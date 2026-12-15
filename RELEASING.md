@@ -262,7 +262,7 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    requests run it on Linux only) and the main-thread regression check against the anchor release.
    Each marks the commit it tested with a commit status, `publisher/cross-platform` and
    `publisher/main-thread`, success or failure. A gate passes only when its own jobs ran and passed:
-   macOS and Windows both, not just a green run. A run takes about an hour, so only one runs at a
+   macOS and Windows both, not just a green run. A run takes about 20 minutes, so only one runs at a
    time: a push that arrives meanwhile waits, a newer push takes its place, and when the run ends
    the next one tests the newest commit, which holds every change since. A push that ships nothing
    starts no run, and `main` never waits for one.
@@ -533,8 +533,10 @@ Docker Hub under its own number, and the image's tag for a bad minor line (`0.20
 of what shipped.
 
 **A gate keeps failing for reasons that are not the code.**
-Re-run the gate run; the newest mark on a commit wins. A runner outage on macOS or Windows holds
-releases until it ends. If a fix cannot wait, a repository admin can release past the gates: run the
+Re-run the gate run; the newest mark on a commit wins. A run takes seven hosted runners, two of them
+macOS, whose capacity is the scarcer: a macOS job that waits too long for one is cancelled ("The job
+was not acquired by Runner of type hosted"), which fails the run. A runner outage on macOS or Windows
+holds releases until it ends. If a fix cannot wait, a repository admin can release past the gates: run the
 `Release` workflow with the task `release` and `skip_gates` checked. It releases `main`'s newest
 commit without its gate marks, and the release notes say so and name who started it. Everything
 else runs as always: the hold, staging, signing, the record. Anyone else's `skip_gates` run fails,

@@ -7,7 +7,7 @@ import type {
    MaterializationStatus,
 } from "../service/materialization/domain/types";
 import type { MarkRule } from "../service/materialization/domain/watermark";
-import type { TransactionQueries } from "./duckdb/DuckDBConnection";
+import type { CatalogQueries } from "./catalog_driver";
 
 // The materialization domain types live in service/materialization/domain/types.ts;
 // the ones the store's callers import from here are re-exported.
@@ -30,6 +30,14 @@ export interface StoredVersionContract {
    contractsMalloy: string | null;
    capturedAt: string | null;
    contractLocation: string | null;
+}
+
+/** A contract a version's publish load captured, as `version_contracts` keeps it. */
+export interface CapturedVersionContract {
+   /** The machine form, JSON. */
+   contract: string;
+   contractsMalloy: string;
+   capturedAt: string;
 }
 
 /** The version contract store; a repository without one keeps none. */
@@ -85,7 +93,7 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
     */
    deleteEnvironment(
       id: string,
-      within?: (tx: TransactionQueries) => Promise<void>,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<void>;
 
    // Packages
@@ -111,7 +119,7 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
     */
    deletePackage(
       id: string,
-      within?: (tx: TransactionQueries) => Promise<void>,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<string[]>;
    /**
     * Set a package's own description (null clears it) on its existing row,
@@ -155,6 +163,10 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
     * a row. `contractLocation`, when given, is recorded as where the
     * version's host keeps its input contract, in the same transaction: a
     * placement that names one never commits without it (docs/inputs.md, §2).
+    * `capturedContract`, when given, is the contract the publish's load
+    * captured, for the version's content, written in the same transaction:
+    * a version never serves with no baseline, which its next load would
+    * capture from the warehouse as it is then.
     */
    commitPublish(
       version: NewVersion,
@@ -163,6 +175,7 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
          createPackage?: boolean;
          packageDescription?: string | null;
          contractLocation?: string;
+         capturedContract?: CapturedVersionContract;
       },
    ): Promise<{ version: Version; promoted: boolean }>;
    /**
@@ -245,7 +258,7 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
        * package row with no versions. `packageRemoved` then says so.
        */
       removePackageIfLast?: {
-         within?: (tx: TransactionQueries) => Promise<void>;
+         within?: (tx: CatalogQueries) => Promise<void>;
          /**
           * Asked right before the package's rows are deleted, inside the
           * transaction: false leaves them (a publish of the package started).
@@ -263,7 +276,7 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    deletePackageIfNoVersions(
       environmentId: string,
       packageName: string,
-      within?: (tx: TransactionQueries) => Promise<void>,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<boolean>;
 
    // Connections
