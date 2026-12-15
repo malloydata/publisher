@@ -601,7 +601,7 @@ export function brokerRetryUntil(
 async function readBatchUntilAdmitted(
    connection: ReadConnection,
    dialect: string,
-   ducklake: ReadonlySet<string>,
+   lakeKeys: ReadonlySet<string>,
    batch: CatalogBatch,
    boundMs: number,
    firstTimeoutMs: number,
@@ -611,7 +611,7 @@ async function readBatchUntilAdmitted(
    const until = brokerRetryUntil(boundMs, deadline);
    let timeoutMs = firstTimeoutMs;
    for (;;) {
-      await readBatch(connection, dialect, ducklake, batch, timeoutMs, out);
+      await readBatch(connection, dialect, lakeKeys, batch, timeoutMs, out);
       const refused = batch.keys.some((key) => {
          const read = out.get(key);
          return read !== undefined && "unread" in read && read.brokerRefused;

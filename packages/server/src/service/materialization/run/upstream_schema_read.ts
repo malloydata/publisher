@@ -228,22 +228,13 @@ export async function readUpstreamSchemas(args: {
       // left in the budget. Reads the session broker alone turned away
       // keep being read until the request's deadline.
       const retry = pending.filter(({ key }) => read.get(key)!.retryable);
-      const brokerOnly =
-         retry.length > 0 &&
-         retry.every(({ key }) => read.get(key)!.brokerRefused === true);
-      if (brokerOnly) budgetEnd = Math.max(budgetEnd, brokerUntil);
-      const delay =
-         RETRY_DELAYS_MS[attempt] ??
-         (brokerOnly ? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1] : undefined);
-      if (
-         retry.length > 0 &&
-         delay !== undefined &&
-         Date.now() + delay < budgetEnd
-      ) {
+      const delay = retryDelay(retry, read, attempt);
+      if (delay?.brokerOnly) budgetEnd = Math.max(budgetEnd, brokerUntil);
+      if (delay !== undefined && Date.now() + delay.ms < budgetEnd) {
          for (const t of pending) {
             if (!read.get(t.key)!.retryable) settle(t, read.get(t.key)!, out);
          }
-         await new Promise((resolve) => setTimeout(resolve, delay));
+         await new Promise((resolve) => setTimeout(resolve, delay.ms));
          pending = retry;
          continue;
       }
@@ -273,22 +264,7 @@ export async function readUpstreamSchemas(args: {
          if (args.recordReading !== false) readings.set(t.cached, reading);
       } else if (isFailedRead(reading.unread)) {
          const last = keepLast ? readings.get(t.cached) : undefined;
-         logger.warn(
-            last
-               ? "Upstream table's columns could not be read; keeping its last reading"
-               : !keepLast
-                 ? "Upstream table's columns could not be read; it reads as unread"
-                 : brokerRefused
-                   ? "Upstream table's columns could not be read: this server had no free database session; the sources that read it are left out of the plan, check incomplete, until a read succeeds"
-                   : "Upstream table's columns could not be read; the sources that read it are refused until a read succeeds",
-            {
-               connectionName: t.table.connectionName,
-               table: t.table.table,
-               reason,
-               ...(brokerRefused ? { brokerRefused } : {}),
-               ...(detail !== undefined ? { detail } : {}),
-            },
-         );
+         warnUnread(t.table, { last, keepLast, brokerRefused, reason, detail });
          if (last) reading = last;
          else {
             if (detail !== undefined) reading = { ...reading, detail };
@@ -297,6 +273,57 @@ export async function readUpstreamSchemas(args: {
       }
       into[t.key] = reading;
    }
+}
+
+/**
+ * The pause before reading `retry` again, or undefined for none: the fixed
+ * backoff, and, past it, the last pause again while every read left was
+ * turned away by the session broker alone (`brokerOnly`: retried until the
+ * request's deadline).
+ */
+function retryDelay(
+   retry: readonly { key: string }[],
+   read: ReadonlyMap<string, TableRead>,
+   attempt: number,
+): { ms: number; brokerOnly: boolean } | undefined {
+   if (retry.length === 0) return undefined;
+   const brokerOnly = retry.every(
+      ({ key }) => read.get(key)!.brokerRefused === true,
+   );
+   const ms =
+      RETRY_DELAYS_MS[attempt] ??
+      (brokerOnly ? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1] : undefined);
+   return ms === undefined ? undefined : { ms, brokerOnly };
+}
+
+/** The warning a failed upstream read logs, by what its sources do next. */
+function warnUnread(
+   table: UpstreamTable,
+   why: {
+      last: unknown;
+      keepLast: boolean;
+      brokerRefused: true | undefined;
+      reason: string | undefined;
+      detail: string | undefined;
+   },
+): void {
+   const { last, keepLast, brokerRefused, reason, detail } = why;
+   logger.warn(
+      last
+         ? "Upstream table's columns could not be read; keeping its last reading"
+         : !keepLast
+           ? "Upstream table's columns could not be read; it reads as unread"
+           : brokerRefused
+             ? "Upstream table's columns could not be read: this server had no free database session; the sources that read it are left out of the plan, check incomplete, until a read succeeds"
+             : "Upstream table's columns could not be read; the sources that read it are refused until a read succeeds",
+      {
+         connectionName: table.connectionName,
+         table: table.table,
+         reason,
+         ...(brokerRefused ? { brokerRefused } : {}),
+         ...(detail !== undefined ? { detail } : {}),
+      },
+   );
 }
 
 /** The pause before each retry of a failed catalog read, in order. */

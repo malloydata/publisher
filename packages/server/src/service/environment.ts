@@ -9789,9 +9789,10 @@ export function holdsIncompleteUpstreamCheck(
    loaded: Pick<Package, "getBuildPlan">,
 ): boolean {
    try {
-      return (loaded.getBuildPlan().omittedSources ?? []).some(
-         (o) => o.reason === UPSTREAM_CHECK_INCOMPLETE,
-      );
+      // The stored plan alone: only a stored source reads an upstream table.
+      return (
+         loaded.getBuildPlan({ mechanism: "stored" })?.omittedSources ?? []
+      ).some((o) => o.reason === UPSTREAM_CHECK_INCOMPLETE);
    } catch {
       return false;
    }
