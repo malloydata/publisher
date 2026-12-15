@@ -330,6 +330,13 @@ export type ObservedColumns =
          * `isTransientDatabaseError`).
          */
         transient?: true;
+        /**
+         * This server's own session broker turned the read away (no free
+         * session within its wait: `sessionBrokerRefusal`), so it says
+         * nothing of the table: a check that could not finish, never a
+         * verdict. Internal, never on the API.
+         */
+        brokerRefused?: true;
      };
 
 /**

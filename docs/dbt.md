@@ -2,7 +2,7 @@
 
 > **Status: proposed. A design; nothing in it ships.** This page is the dbt kind of
 > [external pipeline](external-pipelines.md): how Publisher runs Apache dbt-core in a child process
-> as part of a build, the same way it runs dlt for ingest (the ingest design (`docs/ingest-design.md`, proposed in #2476, not yet on main)), and how it accepts the signal
+> as part of a build, the same way it runs dlt for ingest ([ingest](ingest-design.md)), and how it accepts the signal
 > of a dbt run that happened elsewhere. The [dbt roadmap](dbt-roadmap.md) stays the roadmap; this
 > page is the design its [S13](dbt-roadmap.md#the-open-source-primitives) and phases P6 to P8 point
 > at. The shared child contract (transport, framing, secrets, identity, cancel) is in
@@ -556,7 +556,7 @@ Not in v1.
 - **MetricFlow in the runner.** Running `mf query` in the dbt child, for reconciliation against the
   imported metrics.
 - **dbt writing into the managed DuckLake.** dbt-duckdb in the child, attaching the destination's
-  DuckLake catalog. Its outputs become lake generations on the ingest path (the ingest design (`docs/ingest-design.md`, proposed in #2476, not yet on main)),
+  DuckLake catalog. Its outputs become lake generations on the ingest path ([ingest](ingest-design.md)),
   and the child holds a lake-only identity. Open within it:
   - **Writable only in its own schema: to probe.** DuckLake has no per-schema grants, so confining
     the child to its own schema needs a mechanism that is not yet shown to exist.
