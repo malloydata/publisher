@@ -29,7 +29,10 @@
  *   while anything is kept.
  * - **Never under memory pressure.** The memory governor's release pass drops
  *   all of it first ({@link dropAllModelReads}): a dropped text costs one
- *   rebuild on its next read.
+ *   rebuild on its next read. While the governor holds its backpressure, a
+ *   read builds and serves its text but keeps none
+ *   ({@link setModelReadPressureProbe}), so reads do not refill what a pass
+ *   released before the worker recovers.
  */
 
 import { settings } from "../settings";
@@ -79,7 +82,10 @@ export class ModelReadCache {
    private hitCount = 0;
    private verify = false;
 
-   constructor(private readonly budget: () => number) {}
+   constructor(
+      private readonly budget: () => number,
+      private readonly underPressure: () => boolean = () => false,
+   ) {}
 
    /**
     * The text `slot` keeps under `key`; else `build`'s, kept in
@@ -115,7 +121,7 @@ export class ModelReadCache {
       const budget = this.budget();
       const size = sizeOf(text);
       // One text larger than the whole budget would drop everything else.
-      if (budget <= 0 || size > budget) return text;
+      if (budget <= 0 || size > budget || this.underPressure()) return text;
       slot.kept = { key, text, size, usedAt: now, environment };
       const books = this.booksOf(environment);
       books.held.set(slot.id, { slot: new WeakRef(slot), size });
@@ -271,8 +277,21 @@ export function getModelReadCacheBytes(): number {
    return settings.get("modelRead.cacheBytes");
 }
 
+let pressureProbe: (() => boolean) | null = null;
+
+/**
+ * Whether the memory governor holds its backpressure now; set by the server
+ * that starts a governor, `null` (never) without one.
+ */
+export function setModelReadPressureProbe(probe: (() => boolean) | null): void {
+   pressureProbe = probe;
+}
+
 /** The server's one cache. */
-export const modelReadCache = new ModelReadCache(getModelReadCacheBytes);
+export const modelReadCache = new ModelReadCache(
+   getModelReadCacheBytes,
+   () => pressureProbe?.() ?? false,
+);
 
 /** Drop every kept model read, as the memory governor's release pass does; how many. */
 export function dropAllModelReads(): number {

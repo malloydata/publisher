@@ -104,7 +104,10 @@ import {
    openSqueezeTargets,
    releaseDuckDBMemory,
 } from "./service/duckdb_memory_release";
-import { dropAllModelReads } from "./service/model_read_cache";
+import {
+   dropAllModelReads,
+   setModelReadPressureProbe,
+} from "./service/model_read_cache";
 import {
    backgroundWorkInFlight,
    trackBackgroundWork,
@@ -423,6 +426,9 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    memoryGovernor?.start();
    environmentStore.setMemoryGovernor(memoryGovernor);
    setMemoryStuckProbe(memoryGovernor ? () => memoryGovernor.isStuck() : null);
+   setModelReadPressureProbe(
+      memoryGovernor ? () => memoryGovernor.isBackpressured() : null,
+   );
    observePackageStates(environmentStore);
    observeDuckDBAbandonedInstances(abandonedDuckDBInstanceCount);
    observeDuckDBInstances(openDuckDBInstancesByOwner);

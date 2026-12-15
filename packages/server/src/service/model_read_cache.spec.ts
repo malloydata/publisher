@@ -133,6 +133,28 @@ describe("the model-read cache", () => {
       cache.dropAll();
    });
 
+   it("builds and serves but keeps nothing while under memory pressure, and keeps again after", () => {
+      let pressed = true;
+      const cache = new ModelReadCache(
+         () => 1000,
+         () => pressed,
+      );
+      let builds = 0;
+      const build = () => {
+         builds += 1;
+         return textOf(10);
+      };
+      const slot = new ModelReadSlot();
+      expect(cache.read(slot, "e", "k", build).modelDef).toBe("x".repeat(10));
+      cache.read(slot, "e", "k", build);
+      expect([builds, cache.size]).toEqual([2, 0]);
+      pressed = false;
+      cache.read(slot, "e", "k", build);
+      cache.read(slot, "e", "k", build);
+      expect([builds, cache.size]).toEqual([3, 1]);
+      cache.dropAll();
+   });
+
    it("keeps nothing at a budget of 0", () => {
       const { cache, build, builds } = setup(0);
       const slot = new ModelReadSlot();
