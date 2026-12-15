@@ -669,8 +669,10 @@ export function brokeredPgPool(args: {
       ...(args.sessionLimit !== undefined
          ? { sessionLimit: args.sessionLimit }
          : {}),
-      // A probe's session is closed after its statement, never kept.
+      // A probe's session is closed after its statement, never kept, and its
+      // statement takes the probe allowance, not the metadata lane's.
       reuse: pooler === "none" && !args.probe,
+      ...(args.probe ? { probe: true as const } : {}),
       // A pooler's logins are per statement; a probe's still take a token.
       ...(pooler === "transaction" ? { loginRateExempt: true } : {}),
       driver: postgresSessionDriver({

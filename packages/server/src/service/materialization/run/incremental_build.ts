@@ -1049,6 +1049,9 @@ export async function advanceLedgerAfterSeed(params: {
    runner: SqlRunner;
    dialect: string;
 }): Promise<WatermarkBound | undefined> {
+   // Not under the run's signal: the swap is done, so a cancelled read here
+   // would leave no boundary (resetLedger dropped the old one) and the next run
+   // would reseed.
    if (!(await seededKeyIsUnique(params))) return undefined;
    const boundary = await seedCoveredThrough(
       params.runner,
