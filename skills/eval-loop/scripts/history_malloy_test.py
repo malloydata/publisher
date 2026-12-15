@@ -179,6 +179,37 @@ def pulled_set(d: pathlib.Path) -> None:
                                            "at": "2026-12-11T00:00:00+00:00", "value_json": json.dumps({"n": 99})}])
 
 
+# What `with_golden_content` plants in a record: a golden's value, queries and rows, and a judge's reason.
+PLANTED = {"value_json": '{"total": 4477119}', "canonical_query": "run: orders -> { aggregate: planted_canonical }",
+           "verify_query": "run: orders -> { aggregate: planted_verify }",
+           "golden_json": '{"rubric": "planted rubric 55301"}', "record_json": '{"truthRows": [{"total": 4477119}]}',
+           "agreement_note": "planted agreement note", "needs_review_because": "planted review reason",
+           "judge_reason": "the golden says 4477119 and the answer says 12", "judge_votes": "planted votes 88123"}
+
+
+def with_golden_content(src: pathlib.Path, dest: pathlib.Path) -> None:
+    """A record, with every golden's content columns and every verdict's judge reason set to PLANTED: text
+    a test can look for in whatever a reader fetched."""
+    import csv
+    shutil.copytree(src, dest)
+    with contextlib.redirect_stdout(io.StringIO()):
+        for f in dest.glob(f"{record.PREFIX}golden__*.csv"):
+            rows = list(csv.DictReader(f.open()))
+            record.write_csv(f, list(rows[0]), [{**r, **{c: v for c, v in PLANTED.items() if c in r}} for r in rows])
+        for f in dest.glob(f"{record.PREFIX}verdict__*.csv"):
+            rows = list(csv.DictReader(f.open()))
+            out = []
+            for r in rows:
+                d = json.loads(r.get("detail_json") or "{}")
+                if isinstance(d.get("judge"), dict):
+                    d["judge"]["reason"] = PLANTED["judge_reason"]
+                if "reason" in d:
+                    d["reason"] = PLANTED["judge_reason"]
+                out.append({**r, "judge_reason": PLANTED["judge_reason"], "judge_votes": PLANTED["judge_votes"],
+                            "detail_json": json.dumps(d, sort_keys=True)})
+            record.write_csv(f, list(rows[0]), out)
+
+
 TMP: pathlib.Path
 SERVER: history_server.Served | None = None
 WF = ""
@@ -227,6 +258,8 @@ def setUpModule():
                 "again": package(TMP / "out-again", TMP / "again"),
                 "stored_late": package(TMP / "out-stored-late", TMP / "stored_late"),
                 "repaired": package(TMP / "out-repaired", TMP / "repaired")}
+    with_golden_content(TMP / "out-done", TMP / "out-content")
+    fixtures["content"] = package(TMP / "out-content", TMP / "content")
     for name, writers in FIXTURES.items():
         fixtures[name] = package(fixture(name, *writers), TMP / name)
     fixtures["types"] = package(fixture("types", typed_rows), TMP / "types")
@@ -2261,7 +2294,7 @@ class ReadersOfStoredRows(Served):
         return {k: v for k, v in st.items() if k not in self.VOLATILE}, read
 
     def test_a_resume_from_the_printed_queries_is_the_resume_from_the_store(self):
-        for name, wf in (("done", WF), ("lost", LOST_WF), ("repaired", DECIDED_R.rsplit("_c", 1)[0])):
+        for name, wf in (("done", WF), ("lost", LOST_WF), ("repaired", DECIDED_R.rsplit("_c", 1)[0]), ("content", WF)):
             with self.subTest(record=name):
                 folder = self.fetched(name, wf)
                 from_queries, _ = self.resumed(wf, folder)
@@ -2269,6 +2302,44 @@ class ReadersOfStoredRows(Served):
                 self.assertEqual(from_queries, from_store)
                 # Every table the resume reads is one it prints a query for: a new read cannot be forgotten.
                 self.assertEqual(sorted(read - set(record.RESUME_TABLES)), [])
+
+    def test_the_rows_a_resume_fetches_hold_no_golden_s_content(self):
+        # The fetched rows land in a folder the conductor's session reads, and a conductor never reads a
+        # held-out golden. Before 2026-12-15 the golden query returned every golden's value, queries and rows.
+        stored = SERVER.rows_dir("content")
+        held = {t: "\n".join(json.dumps(r) for r in record.read_rows(stored, t)) for t in ("golden", "verdict")}
+        # The record holds each planted text: the test is not passing on a record with nothing to leak.
+        for c, v in PLANTED.items():
+            self.assertIn(json.dumps(v)[1:-1], held["verdict" if c.startswith("judge") else "golden"], c)
+        folder = self.fetched("content", WF)
+        texts = []
+
+        def strings(v):
+            """Every text in a fetched value, and in the JSON a text holds."""
+            if isinstance(v, dict):
+                for x in v.values():
+                    strings(x)
+            elif isinstance(v, list):
+                for x in v:
+                    strings(x)
+            elif isinstance(v, str):
+                texts.append(v)
+                if v[:1] in "[{":
+                    try:
+                        strings(json.loads(v))
+                    except ValueError:
+                        pass
+        for f in sorted(folder.iterdir()):
+            for line in f.read_text().splitlines():
+                strings(json.loads(line))
+        # The marks every planted text carries: a golden's number, its queries' names, a judge's own words.
+        marks = ("4477119", "planted")
+        self.assertEqual(sorted({(m, t[:60]) for t in texts for m in marks if m in t}), [])
+        # A golden's row is still fetched, without its content: the resume reads which question and status.
+        goldens = [json.loads(l) for l in (folder / "golden.jsonl").read_text().splitlines()]
+        self.assertTrue(goldens)
+        self.assertEqual({tuple(sorted(g)) for g in goldens}, {tuple(sorted(record.RESUME_COLUMNS["golden"]))})
+        self.assertFalse((folder / "verdict.jsonl").exists())
 
     def test_the_fixtures_hold_what_a_derived_source_left_out(self):
         # So the test above runs each case, and does not pass because a record has none of it.

@@ -641,16 +641,22 @@ class Store:
         got = self.rows("measurement", measurement_id=mid)
         return got[-1] if got else self.one("measurement", "measurement", measurement_id=mid)
 
-    def run_scorecard(self, run_id: str) -> values.Scorecard | None:
-        """The Scorecard the workflow made of the run it named `run_id`: the
-        first of its Measurement's (one box.py made later is its own). None
-        when the record holds no Measurement by that name."""
+    def run_scorecard_row(self, run_id: str) -> dict[str, Any] | None:
+        """The `scorecard` row of the Scorecard the workflow made of the run it named `run_id`: the first
+        of its Measurement's (one box.py made later is its own). None when the record holds no
+        Measurement by that name. The row names the Scorecard, its Workload and its Subject, and no
+        verdict is read for it."""
         m = self.rows("measurement", run_id=run_id)
         mid = m[-1].get("measurement_id") if m else None
         if not mid or mid == run_id:
             return None
         cards = sorted(self.rows("scorecard", measurement_id=mid), key=lambda r: (r.get("at") or "", r["scorecard_id"]))
-        return self.scorecard(cards[0]["scorecard_id"]) if cards else None
+        return cards[0] if cards else None
+
+    def run_scorecard(self, run_id: str) -> values.Scorecard | None:
+        """The Scorecard of `run_scorecard_row`, with its verdicts. None when the record holds none."""
+        r = self.run_scorecard_row(run_id)
+        return self.scorecard(r["scorecard_id"]) if r else None
 
     def measurement(self, mid: str) -> values.Measurement:
         r = self.measurement_row(mid)

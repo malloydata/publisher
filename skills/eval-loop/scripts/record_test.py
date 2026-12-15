@@ -6601,9 +6601,14 @@ class BatchedLoadTest(Base):
         self.assertEqual(set(q), set(record.RESUME_TABLES))
         text = {form: history_model.model_text(form) for form in ("local", "hosted")}
         for table, query in q.items():
+            self.assertEqual(query, f"run: {record.resume_source(table)} -> {{ where: workflow_run_id = "
+                                    f"'261204070312_3fa9c1'; select: *; limit: {record.RESUME_ROW_LIMIT} }}", table)
+            # A table that holds a golden's content is read through named columns of its stored source
+            # (the next test); every other one is read from its stored source itself.
             source = record.stored_source(table)
-            self.assertEqual(query, f"run: {source} -> {{ where: workflow_run_id = '261204070312_3fa9c1'; select: *; "
-                                    f"limit: {record.RESUME_ROW_LIMIT} }}", table)
+            if table in record.RESUME_SOURCES:
+                continue
+            self.assertEqual(record.resume_source(table), source)
             for form, model in text.items():
                 # The model exports the record file's source for the table under that name (a line of its one
                 # import from record.malloy), that source is the table itself, and nothing else has the name.
@@ -6613,6 +6618,38 @@ class BatchedLoadTest(Base):
                 self.assertNotRegex(model, rf"(?m)^source: {source} is", (form, table))
         # Every stored table is exported that way, not only the ones a resume reads.
         self.assertEqual(set(history_model.record_sources("local")), set(record.SCHEMA))
+
+    def test_no_printed_query_returns_a_column_that_can_hold_a_golden_s_content(self):
+        # The rows of these queries land in a folder the conductor's session reads, and a conductor never
+        # reads a held-out golden. So no printed query returns a column that can hold a golden's value, query
+        # or rows, or a judge's reason, which quotes them (golden_audit.CONTENT_COLUMNS): a table that has one
+        # is read through a source that leaves it out, and the model defines that source over the stored table.
+        import golden_audit
+        _, out = self.R("begin", "--resume", "261204070312_3fa9c1", "--print-queries")
+        printed = {json.loads(l)["table"]: json.loads(l)["query"] for l in out.splitlines()}
+        self.assertEqual(sorted(t for t in printed if t in golden_audit.CONTENT_COLUMNS), ["golden"])
+        text = {form: history_model.model_text(form) for form in ("local", "hosted")}
+        for table, query in printed.items():
+            source = re.match(r"run: (\w+) -> \{ where: workflow_run_id = '[\w]+'; select: \*; limit: \d+ \}$", query)[1]
+            columns = [c for c, *_ in record.SCHEMA[table][1]]
+            if source != record.stored_source(table):
+                # A source of its own, never the stored table's: the model defines it as named columns of
+                # the stored table, each row as stored, and nothing else.
+                columns = list(record.RESUME_COLUMNS[table])
+                self.assertEqual(source, record.resume_source(table))
+                for form, model in text.items():
+                    self.assertIn(f"source: {source} is {record.stored_source(table)} -> {{ select: {', '.join(columns)} }}\n",
+                                  model, (form, table))
+                self.assertEqual([c for c in columns if c not in [c for c, *_ in record.SCHEMA[table][1]]], [])
+            self.assertEqual([c for c in columns if c in golden_audit.CONTENT_COLUMNS.get(table, ())], [], table)
+            # And the audit does not count the query as a read of a golden: a conductor that runs what R
+            # printed is not voided for it.
+            self.assertEqual([w for rx, w in golden_audit.KEY_PLACES if rx.search(query)], [], table)
+        # The content columns are columns the tables have.
+        for table, cols in golden_audit.CONTENT_COLUMNS.items():
+            self.assertEqual([c for c in cols if c not in [c for c, *_ in record.SCHEMA[table][1]]], [], table)
+        # What a resume reads of a golden: which question, which revision, its status, and the run that stored it.
+        self.assertEqual(record.RESUME_COLUMNS, {"golden": ("workflow_run_id", "target", "qid", "revision", "status")})
 
     def test_a_table_cut_at_the_query_s_limit_is_refused(self):
         # Publisher cuts a query at its limit and says so only in the response. A file with as many rows as

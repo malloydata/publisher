@@ -193,7 +193,17 @@ rows folder, or one `<table>.jsonl` per table saved from the history model:
 reads one stored table as stored (the model's `stored_<table>` source), never a
 source that filters or groups it, and sets its own row limit; a file as long as
 that limit was cut, and the resume refuses it. A resume that finds no row of
-the run refuses. A check is compared from its runs' stored
+the run refuses.
+
+No printed query returns a golden's content, so run them as printed. Of the
+`golden` table a resume reads five columns, through the model's
+`golden_statuses` source: `workflow_run_id`, `target`, `qid`, `revision` and
+`status`. That is enough to say what the run repaired and what it holds for a
+person. It reads no verdict: a verdict holds the judge's reason, which quotes
+the golden. A verb that needs a run's verdicts on another machine gets them
+from `pull_set.py --answers <W>`, a script, into files the golden audit
+counts. The model's `stored_golden` and `stored_verdict` sources are places
+the audit counts too: a query that names one is a read. A check is compared from its runs' stored
 Scorecards, so its run folders may be gone; only a judged copy (`R repair`),
 which is never stored, is read from its folder. One that cannot be finished is
 dropped with `R check --abandon`.
@@ -311,6 +321,7 @@ before its first candidate.
 - **What it checks**: a tool call that reads (`Read`, a search's path, a shell
   command, an MCP query) naming a place a held-out golden lives: the set's
   `held-out/` folder; `cases.jsonl` while it still holds a held-out golden;
+  the history model's `stored_golden` and `stored_verdict` sources;
   and the places `../workflows/concepts.md` lists ("Who reads which golden"),
   and `--show-values`. A shell line is checked one command at a time, split on
   `;`, `&&`, `||` and `|`; only `R`, `record.py` and `eval.py` commands are

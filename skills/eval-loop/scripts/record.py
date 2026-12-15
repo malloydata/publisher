@@ -3469,14 +3469,32 @@ def stored_source(table: str) -> str:
 
 
 # The tables resume reads: R's own, and the boxes' values the search phase is rebuilt from (the search
-# check's Scorecard and its verdicts, each search decision's Comparison, the Workload the searches came from,
-# and the Subject a search probe pinned).
+# check's Scorecard row, each search decision's Comparison, the Workload the searches came from, and the
+# Subject a search probe pinned).
 # Each is read from its stored source (stored_source), never from a derived one. A test resumes a run from
 # these queries alone, through a Publisher, and fails when the resume reads a table that is not here.
+#
+# No verdict is read: a verdict holds the judge's reason, which quotes the golden, and the rows of these
+# queries land in a folder the conductor's session reads. A verb that needs a run's verdicts on another
+# machine gets them from a script (pull_set.py --answers), into files the golden audit counts.
 RESUME_TABLES = ("workflow", "golden_pin", "run_copy", "spend", "step", "measurement", "check", "candidate",
                  "candidate_run", "candidate_event", "decision", "golden", "log_sample", "option",
                  "candidate_target", "measurement_void",
-                 "scorecard", "verdict", "comparison", "workload", "workload_item", "subject")
+                 "scorecard", "comparison", "workload", "workload_item", "subject")
+# A table a resume reads that also holds a golden's content (golden_audit.CONTENT_COLUMNS): the columns the
+# resume reads of it, and nothing else of it is fetched. A golden: which question, which revision, its
+# status (what the run repaired, what it holds for a person), and the run that stored the row.
+RESUME_COLUMNS = {"golden": ("workflow_run_id", "target", "qid", "revision", "status")}
+# The history model's source for those columns of the table, each row as stored (history_model.MALLOY).
+RESUME_SOURCES = {"golden": "golden_statuses"}
+
+
+def resume_source(table: str) -> str:
+    """The history model's source a resume reads `table` from: the stored table's own, or, for a table
+    that holds a golden's content, the one that leaves the content out (RESUME_SOURCES)."""
+    return RESUME_SOURCES.get(table) or stored_source(table)
+
+
 # The limit each printed query sets. With none, Publisher cuts a query at its default (1,000 rows) and says so
 # only in the response. This is Publisher's default row cap (`query.maxRows`), and a server with a lower cap
 # answers a longer result with HTTP 413, not with part of it. No table of one run comes near it, and a file
@@ -3488,10 +3506,11 @@ def print_resume_queries(wf: str) -> int:
     print(f"# Save each query's rows as <folder>/<table>.jsonl, one row a line, from the {HISTORY_PACKAGE} "
           f"package's history model, then: R begin --resume {wf} --rows <folder>. Each query reads a stored "
           f"table as stored and sets its own limit ({RESUME_ROW_LIMIT:,} rows): a response that says it was cut "
-          f"is not the table, and the resume refuses a file that long.", file=sys.stderr)
+          f"is not the table, and the resume refuses a file that long. No query returns a golden's value, "
+          f"query or rows, or a judge's reason: run them as printed.", file=sys.stderr)
     for table in RESUME_TABLES:
         print(json.dumps({"table": table, "file": f"{table}.jsonl",
-                          "query": f"run: {stored_source(table)} -> {{ where: workflow_run_id = '{wf}'; select: *; "
+                          "query": f"run: {resume_source(table)} -> {{ where: workflow_run_id = '{wf}'; select: *; "
                                    f"limit: {RESUME_ROW_LIMIT} }}"}))
     return 0
 
@@ -3770,7 +3789,9 @@ def resume(a) -> int:
         bs = box_store.Store(rows_dir, target, workflow_run_id=wf)
         # Times compared to the second: a measurement's end in Z, a decision's in +00:00.
         st["search_n"], since = len(base_runs), (base_runs[-1].get("started_at") or "")[:19]
-        sc = bs.run_scorecard(base_runs[-1]["run_id"])
+        # The check's Scorecard by its row: its id, its Workload and its Subject. Its verdicts are not read
+        # (RESUME_TABLES).
+        sc = bs.run_scorecard_row(base_runs[-1]["run_id"])
         done = sorted((d for d in bs.rows("decision", workflow_run_id=wf) if d.get("instrument") == "search"),
                       key=lambda d: ((d.get("at") or "")[:19], cand_n(d["candidate_id"]) or 0))
         for d in done:
@@ -3787,15 +3808,15 @@ def resume(a) -> int:
             (meas.get(x, {}).get("started_at") or "")[:19] > since for ck in st["checks"].values()
             if ck.get("mark") == "confirm" for x in ck["a"] + ck["b"])
         if sc:
-            items = bs.workload(sc.workload_id).items
+            items = bs.workload(sc["workload_id"]).items
             # The runs whose tries the check sent, as its Workload names them: the base's answer runs, or the
             # search probe's run. A Workload of the set's own searches names none.
             sent = list(dict.fromkeys(t.get("run") for i in items for t in i.get("tries") or [] if t.get("run")))
             if len(sent) == 1 and re.fullmatch(rf"p-{re.escape(wf)}-\d+", sent[0]):
-                sub = bs.subject(sc.subject_id)
+                sub = bs.subject(sc["subject_id"])
                 st["search_probe"] = {"label": sent[0], "content": sub.content_hash, "mode": sub.search_mode}
                 st["probe_n"] = int(sent[0].rsplit("-", 1)[1])
-            loop = {"base": sc.id, "workload": sc.workload_id, "subject": sc.subject_id,
+            loop = {"base": sc["scorecard_id"], "workload": sc["workload_id"], "subject": sc["subject_id"],
                     "runs": sent or search_runs(st), "decisions": [[d["decision_id"], d["comparison_id"]]
                                                            for d in done if (d.get("at") or "")[:19] >= since],
                     "from": {i["qid"]: i.get("searchesFrom") or ("set" if i.get("searchTargets") else "none")

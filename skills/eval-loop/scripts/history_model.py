@@ -309,6 +309,11 @@ import {{
 {stored}
 }} from "record.malloy"
 
+// What a resume reads of a stored table that also holds a golden's content: the named columns, each row as
+// stored (record.RESUME_COLUMNS). The rows of a resume's queries land in a folder the conductor's session
+// reads, so they never hold a golden's value, query or rows.
+{resume}
+
 // Every source the app, the scripts and the agents read is in the template's static files, imported above, apart
 // from the ones below. The app reads the set's newest settings as `set_meta`; set.malloy names it set_meta_now,
 // because record.malloy's stored table is set_meta (which pull_set.py reads, as stored_set_meta).
@@ -554,7 +559,9 @@ def build(form: str) -> str:
             f"// Do not edit: write it again. It reads the {form} record (record.{form}.malloy)."]
     named = record_sources(form)
     stored = ",\n".join(f"  {record.stored_source(t)} is {named[t]}" for t in record.SCHEMA)
-    body = MALLOY.format(db=db, stored=stored, **{k: "\n    " + v + "\n  " for k, v in sql.items()})
+    resume = "\n".join(f"source: {record.resume_source(t)} is {record.stored_source(t)} -> {{ select: {', '.join(cols)} }}"
+                       for t, cols in record.RESUME_COLUMNS.items())
+    body = MALLOY.format(db=db, stored=stored, resume=resume, **{k: "\n    " + v + "\n  " for k, v in sql.items()})
     return "\n".join(head) + "\n" + body
 
 
