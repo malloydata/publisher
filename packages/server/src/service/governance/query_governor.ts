@@ -3247,12 +3247,25 @@ export class QueryGovernor {
         }
       | { shape: "rejected"; cause?: RowLevelGateRejectionCause }
    > {
-      return resolveGateShapeImpl(
+      const result = await resolveGateShapeImpl(
          entry,
          originModelDef,
          graftScope,
          this.gateClassificationDeps(),
       );
+      // Widen {@link authorizeReferencedGivenNames} with the gate's resolved
+      // names: a column the gate compares can read another given through a
+      // dimension (`scoped = $ORG` over `scoped is org_id + $OFFSET`), which
+      // the text scan at construction cannot see. Without this, omitting it
+      // answers Malloy's error naming it rather than the opaque 403. Every
+      // resolved name is on the model's given surface (classification
+      // rejects a gate with one off it), so the off-surface set is unchanged.
+      if (result.shape !== "rejected") {
+         for (const name of result.givenNames) {
+            this.authorizeReferencedGivenNames.add(name);
+         }
+      }
+      return result;
    }
 
    /**

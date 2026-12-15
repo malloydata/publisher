@@ -229,3 +229,42 @@ source: t is plain extend { where: id > $P }
       }
    });
 });
+
+describe("a gate whose column reads another given through a dimension", () => {
+   it("answers a caller who omits that given with the opaque 403, not Malloy's error naming it", async () => {
+      const loaded = await loadTempPackage({
+         "m.malloy": `##! experimental.givens
+given: ORG :: number
+given: OFFSET :: number
+
+#(access_filter) scoped = $ORG
+source: t is ${ROWS} extend {
+   measure: c is count()
+   dimension: scoped is org_id + $OFFSET
+}
+`,
+      });
+      try {
+         const model = loaded.pkg.getModel("m.malloy")!;
+         expect(model.getCompilationError()).toBeUndefined();
+         const run = await model.runQuery(unrecordedAudit(), {
+            query: "run: t -> { aggregate: c }",
+            givens: { ORG: 3, OFFSET: 1 },
+         });
+         expect(count(run.result)).toBe(2);
+         const omitted = await model
+            .runQuery(unrecordedAudit(), {
+               query: "run: t -> { aggregate: c }",
+               givens: { ORG: 3 },
+            })
+            .then(
+               () => undefined,
+               (error: unknown) => error,
+            );
+         expect(omitted).toBeInstanceOf(AccessDeniedError);
+         expect(String((omitted as Error).message)).not.toContain("OFFSET");
+      } finally {
+         await loaded.cleanup();
+      }
+   });
+});
