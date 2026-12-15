@@ -31,8 +31,8 @@ Nothing yet.
 
 | Request | 0.25.x | 0.26.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
-| Any request answered `503` because a part of the server is unavailable for now (the package-load worker pool failed, the theme store is still initializing) | `503` `reason: ADMISSION_REFUSED`, `Retry-After: 5`, and over MCP the advice to raise the server's memory or concurrency limit | **Breaking:** `503` `reason: UNAVAILABLE`, no `Retry-After`; the message names what is unavailable. `ADMISSION_REFUSED` now means only that the server has no room for the request (its memory limit, query concurrency cap, dry-run slots, live-reload streams or the package-load memory governor) | A client that retries `ADMISSION_REFUSED` also retries `UNAVAILABLE`, after a short wait of its own | (this PR) |
-| A query that reads an extract past its freshness bound | `409` `SOURCE_REFUSED`, `finding.code` `load-table-expired`, a generic `Source … is refused` message, no `extract` object, not counted | The same status, `reason`, `finding` and `detail.legacyReason`, now with the `extract` object (v1 `details`, `ExtractUnavailableDetails`) and the contract's `EXTRACT_EXPIRED: …` message; counted in `publisher_extract_refusals_total{reason="expired"}` | Nothing | (this PR) |
+| Any request answered `503` because a part of the server is unavailable for now (the package-load worker pool failed, the theme store is still initializing) | `503` `reason: ADMISSION_REFUSED`, `Retry-After: 5`, and over MCP the advice to raise the server's memory or concurrency limit | **Breaking:** `503` `reason: UNAVAILABLE`, no `Retry-After`; the message names what is unavailable. `ADMISSION_REFUSED` now means only that the server has no room for the request (its memory limit, query concurrency cap, dry-run slots, live-reload streams or the package-load memory governor) | A client that retries `ADMISSION_REFUSED` also retries `UNAVAILABLE`, after a short wait of its own | #2598 |
+| A query that reads an extract past its freshness bound | `409` `SOURCE_REFUSED`, `finding.code` `load-table-expired`, a generic `Source … is refused` message, no `extract` object, not counted | The same status, `reason`, `finding` and `detail.legacyReason`, now with the `extract` object (v1 `details`, `ExtractUnavailableDetails`) and the contract's `EXTRACT_EXPIRED: …` message; counted in `publisher_extract_refusals_total{reason="expired"}` | Nothing | #2598 |
 
 ## 3. Operators
 
@@ -40,9 +40,9 @@ Nothing yet.
 
 | Log line | 0.25.x | 0.26.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
-| "Query parsing error" (warn), "Query execution error" (error) | The caller's whole query as `query` | `queryLength`; no query text | A log query that read `query` reads `queryLength` | (this PR) |
-| "Rejected client-supplied given" | The package under `environmentName` | `packageName` | A log query that read `environmentName` reads `packageName` | (this PR) |
-| "Row-level authorize attach failed; denying" | `debug` | `warn` | Alert on it: every query of that gate is denied until it attaches | (this PR) |
+| "Query parsing error" (warn), "Query execution error" (error) | The caller's whole query as `query` | `queryLength`; no query text | A log query that read `query` reads `queryLength` | #2598 |
+| "Rejected client-supplied given" | The package under `environmentName` | `packageName` | A log query that read `environmentName` reads `packageName` | #2598 |
+| "Row-level authorize attach failed; denying" | `debug` | `warn` | Alert on it: every query of that gate is denied until it attaches | #2598 |
 
 ## 4. Check before you upgrade
 
