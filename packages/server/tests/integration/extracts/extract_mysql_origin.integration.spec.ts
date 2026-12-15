@@ -33,10 +33,8 @@ import { describeExtractColumns } from "../../../src/service/extracts/describe_e
 import type { PlannedExtract } from "../../../src/service/materialization/domain/extract_generation";
 import { checkExtractInstructions } from "../../../src/service/materialization/domain/extract_instructions";
 import type { ManifestEntry } from "../../../src/service/materialization/domain/types";
-import {
-   buildExtracts,
-   type ExtractBuildContext,
-} from "../../../src/service/materialization/run/extract_build";
+import { type ExtractBuildContext } from "../../../src/service/materialization/run/extract_build";
+import { buildExtracts } from "../../../src/test_helpers/extract_builds";
 import type { OriginDescribe } from "../../../src/service/materialization/host";
 import { tempDir } from "../../harness/spawn_server";
 
@@ -464,7 +462,7 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
                         ? {
                              mode: "incremental" as const,
                              base: {
-                                generation: base.extract!.generation,
+                                generation: base.generation!,
                                 entry: base,
                              },
                           }

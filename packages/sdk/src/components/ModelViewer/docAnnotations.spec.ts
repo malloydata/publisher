@@ -119,25 +119,15 @@ describe("hasPreaggregateTag", () => {
       expect(hasPreaggregateTag([{ value: "#(materialize)" }])).toBe(false);
    });
 
-   it("detects #(preaggregate), #(rollup)'s former name, still read for one release", () => {
+   it("reads the retired #(preaggregate) and #@ preaggregate as no rollup", () => {
       expect(
          hasPreaggregateTag([{ value: '#(preaggregate) grain=["category"]' }]),
-      ).toBe(true);
-      expect(hasPreaggregateTag([{ value: "#(preaggregate)" }])).toBe(true);
-      expect(hasPreaggregateTag([{ value: "#(preaggregates)" }])).toBe(false);
-   });
-
-   it("detects the legacy v1 rollup tagline, which always carries a grain", () => {
+      ).toBe(false);
       expect(
          hasPreaggregateTag([
             { value: '#@ preaggregate grain="category_grain"' },
          ]),
-      ).toBe(true);
-      expect(
-         hasPreaggregateTag([
-            { value: '#@ preaggregate grain="a, b" refresh=1d' },
-         ]),
-      ).toBe(true);
+      ).toBe(false);
    });
 
    it("does not fire on docs, renderer tags, or the sibling persistence verb", () => {

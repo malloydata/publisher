@@ -26,7 +26,13 @@
  */
 
 import type { StoredTier, TableKind } from "./vocabulary";
-import { freshnessOf, type Freshness } from "./freshness";
+import {
+   freshnessOf,
+   storeFailureFallbackOf,
+   type Freshness,
+   type FreshnessFallback,
+   type StoreFailureFallback,
+} from "./freshness";
 import type {
    BuildManifest,
    FreshnessAwareManifestEntry,
@@ -99,7 +105,15 @@ export interface Binding {
    /** The data-as-of instant the freshness window is aged from. */
    freshAsOf?: string;
    freshnessWindowSeconds?: number;
-   freshnessFallback?: "live" | "stale_ok";
+   freshnessFallback?: FreshnessFallback;
+   /** The declared `freshness.max`, stamped by the snapshot (see `withDeclaredFreshness`). */
+   freshnessMaxSeconds?: number;
+   /**
+    * What a run-time store failure of this table does, resolved with its
+    * freshness (`domain/freshness.ts` `storeFailureFallbackOf`). Absent on a
+    * hand-made binding, which resolves it the same way when read.
+    */
+   storeFailureFallback?: StoreFailureFallback;
 }
 
 /**
@@ -157,22 +171,6 @@ export interface Snapshot {
    readonly bindings: readonly Binding[];
    readonly entries: Readonly<FreshnessManifest>;
    /**
-    * Content addresses whose tables are bound but not served: a failed
-    * reload found what they were built from changed upstream. A pin leaves
-    * their entries out of the compiler's manifest and their bindings out of
-    * {@link Pinned.tableFor}; the served copy keeps them (its files no longer
-    * compile against the refetched schemas, so it must not recompile) and
-    * the router declines an answer that reads one (`query_serving.ts`), so
-    * their queries answer live.
-    */
-   readonly withdrawn?: ReadonlySet<string>;
-   /**
-    * The addresses of {@link withdrawn} taken out because their upstream
-    * could not be read, so whether it changed is not known: an answer that
-    * reads one is declined as `upstream_unread`, not as stale.
-    */
-   readonly withdrawnUnread?: ReadonlySet<string>;
-   /**
     * The key Malloy files each address's table under, where it is not the
     * address (`PackagePlan.compilerKeys`): what {@link underCompilerKeys}
     * files a manifest handed to Malloy under.
@@ -199,6 +197,35 @@ export interface Snapshot {
     * its own bound entries.
     */
    readonly extracts?: readonly ManifestEntry[];
+   /**
+    * Each planned stored table whose `freshness.fallback` refuses live
+    * (`refuse`, or the retired `stale_ok`), by content address, with the
+    * sources it stores: whether or not a table is bound for it now (none
+    * built yet, withdrawn for drift or an incompatibility, or expired). A
+    * query that reaches one of those sources while no table of it serves is
+    * refused, never answered live (docs/inputs.md, §5). Absent: none.
+    */
+   readonly refusing?: ReadonlyMap<string, RefusingTable>;
+}
+
+/** A planned stored table whose fallback refuses live (see {@link Snapshot.refusing}). */
+export interface RefusingTable {
+   /** The name of the source it stores, as the model writes it. */
+   readonly sourceName: string;
+   /** The sourceIDs of the sources it stores. */
+   readonly sourceIDs: readonly string[];
+   /**
+    * Whether a table of it was ever built here: the bound manifest names its
+    * address, though the bind may have left it out (drift, an
+    * incompatibility). False only before its first build.
+    */
+   readonly built: boolean;
+   /**
+    * Built, but taken out of serving: the bind left its table out for drift,
+    * an incompatibility or a failed read, so the snapshot holds no binding
+    * or entry for it (`load-table-withdrawn`).
+    */
+   readonly withdrawn?: boolean;
 }
 
 /** How a package's tables came to be, as the summary names it. */
@@ -211,22 +238,18 @@ type MaterializationMode = components["schemas"]["MaterializationMode"];
 export function makeSnapshot(
    bindings: readonly Binding[],
    entries: Readonly<FreshnessManifest> = {},
-   withdrawn?: ReadonlySet<string>,
    compilerKeys?: Readonly<Record<string, string>>,
    contracts?: ReadonlyMap<string, ColumnContract>,
    mode?: MaterializationMode,
-   withdrawnUnread?: ReadonlySet<string>,
    extracts?: readonly ManifestEntry[],
+   refusing?: ReadonlyMap<string, RefusingTable>,
 ): Snapshot {
    return Object.freeze({
       bindings,
       entries,
+      ...(refusing && refusing.size > 0 ? { refusing } : {}),
       ...(extracts ? { extracts: Object.freeze([...extracts]) } : {}),
       ...(mode ? { mode } : {}),
-      ...(withdrawn && withdrawn.size > 0 ? { withdrawn } : {}),
-      ...(withdrawn && withdrawn.size > 0 && withdrawnUnread?.size
-         ? { withdrawnUnread }
-         : {}),
       ...(compilerKeys && Object.keys(compilerKeys).length > 0
          ? { compilerKeys }
          : {}),
@@ -242,20 +265,21 @@ export const EMPTY_SNAPSHOT: Snapshot = makeSnapshot(
 
 /**
  * A stored table at the pin's instant: within its window (or with none),
- * past it and allowed (`stale_ok`), past it and answered live (its binding
- * kept for what a report says of it), or not bound.
+ * past it and within its bound (`stale`, read and marked stale), past its
+ * bound (`expired`: not read, its binding kept for what a report says of
+ * it), or not bound.
  */
 type TableLookup =
    | { state: "fresh"; binding: Binding }
-   | { state: "stale_ok"; binding: Binding }
    | { state: "stale"; binding: Binding }
+   | { state: "expired"; binding: Binding }
    | { state: "not_built" };
 
 /** One query's fixed view of a snapshot. */
 export interface Pinned {
    readonly snapshot: Snapshot;
    readonly asOf: Date;
-   /** The bindings a query may read at {@link asOf}: fresh, or stale and allowed. */
+   /** The bindings a query may read at {@link asOf}: fresh, or stale within the bound. */
    readonly fresh: readonly Binding[];
    /**
     * The database entries a query may read at {@link asOf}, as Malloy's
@@ -266,6 +290,8 @@ export interface Pinned {
    readonly hasEntries: boolean;
    /** Whether `binding` may be read at {@link asOf}. */
    serves(binding: Binding): boolean;
+   /** Whether `binding` is read at {@link asOf} past its window (stale, within its bound). */
+   isStale(binding: Binding): boolean;
    /** The binding of `kind` storing `sourceID`, at {@link asOf}. */
    tableFor(sourceID: string, kind: BindingKind): TableLookup;
 }
@@ -275,19 +301,20 @@ function factsOf(b: Binding) {
    return {
       dataAsOf: b.freshAsOf,
       freshnessWindowSeconds: b.freshnessWindowSeconds,
+      freshnessMaxSeconds: b.freshnessMaxSeconds,
       freshnessFallback: b.freshnessFallback,
    };
 }
 
-/** Whether a table in `state` is read (fresh, or stale and allowed). */
-function readable(state: Freshness): boolean {
-   return state !== "stale";
+/** Whether a table in `state` is read (fresh, or stale within its bound). */
+export function readable(state: Freshness): boolean {
+   return state !== "expired";
 }
 
 /**
- * Whether `b`'s table is read at `at`: within its window, or past it with
- * `fallback=stale_ok`. The one rule a query's pin, a served copy's lanes and
- * discovery read a binding's freshness by.
+ * Whether `b`'s table is read at `at`: within its bound (docs/inputs.md,
+ * §5). The one rule a query's pin, a served copy's lanes and discovery read
+ * a binding's freshness by.
  */
 export function readAt(b: Binding, at: Date): boolean {
    return readable(freshnessOf(factsOf(b), at));
@@ -313,8 +340,6 @@ export function pinNothing(asOf: Date = new Date(0)): Pinned {
  */
 export function pin(snapshot: Snapshot, asOf: Date): Pinned {
    const states = new Map<Binding, Freshness>();
-   const withdrawn = snapshot.withdrawn;
-   const servable = (b: Binding): boolean => !withdrawn?.has(b.virtualHandle);
    const stateOf = (b: Binding): Freshness => {
       let state = states.get(b);
       if (state === undefined) {
@@ -338,7 +363,7 @@ export function pin(snapshot: Snapshot, asOf: Date): Pinned {
          if (!compilerManifest) {
             const entries: BuildManifest["entries"] = {};
             for (const [id, entry] of Object.entries(snapshot.entries)) {
-               if (!withdrawn?.has(id) && readable(freshnessOf(entry, asOf))) {
+               if (readable(freshnessOf(entry, asOf))) {
                   entries[id] = { tableName: entry.tableName };
                }
             }
@@ -351,19 +376,18 @@ export function pin(snapshot: Snapshot, asOf: Date): Pinned {
       },
       hasEntries: Object.keys(snapshot.entries).length > 0,
       serves: (b: Binding) => readable(stateOf(b)),
+      isStale: (b: Binding) => stateOf(b) === "stale",
       tableFor(sourceID: string, kind: BindingKind): TableLookup {
          const stored = snapshot.bindings.filter(
-            (b) =>
-               servable(b) &&
-               b.kind === kind &&
-               (b.sourceIDs ?? []).includes(sourceID),
+            (b) => b.kind === kind && (b.sourceIDs ?? []).includes(sourceID),
          );
          if (stored.length === 0) return { state: "not_built" };
-         for (const binding of stored) {
-            const state = stateOf(binding);
-            if (state !== "stale") return { state, binding };
+         // A fresh table first, then a stale one within its bound.
+         for (const wanted of ["fresh", "stale"] as const) {
+            const binding = stored.find((b) => stateOf(b) === wanted);
+            if (binding) return { state: wanted, binding };
          }
-         return { state: "stale", binding: stored[0] };
+         return { state: "expired", binding: stored[0] };
       },
    });
 }
@@ -574,4 +598,14 @@ export function checkedKeyIs(
    key: string | undefined,
 ): boolean {
    return key !== undefined && columns?.[sourceID] === key;
+}
+
+/** `b`'s resolved store-failure fallback (see {@link Binding.storeFailureFallback}). */
+export function storeFailureFallbackOfBinding(
+   b: Binding,
+): StoreFailureFallback | undefined {
+   return (
+      b.storeFailureFallback ??
+      storeFailureFallbackOf(b.kind, b.freshnessFallback)
+   );
 }

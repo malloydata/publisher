@@ -488,6 +488,29 @@ export interface MaterializePlan {
     * over the raw chain).
     */
    buildsOver?: MaterializeParent;
+   /**
+    * The planned sources this source's build reaches through a join (at any
+    * depth), rather than extends, declared in its own file: its build copy
+    * re-roots each on its generated build source, so the build reads the
+    * joined side's table, not its origin, and orders after it. Their build
+    * sources are part of this build's SQL, so a rebuild of a joined side
+    * moves this build's address too. Absent when it joins none.
+    */
+   joinedStored?: JoinedStoredSide[];
+}
+
+/**
+ * A planned source another plan's build reaches through a join
+ * ({@link MaterializePlan.joinedStored}), with its declaration in the file
+ * both are declared in, where the build copy re-roots it.
+ */
+export interface JoinedStoredSide {
+   /** The joined side's identity: its `sourceID` (the keying rule). */
+   sourceID: string;
+   /** Its name in its declaring file; display only. */
+   sourceName: string;
+   /** Its declaration's range, which the build copy replaces. */
+   declaration: TermUse;
 }
 
 /**

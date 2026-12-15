@@ -232,8 +232,8 @@ describe("a host-instructed run with an uninstructed gated extension", () => {
       const failure = result.failures[p.addressOf("inherits")];
       expect(failure).toBeDefined();
       expect(JSON.stringify(failure)).toContain("access_filter");
-      // Never built: only the refusal's error entry.
-      expect(result.entries[p.addressOf("inherits")]?.error).toBeDefined();
+      // Never built: no entry, only the failure.
+      expect(result.entries[p.addressOf("inherits")]).toBeUndefined();
    });
 
    it("admits gated_entry through its own gate when a host instructs its address without a sourceID", async () => {

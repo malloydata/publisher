@@ -91,6 +91,32 @@ describe("an extract status cache", () => {
       ]);
    });
 
+   it("reads again when only an entry's top-level generation changes", async () => {
+      const h = harness();
+      const entry = (generation: number) =>
+         ({
+            physicalTableName: "orders__x0123456789abcdef__g1",
+            generation,
+            extract: {
+               target: "credible.orders",
+               address: BOUND.address,
+               generation: 1,
+               snapshot: 3,
+            },
+         }) as ManifestEntry;
+      h.bind([entry(1)]);
+      h.cache.now();
+      h.pending[0].resolve([BOUND] as never);
+      await sleep(1);
+      expect(h.cache.now()).toEqual([BOUND]);
+      // The top-level field alone moves (and now disagrees with the alias):
+      // the state is read again, not answered from the read before.
+      h.bind([entry(2)]);
+      const now = h.cache.now();
+      expect(h.pending).toHaveLength(2);
+      expect(now).not.toEqual([BOUND]);
+   });
+
    it("abandons a read at its bound, and starts none beside it until it settles or its ceiling passes", async () => {
       const h = harness();
       h.cache.now();

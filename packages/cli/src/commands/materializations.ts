@@ -277,14 +277,11 @@ export function failedInRun(
   return { named: [...named], hidden };
 }
 
-// Each run records metadata.trigger (scheduler | on_demand; servers before
-// 0.15 wrote SCHEDULER | ON_DEMAND) so a scheduled rebuild is distinguishable
-// from a manual one; it lives in the free-form metadata object rather than a
-// top-level field. Shown lower-cased, so both spellings read the same.
+// Each run records metadata.trigger (scheduler | on_demand) so a scheduled
+// rebuild is distinguishable from a manual one; it lives in the free-form
+// metadata object rather than a top-level field.
 function triggerOf(m: any): string {
-  return (
-    (m?.metadata as { trigger?: string } | null)?.trigger ?? ""
-  ).toLowerCase();
+  return (m?.metadata as { trigger?: string } | null)?.trigger ?? "";
 }
 
 export async function listMaterializations(

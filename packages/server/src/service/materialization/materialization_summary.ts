@@ -81,14 +81,12 @@ export function extractBoundKey(target: string, address: string): string {
 
 /**
  * The `live` verdicts no build changes, judged on an item with no table: a
- * connection that cannot hold it, the served copy switched off, an upstream
- * that cannot be read. A run skips such an item, so it is `not_buildable`,
- * never `awaiting_build`.
+ * connection that cannot hold it, or the served copy switched off. A run
+ * skips such an item, so it is `not_buildable`, never `awaiting_build`.
  */
 const UNBUILDABLE_REASONS: ReadonlySet<string> = new Set([
    "connection_cannot_hold_table",
    "materialization_off",
-   "upstream_unread",
 ]);
 
 const FAILED_FIX =

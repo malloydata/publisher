@@ -33,6 +33,8 @@ compared to live.
 | `#@ persist name="t"` on a view or a named query | [`#(materialize) name="t"`](#persist-on-a-view) | Required: the v1 line fails the load (`persist-retired-key`). A bare `#@ persist` there is unchanged |
 | `#@ -persist` on a reader | [unchanged](#persist-opt-out) | Works |
 
+<a id="upgrading-to-0250-persist-on-a-source-is-materialize"></a>
+
 ## Upgrading to 0.25.0: `#@ persist` on a source is `#(materialize)`
 
 From 0.25.0, a `#@ persist` on a source, bare or keyed, is read as the `#(materialize)` line it
@@ -643,7 +645,7 @@ Publisher builds no table in a storage destination except an extract's. A `stora
 on `#@ persist` or `#(materialize)`, is rewritten at load into a generated
 extract into the managed DuckLake connection over the destination's catalog, with a
 `storage-rewritten` warning. It is then read only from its copy, never live, and answers 409
-`EXTRACT_AWAITING_BUILD` until its first generation binds; a package with no managed DuckLake connection
+`SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`) until its first generation binds; a package with no managed DuckLake connection
 over the destination's catalog fails to load. [Rewritten `storage=` declarations](extracts.md#rewritten-storage-declarations)
 has the rules. A `storage=` on a view or a named query fails the load instead
 (`materialize-retired-key`, `persist-retired-key`), with the `#(extract) into=` line to write.

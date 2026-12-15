@@ -18,7 +18,6 @@ import { tableOwnerOf } from "./declaration";
 import { routeDeletesKey } from "../../annotation_reader";
 import type { NotedSourceDef } from "../../governance/ir/declared_notes";
 
-/** A compiled model's sources by name, or none when it holds none. */
 function contentsOf(modelDef: unknown): Readonly<Record<string, unknown>> {
    const contents = (modelDef as { contents?: unknown } | undefined)?.contents;
    return contents && typeof contents === "object"

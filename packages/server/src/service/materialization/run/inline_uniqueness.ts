@@ -71,21 +71,38 @@ export class InlinedJoinNotUniqueError extends Error {
        * repeats or is null, 0 for the source's own (`join` is then empty).
        */
       readonly pairLevel?: number,
+      /**
+       * True when the check could not be compiled over the joined stored
+       * table the build reads: refused, never checked against the origin
+       * beside it.
+       */
+      readonly unproven = false,
    ) {
       super(
-         pairLevel !== undefined
-            ? pairKeyMessage(sourceName, join, keyColumns.join(", "), unchecked)
-            : keyColumns.length > 1
-              ? tupleKeyMessage(sourceName, join, keyColumns, unchecked)
-              : unchecked
-                ? `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
-                  `and its build plan carries no uniqueness check for it, so a ` +
-                  `duplicate '${keyColumns[0]}' could not be ruled out. Reload the ` +
-                  `package to plan the check.`
-                : `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
-                  `but the joined source holds a '${keyColumns[0]}' value more than once, ` +
-                  `so a row would be stored once per match. Make '${keyColumns[0]}' ` +
-                  `unique in the joined source, or leave '${join}' out of inline=.`,
+         unproven
+            ? `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
+                 `but its uniqueness check could not be decided or compiled over the joined ` +
+                 `source's stored table the build reads, so a duplicate ` +
+                 `${keyColumns.map((c) => `'${c}'`).join(", ")} could not be ruled ` +
+                 `out. The server log says why; fix that, then build it again.`
+            : pairLevel !== undefined
+              ? pairKeyMessage(
+                   sourceName,
+                   join,
+                   keyColumns.join(", "),
+                   unchecked,
+                )
+              : keyColumns.length > 1
+                ? tupleKeyMessage(sourceName, join, keyColumns, unchecked)
+                : unchecked
+                  ? `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
+                    `and its build plan carries no uniqueness check for it, so a ` +
+                    `duplicate '${keyColumns[0]}' could not be ruled out. Reload the ` +
+                    `package to plan the check.`
+                  : `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
+                    `but the joined source holds a '${keyColumns[0]}' value more than once, ` +
+                    `so a row would be stored once per match. Make '${keyColumns[0]}' ` +
+                    `unique in the joined source, or leave '${join}' out of inline=.`,
       );
       this.name = "InlinedJoinNotUniqueError";
    }
@@ -335,6 +352,11 @@ export interface StoredJoin {
    table: string;
    /** The stored table's physical name, whose column collations the join reads. */
    physicalTable?: string;
+   /**
+    * An incremental table, whose rows change under one name: checked every
+    * build, never skipped on a pass recorded against it.
+    */
+   changesInPlace?: true;
 }
 
 /**
@@ -534,7 +556,9 @@ export async function assertInlinedJoinsUnique(
             check.pairLevel,
          );
       }
-      const stored = ledger && storedJoin ? await storedJoin(check) : undefined;
+      // The relation the build reads, ledger or not: a check over the
+      // origin beside a build over the stored table would judge other rows.
+      const stored = storedJoin ? await storedJoin(check) : undefined;
       // Read every build, never skipped with the check: a collation is a
       // property of a column, not of rows a pass describes.
       await assertKeyCollations(
@@ -544,7 +568,10 @@ export async function assertInlinedJoinsUnique(
          stored?.physicalTable,
       );
       const sql = stored?.sql ?? check.sql;
-      const digest = stored ? checkDigest(stored.table, stored.sql) : undefined;
+      const digest =
+         stored && !stored.changesInPlace
+            ? checkDigest(stored.table, stored.sql)
+            : undefined;
       const held =
          ledger && stored && digest
             ? ledger.heldPass(digest, stored)

@@ -23,6 +23,8 @@ interface ModelCellProps {
    resourceUri: string;
    runOnDemand?: boolean;
    maxResultSize?: number;
+   /** Run a named query of a file the package's `index.malloy` hides. */
+   includeHiddenFilesAndSources?: boolean;
 }
 
 export function ModelCell({
@@ -31,6 +33,7 @@ export function ModelCell({
    resourceUri,
    runOnDemand = false,
    maxResultSize = 0,
+   includeHiddenFilesAndSources = false,
 }: ModelCellProps) {
    const [highlightedAnnotations, setHighlightedAnnotations] =
       React.useState<string>();
@@ -42,7 +45,16 @@ export function ModelCell({
    // Run on demand or always; a query not yet asked for is not fetched.
    const shouldRun = !runOnDemand || hasRun;
    const state = useQueryResult(
-      { environmentName, packageName, modelPath, versionId, queryName },
+      {
+         environmentName,
+         packageName,
+         modelPath,
+         versionId,
+         queryName,
+         ...(includeHiddenFilesAndSources
+            ? { includeHiddenFilesAndSources }
+            : {}),
+      },
       { enabled: shouldRun },
    );
    const queryData = state.data;

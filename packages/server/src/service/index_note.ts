@@ -384,7 +384,7 @@ function keyFindings(
  */
 export interface IndexPolicy {
    refresh?: "full" | "incremental";
-   freshness?: { window?: string; fallback?: "live" | "stale_ok" };
+   freshness?: { window?: string; fallback?: "live" | "refuse" | "stale_ok" };
 }
 
 /** Where a field line read from the API's text is placed: its location is not carried. */

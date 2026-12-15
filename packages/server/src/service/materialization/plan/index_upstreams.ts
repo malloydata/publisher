@@ -6,7 +6,7 @@
  * answered from (`BuildPlan.indexes`), so a host re-embeds only the indexes
  * a run could have changed.
  *
- * The reach is the union of three over-approximations, each covering what
+ * The reach is the union of four over-approximations, each covering what
  * the others miss:
  *
  * - The recorded lookups: Malloy's own, while the fingerprint query compiled
@@ -178,12 +178,10 @@ export class RootReaches {
 
    constructor(private readonly inputs: RootReachInputs) {}
 
-   /** Whether `key` ({@link rootReachKey}) is computed already. */
    has(key: string): boolean {
       return this.roots.has(key);
    }
 
-   /** `modelPath`'s `sourceName`'s reach, computed on first ask. */
    of(modelPath: string, sourceName: string): RootReach {
       const key = rootReachKey(modelPath, sourceName);
       let reach = this.roots.get(key);
@@ -198,7 +196,6 @@ export class RootReaches {
       return reach;
    }
 
-   /** Every reach computed, by {@link rootReachKey}. */
    entries(): [string, RootReach][] {
       return [...this.roots];
    }
@@ -252,10 +249,6 @@ export class RootReaches {
    }
 }
 
-/**
- * The distinct indexed sources of `dimensions`, as {@link RootReaches.of}
- * takes them, each once.
- */
 function indexedRoots(
    dimensions: readonly { modelPath: string; sourceName: string }[],
 ): { modelPath: string; sourceName: string }[] {

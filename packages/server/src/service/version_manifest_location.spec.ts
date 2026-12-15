@@ -42,6 +42,7 @@ import {
    internalErrorToHttpError,
    ManifestBindFailedError,
    MaterializationConflictError,
+   PackageLoadTimeoutError,
 } from "../errors";
 import { parsePackageName, VersionRef } from "./identity";
 import { QueryPrivileges } from "./model_query_request";
@@ -858,6 +859,48 @@ describe("a local run of a host-bound package or version", () => {
       }
    }, 30_000);
 
+   it("retries a rebind whose recompile ran out of time, and keeps the version serving past the retries", async () => {
+      setTransientRetryPolicyForTesting({ windowMs: 0 });
+      try {
+         await publish("1.0.0");
+         await loadedVersion("1.0.0");
+         const cache = versions().cache;
+         const timeout = () =>
+            new PackageLoadTimeoutError(
+               PKG,
+               "compiling",
+               "packageLoad.jobTimeoutMs",
+               240_000,
+            );
+
+         let retried = 0;
+         expect(
+            await env.rebindVersionFromStore(PKG, "1.0.0", async () => {
+               retried += 1;
+               if (retried === 1) throw timeout();
+               return {};
+            }),
+         ).toBe(false);
+         expect([retried, cache.isLoaded(PKG, "1.0.0")]).toEqual([2, true]);
+
+         let slow = 0;
+         expect(
+            await env.rebindVersionFromStore(
+               PKG,
+               "1.0.0",
+               async () => {
+                  slow += 1;
+                  throw timeout();
+               },
+               { keepServingOnTransient: true },
+            ),
+         ).toBe(true);
+         expect([slow, cache.isLoaded(PKG, "1.0.0")]).toEqual([3, true]);
+      } finally {
+         setTransientRetryPolicyForTesting(undefined);
+      }
+   }, 30_000);
+
    it("does not make a version host-owned when its manifest never binds", async () => {
       const id = await publishLive("1.0.0");
       localStore = { [id]: entryFor(id, "summary_local") };
@@ -993,5 +1036,66 @@ describe("a local run of a host-bound package or version", () => {
       expect(tableOf(solo, soloId)).toBeUndefined();
       expect(await total(solo)).toBe(1);
       expect(resolver).not.toHaveBeenCalled();
+   });
+});
+
+describe("the registry row's host mark", () => {
+   it("fails a host's instructed run whose host mark cannot be written, so a restart never binds the run store for it", async () => {
+      const id = await publishLive("1.0.0");
+      const failing = spyOn(repo, "markVersionHostOwned").mockImplementation(
+         async () => {
+            throw new Error("store write failed (injected)");
+         },
+      );
+      let run: Materialization;
+      try {
+         run = await instructedRun("1.0.0", id, "summary_built");
+      } finally {
+         failing.mockRestore();
+      }
+      // Never committed with the row unmarked.
+      expect(run.status).toBe("FAILED");
+      expect((await versions().getVersion(PKG, "1.0.0")).hostOwned).toBe(false);
+      // Run again with the store writable: committed, and the row marked.
+      const again = await instructedRun("1.0.0", id, "summary_built");
+      expect(again.status).toBe("MANIFEST_FILE_READY");
+      expect((await versions().getVersion(PKG, "1.0.0")).hostOwned).toBe(true);
+      // A restart serves live, never the run store's table.
+      localStore = { [id]: entryFor(id, "summary_built") };
+      await env.closeAllConnections();
+      env = await bootEnvironment();
+      expect(tableOf(await loadedVersion("1.0.0"), id)).toBeUndefined();
+   });
+
+   it("writes a host mark a bind could not record again at the next bind", async () => {
+      const id = await publishLive("1.0.0");
+      localStore = { [id]: entryFor(id, "summary_local") };
+      const failing = spyOn(repo, "markVersionHostOwned").mockImplementation(
+         async () => {
+            throw new Error("store write failed (injected)");
+         },
+      );
+      try {
+         await versions().setManifest(
+            PKG,
+            "1.0.0",
+            writeManifest("host.json", id, "summary_host"),
+         );
+      } finally {
+         failing.mockRestore();
+      }
+      expect((await versions().getVersion(PKG, "1.0.0")).hostOwned).toBe(false);
+      // The next bind writes it.
+      await versions().setManifest(
+         PKG,
+         "1.0.0",
+         writeManifest("host2.json", id, "summary_host2"),
+      );
+      expect((await versions().getVersion(PKG, "1.0.0")).hostOwned).toBe(true);
+      // Cleared and restarted: the host's, so live, never the run store.
+      await versions().setManifest(PKG, "1.0.0", null);
+      await env.closeAllConnections();
+      env = await bootEnvironment();
+      expect(tableOf(await loadedVersion("1.0.0"), id)).toBeUndefined();
    });
 });

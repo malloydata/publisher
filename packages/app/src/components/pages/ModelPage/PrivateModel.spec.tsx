@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A private file's Model view: it cannot be queried, so it says where its
- * sources are queried and links to each of them in the published file.
+ * The line above a private file's Model view: people and agents outside the
+ * package query its sources through the published file, linked from it.
  */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -74,7 +74,7 @@ describe("publishedSourcesFor", () => {
    });
 });
 
-it("says the file is private and links each source to the published file", () => {
+it("says the file is private to the package and links each source to the published file", () => {
    const onNavigate = mock(() => {});
    render(
       <PrivateModelNote
@@ -83,8 +83,8 @@ it("says the file is private and links each source to the published file", () =>
          onNavigate={onNavigate}
       />,
    );
-   expect(screen.getByTestId("private-model-note").textContent).toContain(
-      "This file is private: people query its sources through index.malloy.",
+   expect(screen.getByTestId("private-model-note").textContent).toBe(
+      "This file is private to the package: people and agents outside it query its sources through index.malloy: observations · checklists",
    );
    const link = screen.getByRole("link", { name: "checklists" });
    expect(link.getAttribute("href")).toBe(

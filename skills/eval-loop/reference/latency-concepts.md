@@ -77,9 +77,11 @@ these before proposing one, and say in the proposal which you checked and how:
 
 - **Freshness.** The owner accepts data as old as one build interval. Set
   `freshness.window` to that interval: on a host, the scheduler rebuilds
-  the extract when the window is due. Leave `freshness.max` out unless the
-  owner wants queries to fail (409 `EXTRACT_EXPIRED`) rather than read old
-  data.
+  the extract when the window is due. Past its bound (its `freshness.max`,
+  or twice its window when it declares none) its queries fail (409
+  `SOURCE_REFUSED`, `load-table-expired`) rather than read old data; set
+  `freshness.max` only when the owner wants a bound other than twice the
+  window.
 - **What the workload asks.** Every workload query on the target uses only
   columns the extract selects. `simulate` reports the count that would fail
   (`queries_failing`). It must be 0.

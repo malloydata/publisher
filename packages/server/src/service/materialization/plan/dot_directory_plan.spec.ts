@@ -441,6 +441,56 @@ source: ord3 is ord2 extend {
          ]);
       });
 
+      it(`refuses a persisted view three files from the base (${mode})`, async () => {
+         // .shared/a.malloy -> b -> c -> m: the view is on ord3, over c's ord2b.
+         const parts = await planPackage(
+            {
+               ...FILES(`##! experimental { persistence }
+import { ord2b } from "c.malloy"
+source: ord3 is ord2b extend {
+  #(materialize) name="dd_v3"
+  view: v is { group_by: cat; aggregate: t is amt.sum() }
+}
+`),
+               "c.malloy": `##! experimental { persistence }
+import { ord2 } from "b.malloy"
+source: ord2b is ord2 extend { dimension: c3 is c2 }
+`,
+            },
+            ["b.malloy", "c.malloy", "m.malloy"],
+            mode,
+         );
+         expect(outcome(parts).planned).toEqual([]);
+         expect(refusedOf(parts)).toEqual([
+            ["ord3__v__view", "upstream_table_unusable"],
+         ]);
+      });
+
+      it(`refuses a persisted view over a #@ persist base (${mode})`, async () => {
+         const parts = await planPackage(
+            {
+               ...FILES(`##! experimental { persistence }
+import { ord2 } from "b.malloy"
+source: ord3 is ord2 extend {
+  #(materialize) name="dd_vp"
+  view: v is { group_by: cat; aggregate: t is amt.sum() }
+}
+`),
+               ".shared/a.malloy": `##! experimental { persistence }
+source: raw is duckdb.sql("SELECT 'a' AS cat, 1.5 AS amt")
+#@ persist
+source: orders is raw -> { select: cat, amt }
+`,
+            },
+            ["b.malloy", "m.malloy"],
+            mode,
+         );
+         expect(outcome(parts).planned).toEqual([]);
+         expect(refusedOf(parts)).toEqual([
+            ["ord3__v__view", "upstream_table_unusable"],
+         ]);
+      });
+
       it(`refuses an extension table (${mode})`, async () => {
          const parts = await planPackage(
             FILES(`##! experimental { persistence }

@@ -7,6 +7,7 @@ import {
    refuseVersionDelete,
 } from "../../errors";
 import {
+   CapturedVersionContract,
    NewVersion,
    PromoteRule,
    Version,
@@ -117,6 +118,8 @@ export class VersionRepository {
       options: {
          createPackage?: boolean;
          packageDescription?: string | null;
+         contractLocation?: string;
+         capturedContract?: CapturedVersionContract;
       } = {},
    ): Promise<{ version: Version; promoted: boolean }> {
       const { environmentId, packageName, versionId } = version;
@@ -189,6 +192,57 @@ export class VersionRepository {
             `DELETE FROM materializations WHERE ${CLEARED_BY_PUBLISH}`,
             [environmentId, packageName, versionId],
          );
+         // Where the version's host keeps its contract, with the row: a
+         // capture left for other content is forgotten with it.
+         if (options.contractLocation !== undefined) {
+            await tx.run(
+               `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract_location, updated_at)
+                VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP))
+                ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
+                   contract = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract END,
+                   contracts_malloy = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contracts_malloy END,
+                   captured_at = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.captured_at END,
+                   content_hash = excluded.content_hash,
+                   contract_location = excluded.contract_location,
+                   updated_at = excluded.updated_at`,
+               [
+                  environmentId,
+                  packageName,
+                  versionId,
+                  version.contentHash,
+                  options.contractLocation,
+                  now,
+               ],
+            );
+         }
+         // The contract the publish's load captured, with the row: a crash
+         // or a failed write after the commit would otherwise leave the
+         // version with none, and its next load would capture the warehouse
+         // as it is then as its baseline.
+         if (options.capturedContract !== undefined) {
+            const captured = options.capturedContract;
+            await tx.run(
+               `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, contracts_malloy, captured_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP))
+                ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
+                   contract_location = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract_location END,
+                   content_hash = excluded.content_hash,
+                   contract = excluded.contract,
+                   contracts_malloy = excluded.contracts_malloy,
+                   captured_at = excluded.captured_at,
+                   updated_at = excluded.updated_at`,
+               [
+                  environmentId,
+                  packageName,
+                  versionId,
+                  version.contentHash,
+                  captured.contract,
+                  captured.contractsMalloy,
+                  captured.capturedAt,
+                  now,
+               ],
+            );
+         }
          if (promoted) {
             await movePointer(
                tx,

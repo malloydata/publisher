@@ -29,7 +29,11 @@ import { pgAttachSecretName } from "./postgres_conninfo";
 
 let restoreSettings: () => void;
 beforeAll(() => {
-   restoreSettings = installSettings().restore;
+   // No memory limit, so each list below is the attach's own statements
+   // (and the allocator threshold every session gets).
+   restoreSettings = installSettings({
+      env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "off" },
+   }).restore;
 });
 afterAll(() => restoreSettings());
 

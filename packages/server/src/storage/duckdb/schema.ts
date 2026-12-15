@@ -213,6 +213,3 @@ async function dropDriftedRetrievalCaches(db: CatalogDriver): Promise<void> {
       }
    }
 }
-
-/** The migration ledger's table, which `--init` drops with the rest. */
-export const MIGRATION_LEDGER_TABLE = LEDGER_TABLE;

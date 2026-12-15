@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { accessPathOf } from "../../access_record";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -560,6 +561,86 @@ describe("buildQueryPath", () => {
          kind: "materialized",
          tableId: "id_orders",
          tier: "database",
+      });
+   });
+
+   it("marks the answer stale when a table that answered is past its window and within its bound", () => {
+      const tables = catalog([planned("daily"), planned("orders")], {
+         id_daily: "daily_t",
+         id_orders: "orders_t",
+      });
+      const report = buildQueryPath(
+         input({
+            catalog: tables,
+            databaseRead: new Set(["id_orders"]),
+            staleTables: new Set(["id_orders"]),
+         }),
+      );
+      expect(report.servedBy).toEqual({
+         kind: "materialized",
+         tableId: "id_orders",
+         tier: "database",
+         stale: true,
+      });
+      // The access record keeps the marker.
+      expect(accessPathOf(report)?.servedBy.stale).toBe(true);
+      const fresh = buildQueryPath(
+         input({ catalog: tables, databaseRead: new Set(["id_orders"]) }),
+      );
+      expect(fresh.servedBy.stale).toBeUndefined();
+      expect(accessPathOf(fresh)?.servedBy.stale).toBeUndefined();
+   });
+
+   it("marks the answer stale when a joined table it read is past its window, though the table that answered is fresh", () => {
+      const tables = catalog([planned("orders"), planned("regions")], {
+         id_orders: "orders_t",
+         id_regions: "regions_t",
+      });
+      const report = buildQueryPath(
+         input({
+            catalog: tables,
+            chain: ["orders@file:///m.malloy"],
+            databaseRead: new Set(["id_orders", "id_regions"]),
+            staleTables: new Set(["id_regions"]),
+         }),
+      );
+      expect(report.servedBy).toEqual({
+         kind: "materialized",
+         tableId: "id_orders",
+         tier: "database",
+         stale: true,
+      });
+      expect(accessPathOf(report)?.servedBy.stale).toBe(true);
+      // A failed stored read answered live: nothing it named was read.
+      const failed = buildQueryPath(
+         input({
+            catalog: tables,
+            chain: ["orders@file:///m.malloy"],
+            databaseRead: new Set(["id_regions"]),
+            staleTables: new Set(["id_regions"]),
+            runFailed: true,
+         }),
+      );
+      expect(failed.servedBy.stale).toBeUndefined();
+   });
+
+   it("marks a served copy answer stale when a second table it read is past its window", () => {
+      const daily = storageOf("daily");
+      const orders = storageOf("orders");
+      const report = buildQueryPath(
+         input({
+            catalog: catalog([planned("daily"), planned("orders")]),
+            storage: { all: [daily, orders], fresh: [daily, orders] },
+            considered: [{ kind: "served", outcome: "used" }],
+            chain: ["daily@file:///m.malloy"],
+            storageTablesRead: [daily, orders],
+            staleTables: new Set(["id_orders"]),
+         }),
+      );
+      expect(report.servedBy).toMatchObject({
+         kind: "materialized",
+         tableId: "id_daily",
+         stale: true,
       });
    });
 

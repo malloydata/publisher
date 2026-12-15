@@ -43,9 +43,12 @@ import {
 } from "./domain/column_contract";
 import { capabilitiesOf } from "./domain/dialect";
 import { upstreamTableKey } from "./domain/upstream_schemas";
-import type { GrainJoinKeyCheck } from "./domain/table_plans";
 import { upstreamTablesOf } from "./plan/addressing";
 import { pairLeafKeyChecksOf } from "./run/inline_uniqueness";
+import {
+   rollupKeyChecksRun,
+   rollupStoredBaseIDs,
+} from "./run/rollup_key_checks";
 import type { RunPlan } from "./run/run_plan";
 import { readTableStats, type TableStats } from "./run/table_metadata_read";
 import type { Collation } from "./domain/collation";
@@ -222,8 +225,6 @@ interface PlannedKeyCheck {
    contractKey: string;
    level: NonNullable<ContractKeyCheck["level"]>;
    keyColumn: string;
-   /** The connection it runs on; the table's own when absent. */
-   connectionName?: string;
    /** The check's SQL: one row when the key repeats. */
    sql: string;
    /**
@@ -256,35 +257,32 @@ export type PredictedKey =
         check?: undefined;
      };
 
-/** The rollup plan's checks a build runs over the rollup's base. */
+/**
+ * The rollup plan's checks a build of `table` runs, on the table's
+ * connection: the run's own list (rollupKeyChecksRun), with the stored
+ * upstream the run's build reads when its plan builds it over one.
+ */
 function rollupChecks(
    runPlan: RunPlan,
-   sourceID: string,
+   table: Pick<PredictedTable, "sourceID" | "connectionName">,
    relative: (sourceID: string) => string,
 ): PlannedKeyCheck[] {
-   const rollup = runPlan.tables[sourceID]?.rollup as
-      | {
-           keyCheck?: { keyColumn: string; sql: string };
-           grainJoinKeyChecks?: GrainJoinKeyCheck[];
-           parentKeyChecks?: {
-              sourceID: string;
-              keyColumn: string;
-              connectionName: string | undefined;
-              sql: string;
-           }[];
-        }
-      | undefined;
-   if (!rollup) return [];
+   const checks = rollupKeyChecksRun(runPlan, table.sourceID, {
+      connectionName: table.connectionName,
+      ...(rollupStoredBaseIDs(runPlan, table.sourceID)
+         ? { upstreamReuse: "reused" as const }
+         : {}),
+   });
    const out: PlannedKeyCheck[] = [];
-   if (rollup.keyCheck) {
+   if (checks.own) {
       out.push({
-         contractKey: contractKeyName("rollup", "", rollup.keyCheck.keyColumn),
+         contractKey: contractKeyName("rollup", "", checks.own.keyColumn),
          level: "rollup",
-         keyColumn: rollup.keyCheck.keyColumn,
-         sql: rollup.keyCheck.sql,
+         keyColumn: checks.own.keyColumn,
+         sql: checks.own.sql,
       });
    }
-   for (const check of rollup.grainJoinKeyChecks ?? []) {
+   for (const check of checks.grainJoins) {
       out.push({
          contractKey: contractKeyName(
             "grain_join",
@@ -293,14 +291,11 @@ function rollupChecks(
          ),
          level: "grain_join",
          keyColumn: check.keyColumn,
-         ...(check.connectionName
-            ? { connectionName: check.connectionName }
-            : {}),
          sql: check.sql,
          ...(check.keyTypesSql ? { keyTypesSql: check.keyTypesSql } : {}),
       });
    }
-   for (const check of rollup.parentKeyChecks ?? []) {
+   for (const check of checks.parents) {
       out.push({
          contractKey: contractKeyName(
             "parent",
@@ -309,9 +304,6 @@ function rollupChecks(
          ),
          level: "parent",
          keyColumn: check.keyColumn,
-         ...(check.connectionName
-            ? { connectionName: check.connectionName }
-            : {}),
          sql: check.sql,
       });
    }
@@ -327,7 +319,7 @@ function plannedKeyChecks(
    const relative = (sourceID: string) =>
       packageRelativeSourceID(packagePath, sourceID);
    const plan = runPlan.tables[table.sourceID];
-   const out = rollupChecks(runPlan, table.sourceID, relative);
+   const out = rollupChecks(runPlan, table, relative);
    for (const leaf of pairLeafKeyChecksOf(plan?.materialize)) {
       out.push({
          contractKey: leaf.contractKey,
@@ -432,9 +424,8 @@ export async function predictKeys(
 ): Promise<PredictedKey[]> {
    const out: PredictedKey[] = [];
    for (const check of plannedKeyChecks(table, runPlan, context.packagePath)) {
-      const connection = runPlan.connections.get(
-         check.connectionName ?? table.connectionName,
-      );
+      // Every check a build runs runs on the table's own connection.
+      const connection = runPlan.connections.get(table.connectionName);
       if (!connection) continue;
       const address = table.address;
       const counted = await context.cache.memo(

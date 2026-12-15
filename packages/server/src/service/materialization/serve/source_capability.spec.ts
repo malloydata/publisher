@@ -239,6 +239,9 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
          expect(fields.get(fieldKey(["g"]))?.collation).toBe("binary");
          expect(fields.get(fieldKey(["bin"]))?.collation).toBe("unknown");
          expect(fields.get(fieldKey(["iv"]))?.collation).toBe("unknown");
+         // Judged, not unread: a later failed read never restores over it.
+         expect(fields.get(fieldKey(["bin"]))?.unread).toBeUndefined();
+         expect(fields.get(fieldKey(["g"]))?.unread).toBeUndefined();
       } finally {
          await pg.runSQL("DROP TABLE IF EXISTS cap_nc").catch(() => {});
       }
@@ -444,6 +447,11 @@ describe.skipIf(!url)("a Postgres source's capability", () => {
       expect(
          caps.sources.get("s1")!.fields.get(fieldKey(["a"]))?.collation,
       ).toBe("unknown");
+      // Not read: a later read of the same model keeps what an earlier one
+      // found for it (keepingLastRead).
+      expect(caps.sources.get("s1")!.fields.get(fieldKey(["a"]))?.unread).toBe(
+         true,
+      );
       // A type that takes no collation: each multi-column batch read again alone.
       const uncollatable = failingWith("42804");
       await readStringCapabilities({

@@ -17,6 +17,7 @@
  * breaking a strict client (the control plane rejects unknown enum values).
  */
 
+import { refusesPastBound } from "../domain/freshness";
 import type { components } from "../../../api";
 import { SQL_EMBED_FIX } from "../domain/source_decline";
 import type { Tier } from "../domain/vocabulary";
@@ -78,7 +79,11 @@ type ServeVerdictReason =
    | "unreachable"
    /** Every entry point over it carries a row-level gate its table cannot keep. */
    | "row_level_gate"
-   /** Its table is past its freshness window, and its fallback does not serve stale. */
+   /**
+    * Its table is past its freshness bound (`freshness.max`, or twice the
+    * window), so it has lost its binding. The code keeps its name; within
+    * the bound a table serves, marked stale on the path report.
+    */
    | "stale"
    /** Database, on a connection whose type creates no tables. */
    | "connection_cannot_hold_table"
@@ -102,16 +107,6 @@ type ServeVerdictReason =
     * until a rebuild. Non-terminal: a rebuild fixes it.
     */
    | "incompatible"
-   /**
-    * A bound table withdrawn after a failed recompile, reload or publish,
-    * whose upstream (a warehouse table it was built from) could not be read
-    * then, or at any read since, so
-    * whether it changed is not known: answered live until a read of it
-    * succeeds and finds it unchanged. Judges nothing about the table itself,
-    * so it never counts as stale. The plan's `upstream_unread` refusal is
-    * the same cause found before a table was ever addressed.
-    */
-   | "upstream_unread"
    /**
     * A source the served copy reads (a `#(materialize)` one, or a `#@ persist`
     * one), bound, but no model's compiled served copy reads its table;
@@ -229,12 +224,9 @@ export interface ReadThroughBase {
    tableId?: string;
 }
 
-/**
- * One bound table the bind held to its contract and left out, or (for
- * `upstream_unread`) one withdrawn while its upstream is not known.
- */
+/** One bound table the bind held to its contract and left out. */
 export interface ContractVerdict {
-   reason: "contract_missing" | "incompatible" | "upstream_unread";
+   reason: "contract_missing" | "incompatible";
    physicalTableName: string;
    builtAt?: string;
    incompatibility?: { code: string; columns: string[] };
@@ -604,7 +596,7 @@ function deploymentVerdict(s: VerdictSubject): ServeVerdict | undefined {
 
 /**
  * The `live` verdict of a bound table the bind held to its contract and left
- * out, or withdrew while its upstream is unread; undefined when neither.
+ * out; undefined when it did not.
  */
 function contractLiveVerdict(s: VerdictSubject): ServeVerdict | undefined {
    const { source, facts, subject, live } = s;
@@ -614,22 +606,6 @@ function contractLiveVerdict(s: VerdictSubject): ServeVerdict | undefined {
       physicalTableName: judged.physicalTableName,
       ...(judged.builtAt ? { builtAt: judged.builtAt } : {}),
    };
-   if (judged.reason === "upstream_unread") {
-      return {
-         ...live(
-            "upstream_unread",
-            `${subject}'s table is bound, but the read of a warehouse table ` +
-               `it was built from failed, so whether that table changed since ` +
-               `the build is not known; no query is answered from it until a ` +
-               `read of it succeeds and finds it unchanged.`,
-            [
-               "Restore the warehouse connection, or the catalog read that failed: the package's next manifest bind or rebind reads it again.",
-               "Or reload the package.",
-            ],
-         ),
-         table,
-      };
-   }
    return judged.reason === "contract_missing"
       ? {
            ...live(
@@ -793,11 +769,10 @@ function boundVerdict(
    const stale = (): ServeVerdict =>
       live(
          "stale",
-         `${subject}'s table is past its freshness window, so no query is ` +
-            `answered from it until a build refreshes it.`,
-         [
-            "Run a build, or widen the freshness window, or set its fallback to stale_ok.",
-         ],
+         `${subject}'s table is past its freshness bound, so no query is ` +
+            `answered from it until a build refreshes it; the source answers ` +
+            `per its freshness.fallback.`,
+         ["Run a build, or widen the freshness window or freshness.max."],
       );
 
    const contractVerdict = () => contractLiveVerdict(s);
@@ -806,7 +781,11 @@ function boundVerdict(
       return {
          ...s.base,
          verdict: "awaiting_build",
-         message: `${subject} will serve from its table once a build binds it.`,
+         message: refusesPastBound(source.freshness?.fallback)
+            ? `${subject} will serve from its table once a build binds it; until then its ` +
+              `freshness.fallback is refuse, so its queries are refused ` +
+              `(409 SOURCE_REFUSED, load-table-unbuilt), never answered live.`
+            : `${subject} will serve from its table once a build binds it.`,
       };
    }
    const held = contractVerdict();

@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { compileFacts } from "./compile_facts";
+import type { InputVerdict } from "./inputs/refusal";
 import { parseSourceID } from "./source_identity";
 import {
    EMPTY_BUILD_MANIFEST,
@@ -447,6 +449,25 @@ export class Model {
            }[];
         } | void>)
       | undefined;
+
+   /** The package copy's input verdicts (docs/inputs.md, §5), read as each query runs. */
+   private inputRefusals:
+      | (() => ReadonlyMap<string, InputVerdict> | undefined)
+      | undefined;
+
+   /** Read the package copy's input verdicts through `reader`. */
+   public setInputRefusals(
+      reader: () => ReadonlyMap<string, InputVerdict> | undefined,
+   ): void {
+      this.inputRefusals = reader;
+   }
+
+   /** What a query the warehouse rejects calls, to check the version's inputs again. */
+   private inputRecheck: (() => void) | undefined;
+
+   public setInputRecheck(recheck: () => void): void {
+      this.inputRecheck = recheck;
+   }
 
    /** Set what {@link recordScopeFactsOver} records through. */
    public setScopeFactsRecorder(
@@ -901,14 +922,14 @@ export class Model {
    /** See {@link QueryGovernor.assertAuthorizedForAllSources}. */
    public assertAuthorizedForAllSources(
       ...args: Parameters<QueryGovernor["assertAuthorizedForAllSources"]>
-   ): Promise<void> {
+   ): ReturnType<QueryGovernor["assertAuthorizedForAllSources"]> {
       return this.governor.assertAuthorizedForAllSources(...args);
    }
 
    /** See {@link QueryGovernor.assertAuthorizedFromCompiledRunnable}. */
    public assertAuthorizedFromCompiledRunnable(
       ...args: Parameters<QueryGovernor["assertAuthorizedFromCompiledRunnable"]>
-   ): Promise<void> {
+   ): ReturnType<QueryGovernor["assertAuthorizedFromCompiledRunnable"]> {
       return this.governor.assertAuthorizedFromCompiledRunnable(...args);
    }
 
@@ -939,7 +960,7 @@ export class Model {
    /** See {@link QueryGovernor.assertAuthorizedForRunnable}. */
    public assertAuthorizedForRunnable(
       ...args: Parameters<QueryGovernor["assertAuthorizedForRunnable"]>
-   ): Promise<void> {
+   ): ReturnType<QueryGovernor["assertAuthorizedForRunnable"]> {
       return this.governor.assertAuthorizedForRunnable(...args);
    }
 
@@ -2913,12 +2934,11 @@ export class Model {
       for (const target of targets) {
          await yielder.maybeYield();
          try {
-            const result = await mm
-               .loadQuery(target.queryString)
-               .getPreparedResult();
+            // Without its SQL, as the worker's: the tag check never reads it.
+            const facts = await compileFacts(mm.loadQuery(target.queryString));
             prepared.push({
                label: target.label,
-               result: result.toStableResult(),
+               result: facts.stableResult() as Malloy.Result,
             });
          } catch {
             continue;
@@ -3169,12 +3189,13 @@ export class Model {
             const materializer = this.modelMaterializer;
             if (!materializer) return undefined;
             return resultShapeOf(
-               await materializer
-                  .loadRestrictedQuery(queryString)
-                  .getPreparedResult({
+               await compileFacts(
+                  materializer.loadRestrictedQuery(queryString),
+                  {
                      buildManifest: EMPTY_BUILD_MANIFEST,
                      givens: givens as never,
-                  }),
+                  },
+               ),
             );
          },
          // The author's compile of a query: which source it runs against,
@@ -3220,9 +3241,7 @@ export class Model {
             override.bindings,
             pkg.entries,
             undefined,
-            undefined,
             contracts,
-            undefined,
             undefined,
             pkg.extracts,
          );
@@ -3872,6 +3891,9 @@ export class Model {
       return {
          extractQueryTargets: () =>
             extractBinderOf(this.servedCopyContext?.[1])?.queryTargets() ?? [],
+         inputVerdicts: () => this.inputRefusals?.(),
+         onWarehouseRejection: () => this.inputRecheck?.(),
+         sourceChainOf: (struct, modelDef) => sourceChain(struct, modelDef),
          packageName: this.packageName,
          modelPath: this.modelPath,
          governor: this.governor,
