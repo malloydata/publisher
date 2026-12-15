@@ -12,4 +12,4 @@ A refused login lowers only that connection's two pools, in proportion. A packag
 
 **[breaking] Host surface.** The 503's `pool` gains `class` (`query` or `build`) and `catalogConnection: true` beside `lane` (kept for 0.27); `pool.cause` no longer sends `lane` or `statements`. `GET /api/v0/status` gains `connections[].sessions`, per connection, with each pool and the catalog connection's; `databases` is still served, deprecated, one entry per connection. The `publisher_db_session*` metrics are labelled by the connection's own name, with new `class` and `catalog` labels beside `lane`.
 
-See [docs/upgrading-to-0.27.md](docs/upgrading-to-0.27.md), [docs/database-sessions.md](docs/database-sessions.md) and [docs/connections.md](docs/connections.md#sizing-the-session-budget).
+See [docs/upgrading-to-0.27.md](docs/upgrading-to-0.27.md), [docs/database-sessions.md](docs/database-sessions.md) and [docs/connections.md](docs/connections.md#sizing-database-sessions).

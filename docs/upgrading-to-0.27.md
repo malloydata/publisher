@@ -17,7 +17,7 @@ before you upgrade. This guide lists every change by who has to act:
 4. [Check before you upgrade](#4-check-before-you-upgrade).
 
 The design is in [database-sessions.md](database-sessions.md); sizing is in
-[connections.md](connections.md#sizing-the-session-budget).
+[connections.md](connections.md#sizing-database-sessions).
 
 ## 1. Session totals change first
 

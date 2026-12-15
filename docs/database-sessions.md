@@ -5,9 +5,9 @@
 > Where Publisher runs behind a host that places, rolls out and scales servers, it says what
 > Publisher does and what it leaves to the host. It replaces the per-database design of 0.25 and
 > 0.26; [§14](#14-history-what-0270-changed) says what changed and why.
-> [connections.md](connections.md#sizing-the-session-budget) has the short form for operators.
+> [connections.md](connections.md#sizing-database-sessions) has the short form for operators.
 >
-> Sessions are one budget a database imposes; memory is the server's own. DuckDB's memory is
+> Sessions are what a database allows; memory is the server's own. DuckDB's memory is
 > bounded across instances and released under pressure (`duckdb.memoryLimit`), and the memory
 > governor reports a server stuck on native memory unready, then restarts it
 > ([upgrading-to-0.25.md](upgrading-to-0.25.md#the-memory-governor)).
@@ -644,7 +644,7 @@ connection gets the brokered connection too.
 - **A failed reset** (a session left inside `EXECUTE AS` or an application role, error 596) closes the
   session, and the next caller logs in afresh.
 
-## 12. The session budget spec
+## 12. The database sessions spec
 
 The `postgres_session_budget` integration spec counts sessions from Postgres's own connection log, on a
 fresh server per step. Its invariants, held against each connection the step uses:

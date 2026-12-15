@@ -77,7 +77,7 @@ A database holds schemas, `dbo` by default, and a table is addressed `schema.tab
 view.
 
 Every session Publisher opens on a SQL Server database comes from the connection's own pools, as for
-Postgres ([sizing the session budget](#sizing-the-session-budget)): a `query` pool
+Postgres ([sizing database sessions](#sizing-database-sessions)): a `query` pool
 (`queryPoolSize`, default 4), a `build` pool (`buildPoolSize`, default 2), and a catalog connection
 on the same login whose `query` pool carries its schema and catalog reads and its connection tests.
 This replaces the driver's own pool of up to 4 per connection.
@@ -784,7 +784,7 @@ the connection's configuration. A refused login (`28xxx`), a database that does 
 (`3D000`), a full disk (`53100`) and a statement timeout (`57014`) are never transient, and
 fail at once.
 
-### Sizing the session budget
+### Sizing database sessions
 
 Publisher keeps its sessions per Postgres or SQL Server **connection**, by its environment and
 name: one connection's traffic never waits on another's, and nothing is shared per database. Each
@@ -815,7 +815,7 @@ connection's attached Postgres database holds one session per host it may reach 
 is attached, under the DuckDB connection's own name, held only to `sessions.total`: when the total
 has no room within `sessions.waitMs`, the attach is refused at load with `sessions-cap-too-small`,
 reported under the DuckDB connection in `/status` and on its environment's packages until it
-attaches or the connection is removed. Not counted yet, so budget them beside the pools: a
+attaches or the connection is removed. Not counted yet, so count them beside the pools: a
 DuckLake catalog kept in Postgres (DuckDB opens at most 2 sessions to it), the admin API's DuckLake
 table lock, and each admin catalog read running at once.
 
