@@ -59,7 +59,11 @@ import {
    type EnvironmentRecord as DbEnvironment,
    type ResourceRepository,
 } from "../storage/DatabaseInterface";
-import { StorageConfig, StorageManager } from "../storage/StorageManager";
+import {
+   isRemoteCatalogFailure,
+   StorageConfig,
+   StorageManager,
+} from "../storage/StorageManager";
 import {
    countRecreation,
    hasInterruptedSetAside,
@@ -626,6 +630,24 @@ export interface EnvironmentStoreDeps extends PackageSourceClients {
    storageManager?: StorageManager;
 }
 
+/**
+ * The Postgres URL the store opens, or undefined for publisher.db: only with
+ * store.backend=postgres, so a URL set alone never moves the records (a set
+ * URL under duckdb is ignored, with a warning). Startup refuses postgres
+ * without a URL (settings/combinations.ts).
+ */
+function storePostgresUrl(): string | undefined {
+   const url = settings.get("store.postgresUrl") || undefined;
+   if (settings.get("store.backend") === "postgres") return url;
+   if (url) {
+      logger.warn(
+         "store.postgresUrl is set but store.backend is duckdb: the store stays in publisher.db. Set store.backend=postgres to use the Postgres database.",
+         { code: "store_postgres_url_ignored" },
+      );
+   }
+   return undefined;
+}
+
 export class EnvironmentStore
    implements
       EnvironmentAdmin,
@@ -738,6 +760,7 @@ export class EnvironmentStore
          duckdb: {
             path: path.join(serverRootPath, "publisher.db"),
          },
+         postgresUrl: storePostgresUrl(),
       };
       this.storageManager =
          deps.storageManager ?? new StorageManager(storageConfig);
@@ -1383,6 +1406,25 @@ export class EnvironmentStore
             "operator",
          );
          const mode = settings.get("store.onUnusable");
+         if (isRemoteCatalogFailure(error)) {
+            // The Postgres catalog refused: setting publisher.db and the
+            // package copies aside would move healthy local files and leave
+            // the catalog as it is.
+            throw new StoreUnusableError(
+               reason,
+               detail,
+               "The refused store is the Postgres database at store.postgresUrl, which store.onUnusable=recreate never sets aside. To recover: run the release that migrated it, or a newer one; or restore the catalog from a backup; or reset it with --initialize-storage.",
+            );
+         }
+         if (mode === "recreate" && this.storageManager.usesRemoteCatalog()) {
+            // A set-aside moves the package copies with publisher.db, and a
+            // Postgres catalog's records still name them.
+            throw new StoreUnusableError(
+               reason,
+               detail,
+               "store.onUnusable=recreate does not set the server root aside with store.backend=postgres: the records in Postgres name the package files under publisher_data/. To recover: move publisher.db and its .wal out of the server root (with store.backend=postgres they hold only what the models rebuild) and start again.",
+            );
+         }
          if (mode !== "recreate" || !RECREATABLE.has(reason)) {
             throw new StoreUnusableError(
                reason,
@@ -1785,21 +1827,26 @@ export class EnvironmentStore
                location,
                stagingPath,
             ),
-         // The package row and retrieval's rows for it go in one commit.
-         purgeWithPackageRow: async (packageName, tx) => {
-            const hook = this.hooks.packageDeleted;
-            if (!hook) return;
-            try {
-               await hook(environmentName, packageName, tx);
-            } catch (error) {
-               this.reportPurgeFailure(
-                  "package",
-                  { environmentName, packageName },
-                  error,
-               );
-               throw error;
-            }
-         },
+         // The package row and retrieval's rows for it go in one commit,
+         // when both are in publisher.db. On a Postgres catalog this is not
+         // offered, so the purge is never attempted on the catalog's
+         // transaction and packageRemoved cleans publisher.db after.
+         purgeWithPackageRow: !this.storageManager.catalogIsEmbedded()
+            ? undefined
+            : async (packageName, tx) => {
+                 const hook = this.hooks.packageDeleted;
+                 if (!hook) return;
+                 try {
+                    await hook(environmentName, packageName, tx);
+                 } catch (error) {
+                    this.reportPurgeFailure(
+                       "package",
+                       { environmentName, packageName },
+                       error,
+                    );
+                    throw error;
+                 }
+              },
          packageRemoved: (packageName, purgeAttempted) => {
             // Only when the purge did not ride the row's transaction (it was
             // never attempted), not after one that failed and was counted.
@@ -2097,10 +2144,9 @@ export class EnvironmentStore
          logger.info(`Synced package: ${pkg.name}`);
       } catch (err: unknown) {
          const error = err as Error;
-         if (
-            error.message?.includes("UNIQUE") ||
-            error.message?.includes("Constraint")
-         ) {
+         // The catalog's driver tells a duplicate key; its message differs
+         // between DuckDB and Postgres.
+         if (this.storageManager.getCatalogDriver().isUniqueViolation(err)) {
             await this.updatePackage(
                pkgs.name,
                environmentId,
@@ -2493,7 +2539,9 @@ export class EnvironmentStore
     * and the delete is repeated without it: retrieval's rows are derived data,
     * and a purge that cannot run must not keep the package from being deleted.
     * A repository that does not run `within` (it found no row to delete) gets
-    * the purge on its own afterwards.
+    * the purge on its own afterwards. On a Postgres catalog, whose
+    * transactions cannot reach publisher.db where retrieval's rows are, the
+    * purge runs on its own before the delete.
     */
    private async deleteRowsWithPurge<T>(
       kind: RetrievalPurgeKind,
@@ -2504,6 +2552,14 @@ export class EnvironmentStore
       ) => Promise<T>,
    ): Promise<T> {
       if (!purge) return deleteRows();
+      if (!this.storageManager.catalogIsEmbedded()) {
+         // Retrieval's rows are in publisher.db and the catalog's in
+         // Postgres: no transaction holds both. The purge goes first, so a
+         // crash between the two loses only rows the models rebuild, never
+         // leaves a deleted package's indexed values behind.
+         await this.purgeAlone(kind, names, purge);
+         return deleteRows();
+      }
       let ran = false;
       let failed = false;
       const within = async (tx: TransactionQueries): Promise<void> => {
