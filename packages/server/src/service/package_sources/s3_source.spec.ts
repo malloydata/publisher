@@ -184,6 +184,10 @@ describe("S3PackageSource cancellation", () => {
    it("aborts every sibling request at the first object's failure, and answers it at once", async () => {
       const failure = new Error("object read failed");
       const siblings: AbortSignal[] = [];
+      // The bad object fails only once the slow one's request is in flight,
+      // however long its directory write took.
+      let slowStarted!: () => void;
+      const slowInFlight = new Promise<void>((r) => (slowStarted = r));
       const s3 = () =>
          ({
             listObjectsV2: async () => ({
@@ -197,11 +201,12 @@ describe("S3PackageSource cancellation", () => {
                opts: { abortSignal: AbortSignal },
             ) => {
                if (command.input.Key === "pkg/bad.malloy") {
-                  await new Promise((r) => setTimeout(r, 10));
+                  await slowInFlight;
                   throw failure;
                }
                // A transfer that ends only when its request is aborted.
                siblings.push(opts.abortSignal);
+               slowStarted();
                return new Promise(() => {});
             },
          }) as unknown as S3;

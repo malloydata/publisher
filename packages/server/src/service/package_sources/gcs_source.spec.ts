@@ -136,6 +136,8 @@ describe("GcsPackageSource cancellation", () => {
 
    it("answers one file's failure without waiting for a sibling still downloading", async () => {
       const failure = new Error("object read failed");
+      let slowStarted!: () => void;
+      const slowInFlight = new Promise<void>((r) => (slowStarted = r));
       const file = (name: string, download: () => Promise<Buffer[]>) => ({
          name,
          download,
@@ -146,9 +148,13 @@ describe("GcsPackageSource cancellation", () => {
                getFiles: async () => [
                   [
                      // A transfer that never ends, on a client with no signal.
-                     file("pkg/slow.malloy", () => new Promise(() => {})),
+                     file("pkg/slow.malloy", () => {
+                        slowStarted();
+                        return new Promise(() => {});
+                     }),
+                     // Fails only once the slow transfer is in flight.
                      file("pkg/bad.malloy", async () => {
-                        await new Promise((r) => setTimeout(r, 10));
+                        await slowInFlight;
                         throw failure;
                      }),
                   ],
