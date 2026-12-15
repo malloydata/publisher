@@ -354,9 +354,6 @@ interface Conn<S> {
    current?: Gen<S>;
    /** Statements in flight. */
    statements: number;
-   /** Connection tests' statements in flight, outside the pools. */
-   probeStatements: number;
-   probeQueue: Waiter<S>[];
    /** Every session lent now, by its waiter: the exhaustion log's `holders`. */
    holders: Map<object, Holder>;
    tokens: number;
@@ -545,8 +542,6 @@ export class SessionBroker {
             members: new Set(),
             gens: new Map(),
             statements: 0,
-            probeStatements: 0,
-            probeQueue: [],
             holders: new Map(),
             tokens: this.limits().loginBurst,
             tokensAt: this.now(),
@@ -692,7 +687,7 @@ export class SessionBroker {
    }
 
    private waitersOf<S>(conn: Conn<S>): Waiter<S>[] {
-      const out: Waiter<S>[] = [...conn.probeQueue];
+      const out: Waiter<S>[] = [];
       for (const gen of conn.gens.values()) {
          out.push(...gen.queues.query, ...gen.queues.build);
       }
@@ -815,10 +810,6 @@ export class SessionBroker {
          waiting += gen.queues[cls].length;
          if (cls === "query") open += gen.open;
       }
-      if (cls === "query") {
-         inUse += conn.probeStatements;
-         waiting += conn.probeQueue.length;
-      }
       return {
          // A connection's sessions are one group, lent from either pool:
          // all of them are reported under `query`, reservations included.
@@ -869,7 +860,7 @@ export class SessionBroker {
    }
 
    private inUseOf<S>(conn: Conn<S>): number {
-      let n = conn.probeStatements;
+      let n = 0;
       for (const gen of conn.gens.values()) {
          n += gen.inUse.query + gen.inUse.build;
       }
@@ -1098,7 +1089,7 @@ export class SessionBroker {
             !reservation && cls === "build"
                ? scope?.reservations?.get(conn.key)
                : undefined;
-         const queue = member.spec.probe ? conn.probeQueue : gen.queues[cls];
+         const queue = gen.queues[cls];
          const wait: { timer?: ReturnType<typeof setTimeout> } = {};
          let onAbort: (() => void) | undefined;
          let settled = false;
@@ -1183,9 +1174,7 @@ export class SessionBroker {
          waiter.cls,
          conn.role === "catalog",
       );
-      const queue = waiter.probe
-         ? conn.probeQueue
-         : waiter.gen.queues[waiter.cls];
+      const queue = waiter.gen.queues[waiter.cls];
       const detail = {
          connection: waiter.member.connectionName,
          lane: waiter.lane,
@@ -1196,9 +1185,7 @@ export class SessionBroker {
          cap: waiter.probe
             ? this.limits().loginBurst
             : this.effectiveSize(waiter.gen, waiter.cls),
-         inUse: waiter.probe
-            ? conn.probeStatements
-            : waiter.gen.inUse[waiter.cls],
+         inUse: waiter.gen.inUse[waiter.cls],
          waiting: queue.length,
          waitedMs,
          cause,
@@ -1256,10 +1243,6 @@ export class SessionBroker {
                i++;
             }
          }
-      }
-      for (const waiter of [...conn.probeQueue]) {
-         const outcome = this.tryServe(waiter);
-         if (outcome !== "served") waiter.blockedOn = outcome;
       }
    }
 
@@ -1427,6 +1410,15 @@ export class SessionBroker {
          return "served";
       }
       if (this.loginsHeld(conn)) {
+         if (waiter.probe) {
+            // A test never queues: during the cool-down it is told at once,
+            // with the cool-down left as its Retry-After.
+            return this.refuseProbe(
+               waiter,
+               "breaker",
+               (conn.loginsHeldUntil ?? 0) - this.now(),
+            );
+         }
          if (!conn.loginsHeldFailFast) return "cap";
          return this.failFastDuringCooldown(waiter) ? "served" : "breaker";
       }
@@ -1446,19 +1438,15 @@ export class SessionBroker {
             (c) => this.idleCount(c as Conn<unknown>) > 0,
          )
       ) {
-         return "total";
+         // A test never queues for the server's total either.
+         return waiter.probe ? this.refuseProbe(waiter, "total") : "total";
       }
       if (!waiter.member.spec.loginRateExempt && !this.takeToken(conn)) {
-         if (waiter.probe) {
-            // A test never queues for a token: refused at once, so tests at
-            // once open at most the bucket's burst.
-            this.served(waiter);
-            waiter.settle({
-               error: this.exhausted(waiter, "login_rate", { immediate: true }),
-            });
-            return "served";
-         }
-         return "login_rate";
+         // A test never queues for a token: refused at once, so tests at
+         // once open at most the bucket's burst.
+         return waiter.probe
+            ? this.refuseProbe(waiter, "login_rate")
+            : "login_rate";
       }
       for (let i = 0; i < overBy; i++) this.evictIdle(conn, gen);
       if (this.totalOpen + this.totalOpening + 1 > limits.total) {
@@ -1467,6 +1455,24 @@ export class SessionBroker {
       this.take(waiter);
       this.served(waiter);
       void this.login(waiter);
+      return "served";
+   }
+
+   /** Refuse a connection test at once, never queued; `leftMs` sets its Retry-After. */
+   private refuseProbe<S>(
+      waiter: Waiter<S>,
+      cause: ExhaustionCause,
+      leftMs?: number,
+   ): "served" {
+      this.served(waiter);
+      waiter.settle({
+         error: this.exhausted(waiter, cause, {
+            immediate: true,
+            ...(leftMs !== undefined
+               ? { retryAfterSeconds: Math.max(1, Math.ceil(leftMs / 1000)) }
+               : {}),
+         }),
+      });
       return "served";
    }
 
@@ -1525,8 +1531,7 @@ export class SessionBroker {
       const conn = waiter.conn;
       this.hold(waiter);
       conn.statements++;
-      if (waiter.probe) conn.probeStatements++;
-      else if (waiter.grant) waiter.grant.active++;
+      if (waiter.grant) waiter.grant.active++;
       else waiter.gen.inUse[waiter.cls]++;
    }
 
@@ -1534,16 +1539,13 @@ export class SessionBroker {
       const conn = waiter.conn;
       conn.holders.delete(waiter);
       conn.statements--;
-      if (waiter.probe) conn.probeStatements--;
-      else if (waiter.grant) waiter.grant.active--;
+      if (waiter.grant) waiter.grant.active--;
       else waiter.gen.inUse[waiter.cls]--;
    }
 
    private served<S>(waiter: Waiter<S>): void {
       waiter.serving = true;
-      const queue = waiter.probe
-         ? waiter.conn.probeQueue
-         : waiter.gen.queues[waiter.cls];
+      const queue = waiter.gen.queues[waiter.cls];
       const at = queue.indexOf(waiter);
       if (at >= 0) queue.splice(at, 1);
       this.recordWait(waiter, this.now() - waiter.enqueuedAt);
@@ -1845,9 +1847,7 @@ export class SessionBroker {
       }
       if (waiter.done()) return;
       waiter.serving = false;
-      const queue = waiter.probe
-         ? waiter.conn.probeQueue
-         : waiter.gen.queues[waiter.cls];
+      const queue = waiter.gen.queues[waiter.cls];
       if (
          this.loginsHeld(waiter.conn) &&
          waiter.conn.loginsHeldFailFast &&
@@ -1979,8 +1979,7 @@ export class SessionBroker {
       if (
          conn.members.size === 0 &&
          conn.refusedAttaches.size === 0 &&
-         conn.gens.size === 0 &&
-         conn.probeQueue.length === 0
+         conn.gens.size === 0
       ) {
          clearTimeout(conn.tokenTimer);
          clearTimeout(conn.breakerTimer);

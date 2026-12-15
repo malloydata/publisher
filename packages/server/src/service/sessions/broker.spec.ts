@@ -1675,20 +1675,21 @@ describe("connection tests on the catalog connection's login token (phase 3)", (
          driver,
       });
 
-   it("answers at once while the connection's pools and its catalog connection's are full", async () => {
+   it("logs in on the catalog connection's login token, never the connection's own, and holds no pool slot", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(
-         limits({ queryPoolSize: 1, buildPoolSize: 1, waitMs: 2_000 }),
+         limits({
+            queryPoolSize: 1,
+            buildPoolSize: 1,
+            loginsPerSecond: 0.001,
+            loginBurst: 1,
+            waitMs: 2_000,
+         }),
       );
       const live = member(broker, f.driver);
       const catalog = member(broker, f.driver, { role: "catalog" });
-      const held = [
-         await live.acquire("query", "q"),
-         await withSessionScope({ lane: "build" }, () =>
-            live.acquire("build", "b"),
-         ),
-         await catalog.acquire("metadata", "schema"),
-      ];
+      // The connection's one token, spent, and its query pool full.
+      const held = await live.acquire("query", "q");
       const probe = probeOf(broker, f.driver, 1);
       const started = performance.now();
       const lease = await withSessionScope(
@@ -1699,9 +1700,33 @@ describe("connection tests on the catalog connection's login token (phase 3)", (
       // A fresh login, closed after its statement.
       expect(lease.session.lanes).toEqual([]);
       lease.release();
-      for (const l of held) l.release();
+      held.release();
       await probe.close();
       await live.close();
+      await catalog.close();
+   });
+
+   it("is refused at once, with the cool-down left, while the catalog connection's breaker holds logins", async () => {
+      let refuse = true;
+      const f = fakeDriver({ refuse: () => refuse });
+      const broker = new SessionBroker(
+         limits({ waitMs: 5_000 }),
+         "throw",
+         undefined,
+         { breakerCooldownMs: 3_000 },
+      );
+      const catalog = member(broker, f.driver, { role: "catalog" });
+      await catalog.acquire("metadata", "schema").catch(() => undefined);
+      refuse = false;
+      const probe = probeOf(broker, f.driver, 3);
+      const started = performance.now();
+      const refused = (await probe
+         .acquire("metadata", "test")
+         .catch((e) => e)) as ConnectionPoolExhaustedError;
+      expect(performance.now() - started).toBeLessThan(500);
+      expect(refused.pool?.cause).toBe("breaker");
+      expect(refused.retryAfterSeconds).toBe(3);
+      await probe.close();
       await catalog.close();
    });
 

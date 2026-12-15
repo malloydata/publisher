@@ -9,6 +9,7 @@ import { Client, Query } from "pg";
 import QueryStream from "pg-query-stream";
 import {
    BrokeredPgPool,
+   brokeredPgPool,
    postgresDatabaseKey,
    postgresGroupKey,
    postgresGroupKeyCount,
@@ -878,3 +879,30 @@ describe.skipIf(!url)(
       });
    },
 );
+
+describe("a connection test's member behind a transaction-mode pooler (phase 3)", () => {
+   it("still takes a login token, where the connection's own members skip the bucket", async () => {
+      const register = spyOn(sessionBroker(), "register");
+      try {
+         const base = {
+            connectionName: "pg_pooler_probe",
+            clientConfig: { host: "127.0.0.1", port: 1, database: "d" },
+            setup: async () => undefined,
+            pooler: "transaction" as const,
+         };
+         const live = brokeredPgPool(base);
+         const test = brokeredPgPool({ ...base, probe: true });
+         const specs = register.mock.calls.map(([spec]) => spec);
+         const probeSpec = specs.find((spec) => spec.probe);
+         const liveSpecs = specs.filter((spec) => !spec.probe);
+         expect(probeSpec).toBeDefined();
+         expect(probeSpec).not.toHaveProperty("loginRateExempt");
+         expect(liveSpecs.length).toBeGreaterThan(0);
+         for (const spec of liveSpecs) expect(spec.loginRateExempt).toBe(true);
+         await live.end();
+         await test.end();
+      } finally {
+         register.mockRestore();
+      }
+   });
+});

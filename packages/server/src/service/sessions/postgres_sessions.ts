@@ -695,8 +695,12 @@ export function brokeredPgPool(args: {
          ? { environment: args.environment }
          : {}),
       ...(args.poolSizes ? { poolSizes: args.poolSizes } : {}),
-      // A pooler's logins are per statement; a probe's still take a token.
-      ...(pooler === "transaction" ? { loginRateExempt: true } : {}),
+      // A pooler's logins are per statement and skip the bucket; a
+      // connection test's still take a token, so tests stay bounded by the
+      // catalog connection's burst behind a pooler too.
+      ...(pooler === "transaction" && !args.probe
+         ? { loginRateExempt: true }
+         : {}),
       driver,
    };
    // Each member retires the key only once neither still uses the group.
