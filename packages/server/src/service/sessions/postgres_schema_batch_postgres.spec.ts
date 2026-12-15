@@ -169,6 +169,16 @@ describe.skipIf(!PG_URL)("a Postgres connection's table schema reads", () => {
          // A compile's read, batched: both tables cached.
          const compiled = await connection.fetchSchemaForTables(tables, {});
          expect(names(compiled.schemas.b)).toEqual(["id"]);
+         // And a compile's .sql() read: its schema cached too.
+         const sentence = {
+            connection: "pg_fresh",
+            selectStr: "SELECT * FROM sales.drift_b",
+         };
+         const compiledSql = await connection.fetchSchemaForSQLStruct(
+            sentence,
+            {},
+         );
+         expect(names(compiledSql.structDef)).toEqual(["id"]);
          expect(uncachedReader(connection)).toBeDefined();
 
          const ddl = new Client({ connectionString: at });
@@ -179,20 +189,17 @@ describe.skipIf(!PG_URL)("a Postgres connection's table schema reads", () => {
          const fresh = await readTablesOn(connection, tables, {}, true);
          expect(fresh.errors).toEqual({});
          expect(names(fresh.schemas.b)).toEqual(["id", "extra"]);
-         const sql = await readSqlOn(
-            connection,
-            {
-               connection: "pg_fresh",
-               selectStr: "SELECT * FROM sales.drift_b",
-            },
-            {},
-            true,
-         );
+         const sql = await readSqlOn(connection, sentence, {}, true);
          expect(names(sql.structDef)).toEqual(["id", "extra"]);
 
          // The fresh reads wrote nothing: a compile still reads the cache.
          const again = await connection.fetchSchemaForTables(tables, {});
          expect(names(again.schemas.b)).toEqual(["id"]);
+         const againSql = await connection.fetchSchemaForSQLStruct(
+            sentence,
+            {},
+         );
+         expect(names(againSql.structDef)).toEqual(["id"]);
       } finally {
          await connection.close();
       }
