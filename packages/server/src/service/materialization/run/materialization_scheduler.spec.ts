@@ -670,6 +670,58 @@ describe("MaterializationScheduler: published versions", () => {
       ]);
    });
 
+   it("fires no older scope-package version when the newest is the host's: the host builds the shared tables", async () => {
+      for (const host of [
+         { hostOwned: true },
+         { manifestPath: "gs://bucket/m.json" },
+      ]) {
+         const service = fakeService();
+         const sched = versionScheduler(
+            [
+               fakeVersion("1.0.0", scheduled("package")),
+               fakeVersion("2.0.0", scheduled("package"), host),
+            ],
+            service,
+         );
+         await sched.tick(t0);
+         await sched.tick(dueLater);
+         expect(service.calls).toEqual([]);
+      }
+   });
+
+   it("reads a loaded version's schedule and scope from the loaded copy", async () => {
+      const loadedCopy = (scope: string) => ({
+         ...fakePackage("v", { schedule: "* * * * *" }),
+         getPackageMetadata: () => ({
+            materialization: { scope, schedule: "* * * * *" },
+            manifestLocation: null,
+         }),
+      });
+      const run = async (scope: string) => {
+         const service = fakeService();
+         // Its publisher.json would arm nothing: only the loaded copy does.
+         const env = fakeEnv(
+            "env1",
+            [],
+            [fakeVersion("1.0.0", null), fakeVersion("2.0.0", null)],
+         );
+         env.peekVersion = (() => loadedCopy(scope)) as never;
+         const sched = new MaterializationScheduler(
+            fakeStore([env]),
+            service,
+            CONFIG,
+            fakeCron(),
+         );
+         await sched.tick(t0);
+         await sched.tick(dueLater);
+         return service.calls.map((c) => c.opts.versionId).sort();
+      };
+      // Scope package: the newest loaded version only.
+      expect(await run("package")).toEqual(["2.0.0"]);
+      // Scope version: each loaded version.
+      expect(await run("version")).toEqual(["1.0.0", "2.0.0"]);
+   });
+
    it("skips a version with no schedule, with conflicting scopes, bound to a host's manifest, or bound by a host before", async () => {
       const service = fakeService();
       const sched = versionScheduler(

@@ -67,6 +67,19 @@ function newestVersions(active: readonly Version[]): Map<string, Version> {
 }
 
 /**
+ * A version's materialization scope, read from either home in its
+ * publisher.json; null when the two conflict, which a publish refuses and
+ * which arms nothing. One reading for a loaded version and an unloaded one.
+ */
+function scopeOf(root: unknown, materialization: unknown): string | null {
+   try {
+      return resolvePackageScope(root, materialization).scope;
+   } catch {
+      return null;
+   }
+}
+
+/**
  * Most packages one tick fires, a stampede guard: a burst of due packages
  * fires over several ticks, and a capped package fires on a later one.
  */
@@ -361,8 +374,11 @@ export class MaterializationScheduler {
       const loaded = env.peekVersion(version.packageName, version.versionId);
       if (loaded) {
          const cron = this.schedulableCron(loaded);
+         const metadata = loaded.getPackageMetadata();
+         const scope = scopeOf(metadata.scope, metadata.materialization);
          return cron !== null &&
-            (newest || loaded.getPackageMetadata().scope === "version")
+            scope !== null &&
+            (newest || scope === "version")
             ? cron
             : null;
       }
@@ -400,12 +416,8 @@ export class MaterializationScheduler {
       // under scope `package` the versions share their tables, so only the
       // newest active version's schedule fires (a shared table takes the
       // newest active version's declaration), never one per version.
-      let scope: string;
-      try {
-         scope = resolvePackageScope(manifest?.scope, materialization).scope;
-      } catch {
-         return null;
-      }
+      const scope = scopeOf(manifest?.scope, materialization);
+      if (scope === null) return null;
       if (scope !== "version" && !newest) return null;
       if (!this.cron.isValid(schedule)) return null;
       return schedule;
