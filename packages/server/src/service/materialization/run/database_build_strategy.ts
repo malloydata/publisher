@@ -44,6 +44,7 @@ import {
 import { backupNameOf, stagingNameOf } from "./build_table_names";
 import { transactionalSwapSql } from "./warehouse_sql";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { withSessionScope } from "../../sessions/scope";
 import { ContainerNotFoundError } from "../../../errors";
 import {
    containerOfTableName,
@@ -213,9 +214,9 @@ export class DatabaseTier {
          // A run cancelled before its read starts reads nothing; a driver
          // that honours the signal cancels the read in flight.
          if (signal?.aborted) throw new BuildCancelledError();
-         const ctas = await connection.runSQL(
+         const ctas = await runCancellable(
+            request,
             `CREATE TABLE ${quotedStaging} AS (${buildSQL})`,
-            signal ? { ...runOptions, abortSignal: signal } : runOptions,
          );
          buildCostBytes = ctas?.runStats?.queryCostBytes;
          // Cancelled while it read (a driver that ignores the signal): the
@@ -351,6 +352,23 @@ export class DatabaseTier {
          contract,
       };
    }
+}
+
+/**
+ * `sql` with the run's signal on the statement's own session scope, so the
+ * broker cancels it on the database. The build scope carries none, so its
+ * cleanup still gets a session.
+ */
+function runCancellable(
+   { connection, runOptions, signal }: DatabaseBuildRequest,
+   sql: string,
+) {
+   return withSessionScope(signal ? { signal } : {}, () =>
+      connection.runSQL(
+         sql,
+         signal ? { ...runOptions, abortSignal: signal } : runOptions,
+      ),
+   );
 }
 
 /**

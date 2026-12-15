@@ -25,6 +25,7 @@
 
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { withSessionScope } from "../../sessions/scope";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import type { IncrementalStepReason } from "../../../materialization_metrics";
@@ -1141,8 +1142,11 @@ export async function applyDeltaScript(
       // effect on any other connection. Its SELECT is the source's compiled
       // query, the one the full build's CTAS ran through the whole gate,
       // bounded to a range; the load held its author SQL to one SELECT.
+      const send = () =>
+         runner(script, abortSignal ? { abortSignal } : undefined);
+      // Scoped to the script alone: the rollback below runs outside it.
       await runAsInternalStatement(script, () =>
-         runner(script, abortSignal ? { abortSignal } : undefined),
+         abortSignal ? withSessionScope({ signal: abortSignal }, send) : send(),
       );
    } catch (err) {
       if (statements.length > 1) {
