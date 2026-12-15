@@ -25,7 +25,7 @@
 
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
-import { withSessionScope } from "../../sessions/scope";
+import { withCancelSignal } from "../../sessions/scope";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import type { IncrementalStepReason } from "../../../materialization_metrics";
@@ -456,10 +456,27 @@ export type SqlRunner = (
    options?: {
       /** A row limit past the connection's default (as few as ten rows). */
       rowLimit?: number;
-      /** The run's cancel signal, for the delta's own statement only. */
+      /** The run's cancel signal, for the statements a cancelled run must stop. */
       abortSignal?: AbortSignal;
    },
 ) => Promise<{ rows: unknown[] }>;
+
+/** `runner` with every statement under `signal`: cancelled on the database, not only abandoned. */
+export function cancellableRunner(
+   runner: SqlRunner,
+   signal: AbortSignal | undefined,
+): SqlRunner {
+   if (!signal) return runner;
+   return (sql, options) =>
+      withCancelSignal(signal, () =>
+         runner(sql, { ...options, abortSignal: signal }),
+      );
+}
+
+/** A read cancelled mid-flight is caught into an `error` by its prober, so check before its outcome is used. */
+export function throwIfCancelled(signal: AbortSignal | undefined): void {
+   if (signal?.aborted) throw new BuildCancelledError();
+}
 
 /**
  * The raw identifier segments of the target table, as its catalog stores
@@ -1104,8 +1121,9 @@ export function deltaScript(statements: string[]): string {
    return statements.map((s) => `${s};`).join("\n");
 }
 
-/** What DuckDB answers a ROLLBACK when nothing was open: the usual case, not a failure. */
-export const NO_TRANSACTION = /no transaction is active/i;
+/** What DuckDB, or SQL Server (error 3903), answers a ROLLBACK when nothing was open, as after a cancelled script's session closed: not a failure. */
+export const NO_TRANSACTION =
+   /no transaction is active|no corresponding BEGIN TRANSACTION/i;
 
 /**
  * Run a delta's statements, rolling back the session if they fail.
@@ -1142,11 +1160,9 @@ export async function applyDeltaScript(
       // effect on any other connection. Its SELECT is the source's compiled
       // query, the one the full build's CTAS ran through the whole gate,
       // bounded to a range; the load held its author SQL to one SELECT.
-      const send = () =>
-         runner(script, abortSignal ? { abortSignal } : undefined);
-      // Scoped to the script alone: the rollback below runs outside it.
+      // Under the signal alone: the rollback below runs outside it.
       await runAsInternalStatement(script, () =>
-         abortSignal ? withSessionScope({ signal: abortSignal }, send) : send(),
+         cancellableRunner(runner, abortSignal)(script),
       );
    } catch (err) {
       if (statements.length > 1) {
@@ -1428,12 +1444,13 @@ async function ownDeltaStart(
 ): Promise<{ bound: WatermarkBound; error?: undefined } | { error: string }> {
    if (!isTimeWatermark(recorded.malloyType)) return { bound: recorded };
    const stored = await probeStoredWatermark({
-      runner: target.runner,
+      runner: cancellableRunner(target.runner, target.abortSignal),
       dialect: target.dialect,
       quotedTablePath: target.quotedTablePath,
       column: lineage.watermarkName,
       atOrBelow: recorded,
    });
+   throwIfCancelled(target.abortSignal);
    if (stored.error !== undefined) {
       if (stored.unparseable) {
          // Otherwise this source rebuilds in full on every refresh with no
@@ -1529,7 +1546,7 @@ export interface DeltaTarget {
    dialect: string;
    /** The connection holding the table: every probe and the DML run here. */
    runner: SqlRunner;
-   /** The run's cancel signal, given to the delta's script alone. */
+   /** The run's cancel signal: the delta's script and the reads before it, never the rollback. */
    abortSignal?: AbortSignal;
    /** The table as the CREATE quoted it, for the DML and the emptiness probe. */
    quotedTablePath: string;
@@ -1598,14 +1615,17 @@ export function warehouseDeltaTarget(params: {
       windowRows: async (start, end, columns) =>
          `SELECT ${columns.map((c) => quoteIdentifier(c, dialect)).join(", ")} ` +
          `FROM (${range(start, end)}) AS __c`,
-      probeSourceFrontier: () =>
-         probeMaxWatermark(
-            runner,
+      probeSourceFrontier: async () => {
+         const frontier = await probeMaxWatermark(
+            cancellableRunner(runner, params.abortSignal),
             dialect,
             sourceSQL,
             watermarkName,
             lineage.watermarkType,
-         ),
+         );
+         throwIfCancelled(params.abortSignal);
+         return frontier;
+      },
       ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
       deltaColumnTypes: async (deltaSQL, columns) => {
          const read = deltaColumnTypesSql(dialect, deltaSQL, columns);
@@ -2144,11 +2164,18 @@ export async function countLateRows(params: {
       lineage.mergeKeys.length > 0 ? lineageMatchColumns(lineage) : [];
    const timeoutMs = params.timeoutMs ?? LATE_ROWS_CHECK_TIMEOUT_MS;
    const abort = new AbortController();
+   // The run's stop reaches the statement as well as the check's own deadline.
+   const signal = target.abortSignal
+      ? AbortSignal.any([abort.signal, target.abortSignal])
+      : abort.signal;
    const check = (async () => {
       const windowSQL = await windowRows(windowFrom, start, [
          ...new Set([watermark, ...matchColumns]),
       ]);
-      const result = await target.runner(
+      const result = await cancellableRunner(
+         target.runner,
+         signal,
+      )(
          withStatementTimeout(
             target.dialect,
             lateRowsSql({
@@ -2162,7 +2189,6 @@ export async function countLateRows(params: {
             }),
             timeoutMs,
          ),
-         { abortSignal: abort.signal },
       );
       return Number(probeRows(result.rows)[0]?.["late_rows"]);
    })();

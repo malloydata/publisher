@@ -60,6 +60,7 @@ import {
 import { errMessage } from "../../../utils";
 import {
    applyDeltaScript,
+   cancellableRunner,
    countLateRows,
    deltaHoldsNullKey,
    isMergeKeyGuardFailure,
@@ -72,6 +73,7 @@ import {
    probeServerVersion,
    lineageMatchColumns,
    seedCoveredThrough,
+   throwIfCancelled,
    type DeltaTarget,
    type ExtensionParent,
    type IncrementalLineage,
@@ -1027,15 +1029,21 @@ export async function advanceLedgerAfterSeed(params: {
    quotedTablePath: string;
    runner: SqlRunner;
    dialect: string;
+   /** The run's cancel signal, for the reads of the table the seed wrote. */
+   signal?: AbortSignal;
 }): Promise<WatermarkBound | undefined> {
-   if (!(await seededKeyIsUnique(params))) return undefined;
+   const runner = cancellableRunner(params.runner, params.signal);
+   const unique = await seededKeyIsUnique({ ...params, runner });
+   throwIfCancelled(params.signal);
+   if (!unique) return undefined;
    const boundary = await seedCoveredThrough(
-      params.runner,
+      runner,
       params.dialect,
       params.lineage,
       params.quotedTablePath,
       params.context.now,
    );
+   throwIfCancelled(params.signal);
    if (!boundary.bound) {
       if (boundary.error) {
          logger.warn(

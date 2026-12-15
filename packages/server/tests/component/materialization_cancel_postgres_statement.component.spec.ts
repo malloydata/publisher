@@ -236,12 +236,16 @@ source: base is warehouse.sql("SELECT ${q("nap")}('CREATE' || ' TABLE') AS s, '$
 source: slow is base -> { select: s, marker, k }
 `;
 
-      const INCREMENTAL = `##! experimental.persistence
-source: ev is warehouse.sql("SELECT id, loaded_at, amt, ${q("nap")}('MERGE' || ' INTO') AS s, '${MARKER}' AS marker FROM ${q("ev")}")
+      /** The incremental source, napping in statements whose text names `kind`. */
+      const incremental = (kind: string) => `##! experimental.persistence
+source: ev is warehouse.sql("SELECT id, loaded_at, amt, ${q("nap")}(${kind}) AS s, '${MARKER}' AS marker FROM ${q("ev")}")
 
 #(materialize) name="${q("events")}" refresh="incremental" watermark="loaded_at" merge_key="id"
 source: events is ev -> { select: id, loaded_at, amt, s, marker }
 `;
+      const INCREMENTAL = incremental("'MERGE' || ' INTO'");
+      // The frontier probe, a `SELECT MAX(...)` over the source before the delta.
+      const INCREMENTAL_PROBE = incremental("'MA' || 'X('");
 
       it("stops a build's CTAS when its run is stopped", async () => {
          await addPackage(FULL);
@@ -304,6 +308,42 @@ source: events is ev -> { select: id, loaded_at, amt, s, marker }
          await env.deletePackage(PKG);
          await expectFreed();
          expect((await settle(m.id)).status).toBe("CANCELLED");
+      }, 180_000);
+
+      it("stops an incremental run's read of the source frontier, and the next run still deltas", async () => {
+         await addPackage(INCREMENTAL_PROBE);
+         await buildFast();
+         const before = await select(
+            `SELECT id, amt FROM ${q("events")} ORDER BY id`,
+         );
+         await sql(`INSERT INTO ${q("ev")} VALUES
+            (3, LOCALTIMESTAMP(0) - INTERVAL '1 hour', 300.0)`);
+         const m = await startSlow();
+         await service.stopMaterialization(ENV, PKG, m.id);
+         await expectFreed();
+         expect((await settle(m.id)).status).toBe("CANCELLED");
+         expect(await tables()).toEqual(["ev", "events", "gate"]);
+         expect(
+            await select(`SELECT id, amt FROM ${q("events")} ORDER BY id`),
+         ).toEqual(before);
+
+         // The cancelled read was not taken for "skip" or "seed": the boundary
+         // is kept, and the next run applies the delta.
+         await sql(`DELETE FROM ${q("gate")}`);
+         const next = await settle((await start()).id);
+         expect([next.status, next.error]).toEqual([
+            "MANIFEST_FILE_READY",
+            null,
+         ]);
+         const entry = Object.values(
+            (next.manifest as { entries: Record<string, { refresh?: string }> })
+               .entries,
+         )[0];
+         expect(entry.refresh).toBe("delta");
+         expect(
+            (await select(`SELECT count(*)::int AS n FROM ${q("events")}`))[0]
+               .n,
+         ).toBe(3);
       }, 180_000);
    },
 );
