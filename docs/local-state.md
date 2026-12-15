@@ -149,6 +149,46 @@ A run holds a lease in `publisher.db` (`materializations.lease_owner`, `<hostnam
 
 The lease guards only its own renewal: a run's status writes are conditional on its status, not on `lease_owner`. That is safe while one process opens a store (DuckDB's file lock). A reconciler in another process, as the v1 plan describes, first needs every status write to check the lease.
 
+## A catalog on Postgres
+
+With `store.backend=postgres` (`PUBLISHER_STORE_BACKEND`) and `store.postgresUrl` (`PUBLISHER_STORE_POSTGRES_URL`) set to a
+`postgres://` URL, the store's records live in that
+database instead of `publisher.db`: environments, connections, storage destinations, packages, versions, runs and
+the theme, in the connecting role's default schema, with their own `schema_migrations` ledger. Nothing is written to
+both. What is rebuilt from the models (the search index, embeddings and dimension values) stays in `publisher.db`,
+and package files stay under `publisher_data/`, so a server on a Postgres catalog still keeps its root.
+
+- **A schema of its own** is the safe setup: the catalog's tables have common names (`packages`, `connections`,
+  `schema_migrations`), and a boot refuses a schema whose `schema_migrations` is another tool's.
+- **The role** needs to create tables in its default schema. At each boot the shape check also creates and drops a
+  scratch schema (`publisher_shape_<pid>_<time>`) to build the declared shape in.
+- **TLS is set in the URL,** as libpq's `sslmode` (`postgres://…/db?sslmode=verify-full`). A URL without one
+  connects without TLS, so set it for any database the server does not reach over a private network.
+- **One process per store,** as with the file, and enforced the same way: before it opens anything else,
+  `publisher.db` included, a server takes the store's lock (a Postgres advisory lock keyed on the schema, on a session
+  held for the server's life). A second server, on another root or the same one, finds it held and waits, not ready,
+  logging `store_locked` once, and opens the store when the first stops, so a rolling update's new pod takes over from
+  the old one.
+- **Switching `store.backend` switches the state of record.** Package files stay under `publisher_data/` for both
+  backends. The store a boot opens is the state of record: its environments, packages and versions are what the
+  server serves, and startup removes a version folder that store does not name, so the other backend's version folders
+  under the root are cleaned up. To start the store you switch to from the config, boot once with
+  `--initialize-storage`. A URL set alone switches nothing: under the default `store.backend=duckdb` it is ignored,
+  with a `store_postgres_url_ignored` warning at boot. Moving an existing `publisher.db` into Postgres is not
+  supported yet.
+- **Readiness follows the database.** A boot that cannot reach Postgres waits, not ready and alive, retrying with
+  backoff until it answers; a refused password or a store too new fails the boot as before. While serving, a lost
+  connection fails readiness (`503`, `reason: POSTGRES_STORE_UNREACHABLE`) until the database answers again, seen within
+  a few seconds by a `SELECT 1` ping; liveness stays `200`. `publisher_store_reachable` and
+  `publisher_store_unreachable_total`, labelled `backend`, count it (configuration.md). A statement waits at most 30 seconds for the
+  server's answer, so a connection that stops carrying traffic without closing is dropped and counted as an outage
+  rather than holding the catalog. `store.onUnusable=recreate` never sets local files aside over a refusal from the
+  Postgres catalog: that boot fails, naming the catalog.
+- **`--initialize-storage`** drops only the tables Publisher declares, and its ledger, from the schema; another
+  application's tables in the same schema are left alone.
+- **Backups** of the records are the database's own (a dump or snapshot of that schema). `publisher.db` then holds
+  only what the models rebuild.
+
 ## What a backup must include
 
 Stop the server, then copy, as one set:
@@ -159,6 +199,9 @@ Stop the server, then copy, as one set:
   every version folder and every `<connection>.duckdb` with its `.wal` are in it;
 - `publisher.config.json`;
 - for a DuckLake destination: its catalog database and its data bucket, which live outside the root.
+- with `store.backend=postgres`: a dump of the store's Postgres schema, taken while the server is stopped. Its records
+  name the version folders under `publisher_data/`, so restore the dump and the root together: a root
+  restored beside an older dump has folders no record names, and startup removes them.
 
 Restore to the **same absolute path**: the catalog records absolute paths, so a root restored
 elsewhere points at folders that are not there.
