@@ -23,6 +23,7 @@ type Schema = {
    required?: string[];
    enum?: string[];
    pattern?: string;
+   format?: string;
    readOnly?: boolean;
    minItems?: number;
    minimum?: number;
