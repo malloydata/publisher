@@ -72,6 +72,10 @@ stands in front of Publisher and does all of the following:
      the stats route does;
    - `/compile` at `file` or `package` scope, and the MCP `compile_model` tool at the same scopes;
    - the `x-publisher-bypass-authorize` header;
+   - the `includeHiddenFilesAndSources` query parameter on the model, query and entities routes,
+     which lifts a package's curation for one request: strip it, or allow it only for trusted
+     callers (the Console's editor sends it). The gates on the source a query enters through still
+     apply;
    - the operator write routes: creating, updating or deleting an environment or package, writing a
      model (`PUT …/models/{path}`), and managing connections. A caller who can write a package can
      publish an ungated source over the same connection. Block them at the gateway, or set
@@ -122,6 +126,9 @@ rotation, of `PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS`), it skips
 request at the gateway, so only an internal service behind the gateway (an indexer) can set it. The
 `/api/v1` spec states the same rule in its overview rather than as a parameter or a security scheme,
 so no generated client offers it.
+
+`includeHiddenFilesAndSources` is not a header but belongs beside it: it decides what a request may
+reach, past the package's curation. Strip it at the gateway, or allow it only for trusted callers.
 
 Without that tier the controls are advisory. Anyone who can reach the port can set their own givens
 and pass any gate. The rest of this page is the detail behind that rule.
@@ -486,6 +493,13 @@ layout, or a legacy `.malloynb`) is Malloy, markdown and renderer tags. It is de
 is what makes them reviewable in a pull request and agent-authorable. Keeping them that way is a
 deliberate property, not an accident of scope. It is not absolute today: gap 3 below is where a
 declarative artifact still carries author-controlled HTML.
+
+**Ingest's dlt sources (proposed, not shipped; [ingest](ingest-design.md#7-execution-and-security)).** Once ingest lands,
+a dlt child runs Python, but never a package's: a sync names its source as `builtin:<name>`, inside the `-dlt`
+image, or as a file inside `sync.sourcesDir`. Every `sync.*` setting is a launch setting the operator sets by
+environment variable or flag, never by the config file, REST or a push. A path is refused when the sync is written, and with the setting unset
+only built-in sources run. So publishing a package never runs code on the server. Standalone, the child runs as
+Publisher's own user and is not a sandbox: install only sources you trust.
 
 **Process backstop.** An unhandled promise rejection, whether from a connection driver (a fire-and-forget cancel, for one) or from Publisher's own code, is logged at error and counted on `publisher_unhandled_rejection_total`, and the server keeps running, including a rejection inside a package-load worker. An uncaught synchronous exception still ends the process, because it can leave state half-written.
 

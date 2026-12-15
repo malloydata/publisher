@@ -15,8 +15,12 @@
  * warehouse.
  */
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
+import type { Connection, PersistSource } from "@malloydata/malloy";
+import { logger } from "../../../logger";
 import { BuildCancelledError } from "../domain/build_cancelled";
+import { DatabaseTier } from "./database_build_strategy";
+import type { DatabaseBuildRequest } from "./tier";
 import { applyDeltaScript } from "./incremental_apply";
 import {
    createIsolatedBuildSession,
@@ -102,5 +106,81 @@ describe("P5-10: a cancelled run stops its read", () => {
          ),
       ).rejects.toBeInstanceOf(BuildCancelledError);
       expect(calls).toEqual([]);
+   });
+
+   it("does not warn of a rollback SQL Server refuses with error 3903 after a cancelled script closed its session", async () => {
+      const warn = spyOn(logger, "warn");
+      const run = new AbortController();
+      const runner = async (sql: string) => {
+         if (/ROLLBACK/i.test(sql)) {
+            throw new Error(
+               "The ROLLBACK TRANSACTION request has no corresponding BEGIN TRANSACTION.",
+            );
+         }
+         throw new Error("cancelled by the driver");
+      };
+      try {
+         await expect(
+            applyDeltaScript(
+               runner,
+               "sqlserver",
+               ["DELETE FROM t WHERE w >= 1", "INSERT INTO t SELECT 1"],
+               run.signal,
+            ),
+         ).rejects.toThrow("cancelled by the driver");
+         expect(warn).not.toHaveBeenCalled();
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
+   it("keeps a full rebuild's boundary when the run is stopped before it writes", async () => {
+      const statements: string[] = [];
+      const connection = {
+         dialectName: "postgres",
+         runSQL: async (sql: string) => {
+            statements.push(sql);
+            return { rows: [] };
+         },
+      } as unknown as Connection;
+      const dropped: unknown[] = [];
+      const run = new AbortController();
+      run.abort();
+      const request = {
+         persistSource: {
+            name: "by_station",
+            connectionName: "pg",
+            dialectName: "postgres",
+         } as unknown as PersistSource,
+         instruction: {
+            sourceEntityId: "00000000-0000-0000-0000-000000000001",
+            physicalTableName: "by_station",
+         },
+         connection,
+         manifest: { update: () => {} },
+         buildSQL: "SELECT 1 AS one",
+         runOptions: {},
+         upstreamReuse: {},
+         signal: run.signal,
+         incrementalRefresh: {
+            context: {
+               ledger: {
+                  deleteIncrementalLedgerEntry: async (...args: unknown[]) => {
+                     dropped.push(args);
+                  },
+               },
+            },
+            lineage: { physicalTableName: "by_station" },
+         },
+      } as unknown as DatabaseBuildRequest;
+      await expect(
+         (
+            new DatabaseTier() as unknown as {
+               buildInFull(r: DatabaseBuildRequest): Promise<unknown>;
+            }
+         ).buildInFull(request),
+      ).rejects.toBeInstanceOf(BuildCancelledError);
+      expect(dropped).toEqual([]);
+      expect(statements).toEqual([]);
    });
 });
