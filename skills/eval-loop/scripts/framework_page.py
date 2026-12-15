@@ -107,9 +107,11 @@ def tables() -> dict[str, str]:
         "outside": table(["Cause codes", "Why they are in no group"],
                          [[", ".join(f"`{c}`" for c, x in d.CODES_OUTSIDE_GROUPS.items() if x == r), r]
                           for r in dict.fromkeys(d.CODES_OUTSIDE_GROUPS.values())]),
-        "search_causes": table(["Cause of a search miss", "In words", "Owner", "Edits that act on it"],
-                               [[f"`{k}`", v["words"][0].upper() + v["words"][1:], d.OWNER_WORDS[v["owner"]],
-                                 ", ".join(v["edits"]) or "None"] for k, v in d.SEARCH_CAUSES.items()]),
+        # Three columns: the page is at its served size, and every cause but one is the model's (the text says so).
+        "search_causes": table(["Cause", "In words", "Edits"],
+                               [[f"`{k}`", v["words"][0].upper() + v["words"][1:],
+                                 ", ".join(v["edits"]) or "None: " + d.OWNER_WORDS[v["owner"]].lower() + "'s"]
+                                for k, v in d.SEARCH_CAUSES.items()]),
         "kinds": table(["#", "Kind", "What it does", "Needs an attested source?", "Extra checks"],
                        [[k, v["words"], v["does"], v["source"], v["checks"]] for k, v in kinds.items()]),
         "edit_checks": table(["Kind", "What a script checks once the agent made the edit"],

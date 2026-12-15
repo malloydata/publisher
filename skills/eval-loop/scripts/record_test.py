@@ -3164,8 +3164,8 @@ class SearchFirstTest(Base):
         rep = json.loads(self.R("show", "--json")[1])
         self.assertEqual(rep["phase"]["open"], ["q0", "q1", "q2", "q3"])
         # The next step aims at the field a description can move, and names that kind of edit.
-        self.assertIn("by cause: no_trace (a search of its kind was sent and it did not come back; the check "
-                      "holds no trace of why), 1 question(s): R candidate --targets q3", rep["phase"]["next"])
+        self.assertIn("by cause: no_trace (it was searched for and did not come back; the check holds no trace of "
+                      "why), 1 question(s): R candidate --targets q3", rep["phase"]["next"])
         # With only the column left, the next step is a structure edit or the end of the phase, said as such.
         (repo / "m.malloy").write_text("source: s is t extend {\n  measure: total is amount.sum()\n}\n")
         shown = self.R("show")[1]
@@ -4379,8 +4379,8 @@ class SearchFirstTest(Base):
         self.assertIn("for 6 of 10 questions (6 on the first source returned)", shown)
         self.assertIn(f"the questions the first search did not find, on {sc} (4: 4 open, 0 aimed at by a change, "
                       f"0 left). The search phase goes on while one is not left:", shown)
-        self.assertIn("  q3: never returned; open\n    s.city: no_trace (a search of its kind was sent and it did "
-                      "not come back; the check holds no trace of why): a target of its kind was sent and it did "
+        self.assertIn("  q3: never returned; open\n    s.city: no_trace (it was searched for and did not come back; "
+                      "the check holds no trace of why): a target of its kind was sent and it did "
                       "not come back; the check holds no trace of where it ranked. What moves it: ", shown)
         rep = json.loads(self.R("show", "--json")[1])
         self.assertEqual([(x["qid"], x["outcome"], x["state"]) for x in rep["not_found_first"]],

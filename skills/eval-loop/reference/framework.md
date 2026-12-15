@@ -354,23 +354,22 @@ searched the same way. It waits until the server ranks a search, and a check wit
 not compared. A change is kept there when a question's search outcome got better and no
 question's got worse, whether or not it aimed at the ones that changed.
 
-For each field a first search lacked, Diagnose names one cause, from the server's own trace of that search
-(`diagnose_rules.search_cause`). The eval-diagnose skill says how each is recognised, and eval-improve what
-fixes it.
+Diagnose names one cause for each field a first search lacked (`diagnose_rules.search_cause`).
+The model owns each but one:
 
 <!-- table: search_causes -->
-| Cause of a search miss | In words | Owner | Edits that act on it |
-|---|---|---|---|
-| `server_cut` | The server picked it and left it out of the response | The search tool | None |
-| `outside_data` | The question asks past what the data holds, and the search never looked | The model | describe |
-| `needs_absence` | The answer tests for no match through a join | The model | structure |
-| `not_indexed` | The sentence that says what it is, is not in the search index | The model | describe |
-| `sibling_won` | The same field on another source was served in its place | The model | describe, curate, structure |
-| `ranked_below_cut` | Search found it and the response cut it | The model | describe, index |
-| `asked_other_kind` | The search asked for it as another kind of field | The model | structure |
-| `never_asked` | No search asked for it | The model | structure, describe |
-| `no_trace` | A search of its kind was sent and it did not come back; the check holds no trace of why | The model | describe, index |
-| `copy_gives_another_answer` | It came back only on a copy of its source that gives another answer | The model | curate, describe |
+| Cause | In words | Edits |
+|---|---|---|
+| `server_cut` | The server picked it and left it out of the response | None: the search tool's |
+| `outside_data` | The question asks past what the data holds, and the search never looked | describe |
+| `needs_absence` | The answer tests for no match through a join | structure |
+| `not_indexed` | The sentence that says what it is, is not in the search index | describe |
+| `sibling_won` | The same field on another source was served in its place | describe, curate, structure |
+| `ranked_below_cut` | Search found it and the response cut it | describe, index |
+| `asked_other_kind` | The search asked for it as another kind of field | structure |
+| `never_asked` | No search asked for it | structure, describe |
+| `no_trace` | It was searched for and did not come back; the check holds no trace of why | describe, index |
+| `copy_gives_another_answer` | It came back only on a copy of its source that gives another answer | curate, describe |
 <!-- end table -->
 
 ### A question's series of tries

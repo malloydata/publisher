@@ -164,7 +164,7 @@ SEARCH_CAUSES: dict[str, dict[str, Any]] = {
         "judge": "whether the two fields always go together is a judgement: the script sees only which field "
                  "the search returned in its place"},
     "no_trace": {
-        "words": "a search of its kind was sent and it did not come back; the check holds no trace of why",
+        "words": "it was searched for and did not come back; the check holds no trace of why",
         "when": "the server sent no trace of its ranking (an older or a hosted server), a target of the field's "
                 "kind was sent, and the field did not come back on any source",
         "code": "NOT-RETURNED", "owner": "model", "edits": ("describe", "index"),

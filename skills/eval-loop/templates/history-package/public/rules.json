@@ -551,7 +551,7 @@
    "no_trace": {
     "fix": "the words people search with in the field's #(doc), or #(index) when a value names it",
     "owner": "model",
-    "words": "a search of its kind was sent and it did not come back; the check holds no trace of why"
+    "words": "it was searched for and did not come back; the check holds no trace of why"
    },
    "not_indexed": {
     "fix": "keep the sentence that says what the field is first, in the words people search with, and free of rule words; put the rule in a second sentence",
