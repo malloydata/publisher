@@ -355,7 +355,7 @@ paths:
       tags: [tables]
       operationId: get-table
       summary: Get a table
-      description: The table's columns, its partition spec, and its row count when the catalog records one.
+      description: The table's columns, its partition spec, and its row count when the catalog's metadata gives it exactly.
       responses:
         "200":
           description: The table
@@ -432,7 +432,9 @@ paths:
         if it committed (and otherwise runs as a new write); past 30 seconds it
         answers `409 LOAD_IN_PROGRESS` with `Retry-After: 10`.
         A key ends with the table its copy wrote: a DELETE or a later replace
-        of the table drops it.
+        of the table drops it. The answer's `table.rowCount` is the count the
+        copy's load took when it committed; a replay answers the table as it
+        is now.
 
         **A define** (`columnsFrom`) creates the table empty, with the columns a
         first load of `columnsFrom.objects` would give it, so that a package
@@ -1401,7 +1403,7 @@ components:
         rowCount:
           type: integer
           format: int64
-          description: When the catalog records one
+          description: "The table's live rows, exact, never estimated. On a table read, as of that read, from the catalog's metadata and never counted by scanning; absent when the metadata does not account for every row. A PUT answers with its own load's count instead (see that operation)"
         partitionedBy:
           type: array
           description: The table's partition spec in key order; empty when it is not partitioned

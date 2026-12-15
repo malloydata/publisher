@@ -7,7 +7,7 @@ import type {
    MaterializationStatus,
 } from "../service/materialization/domain/types";
 import type { MarkRule } from "../service/materialization/domain/watermark";
-import type { TransactionQueries } from "./duckdb/DuckDBConnection";
+import type { CatalogQueries } from "./catalog_driver";
 
 // The materialization domain types live in service/materialization/domain/types.ts;
 // the ones the store's callers import from here are re-exported.
@@ -93,7 +93,7 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
     */
    deleteEnvironment(
       id: string,
-      within?: (tx: TransactionQueries) => Promise<void>,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<void>;
 
    // Packages
@@ -119,7 +119,7 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
     */
    deletePackage(
       id: string,
-      within?: (tx: TransactionQueries) => Promise<void>,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<string[]>;
    /**
     * Set a package's own description (null clears it) on its existing row,
@@ -258,7 +258,7 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
        * package row with no versions. `packageRemoved` then says so.
        */
       removePackageIfLast?: {
-         within?: (tx: TransactionQueries) => Promise<void>;
+         within?: (tx: CatalogQueries) => Promise<void>;
          /**
           * Asked right before the package's rows are deleted, inside the
           * transaction: false leaves them (a publish of the package started).
@@ -276,7 +276,7 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    deletePackageIfNoVersions(
       environmentId: string,
       packageName: string,
-      within?: (tx: TransactionQueries) => Promise<void>,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<boolean>;
 
    // Connections
