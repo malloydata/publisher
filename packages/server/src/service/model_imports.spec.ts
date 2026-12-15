@@ -4,6 +4,10 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import {
+   loadTempPackage,
+   usePackageLoadPool,
+} from "../test_helpers/temp_package";
 import { Model } from "./model";
 
 /**
@@ -59,5 +63,32 @@ describe("the model GET's imports", () => {
 
    it("is empty for a model that imports nothing", async () => {
       expect(await importsOf("base.malloy")).toEqual([]);
+   });
+});
+
+describe("the model GET's imports on a package loaded through the worker", () => {
+   usePackageLoadPool();
+
+   it("lists the same paths as a model created in place", async () => {
+      const loaded = await loadTempPackage({
+         "base.malloy": `source: base is duckdb.sql("select 1 as x")\n`,
+         "sub dir/mid.malloy": `import "../base.malloy"\nsource: mid is base extend { dimension: y is x + 1 }\n`,
+         "top.malloy": `import "base.malloy"\nimport "sub dir/mid.malloy"\nsource: top is mid\n`,
+      });
+      try {
+         const importsOf = async (file: string) =>
+            (
+               (await loaded.pkg.getModel(file)!.getModel()) as {
+                  imports?: string[];
+               }
+            ).imports;
+         expect(await importsOf("top.malloy")).toEqual([
+            "base.malloy",
+            "sub dir/mid.malloy",
+         ]);
+         expect(await importsOf("sub dir/mid.malloy")).toEqual(["base.malloy"]);
+      } finally {
+         await loaded.cleanup();
+      }
    });
 });

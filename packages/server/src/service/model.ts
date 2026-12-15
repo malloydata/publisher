@@ -4136,6 +4136,8 @@ export class Model {
             if (!here.endsWith(path.sep + own)) continue;
             const root = here.slice(0, here.length - own.length);
             const rel = path.relative(root, target);
+            // Guards: the compiler refuses an import from outside the package
+            // and a file imported twice, so neither should reach here.
             if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
             const posix = rel.split(path.sep).join("/");
             if (!out.includes(posix)) out.push(posix);
