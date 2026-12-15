@@ -31,6 +31,7 @@ which costs more warehouse compute.
 | --- | --- | --- | --- |
 | A stored source joined to a query-shaped source that is not stored, whose stages group, order or compare a string | Served from the stored table without judging the joined source's stages | Served from the stored table only when those strings compare as the source's do; otherwise answered live, with the same answer | Nothing. To serve it from a table, materialize the joined source too, or keep strings out of its stages |
 | The same join, whose stages compare no string | Served from the stored table | Unchanged | Nothing |
+| An `#(extract)` whose query reads such a join over a stored table, and whose stages group, order or compare a string the stored table does not compare as its source does | Built from the stored table | Its build fails, as one no leg answers ([extracts.md](extracts.md)); an extract never reads its origin instead. The generation already bound keeps serving until it expires | Materialize the joined source too, or keep strings out of its stages |
 
 ## 2. API clients and hosts
 
