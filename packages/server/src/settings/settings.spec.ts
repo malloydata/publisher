@@ -931,6 +931,13 @@ describe("step 1's rules", () => {
       );
    });
 
+   it("names a flat dotted key of a retired setting as retired, not as a nesting mistake", () => {
+      const [message] = warningsFor({ file: { "materialize.enabled": false } });
+      expect(message).toEndWith(
+         "is ignored: materialize.enabled was removed, and materialization v2 is always on (see the release notes).",
+      );
+   });
+
    it("reads the nested form with no warning", () => {
       withSettings({ file: { admin: { allowedHosts: ["x"] } } }, () => {
          expect(Settings.current().warnings).toEqual([]);
