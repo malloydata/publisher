@@ -421,8 +421,8 @@ class IncompleteRecord(unittest.TestCase):
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         import pull_set
-        # Only `case` has a question column. record_test.py refuses an unknown
-        # column for the whole process, so a stray one failed here when both ran.
+        # Only `case` has a question column. A stray one is refused wherever
+        # R_REFUSE_UNKNOWN_COLUMNS is 1 (record_test.py turns it on for its own tests).
         write(d, "case", [{"qid": q, "revision": 1, "question": f"question {q}"} for q in ("q1", "q2")])
         write(d, "golden", [{"qid": q, "revision": 1} for q in ("q1", "q2")])
         sha = {(t, r["qid"]): r["content_sha"]

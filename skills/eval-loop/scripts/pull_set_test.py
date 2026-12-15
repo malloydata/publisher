@@ -6,6 +6,7 @@ this run's own rows are added on top.
 import csv
 import io
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -79,10 +80,17 @@ class PullTest(unittest.TestCase):
         self.stored = record.SCHEMA and pull_set.set_store.rows_from_set(self.tmp / "src", "t", "w", "x")
         for t, rs in self.stored.items():
             for r in rs:
+                # In place: each row then carries `key`, as a row read through the model does (FakeModel
+                # pages by it). A write takes a row without one (`unkeyed`).
                 record.check_row(t, r)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def unkeyed(self, table: str) -> list[dict]:
+        """The stored rows of `table` as a writer gives them to record.write: without `key`, which the
+        write fills itself and refuses in a row wherever R_REFUSE_UNKNOWN_COLUMNS is 1."""
+        return [{k: v for k, v in r.items() if k != "key"} for r in self.stored[table]]
 
     def main(self, *argv):
         out = io.StringIO()
@@ -139,10 +147,19 @@ class PullTest(unittest.TestCase):
             pull_set.from_model(FakeModel({**self.stored, "case": one}), "t")
         self.assertIn("share qid", str(e.exception))
 
+    def test_its_rows_are_written_where_an_unknown_column_is_refused(self):
+        # setUp leaves `key` on each row, and a write refuses `key` wherever R_REFUSE_UNKNOWN_COLUMNS is 1.
+        # The offline test wrote those rows as they were. record_test.py set the switch for the whole
+        # process, so this file failed when both were loaded in one, and whenever a person set the switch.
+        with mock.patch.dict(os.environ, {record.REFUSE_UNKNOWN_COLUMNS: "1"}):
+            for t in self.stored:
+                record.write(self.tmp / "strict", t, "t_seed", self.unkeyed(t))
+        self.assertEqual(len(record.read_rows(self.tmp / "strict", "case")), 4)
+
     def test_offline_from_csv(self):
         d = self.tmp / "csv"
-        for t, rs in self.stored.items():
-            record.write(d, t, "t_seed", rs)
+        for t in self.stored:
+            record.write(d, t, "t_seed", self.unkeyed(t))
         with redirect_stdout(io.StringIO()):
             rc, counts = self.main("--target", "t", "--out", str(self.tmp / "set"), "--csv", str(d),
                                    "--local", str(self.tmp / "none"))

@@ -42,9 +42,42 @@ from history_model_test import write_answers, write_checks, write_timings  # noq
 # a golden; a test run inside one must not read the developer's own session.
 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
 os.environ.pop("R_TRANSCRIPT", None)
-# Every row R writes in these tests names only its table's columns: a
-# misspelt one is refused, not dropped (record.REFUSE_UNKNOWN_COLUMNS).
-os.environ["R_REFUSE_UNKNOWN_COLUMNS"] = "1"
+
+
+# Every row R writes in these tests names only its table's columns: a misspelt one is refused, not dropped
+# (record.REFUSE_UNKNOWN_COLUMNS). The switch is on for this file's tests (setUpModule) and for every test
+# built on Base, in whatever file loads it (Base.setUp), and is put back after. It was set when this file
+# was loaded and stayed on for the whole process, so a test file loaded beside this one had its own rows
+# refused (pull_set_test.py failed that way). The settings below it only say where R looks, and stay.
+def refuse_unknown_columns():
+    """Turn the switch on. Returns what puts it back as it was; calling that twice changes nothing."""
+    was = os.environ.get(record.REFUSE_UNKNOWN_COLUMNS)
+    os.environ[record.REFUSE_UNKNOWN_COLUMNS] = "1"
+    done: list[bool] = []
+
+    def back() -> None:
+        if done:
+            return
+        done.append(True)
+        if was is None:
+            os.environ.pop(record.REFUSE_UNKNOWN_COLUMNS, None)
+        else:
+            os.environ[record.REFUSE_UNKNOWN_COLUMNS] = was
+    return back
+
+
+_COLUMNS_BACK: list = []
+
+
+def setUpModule():
+    _COLUMNS_BACK.append(refuse_unknown_columns())
+
+
+def tearDownModule():
+    while _COLUMNS_BACK:
+        _COLUMNS_BACK.pop()()
+
+
 # The lock stays in each test's out folder, never in the checkout the tests run from.
 os.environ["R_LOCK_PLACES"] = "out"
 os.environ.pop("R_HOLDER", None)
@@ -348,6 +381,9 @@ def fake_result(rules: dict, final: bool, extra: dict | None = None) -> dict:
 
 class Base(unittest.TestCase):
     def setUp(self):
+        # On for this test wherever it runs, and put back by tearDown (and by a cleanup, when setUp fails).
+        self._columns_back = refuse_unknown_columns()
+        self.addCleanup(self._columns_back)
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.out, self.work, self.set = self.tmp / "opt", self.tmp / "work", self.tmp / "set"
         self.set.mkdir()
@@ -372,6 +408,7 @@ class Base(unittest.TestCase):
         record.judge_check_refusal = self._jcr
         record.run_set_audit = self._audit
         shutil.rmtree(self.tmp, ignore_errors=True)
+        self._columns_back()
 
     def R(self, *argv):
         # Every quality candidate states its kind of edit; a test that is not about the kind opens a describe edit.
@@ -9837,6 +9874,32 @@ class StrictWriteTest(unittest.TestCase):
         self.assertIn("missing: changed_by", str(e.exception))
         self.assertIn("Fix: write every column of record.SCHEMA['target']", str(e.exception))
         self.assertFalse(list(self.out.glob("*.csv")))
+
+    def test_loading_this_file_does_not_change_how_another_file_s_rows_are_written(self):
+        # This file refuses an unknown column in every row its own tests write. It set the switch when it
+        # was loaded, for the whole process, so a test file loaded beside it had its rows refused too.
+        code = ("import os, sys\n"
+                f"sys.path.insert(0, {str(HERE)!r})\n"
+                "import record\n"
+                "os.environ.pop(record.REFUSE_UNKNOWN_COLUMNS, None)\n"
+                "import record_test\n"
+                "print(os.environ.get(record.REFUSE_UNKNOWN_COLUMNS))\n"
+                "record_test.setUpModule()\n"
+                "print(os.environ.get(record.REFUSE_UNKNOWN_COLUMNS))\n"
+                "b = record_test.Base()\n"
+                "b.setUp(); b.tearDown()\n"
+                "print(os.environ.get(record.REFUSE_UNKNOWN_COLUMNS))\n"
+                "record_test.tearDownModule()\n"
+                "print(os.environ.get(record.REFUSE_UNKNOWN_COLUMNS))\n"
+                "b = record_test.Base()\n"
+                "b.setUp()\n"
+                "print(os.environ.get(record.REFUSE_UNKNOWN_COLUMNS))\n"
+                "b.tearDown()\n"
+                "print(os.environ.get(record.REFUSE_UNKNOWN_COLUMNS))\n")
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        # Off when loaded; on for this file's tests; still on between two of them; off after; and on for a
+        # test built on Base in another file (history_malloy_test's fixtures), off again after it.
+        self.assertEqual((r.returncode, r.stdout.split()), (0, ["None", "1", "1", "None", "1", "None"]), r.stderr[-800:])
 
     def test_a_write_that_is_not_strict_still_refuses_an_unknown_column_here(self):
         # R_REFUSE_UNKNOWN_COLUMNS is set for these tests: a column left out is null...
