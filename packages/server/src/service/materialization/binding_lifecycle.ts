@@ -1319,6 +1319,21 @@ export class BindingLifecycle implements BoundTables {
          );
          this.observedColumns = update.observed;
          this.cancelUnreadRetry();
+         // A table a query's read failed on that this bind read without the
+         // session broker turning it away is judged by that read: no longer
+         // withdrawn. One turned away stays withdrawn for the unread retry.
+         const read = update.observed;
+         if (read && this.readFailed.size > 0) {
+            const judged = [...this.readFailed].filter((h) => {
+               const o = read.get(h);
+               return o !== undefined && !("unread" in o && o.brokerRefused);
+            });
+            if (judged.length > 0) {
+               this.readFailed = new Set(
+                  [...this.readFailed].filter((h) => !judged.includes(h)),
+               );
+            }
+         }
       }
       if (update.extracts) {
          this.extractEntries = this.declineStorageTables(update.extracts);
@@ -1445,7 +1460,9 @@ export class BindingLifecycle implements BoundTables {
     * Read again, with backoff, the tables this bind left unread (a read that
     * failed or timed out), so a transient failure does not keep a table live
     * until something else binds. Stops when every table is read, when a bind
-    * replaces these entries, or after {@link UNREAD_RETRY_ATTEMPTS} tries.
+    * replaces these entries, or after {@link UNREAD_RETRY_ATTEMPTS} tries,
+    * except for a table whose read the session broker turned away, which is
+    * read again at the longest backoff until a read completes.
     */
    private scheduleUnreadRetry(attempt: number): void {
       this.cancelUnreadRetry();
@@ -1468,7 +1485,32 @@ export class BindingLifecycle implements BoundTables {
             .map((u) => u.sourceEntityId),
       );
       const kept = unread.filter((id) => keptIds.has(id)).length;
-      if (!this.retryDue("database", attempt, unread.length, kept)) return;
+      // A read the session broker turned away said nothing of its table and
+      // is never abandoned: past the retries, those alone are read again,
+      // at the longest backoff, until a read completes or a bind replaces
+      // them. Every other unread table gives up as before.
+      const brokerIds = unread.filter((id) => {
+         const o = observed.get(id);
+         return o !== undefined && "unread" in o && o.brokerRefused === true;
+      });
+      let toRead = unread;
+      if (attempt > UNREAD_RETRY_ATTEMPTS && brokerIds.length > 0) {
+         if (
+            attempt === UNREAD_RETRY_ATTEMPTS + 1 &&
+            brokerIds.length < unread.length
+         ) {
+            this.retryDue(
+               "database",
+               attempt,
+               unread.length - brokerIds.length,
+               kept - brokerIds.filter((id) => keptIds.has(id)).length,
+            );
+         }
+         recordReadRetry("database", "scheduled");
+         toRead = brokerIds;
+      } else if (!this.retryDue("database", attempt, unread.length, kept)) {
+         return;
+      }
       const delay = Math.min(
          UNREAD_RETRY_BASE_MS * 2 ** (attempt - 1),
          UNREAD_RETRY_MAX_MS,
@@ -1476,7 +1518,7 @@ export class BindingLifecycle implements BoundTables {
       const timer = setTimeout(
          () =>
             outsideQueryPin(
-               () => void this.retryUnread(entries, observed, unread, attempt),
+               () => void this.retryUnread(entries, observed, toRead, attempt),
             ),
          delay,
       );

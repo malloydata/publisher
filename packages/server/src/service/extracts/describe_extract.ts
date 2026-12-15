@@ -296,8 +296,11 @@ export async function describeExtractColumns(
          break;
       } catch (err) {
          const left = until - Date.now() - BROKER_RETRY_DELAY_MS;
-         if (sessionBrokerRefusal(err) === undefined || left <= 0) {
-            return unreachable(err);
+         const refused = sessionBrokerRefusal(err) !== undefined;
+         if (!refused || left <= 0) {
+            const answer = unreachable(err);
+            if (refused) for (const f of answer.findings) TURNED_AWAY.add(f);
+            return answer;
          }
          await new Promise((resolve) =>
             setTimeout(resolve, BROKER_RETRY_DELAY_MS),
@@ -312,20 +315,26 @@ export async function describeExtractColumns(
 const BROKER_RETRY_DELAY_MS = 1_000;
 
 /**
+ * The findings of a describe this server's session broker turned away
+ * (`sessionBrokerRefusal` on its error), by identity, and each copy made of
+ * one ({@link markTurnedAwayAs}): never a field, so no response carries it.
+ */
+const TURNED_AWAY = new WeakSet<object>();
+
+/** `copy`, a finding made from `from`, marked turned away when `from` was. */
+export function markTurnedAwayAs<T extends object>(copy: T, from: object): T {
+   if (TURNED_AWAY.has(from)) TURNED_AWAY.add(copy);
+   return copy;
+}
+
+/**
  * Whether `finding` is an origin that could not be described only because
- * this server's session broker had no free session for the describe (its
- * message carries the broker's "has no free database session"): a check
- * that did not finish, which says nothing of the origin, so it never
+ * this server's session broker had no free session for the describe: a
+ * check that did not finish, which says nothing of the origin, so it never
  * refuses the extract (docs/extracts.md, "Findings").
  */
-export function describeTurnedAwayByBroker(finding: {
-   code: string;
-   message: string;
-}): boolean {
-   return (
-      finding.code === "extract-origin-unreachable" &&
-      finding.message.includes("has no free database session")
-   );
+export function describeTurnedAwayByBroker(finding: object): boolean {
+   return TURNED_AWAY.has(finding);
 }
 
 /** A description that refuses the whole extract query with one finding, which no edit fixes. */

@@ -73,7 +73,14 @@ describe("an extract describe the session broker turns away", () => {
          "extract-origin-unreachable",
       ]);
       expect(describeTurnedAwayByBroker(d.findings[0])).toBe(true);
-      // A failure of the origin itself is not.
+      // Decided by the error, never by the text: a finding that only quotes
+      // the broker's words is not one, nor is a failure of the origin.
+      expect(
+         describeTurnedAwayByBroker({
+            code: "extract-origin-unreachable",
+            message: `${d.findings[0].message}`,
+         }),
+      ).toBe(false);
       expect(
          describeTurnedAwayByBroker({
             code: "extract-origin-unreachable",

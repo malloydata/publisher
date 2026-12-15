@@ -554,7 +554,9 @@ export function applyObservedColumns(args: {
       const keptReason =
          "unread" in observedRead ? observedRead.unread : undefined;
       const read =
-         "unread" in observedRead ? asRecorded(contract) : observedRead;
+         "unread" in observedRead
+            ? asRecorded(contract, entry.contract)
+            : observedRead;
       const keep = () => {
          if (keptReason !== undefined) {
             unread.push({ sourceEntityId: id, reason: keptReason, kept: true });
@@ -693,15 +695,29 @@ export function applyObservedColumns(args: {
  */
 function asRecorded(
    contract: NonNullable<ReturnType<typeof servableContract>>,
+   /** The contract as the entry holds it, before parsing defaults a missing `gateExact`. */
+   raw: unknown,
 ): Extract<ObservedColumns, { columns: unknown }> {
+   // Only a column that recorded `gateExact: false` is a DuckLake double: an
+   // older contract that recorded none says nothing, and its column stays.
+   const recordedInexact = new Set<string>();
+   const parsedRaw = typeof raw === "string" ? safeJson(raw) : raw;
+   const rawColumns = (parsedRaw as { columns?: unknown } | undefined)?.columns;
+   if (Array.isArray(rawColumns)) {
+      for (const c of rawColumns as { name?: unknown; gateExact?: unknown }[]) {
+         if (typeof c?.name === "string" && c.gateExact === false) {
+            recordedInexact.add(c.name);
+         }
+      }
+   }
    return {
       dialect: contract.dialect,
       columns: contract.columns.map((c) => {
-         const spelled = spelledNativeType(c.nativeType, contract.dialect);
+         const spelled = spelledOrUnknown(c.nativeType, contract.dialect);
          const asDouble =
             // DuckLake's tables are in the DuckDB family's dialect.
             contract.dialect === STORAGE_DIALECT &&
-            !c.gateExact &&
+            recordedInexact.has(c.name) &&
             spelled === "DOUBLE";
          return {
             name: c.name,
@@ -711,6 +727,31 @@ function asRecorded(
          };
       }),
    };
+}
+
+/**
+ * `nativeType` spelled for `dialect`, or undefined when it cannot be (a
+ * dialect this server does not know): the column then keeps its binding's
+ * declared type.
+ */
+function spelledOrUnknown(
+   nativeType: string,
+   dialect: string,
+): string | undefined {
+   try {
+      return spelledNativeType(nativeType, dialect);
+   } catch {
+      return undefined;
+   }
+}
+
+/** `text` parsed as JSON, or undefined when it does not parse. */
+function safeJson(text: string): unknown {
+   try {
+      return JSON.parse(text);
+   } catch {
+      return undefined;
+   }
 }
 
 /**

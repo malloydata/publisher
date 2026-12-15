@@ -772,6 +772,41 @@ describe("applyObservedColumns: each table held to its column contract", () => {
       ]);
    });
 
+   it("keeps a DOUBLE column of an older contract that recorded no gateExact in a broker-refused table it keeps", () => {
+      const older = {
+         d1: {
+            tableName: "older_t",
+            connectionName: "duck",
+            schema: [{ name: "x", type: "DOUBLE" }],
+            contract: {
+               v: 1,
+               dialect: "duckdb",
+               // Recorded before gateExact was: unknown, never a DuckLake double.
+               columns: [
+                  {
+                     name: "x",
+                     nativeType: "DOUBLE",
+                     collation: null,
+                     compare: "exact",
+                  },
+               ],
+            },
+         },
+      };
+      const out = applyObservedColumns({
+         entries: older as never,
+         bindings: [],
+         observed: new Map([
+            [
+               "d1",
+               { unread: "timed_out", transient: true, brokerRefused: true },
+            ],
+         ]),
+      });
+      expect(Object.keys(out.entries)).toEqual(["d1"]);
+      expect(out.entries.d1?.leftOutColumns).toBeUndefined();
+   });
+
    it("leaves out a table whose entry carries no contract, with or without an observation", () => {
       const bare = { addr1: { tableName: "orders_t", schema: built } };
       for (const out of [

@@ -52,7 +52,10 @@
  * package, so an edit's targets are the ones its compile binds.
  */
 
-import { describeTurnedAwayByBroker } from "./describe_extract";
+import {
+   describeTurnedAwayByBroker,
+   markTurnedAwayAs,
+} from "./describe_extract";
 import { compileFacts, compileFactsNow, readMetadata } from "../compile_facts";
 import { buildPrepared, buildSQL, declaredBuild } from "../build_statement";
 import { readSqlOn, readTablesOn } from "../inputs/uncached_schema_read";
@@ -4473,20 +4476,29 @@ export class ExtractBinder {
             found.find(
                (f) => !ORIGIN_STATE_CODES.has(f.code as ExtractFindingCode),
             ) ?? found[0];
-         const full = (f: (typeof found)[number]) => ({
-            code: f.code,
-            message: f.message,
-            ...(f.why ? { why: f.why } : {}),
-            ...(f.detail !== undefined ? { detail: f.detail } : {}),
-            ...(f.fix.length > 0 ? { fix: [...f.fix] } : {}),
-         });
+         const full = (f: (typeof found)[number]) =>
+            markTurnedAwayAs(
+               {
+                  code: f.code,
+                  message: f.message,
+                  ...(f.why ? { why: f.why } : {}),
+                  ...(f.detail !== undefined ? { detail: f.detail } : {}),
+                  ...(f.fix.length > 0 ? { fix: [...f.fix] } : {}),
+               },
+               f,
+            );
          described.set(d, {
             ...d,
-            originFinding: {
-               code: first.code,
-               message: first.message,
-               ...(first.detail !== undefined ? { detail: first.detail } : {}),
-            },
+            originFinding: markTurnedAwayAs(
+               {
+                  code: first.code,
+                  message: first.message,
+                  ...(first.detail !== undefined
+                     ? { detail: first.detail }
+                     : {}),
+               },
+               first,
+            ),
             originFindings: [first, ...found.filter((f) => f !== first)].map(
                full,
             ),
