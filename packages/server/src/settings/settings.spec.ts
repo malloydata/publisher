@@ -132,6 +132,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "duckdb.threads": "PUBLISHER_DUCKDB_THREADS",
    "duckdb.tempDirectory": "PUBLISHER_DUCKDB_TEMP_DIRECTORY",
    "store.onUnusable": "PUBLISHER_STORE_ON_UNUSABLE",
+   "store.backend": "PUBLISHER_STORE_BACKEND",
+   "store.postgresUrl": "PUBLISHER_STORE_POSTGRES_URL",
    "ducklake.rowGroupSizeBytes": "PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES",
    "ducklake.targetFileSizeBytes": "PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES",
    "duckdb.storageReadStats": "PUBLISHER_DUCKDB_STORAGE_READ_STATS",

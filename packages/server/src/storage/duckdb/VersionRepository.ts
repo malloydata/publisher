@@ -13,11 +13,7 @@ import {
    Version,
    VersionRestoreStatus,
 } from "../DatabaseInterface";
-import {
-   DuckDBConnection,
-   isUniqueViolation,
-   TransactionQueries,
-} from "./DuckDBConnection";
+import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { newId } from "./rows";
 
 type Row = Record<string, unknown>;
@@ -29,13 +25,13 @@ const KEY = "environment_id = ? AND package_name = ? AND version_id = ?";
  * as SQL over a `materializations` row.
  */
 const VERSION_OWNED_RUN =
-   "version IS NOT NULL AND coalesce(json_extract_string(metadata, '$.scope'), '') = 'version'";
+   "version IS NOT NULL AND coalesce(metadata->>'scope', '') = 'version'";
 
 /**
  * A version-owned auto-run: the runs whose tables a version's reclaim drops
  * when it is archived or deleted.
  */
-export const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(json_extract_string(metadata, '$.mode'), '') = 'auto'`;
+export const OWED_RECLAIM_RUN = `${VERSION_OWNED_RUN} AND coalesce(metadata->>'mode', '') = 'auto'`;
 
 /**
  * A version's run still going. No delete of a version or a package removes
@@ -64,7 +60,7 @@ const CLEARED_BY_PUBLISH = `environment_id = ? AND package_name = ? AND version 
  * failure leaves nothing half-written.
  */
 export class VersionRepository {
-   constructor(private db: DuckDBConnection) {}
+   constructor(private db: CatalogDriver) {}
 
    async list(environmentId: string, packageName: string): Promise<Version[]> {
       const rows = await this.db.all<Row>(
@@ -177,7 +173,7 @@ export class VersionRepository {
                ],
             );
          } catch (err) {
-            if (isUniqueViolation(err)) {
+            if (this.db.isUniqueViolation(err)) {
                throw new PackageVersionError(
                   "VERSION_CONFLICT",
                   `Version ${versionId} of package ${packageName} is already published.`,
@@ -366,7 +362,7 @@ export class VersionRepository {
       packageName: string,
       versionId: string,
       removePackageIfLast?: {
-         within?: (tx: TransactionQueries) => Promise<void>;
+         within?: (tx: CatalogQueries) => Promise<void>;
          allowed?: () => boolean;
       },
    ): Promise<{
@@ -436,7 +432,7 @@ export class VersionRepository {
    async deletePackageIfNoVersions(
       environmentId: string,
       packageName: string,
-      within?: (tx: TransactionQueries) => Promise<void>,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<boolean> {
       return this.db.transaction(async (tx) => {
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
@@ -469,7 +465,7 @@ export class VersionRepository {
     */
    async deletePackage(
       id: string,
-      within?: (tx: TransactionQueries) => Promise<void>,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<string[]> {
       return this.db.transaction(async (tx) => {
          const pkg = await tx.get<{ environment_id: string; name: string }>(
@@ -567,7 +563,7 @@ export class VersionRepository {
  * gone, not a 500.
  */
 async function readLatest(
-   tx: TransactionQueries,
+   tx: CatalogQueries,
    environmentId: string,
    packageName: string,
 ): Promise<string | null> {
@@ -585,7 +581,7 @@ async function readLatest(
 
 /** Point `latest` at `next`, stamping when each side changed. */
 async function movePointer(
-   tx: TransactionQueries,
+   tx: CatalogQueries,
    environmentId: string,
    packageName: string,
    previous: string | null,
@@ -652,7 +648,7 @@ function mapRow(row: Row): Version {
  * versions' own auto-runs and any run still going) and its row.
  */
 async function deletePackageRows(
-   tx: TransactionQueries,
+   tx: CatalogQueries,
    environmentId: string,
    packageName: string,
 ): Promise<void> {

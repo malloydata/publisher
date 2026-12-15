@@ -47,6 +47,7 @@ import {
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../variant_copy";
 import {
    BadRequestError,
+   ConnectionPoolExhaustedError,
    DuckLakeCatalogUnavailableError,
    ExtractCatalogUnreadableError,
    errorDetailFields,
@@ -334,6 +335,33 @@ const refusesReads = {
       throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
    },
 } as unknown as Connection;
+
+/**
+ * `origin`, whose every statement this server's session broker turns away
+ * (a full metadata lane): its schema reads answer, its describe does not.
+ * It says nothing of the origin.
+ */
+function busyReads(): Connection {
+   return new Proxy(origin, {
+      get(target, prop, receiver) {
+         if (prop === "runSQL") {
+            return async () => {
+               throw ConnectionPoolExhaustedError.forSessions({
+                  connection: "pg",
+                  lane: "metadata",
+                  cap: 3,
+                  inUse: 1,
+                  waiting: 1,
+                  waitedMs: 50,
+                  cause: "lane",
+               });
+            };
+         }
+         const value = Reflect.get(target, prop, receiver);
+         return typeof value === "function" ? value.bind(target) : value;
+      },
+   }) as Connection;
+}
 
 async function lakeSQL(sql: string) {
    return (await destination.runSQL(sql)).rows;
@@ -3671,7 +3699,12 @@ describe("the extract outcome rule, standalone and hosted alike", () => {
        * `queries`: it is looked up, and every read of its origin is refused;
        * `unconfigured`: the environment has no connection of that name.
        */
-      originDown: false | "lookup" | "queries" | "unconfigured" = false,
+      originDown:
+         | false
+         | "lookup"
+         | "queries"
+         | "unconfigured"
+         | "busy" = false,
       /** Described at load, as a server describes it. */
       describing = false,
       /** The environment's configured connections, when it lists them. */
@@ -3682,9 +3715,14 @@ describe("the extract outcome rule, standalone and hosted alike", () => {
       const listed = configured
          ? { ...env, connections: () => configured as never }
          : env;
-      const base = describing
-         ? { ...listed, describe: describeExtractColumns }
-         : listed;
+      // A busy origin's describe retries only briefly here, not to a load's
+      // deadline (it runs in none).
+      const describe: typeof describeExtractColumns =
+         originDown === "busy"
+            ? (c, q, o) =>
+                 describeExtractColumns(c, q, { ...o, timeoutMs: 200 })
+            : describeExtractColumns;
+      const base = describing ? { ...listed, describe } : listed;
       const binder = new ExtractBinder(
          { packageName: name, packagePath: dir },
          mode === "standalone"
@@ -3697,6 +3735,7 @@ describe("the extract outcome rule, standalone and hosted alike", () => {
                throw new UnconfiguredConnectionError("pg");
             }
             if (n === "pg" && originDown === "queries") return refusesReads;
+            if (n === "pg" && originDown === "busy") return busyReads();
             if (n === "pg") return origin;
             throw new UnconfiguredConnectionError(n ?? "");
          },
@@ -3874,7 +3913,7 @@ query: p_plain is pg.table('main.src_orders') -> { select: id }
          string,
          keyof typeof packages,
          ExtractManifestEntry[],
-         false | "queries",
+         false | "queries" | "busy",
          string,
       ][] = [
          [
@@ -3904,6 +3943,22 @@ query: p_plain is pg.table('main.src_orders') -> { select: id }
             "plain",
             [entryOf("credible.p_plain", plainAddress, 1)],
             "queries",
+            "bound finding extract-origin-unreachable warns extract-origin-unreachable",
+         ],
+         // A describe this server's session broker turned away is a check
+         // that did not finish: never a refusal (0.25.5).
+         [
+            "a describe the session broker turned away, nothing bound",
+            "plain",
+            [],
+            "busy",
+            "awaiting_build",
+         ],
+         [
+            "a describe the session broker turned away, a generation bound",
+            "plain",
+            [entryOf("credible.p_plain", plainAddress, 1)],
+            "busy",
             "bound finding extract-origin-unreachable warns extract-origin-unreachable",
          ],
       ];

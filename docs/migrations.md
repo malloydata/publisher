@@ -150,16 +150,20 @@ CREATE TABLE schema_migrations (
 ```
 
 `checksum` is the SHA-256 of the migration's file, `run` step included, followed by the text of each sibling
-module it imports other than `./migration` (today `guards.ts`), so an edit to the file, its `run` step, or a guard
+module it imports other than `./migration` (today `introspect.ts`), so an edit to the file, its `run` step, or a guard
 it calls changes it. CRLF is read as LF. The server does not hash its files at runtime: it ships as a Bun bundle,
 which rewrites a `run` step's source. It reads the committed `checksums.ts`, so the bundle carries each file's own
 hash. `bun run generate-migration-checksums` adds the line of each new migration and never changes a recorded one:
 for a file that changed after its checksum was recorded it leaves the checksum as it was, names the migration and
 exits 1. `--rewrite <label>` replaces one, and is for a migration that has not shipped in a release.
+`--accept-previous <label>` is for a shipped migration rewritten on purpose (below).
 `migrations.spec.ts` fails while `checksums.ts` disagrees with the files.
 
-`guards.ts` is frozen. Its text is part of the checksums of 0001, 0009, 0010 and 0011, so any edit there, a new
-function or a comment included, would refuse every store that applied them. A new helper goes in a new module.
+`introspect.ts` is frozen. Its text is part of the checksums of 0001, 0009, 0010 and 0011, so any edit there, a new
+function or a comment included, would refuse every store that applied them. A new helper goes in a new module. (It
+replaced `guards.ts`, whose `sqlite_master` and `PRAGMA` reads Postgres lacks; those four migrations were rewritten
+under [Rewriting a shipped migration on purpose](#rewriting-a-shipped-migration-on-purpose), their earlier checksums
+accepted.)
 
 ### When a shipped migration is edited anyway
 
@@ -183,6 +187,23 @@ Editing a migration that has not shipped (still on a branch, or on `main` with n
 stores a build from that branch migrated: a developer's local `publisher.db`. Delete it, or start once with
 `--initialize-storage`.
 
+### Rewriting a shipped migration on purpose
+
+Sometimes a shipped migration has to change without changing what it does to a store: its SQL made to run on another
+database, say. Then the change is not a fix, so it does not belong in a new migration, and the stores that applied
+the old copy must keep opening. `bun run generate-migration-checksums --accept-previous <label>` takes the file's new
+checksum and records the old one in `MIGRATION_PREVIOUS_CHECKSUMS`, the migration's accepted earlier checksums. A
+store that recorded one of them opens; the boot logs `store_migration_earlier_copy` at `debug`, naming the migration. A checksum
+that is neither the current one nor a listed earlier one is still refused.
+
+Every store keeps the original checksum, the first one listed. A store that recorded it keeps it, and a store that
+applies the rewritten migration for the first time, a fresh one included, records the original rather than the new
+file's. So the release before this one, which has never seen the new checksum, still opens every store after a
+rollback, whichever copy migrated it, and no later release has to rewrite a recorded checksum.
+
+Use it only when the rewrite is equivalent: a store migrated by either copy holds the same schema and rows, which the
+shape check and the migration specs show. A change in what a migration does is still a new migration.
+
 ### Repairing a checksum
 
 There is no repair command: a checksum is fixed by hand, in the ledger, and only when the change behind it was
@@ -190,21 +211,26 @@ deliberate and the store is known to match this release. Typical cases: a `schem
 or a developer's store migrated by a copy of a migration that changed before it shipped. An edit to a migration
 that has shipped is not one of them: revert it instead (above).
 
-`PUBLISHER_STORE_MIGRATION_CHANGED` names each migration with the checksum the store recorded and this release's,
-in full:
+`PUBLISHER_STORE_MIGRATION_CHANGED` names each migration with the checksum the store recorded and the one this release
+records for it, in full:
 
 ```
 PUBLISHER_STORE_MIGRATION_CHANGED: publisher.db applied 0002_environments_packages_connections with checksum
-hand-edited, and this release's copy has 5a24aefea6c36e8a969874e017334ee34f963f9afdf3d93be00e004ea9ffd1fa. ...
+hand-edited, and this release records 5a24aefea6c36e8a969874e017334ee34f963f9afdf3d93be00e004ea9ffd1fa. ...
 ```
 
 1. **Back up the store**: copy `publisher.db`, and `publisher.db.wal` if there is one, next to it.
-2. **Set the row to this release's checksum** with the DuckDB CLI, which the Publisher image ships at
+2. **Set the row to the checksum the refusal names** with the DuckDB CLI, which the Publisher image ships at
    `/usr/local/bin/duckdb` (pinned to the server's DuckDB version). The version is the migration's number:
 
    ```bash
-   duckdb <root>/publisher.db "UPDATE schema_migrations SET checksum = '<this release's checksum>' WHERE version = 2"
+   duckdb <root>/publisher.db "UPDATE schema_migrations SET checksum = '<the checksum the refusal names>' WHERE version = 2"
    ```
+
+   For a migration rewritten on purpose (one `MIGRATION_PREVIOUS_CHECKSUMS` in
+   `packages/server/src/storage/migrations/checksums.ts` lists), the refusal names its original checksum, the first
+   one listed, which is what every store records: every release since the migration shipped knows the original, so
+   the store still opens after a rollback, while the release before the rewrite would refuse the new one.
 
    If the refusal says the migration was renamed (`0005_old, which this release names 0005_new`), set `name` the
    same way. A server that refused the store stays up, not ready, and has closed `publisher.db`, so this works
@@ -292,9 +318,12 @@ release tags by `generate_schema_history.ts` there.
    backfilled when you roll forward again, so code that reads a backfilled column must accept the value an older
    release leaves there (usually NULL), or the backfill must also happen where rows are written. 0016 is the
    example: a `versions.host_owned` of NULL reads as host-owned only when the row names a manifest.
+
+   Every migration runs on both catalogs, the embedded `publisher.db` and a Postgres one (`store.backend=postgres`), so its
+   SQL must be portable.
 4. Forward-only. A mistake is fixed by a new migration, never by editing one that has shipped: every store
    that applied it refuses to start (see [When a shipped migration is edited anyway](#when-a-shipped-migration-is-edited-anyway)).
-   `guards.ts` is frozen (see [The ledger](#the-ledger)): a new helper goes in a new module.
+   `introspect.ts` is frozen (see [The ledger](#the-ledger)): a new helper goes in a new module.
 5. Keep it idempotent if it touches a retrieval cache table (`RETRIEVAL_CACHE_TABLES` in `schema.ts`):
    `--initialize-storage` keeps those tables whose shape matches, drops the ledger with everything else, and runs
    every migration again over them.

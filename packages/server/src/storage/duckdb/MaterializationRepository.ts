@@ -12,7 +12,7 @@ import {
    ACTIVE_RUN_STATUSES,
    isActiveRun,
 } from "../../service/materialization/domain/types";
-import { DuckDBConnection } from "./DuckDBConnection";
+import type { CatalogDriver } from "../catalog_driver";
 import { logger } from "../../logger";
 import { newId, Row, rowTimestamps, updateRowSql } from "./rows";
 import {
@@ -61,7 +61,7 @@ export class DuplicateActiveMaterializationError extends Error {
  */
 export class MaterializationRepository {
    constructor(
-      private db: DuckDBConnection,
+      private db: CatalogDriver,
       private readonly lease: RunLeasePolicy = createRunLeasePolicy(),
    ) {}
 
@@ -122,7 +122,7 @@ export class MaterializationRepository {
       const row = await this.db.get<{ created_at: unknown }>(
          `SELECT created_at FROM materializations
            WHERE environment_id = ? AND package_name = ?
-             AND json_extract_string(metadata, '$.trigger') = 'scheduler'
+             AND (metadata->>'trigger') = 'scheduler'
              ${version !== undefined ? "AND version = ?" : ""}
            ORDER BY created_at DESC
            LIMIT 1`,
@@ -206,7 +206,9 @@ export class MaterializationRepository {
          );
          return mapRow(rows[0]);
       } catch (err) {
-         if (isActiveSlotViolation(err)) {
+         // A duplicate on the active slot is a lost race for it; any other
+         // collision (an `id`) is rethrown.
+         if (this.db.isUniqueViolation(err, "active_key")) {
             throw new DuplicateActiveMaterializationError(
                environmentId,
                packageName,
@@ -490,16 +492,4 @@ function parseJsonColumn<T>(
       );
       return null;
    }
-}
-
-/**
- * Whether `err` is DuckDB's unique-constraint violation on the active slot
- * (`Duplicate key "active_key: ..."`). DuckDB does not name the index, so the
- * key column identifies it; any other collision (an `id`) is not a lost race
- * for the slot, and is rethrown.
- */
-function isActiveSlotViolation(err: unknown): boolean {
-   return (
-      err instanceof Error && err.message.includes('Duplicate key "active_key:')
-   );
 }
