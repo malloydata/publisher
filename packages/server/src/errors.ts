@@ -4650,7 +4650,9 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
                   "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
                   error.finding.code === "load-table-unbuilt"
                      ? "Retry once the extract is built."
-                     : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
+                     : error.finding.code === "load-table-expired"
+                       ? "The extract's bound build is past its freshness bound. It answers again once a newer build of the extract is bound; a retry before that fails the same way."
+                       : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
                ];
             }
             const builtTable = STORED_TABLE_SUGGESTIONS[error.finding.code];
