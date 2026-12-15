@@ -722,7 +722,12 @@ export function decodeContractInputs(raw: unknown): DecodedContract {
    if (typeof r.capturedAt !== "string") fail("capturedAt is not a string");
    if (!Array.isArray(r.inputs)) fail("inputs is not an array");
    const skipped: SkippedContractInput[] = [];
-   const kept: { index: number; input: InputContract; identity: string }[] = [];
+   const kept: {
+      index: number;
+      input: InputContract;
+      identity: string;
+      named: { handle?: string; connectionName?: string };
+   }[] = [];
    const count = new Map<string, number>();
    for (const [index, input] of (r.inputs as unknown[]).entries()) {
       const why = inputProblem(input, index);
@@ -734,25 +739,45 @@ export function decodeContractInputs(raw: unknown): DecodedContract {
          isHandleText(input.connectionName)
             ? { handle: input.handle, connectionName: input.connectionName }
             : {};
-      if (why !== undefined) {
-         skipped.push({ index, ...named, why });
+      // Counted whenever it reads, malformed or not: an input named twice
+      // has no one baseline, so a malformed copy leaves the other out too.
+      const identity =
+         isRecord(input) &&
+         typeof input.connectionName === "string" &&
+         typeof input.kind === "string" &&
+         typeof input.handle === "string"
+            ? readKey(
+                 input.connectionName,
+                 input.kind as InputKind,
+                 input.handle,
+              )
+            : undefined;
+      if (identity !== undefined) {
+         count.set(identity, (count.get(identity) ?? 0) + 1);
+      }
+      if (why !== undefined || identity === undefined) {
+         skipped.push({
+            index,
+            ...named,
+            why: why ?? `inputs[${index}] is unreadable`,
+         });
          continue;
       }
-      const x = input as InputContract;
-      const identity = readKey(x.connectionName, x.kind, x.handle);
-      count.set(identity, (count.get(identity) ?? 0) + 1);
-      kept.push({ index, input: x, identity });
+      kept.push({ index, input: input as InputContract, identity, named });
    }
    // One entry per input: the check, the inputs answer and the contract's
    // schema answers must agree on its baseline.
    const inputs: InputContract[] = [];
    for (const k of kept) {
       if (count.get(k.identity)! > 1) {
+         // Named only by text that reads as a handle, as above.
          skipped.push({
             index: k.index,
-            handle: k.input.handle,
-            connectionName: k.input.connectionName,
-            why: `inputs[${k.index}] names input ${k.input.handle} on ${k.input.connectionName} twice`,
+            ...k.named,
+            why:
+               k.named.handle !== undefined
+                  ? `inputs[${k.index}] names input ${k.named.handle} on ${k.named.connectionName} twice`
+                  : `inputs[${k.index}] names an input twice`,
          });
       } else {
          inputs.push(k.input);

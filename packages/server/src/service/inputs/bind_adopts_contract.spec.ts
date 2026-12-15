@@ -122,6 +122,22 @@ function otherInputs(schema: VersionContract): VersionContract {
    };
 }
 
+/** The copy's inputs, plus one from a later release this one cannot read. */
+function withLaterInput(schema: VersionContract): VersionContract {
+   return {
+      ...schema,
+      inputs: [
+         ...schema.inputs,
+         { ...schema.inputs[0], handle: "later", kind: "a-later-kind" },
+      ] as VersionContract["inputs"],
+   };
+}
+
+/** The codes of a copy's input findings. */
+function codes(copy: Package): string[] {
+   return copy.getInputFindings().map((f) => f.code);
+}
+
 beforeEach(async () => {
    ({ root, envPath, db, repo } = await openTempStorage("bind-adopts-", {
       id: ENV_ID,
@@ -231,6 +247,65 @@ describe("a manifest bind naming a contract location", () => {
       } finally {
          creates.mockRestore();
       }
+   });
+
+   it("loads a contract read whole over a copy that left an input out, and drops that copy's warning", async () => {
+      const env = await newEnvironment();
+      const first = await publish(env, source());
+      const whole = hostContract(first, "whole.json");
+      const skips = hostContract(first, "skips2.json", withLaterInput);
+      const partial = await env
+         .getVersionService()!
+         .setManifest(PKG, V, null, skips);
+      expect(codes(partial)).toContain("load-contract-unreadable");
+      const creates = spyOn(Package, "create");
+      try {
+         // What the copy read equals the whole contract, but the copy's
+         // check never covered the input it left out.
+         const bound = await env
+            .getVersionService()!
+            .setManifest(PKG, V, null, whole);
+         expect(creates).toHaveBeenCalledTimes(1);
+         expect(bound).not.toBe(partial);
+         expect(codes(bound)).not.toContain("load-contract-unreadable");
+      } finally {
+         creates.mockRestore();
+      }
+   });
+
+   it("keeps the warning for an input left out across a manifest bind that recompiles the copy", async () => {
+      const env = await newEnvironment();
+      const first = await publish(env, source());
+      const skips = hostContract(first, "skips3.json", withLaterInput);
+      const partial = await env
+         .getVersionService()!
+         .setManifest(PKG, V, null, skips);
+      expect(codes(partial)).toContain("load-contract-unreadable");
+      const manifest = path.join(envPath, "manifest.json");
+      fs.writeFileSync(
+         manifest,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            // A database entry: the bind recompiles the package's models,
+            // and checks its inputs again.
+            entries: {
+               x: {
+                  sourceEntityId: "x",
+                  sourceName: "x",
+                  physicalTableName: "x_tbl",
+                  connectionName: "duckdb",
+                  dataAsOf: new Date().toISOString(),
+                  schema: [{ name: "a", type: "number" }],
+               },
+            },
+         }),
+      );
+      const bound = await env
+         .getVersionService()!
+         .setManifest(PKG, V, manifest, skips);
+      expect(bound).toBe(partial);
+      expect(codes(bound)).toContain("load-contract-unreadable");
    });
 
    it("loads a different contract within the bind, leaving the version loaded", async () => {

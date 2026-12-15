@@ -3865,12 +3865,14 @@ export class Environment {
                      }
                   },
                   sameContract: (loaded) => {
-                     // Only a contract read whole: one that left an input
-                     // out (or a later format) loads, so the copy's own
-                     // check never stands in for what it could not read.
+                     // Only contracts read whole, on both sides: one that
+                     // left an input out (or a later format) loads, so a
+                     // copy's check never stands in for what it could not
+                     // read, and its warning for one never outlives it.
                      const own = loaded.getInputContract();
                      return (
                         own !== undefined &&
+                        !loaded.leftContractInputsOut() &&
                         contract.contract !== undefined &&
                         contract.skipped.length === 0 &&
                         sameContractInputs(own, contract.contract)
@@ -5043,13 +5045,18 @@ export class Environment {
          storedReadable &&
          stored!.contentHash === version.contentHash
       ) {
-         const { contract } = decodeContractInputs(
-            JSON.parse(stored!.contract!),
-         );
+         const machine = JSON.parse(stored!.contract!) as {
+            [key: string]: unknown;
+         };
+         const { contract } = decodeContractInputs(machine);
          return {
             inferredContracts: inferredContractsOf(contract),
             inputs: inputRowsOf(contract),
-            contract: contractForms(contract),
+            // The machine form as stored, every input in it: a host keeps
+            // it and names it, and a worker that reads it leaves out, and
+            // says so, what it cannot decode, as this one did. The text
+            // form and the rows are what this release read.
+            contract: { ...contractForms(contract), schema: machine },
          };
       }
       // Once a location is recorded it is the version's contract, as a load
