@@ -1135,7 +1135,8 @@ host stores it and echoes it unchanged, and never files an entry under another `
 Malloy substitutes a table by its address alone, so the pre-edit table of a source whose definition
 moved its address (a filter edit), filed under the new address, would answer the old rows as
 current. Every bind declines an entry whose `builtAddress` is not the address it is filed under:
-its source answers live, and the decline is logged and counted on
+the source is unbound and follows its declared fallback (live, or `409 SOURCE_REFUSED` under
+`freshness.fallback=refuse`), and the decline is logged and counted on
 `publisher_served_copy_bind_total` with reason `address_moved`. An entry without the field, written
 before 0.26.0, binds as before. A build holds its upstreams to the same rule: a host echoes
 `builtAddress` on each `referenceManifest` entry, and a reference whose `builtAddress` is not its

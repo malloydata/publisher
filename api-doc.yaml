@@ -15743,7 +15743,7 @@ components:
             downstream's `builtFrom` names which build of the table it read.
             Optional and additive.
         builtAddress:
-          type: string
+          type: [string, "null"]
           description: >-
             From 0.26.0: the upstream entry's `builtAddress`, sent back as
             it came: the content address its table was built at. A reference whose
@@ -16758,8 +16758,9 @@ components:
             another `sourceEntityId`. A bind declines an entry whose
             `builtAddress` is not its `sourceEntityId`: its table was built
             for another definition (a source's pre-edit table filed under the
-            source's new address), so its source answers live, and the
-            decline is logged and counted on
+            source's new address), so the source is unbound and follows
+            its declared fallback (live, or `409 SOURCE_REFUSED` under
+            `freshness.fallback=refuse`), and the decline is logged and counted on
             `publisher_served_copy_bind_total` with reason `address_moved`.
             An entry without it (one written before 0.26.0) binds as before.
             Absent on an extract's entry, whose generation is matched to its

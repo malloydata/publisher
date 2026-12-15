@@ -29,7 +29,7 @@ change, including those that need no action.
 
 | Field | 0.25.x | 0.26.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
-| `builtAddress` on a stored `ManifestEntry` (a stored source's, a persisted view's or query's, a rollup's) | Absent | Every build writes it: the content address the table was built at. A bind declines an entry whose `builtAddress` is not its `sourceEntityId` (`address_moved`), so its source answers live; an entry without it binds as before. An extract's entry has none | A host that stores manifests keeps `builtAddress` as written and echoes it unchanged, and never files an entry under another `sourceEntityId` | #2605 |
+| `builtAddress` on a stored `ManifestEntry` (a stored source's, a persisted view's or query's, a rollup's) | Absent | Every build writes it: the content address the table was built at. A bind declines an entry whose `builtAddress` is not its `sourceEntityId` (`address_moved`), so the source is unbound and follows its declared fallback (live, or `409 SOURCE_REFUSED` under `freshness.fallback=refuse`); an entry without it binds as before. An extract's entry has none | A host that stores manifests keeps `builtAddress` as written and echoes it unchanged, and never files an entry under another `sourceEntityId` | #2605 |
 | `builtAddress` on a `ManifestReference` (`buildInstructions.referenceManifest`) | Not read | Optional: the upstream entry's `builtAddress`, echoed. A reference whose `builtAddress` is not its `sourceEntityId` seeds no build and is not carried (logged `address_moved`); a build that reads it fails as one whose upstream is missing. A non-string other than `null` is a 400. A reference without it behaves as before | Echo each upstream entry's `builtAddress` on its reference | #2605 |
 
 ## 3. Operators
@@ -38,7 +38,7 @@ change, including those that need no action.
 
 - `publisher_served_copy_bind_total` takes a new `reason`, `address_moved`: a manifest entry
   filed under another address than the one its table was built at (its `builtAddress`), declined so
-  its source answers live. An alert on it finds a host that files a source's pre-edit table under the
+  the source follows its declared fallback (live, unless `freshness.fallback=refuse`). An alert on it finds a host that files a source's pre-edit table under the
   source's new address.
 
 ## 4. Check before you upgrade

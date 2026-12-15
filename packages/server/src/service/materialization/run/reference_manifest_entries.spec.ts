@@ -319,6 +319,20 @@ describe("a reference built at another address than its own", () => {
       expect([...movedReferences(refs)]).toEqual(["moved"]);
    });
 
+   it("reads a null builtAddress, which the schema allows, as absent: it seeds, and carries no address", () => {
+      const nulled = [
+         {
+            sourceEntityId: "nulled",
+            physicalTableName: "t_n",
+            builtAddress: null,
+         },
+      ];
+      const entries = referenceManifestToEntries(nulled);
+      expect(Object.keys(entries)).toEqual(["nulled"]);
+      expect(entries.nulled).not.toHaveProperty("builtAddress");
+      expect([...movedReferences(nulled)]).toEqual([]);
+   });
+
    it("is not stood in for by the bound manifest, which never seeds a moved entry either", async () => {
       const file = path.join(dir, "manifest.json");
       await fs.writeFile(

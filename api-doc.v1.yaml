@@ -7836,8 +7836,8 @@ components:
                 stored table, a persisted view or query, and a rollup. Not read-only: a host stores it and echoes it
                 unchanged, never computing or editing it, and never files an entry under another `sourceEntityId`. A
                 bind declines an entry whose `builtAddress` is not its `sourceEntityId`: its table was built for another
-                definition (a source's pre-edit table filed under the source's new address), so its source answers
-                live, and the decline is logged and counted with reason `address_moved`. An entry without it binds as
+                definition (a source's pre-edit table filed under the source's new address), so the source is unbound and
+                follows its declared fallback (live, or `409 SOURCE_REFUSED` under `freshness.fallback=refuse`), and the decline is logged and counted with reason `address_moved`. An entry without it binds as
                 before. Absent on an extract's entry, whose generation is matched to its address by `extract.address`."
             sourceName:
               type: string

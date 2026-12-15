@@ -621,10 +621,12 @@ export function storeFailureFallbackOfBinding(
  */
 export function addressMoved(
    sourceEntityId: string,
-   entry: { builtAddress?: string },
+   entry: { builtAddress?: string | null },
 ): string | undefined {
+   // A reference's `null` (accepted on the wire) is no address, as absent.
    if (
       entry.builtAddress === undefined ||
+      entry.builtAddress === null ||
       entry.builtAddress === sourceEntityId
    ) {
       return undefined;

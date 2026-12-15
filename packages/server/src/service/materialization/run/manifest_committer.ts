@@ -795,7 +795,7 @@ export function referenceManifestToEntries(
          ...(ref.builtAt ? { builtAt: ref.builtAt } : {}),
          // The address it was built at (its own), carried onto the run's
          // manifest with the entry.
-         ...(ref.builtAddress !== undefined
+         ...(typeof ref.builtAddress === "string"
             ? { builtAddress: ref.builtAddress }
             : {}),
          // Its column contract, as the host stored it.
