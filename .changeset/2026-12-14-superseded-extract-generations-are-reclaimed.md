@@ -1,5 +1,5 @@
 ---
-"@malloy-publisher/server": minor
+"@malloy-publisher/server": patch
 ---
 
 A standalone run reclaims the extract generations it superseded
