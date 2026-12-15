@@ -145,8 +145,8 @@ SKILL.md, step 4. What the writer must do:
   missing, write `unmeasured`, never leave the row out, and list it under "Eval
   failures".
 - **Paste the cascade block the run printed** (`cascade_lines()` in
-  `run_baseline.py`). Do not re-derive it. Every rung is over all N cases, never
-  over the survivors of the rung above, and the passes include
+  `run_baseline.py`). Do not re-derive it. Every step is over all N cases, never
+  over the survivors of the step above, and the passes include
   `passed_not_covered` and `passed_not_retrieved`: a finer measurement must never
   shrink the headline.
 - **Give recall per case and per entity, labelled.** Split the misses by cause

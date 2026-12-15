@@ -14,7 +14,7 @@ shape, so a reply in the wrong one is dropped.
 ```json
 {"probes": [{"why": "the claim this checks", "query": "query or search text",
              "result": "what came back, briefly"}],
-  "reasoning": "how the ladder resolved: what you ruled out, and why",
+  "reasoning": "how the components resolved, in order: what you ruled out, and why",
   "component": "one of the six",
   "primary_code": "one code, verbatim from the skill",
   "contributing_codes": ["zero or more, verbatim"],

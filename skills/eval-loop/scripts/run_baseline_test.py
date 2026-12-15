@@ -1160,7 +1160,7 @@ class RunSummary(unittest.TestCase):
         self.assertIn("cascade       49 cases", text)
         self.assertIn("covered?      41 yes, 6 no (model gap), 2 unmeasured", text)
         # 43 rows carried a recall (49 less the 6 coverage gaps), 5 fell short.
-        # The rung counts what recall MEASURED, not what the funnel let through.
+        # The step counts what recall MEASURED, not what the funnel let through.
         self.assertIn("retrieved?    38 yes, 5 no (the entity exists and did "
                       "not come back", text)
         self.assertNotIn("(documentation", text)
@@ -1170,15 +1170,15 @@ class RunSummary(unittest.TestCase):
                         self.index_of(lines, "  retrieval "))
 
 
-    def test_unmeasured_coverage_does_not_zero_the_retrieval_rung(self):
+    def test_unmeasured_coverage_does_not_zero_the_retrieval_step(self):
         """check_coverage is a separate spend, so most runs have none.
 
         `cascade()` is an elif chain: a row whose coverage was never measured
-        stops at the first rung and never reaches the recall check, so
+        stops at the first step and never reaches the recall check, so
         `not retrieved` is structurally 0. A display that subtracted it from a
         denominator therefore reported EVERY retrieval as a success -- 12
         cases, three at recall 0.5, printing "retrieved? 12 yes, 0 no". The
-        rung reads a tally kept outside the chain.
+        step reads a tally kept outside the chain.
         """
         text = "\n".join(self.lines(cascade=self.rows([
             ("unknown", 1.0, False, 10),
@@ -1556,7 +1556,7 @@ class CoverageByDefault(unittest.TestCase):
     It answers the first of the four questions a run reports -- can the model
     express an answer at all -- and it is the one that says whether a failure
     was ever winnable. Left to a follow-up command it went unrun, and the
-    covered? rung came back blank on every real run.
+    covered? step came back blank on every real run.
     """
 
     def ns(self, **kw):
@@ -1597,7 +1597,7 @@ class CoverageByDefault(unittest.TestCase):
         self.assertIn("q1,q2", cmd)
 
     def test_a_failure_does_not_kill_the_arm(self):
-        """Losing one rung must not cost the answerers."""
+        """Losing one step must not cost the answerers."""
         a = self.ns()
         with mock.patch.object(rb, "subprocess") as sp:
             sp.run.return_value = argparse.Namespace(returncode=1)

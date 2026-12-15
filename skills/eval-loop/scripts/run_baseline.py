@@ -590,7 +590,7 @@ def measure_coverage(a: argparse.Namespace) -> str | None:
     checkout, so it needs no `--model-repo` and is valid for every arm against
     this model version: keep the file and pass `--coverage` next time.
 
-    A failure here does not stop the arm. Coverage is one rung of the report,
+    A failure here does not stop the arm. Coverage is one step of the report,
     and losing it is worth saying loudly and continuing; killing a run over a
     side measurement would cost the answerers instead.
     """
@@ -610,13 +610,13 @@ def measure_coverage(a: argparse.Namespace) -> str | None:
     try:
         r = subprocess.run(cmd, timeout=a.timeout * 2)
     except Exception as e:  # noqa: BLE001 -- any failure is the same call here
-        print(f"  ! coverage not measured ({e}); the covered? rung will be "
+        print(f"  ! coverage not measured ({e}); the covered? step will be "
               f"blank and no failure can be attributed to a model gap",
               flush=True)
         return None
     if r.returncode != 0 or not out.exists():
         print("  ! coverage not measured (check_coverage.py exited "
-              f"{r.returncode}); the covered? rung will be blank and no "
+              f"{r.returncode}); the covered? step will be blank and no "
               "failure can be attributed to a model gap", flush=True)
         return None
     return str(out)
@@ -880,11 +880,11 @@ def models_of_run(attempts) -> dict[str, Any]:
 def cascade_lines(c: dict | None) -> list[str]:
     """The three metrics as a funnel: covered, retrieved, correct.
 
-    Each rung conditions the next, because three flat percentages read as three
+    Each step conditions the next, because three flat percentages read as three
     unrelated problems and the shape of a failure is the reason to have three
     numbers instead of one.
 
-    No rung names an owner the run has not established. The retrieval algorithm
+    No step names an owner the run has not established. The retrieval algorithm
     is fixed, so a miss is the docs or the search wording, and only diagnose can
     tell those apart; a delivered-but-wrong answer is the agent's or the docs'
     for the same reason. An earlier version asserted the docs on a retrieval
@@ -900,21 +900,21 @@ def cascade_lines(c: dict | None) -> list[str]:
                - c["no entities named"])
     # Retrieval does NOT inherit coverage's denominator, and it must not be
     # derived from the funnel either. `cascade()` is an elif chain: a row whose
-    # coverage was never measured stops at the first rung, so `not retrieved` is
-    # structurally 0 whenever coverage did not run, and computing the rung from
+    # coverage was never measured stops at the first step, so `not retrieved` is
+    # structurally 0 whenever coverage did not run, and computing the step from
     # it reports every retrieval as a success. `recall_scored` / `recall_short`
     # are tallied outside the chain, over the rows whose recall was actually
-    # computed, which is what this rung is supposed to say.
+    # computed, which is what this step is supposed to say.
     retrieved = c.get("recall_scored", 0) - c.get("recall_short", 0)
     not_retrieved = c.get("recall_short", 0)
-    # A pass that stops on an earlier rung is reported there. Otherwise the
-    # last rung reads as the pass count and disagrees with the headline.
+    # A pass that stops on an earlier step is reported there. Otherwise the
+    # last step reads as the pass count and disagrees with the headline.
     anyway = lambda n: f"; {n} answered correctly anyway" if n else ""
     anyway_bare = lambda n: f" ({n} correct anyway)" if n else ""
-    # Both side rungs carry their own pass count, for the same reason the two
+    # Both side steps carry their own pass count, for the same reason the two
     # main ones do: these are where an ordinary case lands (`expectedEntities`
     # is optional by design), so without them the passes on them appeared in no
-    # number on this block and the rungs did not reconcile with the headline.
+    # number on this block and the steps did not reconcile with the headline.
     covered_tail = ""
     if c["unmeasured"]:
         covered_tail += (f", {c['unmeasured']} unmeasured"
@@ -937,8 +937,8 @@ def cascade_lines(c: dict | None) -> list[str]:
              + c.get("passed_unmeasured", 0)
              + c.get("passed_no_entities_named", 0))
     if early:
-        lines.append(f"                the last rung counts {c['delivered, right']}, "
-                     f"not the pass rate: {early} more passed on a rung above it")
+        lines.append(f"                the last step counts {c['delivered, right']}, "
+                     f"not the pass rate: {early} more passed on an earlier step")
     return lines
 
 
@@ -1362,7 +1362,7 @@ def routes_lint(cases: list[dict[str, Any]], set_dir: pathlib.Path,
     routes files, golden_routes.py), not a list written once on the case. A
     question with no route that reproduces its golden, and no definition the
     routes say the model lacks, has its route left unchecked and its search
-    not judged (score_rules.search_ladder, the one rule): that is the
+    not judged (score_rules.search_outcome, the one rule): that is the
     set's to fix before a dollar is spent, not a search miss to read
     afterwards. None when the served model's content hash is not known, so
     nothing could be looked up.
@@ -2217,7 +2217,7 @@ def main(argv: list[str] | None = None) -> int:
                          "report was read. Without it an unlabelled case is "
                          "attributed to nobody, not to the model")
     ap.add_argument("--no-coverage", action="store_true",
-                    help="skip measuring coverage. The covered? rung goes "
+                    help="skip measuring coverage. The covered? step goes "
                          "blank and no failure can be attributed to a model "
                          "gap, so a low score cannot be told from an "
                          "unanswerable set")

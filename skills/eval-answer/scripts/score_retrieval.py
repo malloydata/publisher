@@ -589,20 +589,20 @@ def cascade(rows: list[dict[str, Any]]) -> dict[str, int]:
     A case the model cannot express has no meaningful retrieval or answer result;
     a case whose entity never arrived has no meaningful answer result. Reported
     as three independent percentages those read as three unrelated problems.
-    Reported as a cascade, each failure sits at the one rung that owns it, and
-    the rungs sum to the row count so a reader can check the arithmetic.
+    Reported as a cascade, each failure sits at the one step that owns it, and
+    the steps sum to the row count so a reader can check the arithmetic.
     """
     c = {"total": len(rows), "not covered": 0, "unmeasured": 0,
          "no entities named": 0, "not retrieved": 0, "delivered, wrong": 0,
          "delivered, right": 0, "not scored": 0,
-         # Passes that stop on an earlier rung. Without these the funnel looks
+         # Passes that stop on an earlier step. Without these the funnel looks
          # like it contradicts the pass rate: a run where every case matched
          # read "correct? 6 yes" because two passed despite a coverage gap and
          # incomplete retrieval, and 6 is exactly the number a reader would
          # mistake for the score.
          #
-         # EVERY rung that can hold a pass carries one. The two below were
-         # missing, and they are the rungs the ordinary case lands on:
+         # EVERY step that can hold a pass carries one. The two below were
+         # missing, and they are the steps the ordinary case lands on:
          # `expectedEntities` is "almost never present" per case-format.md, so
          # a passing case with no entities named went into `no entities named`,
          # which had no counter, and vanished from the identity
@@ -612,13 +612,13 @@ def cascade(rows: list[dict[str, Any]]) -> dict[str, int]:
          "passed_not_covered": 0, "passed_not_retrieved": 0,
          "passed_unmeasured": 0, "passed_no_entities_named": 0,
          # Recall, tallied OUTSIDE the funnel. The funnel is an elif chain, so a
-         # row whose coverage was never measured stops at rung 1 and never
+         # row whose coverage was never measured stops at step 1 and never
          # reaches the recall check -- `not retrieved` is then structurally 0,
          # and a display that subtracts it from a denominator reports every
          # retrieval as a success. That is what happened: 12 cases, coverage
          # unknown, three of them at recall 0.5, printed "retrieved? 12 yes, 0
          # no". These two count every row whose recall was actually computed and
-         # whose coverage is not a KNOWN gap, so the rung says what was measured
+         # whose coverage is not a KNOWN gap, so the step says what was measured
          # whether or not coverage ran.
          "recall_scored": 0, "recall_short": 0}
     for r in rows:

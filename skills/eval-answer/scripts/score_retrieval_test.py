@@ -398,7 +398,7 @@ class MeasuredCoverage(unittest.TestCase):
     is about.
     """
 
-    def test_a_measured_ok_with_a_miss_is_a_retrieval_rung_finding(self):
+    def test_a_measured_ok_with_a_miss_is_a_retrieval_step_finding(self):
         r = score_case(case(coverage="derivable"), calls([]), KEY, "no_match",
                        measured="MODELLED")
         self.assertIn(r["where_to_fix"], ("not retrieved", "never asked"))
@@ -461,7 +461,7 @@ class MeasuredCoverage(unittest.TestCase):
 
 
 class Cascade(unittest.TestCase):
-    """Each metric conditions the next, so the report is a funnel, and the rungs
+    """Each metric conditions the next, so the report is a funnel, and the steps
     must sum to the rows or a case has fallen between them."""
 
     def rows(self):
@@ -475,12 +475,12 @@ class Cascade(unittest.TestCase):
             score_case(case(), calls([M_SALES]), KEY, "needs_human"),
         ]
 
-    # `passed_not_covered` and `passed_not_retrieved` OVERLAY the rungs: they
+    # `passed_not_covered` and `passed_not_retrieved` OVERLAY the steps: they
     # re-count rows already counted by "not covered" and "not retrieved". They
-    # are not rungs and must never be added to them.
+    # are not steps and must never be added to them.
     #
-    # `recall_scored` / `recall_short` are a parallel TALLY, not a rung either.
-    # The rungs are an elif chain, so a row whose coverage was never measured
+    # `recall_scored` / `recall_short` are a parallel TALLY, not a step either.
+    # The steps are an elif chain, so a row whose coverage was never measured
     # stops at the first one and its recall is never classified; these two
     # count recall over every row that carried one, which is what the retrieval
     # line reports. Same rows, counted on a second axis -- so they overlay.
@@ -488,31 +488,31 @@ class Cascade(unittest.TestCase):
                "passed_unmeasured", "passed_no_entities_named",
                "recall_scored", "recall_short")
 
-    def test_every_row_lands_on_exactly_one_rung(self):
+    def test_every_row_lands_on_exactly_one_step(self):
         c = cascade(self.rows())
         self.assertEqual(c["total"], 6)
         self.assertEqual(sum(v for k, v in c.items()
                              if k not in self.OVERLAY), 6)
 
-    def test_the_rungs_never_revise_the_pass_rate(self):
+    def test_the_steps_never_revise_the_pass_rate(self):
         """The rule a hand-written report broke, on a run that was 10 of 10.
 
         Rendered as a shrinking funnel -- 5 of 10 covered, 3 of those 5
-        retrieved, 3 of those 3 correct -- the last rung reads as "3 of 10
+        retrieved, 3 of those 3 correct -- the last step reads as "3 of 10
         succeeded" on a run where every answer was right. The three numbers
         that reconcile it are `delivered, right` plus the two overlays, and a
         report that drops them cannot be checked. So pin the identity.
         """
         rows = [
-            # passes that stop on the coverage rung
+            # passes that stop on the coverage step
             score_case(case(coverage="derivable"), calls([M_SALES]), KEY, "match"),
             score_case(case(coverage="absent"), calls([M_SALES]), KEY, "match"),
-            # a pass that stops on the retrieval rung
+            # a pass that stops on the retrieval step
             score_case(case(required=(M_SALES, M_COUNT)), calls([M_SALES]),
                        KEY, "match"),
             # a pass that goes all the way
             score_case(case(), calls([M_SALES]), KEY, "match"),
-            # and a genuine failure, which the last rung DOES own
+            # and a genuine failure, which the last step DOES own
             score_case(case(), calls([M_SALES]), KEY, "no_match"),
         ]
         c = cascade(rows)
@@ -520,12 +520,12 @@ class Cascade(unittest.TestCase):
         self.assertEqual(passes, 4, "four of the five rows matched")
         self.assertEqual(c["delivered, right"], 1)
         self.assertNotEqual(c["delivered, right"], passes,
-                            "the last rung alone must not be read as the score")
+                            "the last step alone must not be read as the score")
 
     @staticmethod
     def passes(c):
-        """The identity, spelled once. EVERY rung that can hold a pass is a
-        term; a rung without one silently drops the passes that land there."""
+        """The identity, spelled once. EVERY step that can hold a pass is a
+        term; a step without one silently drops the passes that land there."""
         return (c["delivered, right"] + c["passed_not_covered"]
                 + c["passed_not_retrieved"] + c["passed_unmeasured"]
                 + c["passed_no_entities_named"])
@@ -536,7 +536,7 @@ class Cascade(unittest.TestCase):
         `expectedEntities` is "almost never present" (case-format.md), so a
         case with no required entities and a case with no coverage label are
         not edge shapes -- they are what most of a real set looks like. Both
-        landed on rungs that had no pass counter, so every pass on them left
+        landed on steps that had no pass counter, so every pass on them left
         the identity and the funnel under-reconciled against a correct
         headline pass rate.
         """
@@ -553,12 +553,12 @@ class Cascade(unittest.TestCase):
         self.assertEqual(c["delivered, right"], 1)
         self.assertEqual(self.passes(c), 3, "all three matched")
 
-    def test_every_rung_that_can_hold_a_pass_has_a_counter(self):
-        """Structural, so a rung added later cannot repeat this.
+    def test_every_step_that_can_hold_a_pass_has_a_counter(self):
+        """Structural, so a step added later cannot repeat this.
 
-        A passing row is built for each rung in turn and the identity must
+        A passing row is built for each step in turn and the identity must
         account for it. Without the two new counters this fails on the two
-        rungs that had none.
+        steps that had none.
         """
         for label, c in [
             ("not covered", cascade([score_case(
@@ -575,12 +575,12 @@ class Cascade(unittest.TestCase):
             ("delivered, right", cascade([score_case(
                 case(), calls([M_SALES]), KEY, "match")])),
         ]:
-            with self.subTest(rung=label):
+            with self.subTest(step=label):
                 self.assertEqual(c[label], 1)
                 self.assertEqual(self.passes(c), 1,
                                  f"the pass on {label!r} left the identity")
 
-    def test_the_rungs(self):
+    def test_the_steps(self):
         c = cascade(self.rows())
         self.assertEqual(c["not covered"], 1)
         self.assertEqual(c["unmeasured"], 1)
@@ -589,8 +589,8 @@ class Cascade(unittest.TestCase):
         self.assertEqual(c["delivered, right"], 1)
         self.assertEqual(c["not scored"], 1)
 
-    def test_a_pass_on_an_earlier_rung_is_counted_there(self):
-        # A real run: every case matched, yet the last rung read 6 because two
+    def test_a_pass_on_an_earlier_step_is_counted_there(self):
+        # A real run: every case matched, yet the last step read 6 because two
         # passed despite a coverage gap and incomplete retrieval. 6 is exactly
         # the number a reader mistakes for the pass rate.
         rows = [

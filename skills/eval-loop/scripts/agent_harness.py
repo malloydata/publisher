@@ -16,7 +16,7 @@ everybody else reads.
 
 So the workspace gets a real `.claude/skills/` and the CLI is told to load it.
 Verified 2026-08-30: with `--setting-sources project` an agent asked for the
-diagnose ladder returns all six components in order and answers a
+diagnosis returns all six components in order and answers a
 buried-entity question with `LOW-RANK|model`; without the flag the same agent
 replies that no skill named eval-diagnose is available. The flag is what does
 it, and `--restricted` is its opposite -- it "ignores user, project and local

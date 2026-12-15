@@ -11,7 +11,7 @@ never in its `events.jsonl` or `run.json`, which are Measure's and Score's.
 
 WHAT THIS SCRIPT DOES NOT DO
 
-It does not diagnose. Every judgement -- which ladder station, which cause code,
+It does not diagnose. Every judgement -- which component, which cause code,
 who owns it, what clusters with what -- belongs to `skill:eval-diagnose`, and
 this file deliberately contains none of it. An earlier version pasted the skill
 into a prompt and then restated its rules in Python around it; the two copies
@@ -131,7 +131,7 @@ def evidence_for(qid: str, case: dict[str, Any],
                  passed_elsewhere: dict[str, Any] | None = None,
                  set_dir: pathlib.Path | None = None,
                  run_dir: pathlib.Path | None = None) -> dict[str, Any]:
-    """Everything the ladder's Step 1 asks for: asked, returned, used.
+    """Everything Step 1 of the diagnosis asks for: asked, returned, used.
 
     Assembled here rather than letting the agent read the ledger, for two
     reasons: `cases.jsonl` carries the goldens for every OTHER case, and a
@@ -240,8 +240,8 @@ def redacted(obj: Any, cases: list[dict[str, Any]], set_dir: pathlib.Path | None
 
 
 # Thin on purpose. The skill says how to diagnose; this says what to look at and
-# what shape to answer in. Anything here that explains the ladder is a second
-# copy of the skill, so there is nothing here that explains the ladder.
+# what shape to answer in. Anything here that explains the components is a second
+# copy of the skill, so there is nothing here that explains them.
 DIAGNOSE_PROMPT = """Apply the eval-diagnose skill to ONE failed case.
 
 Environment: {environment}
