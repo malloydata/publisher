@@ -77,11 +77,7 @@ import { externalEnv } from "../../../settings/external";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
 import { deriveAnnotationFields, type RunPlan } from "./run_plan";
-import {
-   isLegacyFailedEntry,
-   type ManifestEntry,
-   entryDestination,
-} from "../domain/types";
+import { type ManifestEntry, entryDestination } from "../domain/types";
 import { capabilitiesOf } from "../domain/dialect";
 import { hasReservedTableSuffix } from "../domain/table_name";
 import {
@@ -354,7 +350,6 @@ export function packageRecordsName(
          run.status === "MANIFEST_FILE_READY" &&
          Object.values(run.manifest?.entries ?? {}).some(
             (entry: ManifestEntry) =>
-               !isLegacyFailedEntry(entry) &&
                entry.physicalTableName === target.physicalTableName &&
                entry.connectionName === target.connectionName &&
                (entryDestination(entry) ?? undefined) ===

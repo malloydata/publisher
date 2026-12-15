@@ -64,7 +64,7 @@ import {
    persistStoredColumnsOf,
 } from "../../../src/service/materialization/serve/bind";
 import { capturedNativeSchema } from "../../../src/service/materialization/run/database_native_types";
-import { capturedDatabaseSchema } from "../../../src/service/materialization/run/database_build_strategy";
+import { capturedDatabaseSchema } from "../../../src/service/materialization/run/database_schema_capture";
 import { observedDatabaseColumns } from "../../../src/service/materialization/run/database_column_read";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import * as fs from "fs";

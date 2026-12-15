@@ -94,7 +94,7 @@ describe("P1-20: a #(rollup) in a flagged file, re-exported by an unflagged inde
    const live: Outcome[] = [];
 
    beforeAll(async () => {
-      restore = withSwitch("on");
+      restore = withSwitch();
       await freshLoadPool();
       loader = await loadFixture(FILES);
       for (const q of QUERIES) live.push(await loader.run(q.model, q.malloy));

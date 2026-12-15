@@ -473,7 +473,7 @@ describe("a persisted view's result metadata", () => {
    const warnings = new Map<string, string[]>();
 
    beforeAll(async () => {
-      restore = withSwitch("cutover");
+      restore = withSwitch();
       await freshLoadPool();
       const loader = await loadFixture({
          ...DATA_FILES,

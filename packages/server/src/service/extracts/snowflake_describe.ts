@@ -57,14 +57,13 @@ import type {
    TextComparison,
 } from "./extract_types";
 import { fromSubselect, resultField as field } from "../materialization";
-import { quoteIdentifier } from "../quoting";
+import { quoteIdentifier, TablePath } from "../quoting";
 import {
    type SnowflakeDescribeSession,
    type SnowflakeResultColumn,
    type SnowflakeStatementResult,
    withSnowflakeSession,
 } from "./snowflake_session";
-import { snowflakeNameParts, snowflakeTablePath } from "./snowflake_table_path";
 
 export type {
    SnowflakeDescribeSession,
@@ -485,11 +484,11 @@ async function tableCollations(
    deadline: DescribeDeadline,
    tablePath: string,
 ): Promise<TableCollations> {
-   const named = snowflakeTablePath(tablePath);
+   const named = TablePath.named(tablePath, "snowflake");
    if (!named?.database || !named.schema) {
       return { unknown: `its table ${tablePath} is not named in full` };
    }
-   const db = quoteIdentifier(named.database.literal, "snowflake");
+   const db = quoteIdentifier(named.database.value, "snowflake");
    let rows: Record<string, unknown>[];
    try {
       rows = (
@@ -498,7 +497,7 @@ async function tableCollations(
             deadline,
             `INFORMATION_SCHEMA of ${tablePath}`,
             `SELECT c.COLUMN_NAME AS "column", c.COLLATION_NAME AS "collation", t.TABLE_TYPE AS "table_type" FROM ${db}.INFORMATION_SCHEMA.COLUMNS c JOIN ${db}.INFORMATION_SCHEMA.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME WHERE c.TABLE_SCHEMA = ? AND c.TABLE_NAME = ?`,
-            [named.schema.literal, named.table.literal],
+            [named.schema.value, named.table.value],
          )
       ).rows;
    } catch (err) {
@@ -541,9 +540,9 @@ export function catalogColumnName(
 ): string | undefined {
    const all = [...names];
    if (all.includes(column)) return column;
-   const parts = snowflakeNameParts(column);
-   if (parts?.length === 1 && all.includes(parts[0].literal)) {
-      return parts[0].literal;
+   const parts = TablePath.catalogParse(column, "snowflake");
+   if (parts?.length === 1 && all.includes(parts[0].value)) {
+      return parts[0].value;
    }
    if (parts?.length === 1 && parts[0].quoted) return undefined;
    const folded = all.filter((n) => n.toUpperCase() === column.toUpperCase());

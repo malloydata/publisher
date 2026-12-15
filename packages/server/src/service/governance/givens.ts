@@ -15,11 +15,7 @@
 
 import type { GivenValue } from "@malloydata/malloy";
 import type { BadRequestError } from "../../errors";
-import {
-   assertFilterGivensParse,
-   givenDeclaresNoDefault,
-   type MalloyGiven,
-} from "../given";
+import { assertFilterGivensParse } from "../given";
 
 /** A model's declared givens, as its given surface reports them. */
 export type DeclaredGivens = readonly { name?: string; type?: string }[];
@@ -60,11 +56,6 @@ export class GivenBinder {
       const binding = this.bindGivens(supplied);
       if (!binding.ok) throw binding.problems[0];
    }
-}
-
-/** Whether a given must be supplied: it declares no default. */
-export function givenIsRequired(given: MalloyGiven): boolean {
-   return givenDeclaresNoDefault(given);
 }
 
 /**

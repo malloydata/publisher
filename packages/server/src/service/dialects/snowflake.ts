@@ -13,8 +13,7 @@ import {
    installAndLoadExtension,
    sanitizeSecretName,
 } from "../duckdb_session_setup";
-import { quoteIdentifier } from "../quoting";
-import { snowflakeSettingName } from "../extracts/snowflake_table_path";
+import { quoteIdentifier, TablePath } from "../quoting";
 import type { Connection } from "@malloydata/malloy";
 import { standardizeRunSQLResult } from "../gcs_s3_utils";
 import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";
@@ -436,7 +435,7 @@ interface SnowflakeSchemaRow {
  * as written.
  */
 function catalogStoredName(value: string): string {
-   const name = snowflakeSettingName(value);
+   const name = TablePath.settingName(value, "snowflake");
    return typeof name === "string" ? name : value;
 }
 

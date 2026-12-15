@@ -15,7 +15,6 @@ import type express from "express";
 import * as http from "http";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import { CONFIGURATION_DOCS_URL } from "./constants";
 import { CompileController } from "./controller/compile.controller";
 import { ConnectionController } from "./controller/connection.controller";
 import { DatabaseController } from "./controller/database.controller";
@@ -32,6 +31,7 @@ import { WatchModeController } from "./controller/watch-mode.controller";
 import {
    drainAndShutdown,
    exitStuckProcess,
+   onShutdownBegin,
    registerSignalHandlers,
    whenListening,
    setCatalogReachableProbe,
@@ -53,7 +53,8 @@ import {
    getLlmSettings,
    getMaterializationSchedulerConfig,
    getMemoryGovernorConfig,
-   isDuckDBMemoryLimitDisabled,
+   duckDBMemoryLimitSource,
+   memoryCeiling,
    getQueryMetadataMode,
    isPackageInlineFieldsEnabled,
    embeddingStartupNotices,
@@ -99,6 +100,11 @@ import {
 } from "./service/simulation";
 import type { Environment } from "./service/environment";
 import { MaterializationService } from "./service/materialization/run/materialization_service";
+import {
+   flushDuckDBAllocator,
+   openSqueezeTargets,
+   releaseDuckDBMemory,
+} from "./service/duckdb_memory_release";
 import {
    backgroundWorkInFlight,
    trackBackgroundWork,
@@ -184,6 +190,8 @@ async function startSimulationWatch(
 export function startMaterializationSchedulerFromEnv(
    store: EnvironmentStore,
    service: MaterializationService,
+   /** Where the scheduler's stop is registered; health.ts's, but for a spec. */
+   whenShutdownBegins: (hook: () => void) => void = onShutdownBegin,
 ): MaterializationScheduler | null {
    const config = getMaterializationSchedulerConfig();
    if (!config) return null;
@@ -195,6 +203,9 @@ export function startMaterializationSchedulerFromEnv(
    }
    const scheduler = new MaterializationScheduler(store, service, config);
    scheduler.start();
+   // No scheduled fire may start a build a shutdown would cut, whatever began
+   // the shutdown: SIGTERM, shutdown(), or a stuck memory governor's exit.
+   whenShutdownBegins(() => scheduler.stop());
    return scheduler;
 }
 
@@ -295,16 +306,28 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    assertDuckDBResourceConfig();
    removeRetiredSharedSecretDirectory();
    const duckDBMemoryLimit = getDuckDBMemoryLimit();
-   if (duckDBMemoryLimit === undefined && !isDuckDBMemoryLimitDisabled()) {
-      // Warned rather than defaulted: no flat value suits every container size,
-      // so the operator picks it.
-      logger.warn(
-         "PUBLISHER_DUCKDB_MEMORY_LIMIT is unset: every DuckDB instance in this " +
-            "process sizes its memory_limit from the container independently, so " +
-            "their combined budget exceeds it and the process can be OOM-killed " +
-            "while each instance believes it is within budget. See " +
-            `${CONFIGURATION_DOCS_URL}#environment-variables--cli-flags`,
+   if (duckDBMemoryLimitSource() === "derived") {
+      // Derived rather than left to DuckDB, which sizes each instance at about
+      // 80% of the container on its own, so N instances overcommit N-fold.
+      const ceiling = memoryCeiling();
+      logger.info(
+         `DuckDB session limits: memory_limit=${duckDBMemoryLimit} (derived: half the ` +
+            `${Math.round(ceiling.bytes / (1024 * 1024))} MiB memory ceiling from ${ceiling.source}, ` +
+            `split across duckdb.memoryBudgetInstances=${settings.get("duckdb.memoryBudgetInstances")}; ` +
+            `set PUBLISHER_DUCKDB_MEMORY_LIMIT to choose it) ` +
+            `temp_directory=${getDuckDBTempDirectory() ?? "<duckdb default>"}`,
       );
+      if (ceiling.source === "host" && process.platform === "linux") {
+         // On Linux a container or a systemd unit normally bounds the process;
+         // finding neither, the derived limit assumes the whole host.
+         logger.warn(
+            "No cgroup memory limit bounds this process and memory.maxBytes is unset: " +
+               "the derived DuckDB memory_limit splits the host's whole memory. " +
+               "Set PUBLISHER_MEMORY_MAX_BYTES (or PUBLISHER_DUCKDB_MEMORY_LIMIT) " +
+               "if the process shares the host.",
+            { hostMemoryBytes: ceiling.bytes },
+         );
+      }
    } else {
       logger.info(
          `DuckDB session limits: memory_limit=${duckDBMemoryLimit ?? "off (explicitly disabled)"} ` +
@@ -443,6 +466,22 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const queryController = new QueryController(queryUseCase);
    const compileController = new CompileController(environmentStore);
    const materializationService = new MaterializationService(environmentStore);
+   // Under pressure the governor gives memory back before its refusals have
+   // to hold: flush, squeeze idle DuckDB instances, and, when it lasts,
+   // unload an idle version no statement or build holds.
+   memoryGovernor?.setReleaser(({ unload }) =>
+      releaseDuckDBMemory(
+         {
+            flush: flushDuckDBAllocator,
+            squeezeTargets: openSqueezeTargets,
+            unloadCandidates: () => environmentStore.versionUnloadCandidates(),
+            unload: (candidate) =>
+               environmentStore.unloadVersionForMemory(candidate),
+            now: Date.now,
+         },
+         { unload },
+      ),
+   );
    // The work the memory governor's stuck rule waits on: while any of it runs,
    // memory may still be in use or about to be freed. A query that begins
    // under back-pressure counts only once it has run a second: admission
@@ -544,8 +583,9 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // Every hook is installed: open storage and load the environments.
    void environmentStore.start();
 
-   // The sweep timer is unref'd, so it never keeps the process alive.
-   const scheduler = startMaterializationSchedulerFromEnv(
+   // The sweep timer is unref'd, so it never keeps the process alive; the
+   // scheduler stops itself as a shutdown begins.
+   startMaterializationSchedulerFromEnv(
       environmentStore,
       materializationService,
    );
@@ -770,10 +810,9 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             exitStuckProcess(
                code,
                SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS,
-               () => {
-                  // No scheduled fire may start a build the shutdown cuts.
-                  scheduler?.stop();
-                  return drainAndShutdown(
+               () =>
+                  // The scheduler stops as the shutdown begins (onShutdownBegin).
+                  drainAndShutdown(
                      mainServer,
                      mcpServer,
                      0,
@@ -781,8 +820,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
                      otherServers,
                      closableStore(environmentStore),
                      code,
-                  );
-               },
+                  ),
             ),
          ),
       );

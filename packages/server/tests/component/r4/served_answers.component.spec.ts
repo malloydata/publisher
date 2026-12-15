@@ -131,7 +131,7 @@ beforeAll(async () => {
    // The fixture plans `#(materialize)` with the switch on; a pool another
    // spec file spawned would plan with its own settings.
    await freshLoadPool();
-   restore = withSwitch("on");
+   restore = withSwitch();
 });
 afterAll(async () => {
    restore();

@@ -125,6 +125,8 @@ async function reclaim(
       host: {
          getEnvironment: async () =>
             ({
+               getLoadedPackages: () => [],
+               getVersionService: () => null,
                // Each configured destination its own DuckLake, on its own
                // catalog database and data path: the reclaim never reads
                // a config to decide whether two places are one.

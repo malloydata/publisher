@@ -33,9 +33,8 @@ describe("the dry run's verdicts", () => {
    async function preview(
       shapeName: string,
       variant: Variant,
-      on: "on" | "cutover",
    ): Promise<Record<string, [string | undefined, string | undefined]>> {
-      const restore = withSwitch(on);
+      const restore = withSwitch();
       await freshLoadPool();
       const shape = SHAPES.find((s) => s.name === shapeName)!;
       const loader = await loadFixture({
@@ -67,7 +66,7 @@ describe("the dry run's verdicts", () => {
 
       it("names the served copy for #@ persist and #(materialize) sources", async () => {
          for (const variant of ["database", "materialize_database"] as const) {
-            const paths = await preview("baseline", variant, "cutover");
+            const paths = await preview("baseline", variant);
             expect(paths.daily).toEqual(["served_copy", undefined]);
          }
       }, 120_000);
@@ -77,7 +76,6 @@ describe("the dry run's verdicts", () => {
             const paths = await preview(
                "joined persisted source with hidden fields, from an index",
                variant,
-               "cutover",
             );
             expect(paths.customer_dim?.[0]).toBe("served_copy");
             expect(paths.order_facts?.[0]).toBe("served_copy");
@@ -87,7 +85,7 @@ describe("the dry run's verdicts", () => {
       it("says live, with the reason, for a source it leaves as written", async () => {
          // A row filter the source inherits is refused on every tier (G3
          // admits a source's own gate only), so it is left as written.
-         const restore = withSwitch("cutover");
+         const restore = withSwitch();
          await freshLoadPool();
          const loader = await loadFixture({
             ...DATA_FILES,
@@ -125,7 +123,6 @@ source: inherited is rows_base -> { select: id, region, amount }
          const paths = await preview(
             "rollup on annotated measures",
             "database",
-            "cutover",
          );
          expect(Object.values(paths).map((p) => p[0])).toContain("rollup");
       }, 120_000);
@@ -156,7 +153,7 @@ describe("the dry run against what serves", () => {
          ],
       ] as const) {
          it(`${shapeName}: preview binding equals the bound one, and the verdict matches`, async () => {
-            const restore = withSwitch("cutover");
+            const restore = withSwitch();
             await freshLoadPool();
             const shape = SHAPES.find((s) => s.name === shapeName)!;
             const loader = await loadFixture({
@@ -198,7 +195,7 @@ source: orders is orders_raw extend {
 
    describe("dry-run cutover path vs what serves: rollups", () => {
       it("a gated v1 rollup: the dry run's path matches what serves", async () => {
-         const restore = withSwitch("cutover");
+         const restore = withSwitch();
          await freshLoadPool();
          const loader = await loadFixture({
             ...DATA_FILES,

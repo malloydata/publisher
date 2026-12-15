@@ -925,8 +925,12 @@ export default function Package({
                            // A file the server could not probe is listed with
                            // `error` and no `info`; show that instead of a
                            // row count rather than reading through undefined.
+                           // A count withheld beside a gated source (rule K-1)
+                           // shows nothing.
                            database.info
-                              ? formatRowCount(database.info.rowCount)
+                              ? database.info.rowCount === undefined
+                                 ? ""
+                                 : formatRowCount(database.info.rowCount)
                               : "Unreadable"
                         }
                         onClick={() => setSchemaDatabase(database)}

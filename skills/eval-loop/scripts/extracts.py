@@ -15,7 +15,8 @@ Publisher's contract is its `docs/extracts.md`. The rules simulate applies:
    more to build and store.
 2. **Builds a day come from `freshness.window`,** which is when a refresh is
    due. `max_staleness_hours` is mapped to it. `freshness.max` is not a
-   schedule: past it queries fail with `EXTRACT_EXPIRED`, so it is left out of
+   schedule: past it (or past twice the window when it is absent) queries
+   fail with `SOURCE_REFUSED` (`load-table-expired`), so it is left out of
    the suggested annotation.
 3. **A query the extract cannot answer fails.** It never falls back to live.
    A query that needs a column the copy lacks is a compile error, because the

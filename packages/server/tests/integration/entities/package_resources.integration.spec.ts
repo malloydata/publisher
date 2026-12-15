@@ -72,7 +72,6 @@ const MOVED = [
    "manifestEntryCount",
    "boundManifestUri",
    "boundManifestDigest",
-   "storageServeBindings",
 ] as const;
 
 /**

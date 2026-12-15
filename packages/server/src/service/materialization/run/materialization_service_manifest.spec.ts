@@ -124,29 +124,6 @@ describe("autoLoadManifest", () => {
       });
    });
 
-   it("does not bind a failed source mirrored into entries", async () => {
-      // During the `ManifestEntry.error` deprecation window a failed source is
-      // also written into `entries`, under the physical name it was headed for.
-      // Auto-run names are stable, so that name is the previous generation's
-      // table: binding it would serve stale rows as though this run built them.
-      const { env, calls } = loader();
-      await manifestMethods(ctx.service).autoLoadManifest(env, "pkg", {
-         ok: {
-            sourceEntityId: "ok",
-            sourceName: "healthy",
-            physicalTableName: "ok_v1",
-         },
-         bad: {
-            sourceEntityId: "bad",
-            sourceName: "broken",
-            physicalTableName: "bad",
-            error: "Permission denied while writing to dataset analytics",
-         },
-      });
-      expect(Object.keys(calls[0].database)).toEqual(["ok"]);
-      expect(Object.keys(calls[0].extracts)).toEqual(["ok"]);
-   });
-
    it("finishes the run with the load that took", async () => {
       const finished: Served[] = [];
       await manifestMethods(ctx.service).autoLoadManifest(
@@ -510,47 +487,6 @@ describe("getMostRecentManifestEntries", () => {
       );
 
       expect(result).toEqual({});
-   });
-
-   it("does not return a legacy failed entry from a persisted manifest", async () => {
-      // This is the read boundary for reuse (skip-if-unchanged) and for reference
-      // resolution. A manifest written by 0.0.245-0.0.246 records a failed source
-      // among its entries, and returning one has two distinct consequences: it is
-      // carried forward as a reused table, which retires the source from every
-      // later run so a transient warehouse error is never retried; and it seeds a
-      // downstream FROM against a table that was never created. Delete this test
-      // with the field it tolerates.
-      ctx.repository.listMaterializations.resolves([
-         makeMaterialization({
-            id: "mat-prior",
-            status: "MANIFEST_FILE_READY",
-            manifest: {
-               entries: {
-                  healthy: {
-                     sourceEntityId: "healthy",
-                     sourceName: "good",
-                     physicalTableName: "good_v1",
-                     connectionName: "duckdb",
-                  },
-                  legacyFailed: {
-                     sourceEntityId: "legacyFailed",
-                     sourceName: "broken",
-                     physicalTableName: "broken_v1_prior_generation",
-                     connectionName: "duckdb",
-                     error: "Permission denied while writing to dataset analytics",
-                  },
-               },
-            },
-         }),
-      ]);
-
-      const entries = await mostRecentEntries(ctx.service)(
-         "env-1",
-         "pkg",
-         "mat-current",
-      );
-
-      expect(Object.keys(entries)).toEqual(["healthy"]);
    });
 
    it("reads a scope: version version's own runs, never another version's newer one", async () => {

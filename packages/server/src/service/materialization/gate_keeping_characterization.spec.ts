@@ -446,7 +446,6 @@ describe("gate keeping at the router, under an entry-point veto", () => {
                         [],
                         {},
                         undefined,
-                        undefined,
                         new Map(
                            tables.map((t) => [
                               t.virtualHandle,

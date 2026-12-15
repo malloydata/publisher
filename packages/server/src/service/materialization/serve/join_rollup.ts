@@ -73,6 +73,7 @@ import type {
    QueryLevelFacts,
    QueryLevelField,
 } from "../../governance/ir/prepared_query";
+import { assertTestSeam } from "../../../test_seam";
 
 /** One join of the query's source that a rollup of its joined source can answer through. */
 export interface JoinRollupBranch {
@@ -100,6 +101,7 @@ let givenTermJoinsForTests = false;
  * Returns the restore.
  */
 export function allowGivenTermJoinsForTests(): () => void {
+   assertTestSeam("allowGivenTermJoinsForTests");
    givenTermJoinsForTests = true;
    return () => {
       givenTermJoinsForTests = false;

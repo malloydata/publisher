@@ -60,7 +60,7 @@ A dbt developer should be able to:
     not a replacement. Either way it reads dbt's artifacts (`semantic_manifest.json`,
     `manifest.json`, `catalog.json`, `run_results.json`). This reverses the earlier rule that
     Publisher never runs dbt.
-  - **dlt** (the ingest design (`docs/ingest-design.md`, proposed in #2476, not yet on main)): raw data lands in a DuckLake catalog through the admin API's
+  - **dlt** ([ingest](ingest-design.md)): raw data lands in a DuckLake catalog through the admin API's
     loads ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)); the `dlt-sync`
     skill runs a dlt pipeline locally and lands each stream that way today. Planned: ingestion
     declared in the package with `#(pipeline) dlt=`, which Publisher runs as a pipeline child.
@@ -1020,6 +1020,6 @@ Input welcome, especially from teams running dbt below Malloy in production.
   persisted source? This decides how much of `ref()` Lane A replaces.
 - **Where tests are declared:** answered in [the testing design](testing-design.md), which tags
   `query:` statements in `*.test.malloy` files and leaves a `test:` statement for later.
-- **Freshness objectives on one node:** moved to [freshness](freshness.md) (refresh rule 10, and
-  Decision 4).
+- **Freshness objectives on one node:** moved to [freshness](freshness.md): the planned freshness design v1 keeps
+  each table inside its window, and reports when each is next due.
 - **Ossie as the default dbt input,** once 0.3 stabilises and dbt emits it.

@@ -7,18 +7,15 @@
  * rebind cannot recompile the file, and keeps its last good model), add
  * rows to `up_side`, and make every catalog read of `up_side` fail.
  *
- * Before, a failed read counted as unchanged: `side` kept serving its last
- * build. Now it is not known to be unchanged, so:
- * - `side` stops serving its table (`upstream_unread`) and answers live,
- *   rows equal to live (the rows added after the build included);
- * - `gone` still reads `incompatible` (`upstream_altered`), `kept` still
- *   serves: only the unconfirmed source is withdrawn;
- * - the `model-recompile-failed` warning says `up_side` could not be read;
- * - a plan derivation in the meantime does not hand `side` back;
- * - once a read succeeds and finds `up_side` unchanged, the next rebind
- *   (an unchanged manifest's) serves `side` from its table again;
- * - a withdrawal that throws before it can tell which tables withdraws
- *   every stored table of the kept file, as unread.
+ * Since 0.25.0 (docs/inputs.md, §5, "A source is refused only when no
+ * binding satisfies its contract"; inputs PR 2b, I8) a stored table within
+ * its freshness bound keeps serving whatever its upstream did, changed or
+ * unread: nothing is withdrawn to live. So:
+ * - `side`, `gone` and `kept` keep answering from their tables;
+ * - no serve verdict reads `upstream_unread` or `upstream_altered`;
+ * - the `model-recompile-failed` warning names the file and its sources,
+ *   and the compile error;
+ * - a plan derivation takes nothing out of serving.
  *
  * DuckDB, in process: the read's failure is injected on the warehouse
  * connection's `DESCRIBE` of `up_side` alone.
@@ -85,7 +82,7 @@ const LIVE_SIDE = Q("side_live");
 
 type Answer = { rows: unknown; kind?: string } | { error: string };
 
-describe("N-07: a kept file whose upstream read fails answers live, until a read succeeds", () => {
+describe("N-07: a kept file whose upstream read fails keeps serving its stored tables within their bound", () => {
    let restore: () => void;
    let root: string;
    let env: Environment;
@@ -254,21 +251,16 @@ describe("N-07: a kept file whose upstream read fails answers live, until a read
       expect(pkg.getModel("m.malloy")!.getCompilationError()).toBeUndefined();
    });
 
-   it("answers side live, equal to live, never from its last build", () => {
-      expect(liveSide).toMatchObject({
-         rows: [
-            { cat: "e", n_text: "2" },
-            { cat: "f", n_text: "1" },
-            { cat: "g", n_text: "1" },
-         ],
-      });
-      expect(after.side).not.toMatchObject({ kind: "materialized" });
+   it("answers side from its last build, within its bound, though its upstream read fails", () => {
+      expect(after.side).toMatchObject({ kind: "materialized" });
       expect((after.side as { rows: unknown }).rows).toEqual(
-         (liveSide as { rows: unknown }).rows,
+         (before.side as { rows: unknown }).rows,
       );
+      // Live has the rows added since; the table, within its bound, does not.
+      expect((liveSide as { rows: unknown[] }).rows).toHaveLength(3);
    });
 
-   it("says why side answers live: its upstream is unread, not stale", async () => {
+   it("names no upstream_unread or stale skip for side", async () => {
       const result = await pkg
          .getModel("m.malloy")!
          .runQuery(
@@ -277,32 +269,15 @@ describe("N-07: a kept file whose upstream read fails answers live, until a read
             QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
          );
       const considered = result.path?.considered ?? [];
-      expect(considered).toContainEqual(
-         expect.objectContaining({
-            reason: "NOT_SERVED",
-            code: "upstream_unread",
-         }),
-      );
+      expect(considered.map((c) => c.code)).not.toContain("upstream_unread");
       expect(considered.map((c) => c.reason)).not.toContain("STALE");
+      expect(result.path?.servedBy.kind).toBe("materialized");
    });
 
-   it("reads side as upstream_unread, not as changed", () => {
-      const side = verdictOf("side");
-      expect(side).toMatchObject({
-         verdict: "live",
-         reason: "upstream_unread",
-      });
-      expect(side?.incompatibility).toBeUndefined();
-      expect(side?.message).toContain("is not known");
-   });
-
-   it("withdraws only the unconfirmed source: gone stays upstream_altered, kept serves", () => {
-      expect(verdictOf("gone")).toMatchObject({
-         verdict: "live",
-         reason: "incompatible",
-         incompatibility: { code: "upstream_altered" },
-      });
-      expect(verdictOf("kept")).toMatchObject({ verdict: "serves" });
+   it("withdraws nothing: gone, kept and side all serve", () => {
+      for (const name of ["gone", "kept", "side"]) {
+         expect(verdictOf(name)).toMatchObject({ verdict: "serves" });
+      }
       expect(after.kept).toEqual({
          rows: [
             { cat: "c", n_text: "1" },
@@ -310,68 +285,23 @@ describe("N-07: a kept file whose upstream read fails answers live, until a read
          ],
          kind: "materialized",
       });
-      expect("error" in after.gone).toBe(true);
+      expect(after.gone).toMatchObject({ kind: "materialized" });
    });
 
-   it("warns model-recompile-failed, naming the table it could not read", () => {
+   it("warns model-recompile-failed, naming the file's sources and its compile error", () => {
       const message = recompileWarning()?.message ?? "";
       expect(message).toContain("its sources (gone, kept, side, side_live)");
-      expect(message).toContain("Upstream table up_gone changed");
-      expect(message).toContain("Upstream table up_side could not be read");
-      expect(message).toContain("side answer live until a read");
-   });
-
-   it("serves side again at the next rebind once a read finds up_side unchanged", async () => {
-      fault.on = false;
-      await pkg.reloadAllModels(
-         pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
-         { ifChanged: true },
-      );
-      expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
-      expect(await ask(Q("side"))).toMatchObject({ kind: "materialized" });
-      // gone's upstream did change: it stays withdrawn, as changed.
-      expect(verdictOf("gone")).toMatchObject({
-         reason: "incompatible",
-         incompatibility: { code: "upstream_altered" },
-      });
-      const message = recompileWarning()?.message ?? "";
+      expect(message).toContain("up_gone");
       expect(message).not.toContain("could not be read");
-      expect(message).toContain("Upstream table up_gone changed");
+      expect(message).not.toContain("answer live");
    });
 
-   it("withdraws every stored table of the kept file when the read cannot tell which", async () => {
-      (
-         pkg as unknown as { readChangedUpstreams: () => Promise<never> }
-      ).readChangedUpstreams = () => Promise.reject(new Error("boom"));
-      const withdrawn = await pkg.withdrawChangedUpstreams({
-         modelPaths: ["m.malloy"],
-      });
-      expect(withdrawn.unread).toEqual({
-         sources: ["kept", "side"],
-         tables: undefined,
-      });
-      expect(verdictOf("kept")).toMatchObject({ reason: "upstream_unread" });
-      expect(verdictOf("side")).toMatchObject({ reason: "upstream_unread" });
-      expect(verdictOf("gone")).toMatchObject({ reason: "incompatible" });
-      expect(await ask(Q("kept"))).not.toMatchObject({ kind: "materialized" });
-   });
-
-   it("keeps side withdrawn across a plan derivation while the read fails", async () => {
-      delete (pkg as unknown as { readChangedUpstreams?: unknown })
-         .readChangedUpstreams;
-      fault.on = true;
-      await pkg.reloadAllModels(
-         pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
-      );
+   it("takes nothing out of serving across a plan derivation", async () => {
       expect(verdictOf("kept")).toMatchObject({ verdict: "serves" });
-      expect(verdictOf("side")).toMatchObject({ reason: "upstream_unread" });
+      expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
+      expect(await ask(Q("kept"))).toMatchObject({ kind: "materialized" });
       pkg.markBuildPlanStale();
       await pkg.refreshBuildPlan();
-      // Never from its old table: it still answers live, equal to live.
-      const side = await ask(Q("side"));
-      expect(side).not.toMatchObject({ kind: "materialized" });
-      expect((side as { rows: unknown }).rows).toEqual(
-         (liveSide as { rows: unknown }).rows,
-      );
+      expect(await ask(Q("side"))).toMatchObject({ kind: "materialized" });
    });
 });

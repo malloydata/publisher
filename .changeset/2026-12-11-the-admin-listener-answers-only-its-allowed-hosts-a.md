@@ -12,4 +12,4 @@ The admin listener answers only its allowed hosts and same-origin browsers
 - A client must not send a foreign `Origin`. A browser page served from another origin, such as a dev server on `localhost:3000`, is now refused.
 - A proxy that rewrites `Host` owns the host check, and a browser behind a TLS-terminating proxy is refused, because its `Origin` is `https` and the listener's is `http`. There is no setting to allow either.
 
-See [docs/ducklake.md](docs/ducklake.md#managing-ducklake-catalogs-the-admin-api) and [docs/security-posture.md](docs/security-posture.md).
+See [docs/ducklake.md](https://github.com/malloydata/publisher/blob/main/docs/ducklake.md#managing-ducklake-catalogs-the-admin-api) and [docs/security-posture.md](https://github.com/malloydata/publisher/blob/main/docs/security-posture.md).

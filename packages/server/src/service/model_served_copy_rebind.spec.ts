@@ -286,7 +286,7 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       ).not.toBe(compileInputOf(BINDING));
    });
 
-   it("leaves a table past its window out of what the copy reports served, before any commit recompiles it", async () => {
+   it("keeps a table past its window and within its bound served, and leaves one past its bound out of what the copy reports served, before any commit recompiles it", async () => {
       const { model } = await buildModel(PLAIN, STORED);
       const id = SourceMap.of(
          (model as unknown as { modelDef: unknown }).modelDef,
@@ -305,9 +305,13 @@ describe("a served copy compiles once per thing it is compiled from", () => {
          await model.prepareServedCopy();
          expect(model.servedCopySourceIDs()).toEqual(new Set([id]));
          const seen = compileCount();
-         // Past the edge, with no commit at it yet: the kept copy still
-         // re-roots the table, but what it reports leaves it out.
+         // Past the window (60s) and within the default bound (120s): still
+         // served, marked stale.
          setSystemTime(new Date(start + 20_000));
+         expect(model.servedCopySourceIDs()).toEqual(new Set([id]));
+         // Past the bound, with no commit at it yet: the kept copy still
+         // re-roots the table, but what it reports leaves it out.
+         setSystemTime(new Date(start + 80_000));
          expect(model.servedCopySourceIDs()).toEqual(new Set());
          expect(compileCount()).toBe(seen);
          // A query pinned now compiles its own copy without the table.

@@ -29,11 +29,8 @@
  * live would not give.
  */
 
-import type {
-   ModelMaterializer,
-   PreparedResult,
-   Result,
-} from "@malloydata/malloy";
+import type { ModelMaterializer, Result } from "@malloydata/malloy";
+import { compileFacts, type CompileFacts } from "../compile_facts";
 import {
    markedTarget,
    type ExtractQueryTarget,
@@ -55,9 +52,9 @@ interface Compiled {
    sourceArguments?: unknown;
 }
 
-/** `prepared`'s drill metadata, as {@link LiveCall} reads it. */
-export function liveCallOf(prepared: PreparedResult): LiveCall | undefined {
-   const inner = (prepared as unknown as { inner?: Compiled }).inner;
+/** A compile's drill metadata, as {@link LiveCall} reads it. */
+export function liveCallOf(compiled: CompileFacts): LiveCall | undefined {
+   const inner = compiled.metadata as Compiled;
    const root = inner?.structs?.[inner.structs.length - 1];
    if (!inner || !root?.resultMetadata) return undefined;
    return structuredClone({
@@ -86,9 +83,7 @@ export async function compiledLiveCall(
    text: string,
 ): Promise<LiveCall | undefined> {
    try {
-      return liveCallOf(
-         await model.loadRestrictedQuery(text).getPreparedResult(),
-      );
+      return liveCallOf(await compileFacts(model.loadRestrictedQuery(text)));
    } catch {
       return undefined;
    }

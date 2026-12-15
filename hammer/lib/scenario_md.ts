@@ -1096,9 +1096,10 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                    : attrs.clear
                      ? "clear"
                      : "full";
-            // `fresh=<seconds>` / `asof=<iso>` / `fallback=<live|stale_ok>`
-            // stamp freshness fields onto each bound entry — for exercising the
-            // freshness gate (age = now - asof vs the window).
+            // `asof=<iso>` stamps each bound entry's `dataAsOf`, for exercising
+            // the freshness gate (age = now - asof vs the declared window).
+            // `fresh=<seconds>` / `fallback=<live|stale_ok>` stamp the window
+            // and fallback a host sent before 0.25.0, which Publisher ignores.
             steps.push({
                kind: "bind",
                pub,
@@ -1620,10 +1621,10 @@ function parseOrchestratedBody(body: string[]): {
  *   cannot look up its `sourceEntityId` and uses the source name as the handle.
  *   Say it out loud in the markdown: without the attribute an unknown source is
  *   a typo and still throws.
- * - `fallback=<live|stale_ok>`, `asof=<iso>`, `fresh=<seconds>` — stamp the
- *   freshness fields on THIS entry. `## Bind` stamps every entry with one value,
- *   so a MIXED set is only expressible here — and mixed is the normal case for a
- *   host, since it stamps per generation.
+ * - `asof=<iso>` — stamp THIS entry's `dataAsOf`, the age its source's declared
+ *   freshness is measured from. `fallback=<live|stale_ok>` and
+ *   `fresh=<seconds>` stamp the window and fallback a host sent before 0.25.0,
+ *   which Publisher now ignores: a scenario sends them to prove so.
  */
 function parseManifestBody(body: string[]): ManifestEntrySpec[] {
    const out: ManifestEntrySpec[] = [];
@@ -3007,7 +3008,8 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                         : await source.latestManifestEntries(step.pkg);
                   // Stamp freshness fields onto each entry when requested, so the
                   // scenario can drive the age-vs-window gate (dataAsOf is the age
-                  // anchor; the window + fallback decide stale handling).
+                  // anchor; the declared window and fallback decide stale
+                  // handling, and a stamped window or fallback is ignored).
                   if (step.asof || step.fresh !== undefined || step.fallback) {
                      for (const e of Object.values(entries)) {
                         const entry = e as Record<string, unknown>;

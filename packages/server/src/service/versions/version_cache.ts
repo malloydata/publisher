@@ -1,6 +1,12 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   outsideAnyLoad,
+   waitUnlessAborted,
+   withPackageLoadDeadline,
+} from "../package_load_deadline";
+
 /**
  * A load that finished after its version was evicted. Its result was
  * released rather than cached; the caller resolves the version again, which
@@ -43,8 +49,13 @@ export class VersionCache<T> {
    private readonly loading = new Map<string, Promise<T>>();
    /** Bumped by every evict, so a load in flight can tell it was overtaken. */
    private readonly generations = new Map<string, number>();
+   /** When each loaded version was last served from the cache ({@link get}), or cached. */
+   private readonly lastUsed = new Map<string, number>();
 
-   constructor(private readonly hooks: VersionCacheHooks<T>) {}
+   constructor(
+      private readonly hooks: VersionCacheHooks<T>,
+      private readonly now: () => number = Date.now,
+   ) {}
 
    /** The loaded version, without loading it. */
    peek(packageName: string, versionId: string): T | undefined {
@@ -55,27 +66,57 @@ export class VersionCache<T> {
       return this.loaded.has(key(packageName, versionId));
    }
 
-   /** The loaded version, loading it first if it is not. */
+   /**
+    * The loaded version, loading it first if it is not. A load is shared by
+    * every caller that asks while it runs, so it runs outside any caller's
+    * package load (package_load_deadline.ts), under a deadline of its own:
+    * a caller cancelled (its deadline, its client gone) stops waiting for
+    * it, and never stops it for the others.
+    */
    async get(packageName: string, versionId: string): Promise<T> {
       const k = key(packageName, versionId);
       const ready = this.loaded.get(k);
-      if (ready !== undefined) return ready;
+      if (ready !== undefined) {
+         this.lastUsed.set(k, this.now());
+         return ready;
+      }
       const inFlight = this.loading.get(k);
-      if (inFlight) return inFlight;
+      if (inFlight) return this.waitFor(inFlight);
 
       const generation = this.generations.get(k) ?? 0;
       const entry: { load?: Promise<T> } = {};
-      entry.load = (async () => {
+      entry.load = outsideAnyLoad(async () => {
          // Yield first, so the entry is registered below before anything in
          // here can settle, even a load that throws synchronously.
          await Promise.resolve();
          try {
-            const value = await this.hooks.load(packageName, versionId);
+            // Its own deadline, from its start, so what precedes the compile
+            // (restoring missing files, waiting for the files lock) is
+            // bounded and cancelled too, never a caller's deadline.
+            // A version the hook returned, though the deadline then refused
+            // the load (it passed during the binds after the compile), is
+            // released: nothing caches or serves it.
+            let produced: { value: T } | undefined;
+            const value = await withPackageLoadDeadline(
+               packageName,
+               async () => {
+                  const loaded = await this.hooks.load(packageName, versionId);
+                  produced = { value: loaded };
+                  return loaded;
+               },
+               { startedAt: performance.now() },
+            ).catch((error: unknown) => {
+               if (produced) {
+                  this.hooks.release(packageName, versionId, produced.value);
+               }
+               throw error;
+            });
             if ((this.generations.get(k) ?? 0) !== generation) {
                this.hooks.release(packageName, versionId, value);
                throw new VersionEvictedDuringLoadError(packageName, versionId);
             }
             this.loaded.set(k, value);
+            this.lastUsed.set(k, this.now());
             this.hooks.loaded?.(packageName, versionId, value);
             return value;
          } finally {
@@ -83,9 +124,19 @@ export class VersionCache<T> {
             // take the slot.
             if (this.loading.get(k) === entry.load) this.loading.delete(k);
          }
-      })();
+      });
       this.loading.set(k, entry.load);
-      return entry.load;
+      // Settled here whatever the waiters do, so a waiter that stops waiting
+      // leaves no unhandled rejection behind.
+      entry.load.catch(() => undefined);
+      return this.waitFor(entry.load);
+   }
+
+   /** `load`, unless the caller's package load is cancelled first. */
+   private waitFor(load: Promise<T>): Promise<T> {
+      return waitUnlessAborted("waiting for the version to load", load, () => {
+         // Another caller's: the load keeps its result.
+      });
    }
 
    /**
@@ -99,6 +150,7 @@ export class VersionCache<T> {
          return;
       }
       this.loaded.set(k, value);
+      this.lastUsed.set(k, this.now());
    }
 
    /**
@@ -114,6 +166,7 @@ export class VersionCache<T> {
       const value = this.loaded.get(k);
       if (value === undefined) return;
       this.loaded.delete(k);
+      this.lastUsed.delete(k);
       this.hooks.release(packageName, versionId, value);
    }
 
@@ -129,7 +182,37 @@ export class VersionCache<T> {
       this.loading.delete(k);
       const value = this.loaded.get(k);
       this.loaded.delete(k);
+      this.lastUsed.delete(k);
       return value;
+   }
+
+   /** The version's generation: bumped by every evict, detach and replace. */
+   generationOf(packageName: string, versionId: string): number {
+      return this.generations.get(key(packageName, versionId)) ?? 0;
+   }
+
+   /**
+    * Serve `value`, loaded off the cache, in place of the copy cached now,
+    * unless an evict, a detach or another replace overtook `generation`
+    * (read before `value` began loading): then nothing changes and this
+    * answers undefined, and the caller releases `value`. Otherwise answers
+    * the copy it replaced, which the caller releases. A load in flight is
+    * overtaken, as by an evict.
+    */
+   replaceIfGeneration(
+      packageName: string,
+      versionId: string,
+      value: T,
+      generation: number,
+   ): { previous: T | undefined } | undefined {
+      const k = key(packageName, versionId);
+      if ((this.generations.get(k) ?? 0) !== generation) return undefined;
+      this.generations.set(k, generation + 1);
+      this.loading.delete(k);
+      const previous = this.loaded.get(k);
+      this.loaded.set(k, value);
+      this.lastUsed.set(k, this.now());
+      return { previous };
    }
 
    /** Evict every version of every package, loaded or loading. */
@@ -157,6 +240,26 @@ export class VersionCache<T> {
       return [...this.loaded.keys()]
          .filter((k) => k.startsWith(prefix))
          .map((k) => k.slice(prefix.length));
+   }
+
+   /**
+    * The versions loaded now with when each was last served from the cache
+    * (or cached), least recently used first.
+    */
+   leastRecentlyUsed(): {
+      packageName: string;
+      versionId: string;
+      loaded: T;
+      lastUsedAt: number;
+   }[] {
+      return this.entries()
+         .map(([packageName, versionId, loaded]) => ({
+            packageName,
+            versionId,
+            loaded,
+            lastUsedAt: this.lastUsed.get(key(packageName, versionId)) ?? 0,
+         }))
+         .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
    }
 
    /** The versions loaded now, as `[packageName, versionId, loaded]`. */

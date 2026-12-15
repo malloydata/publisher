@@ -375,7 +375,6 @@ describe("materializationSummary", () => {
       for (const reason of [
          "connection_cannot_hold_table",
          "materialization_off",
-         "upstream_unread",
       ] as const) {
          const orders = source({ name: "orders" });
          const summary = materializationSummary(

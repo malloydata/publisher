@@ -313,8 +313,9 @@ export interface PackageMaterializationConfig {
 
 /**
  * The manifest's `materialization.freshness`. A `window` that is not a
- * positive duration, or a `fallback` other than `live` or `stale_ok` (the
- * retired `fail` included), throws, which fails the load (a publish answers
+ * positive duration, or a `fallback` other than `live` or `refuse` (the
+ * retired `fail` included; the retired `stale_ok` still reads, with its
+ * load warning `freshness-stale-ok-retired`), throws, which fails the load (a publish answers
  * 400, as the same mistake on an annotation does): it is refused, never
  * dropped or read as another value.
  */

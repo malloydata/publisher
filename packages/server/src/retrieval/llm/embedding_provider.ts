@@ -12,6 +12,7 @@ import { loadedRetrievalConfig } from "../config";
 import { credentialStatus, type CredentialStatus } from "./credential_file";
 import { createEmbeddingModel } from "./registry";
 import type { EmbeddingModel } from "./types";
+import { assertTestSeam } from "../../test_seam";
 
 export {
    EMBEDDING_BATCH_TIMEOUT_MS,
@@ -110,10 +111,12 @@ export function embeddingCredential(): CredentialStatus | undefined {
 export function _setEmbeddingProviderForTests(
    provider: EmbeddingModel | null,
 ): void {
+   assertTestSeam("_setEmbeddingProviderForTests");
    testOverride = { provider };
 }
 
 export function _clearEmbeddingProviderForTests(): void {
+   assertTestSeam("_clearEmbeddingProviderForTests");
    testOverride = null;
    cached = null;
 }

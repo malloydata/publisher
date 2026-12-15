@@ -28,6 +28,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { externalEnv } from "../settings";
 import { duckDBInstanceId } from "./duckdb_lockdown";
 import { destinationThreadsOf } from "./duckdb_session_setup";
+import { assertTestSeam } from "../test_seam";
 
 /** What the gate observed while one metered statement ran. */
 export interface StatementTiming {
@@ -181,6 +182,7 @@ export function wallClockMs(): number {
  * microsecond starts from a fresh sync rather than one up to a minute old.
  */
 export function resyncWallClockForTesting(): void {
+   assertTestSeam("resyncWallClockForTesting");
    clockOffset = syncClock();
    clockSyncedAt = performance.now();
 }
@@ -270,6 +272,7 @@ let nativeCalls = 0;
 
 /** Statements queued at or holding `connection`'s gate; for a test to wait on. */
 export function sessionQueueDepthForTests(connection: object): number {
+   assertTestSeam("sessionQueueDepthForTests");
    return sessionLoad.get(connection) ?? 0;
 }
 

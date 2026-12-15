@@ -67,5 +67,6 @@ export async function buildDatabaseDelta(
       }),
       manifest,
       upstreamReuse: request.upstreamReuse,
+      schemaReader: connection,
    });
 }

@@ -906,6 +906,42 @@ source: mz_free(threshold::number) is base -> { aggregate: c is count() }
    );
 
    it(
+      "derives neverLive on a refused source and a planned entry from a refuse fallback, never from the kind (divergence 2)",
+      async () => {
+         const pkg = await packages.create(`##! experimental.persistence
+##! experimental.givens
+
+given: tenant :: string is 'acme'
+source: base is duckdb.sql("SELECT 1 AS amount, 'acme' AS tenant")
+
+#(materialize) name="mz_given" freshness.fallback="refuse"
+source: mz_given is base -> { where: tenant = $tenant; aggregate: c is count() }
+
+#(materialize) name="mz_live" freshness.fallback="live"
+source: mz_live is base -> { where: tenant = $tenant; aggregate: c is count() }
+
+#(materialize) name="ok_refuse" freshness.fallback="refuse"
+source: ok_refuse is base -> { aggregate: c is count() }
+
+#(materialize) name="ok_live"
+source: ok_live is base -> { aggregate: c is count() }
+`);
+         const { plan } = await computePackageBuildPlan(pkg);
+         const refused = Object.fromEntries(
+            Object.values(plan?.refusedSources ?? {}).map((r) => [r.name, r]),
+         );
+         expect(refused.mz_given?.neverLive).toBe(true);
+         expect(refused.mz_live).not.toHaveProperty("neverLive");
+         const planned = Object.fromEntries(
+            Object.values(plan?.sources ?? {}).map((e) => [e.name, e]),
+         );
+         expect(planned.ok_refuse?.neverLive).toBe(true);
+         expect(planned.ok_live).not.toHaveProperty("neverLive");
+      },
+      { timeout: 20000 },
+   );
+
+   it(
       "represents a given-referencing refusal without SQL or a content address (the reason a separate collection exists)",
       async () => {
          // Refused on the compiled source's IR alone (a non-empty given-usage

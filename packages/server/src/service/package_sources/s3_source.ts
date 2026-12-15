@@ -10,7 +10,12 @@ import {
    assertSafeEnvironmentPath,
    safeJoinUnderRoot,
 } from "../../path_safety";
-import type { PackageFetchOptions, PackageSource } from "./types";
+import {
+   settledOrThrow,
+   unlessAborted,
+   type PackageFetchOptions,
+   type PackageSource,
+} from "./types";
 import { downloadAndUnzip } from "./zip";
 
 /** An `s3://bucket/prefix` location (a `.zip` key is one archive). */
@@ -58,8 +63,13 @@ export class S3PackageSource implements PackageSource {
    async fetch(
       s3Path: string,
       absoluteDirPath: string,
-      { environmentName }: PackageFetchOptions,
+      { environmentName, signal }: PackageFetchOptions,
    ): Promise<void> {
+      signal?.throwIfAborted();
+      // Each request is aborted with the load, and the load does not wait
+      // on one that does not stop (resolving credentials ignores the
+      // abortSignal).
+      const abort = signal ? { abortSignal: signal } : {};
       const isCompressedFile = s3Path.endsWith(".zip");
       assertSafeEnvironmentPath(absoluteDirPath);
       const trimmedPath = s3Path.slice(5);
@@ -78,7 +88,13 @@ export class S3PackageSource implements PackageSource {
                Bucket: bucketName,
                Key: prefix,
             });
-            const item = await s3Client.send(command);
+            // Before the request: a cancel during the mkdir above starts no
+            // credential lookup or request.
+            signal?.throwIfAborted();
+            const item = await unlessAborted(
+               s3Client.send(command, abort),
+               signal,
+            );
             if (!item.Body) {
                throw new EnvironmentNotFoundError(
                   `Environment ${environmentName} not found in ${s3Path}`,
@@ -90,10 +106,16 @@ export class S3PackageSource implements PackageSource {
          return;
       }
 
-      const objects = await s3Client.listObjectsV2({
-         Bucket: bucketName,
-         Prefix: prefix,
-      });
+      const objects = await unlessAborted(
+         s3Client.listObjectsV2(
+            {
+               Bucket: bucketName,
+               Prefix: prefix,
+            },
+            abort,
+         ),
+         signal,
+      );
       await fs.promises.rm(absoluteDirPath, { recursive: true, force: true });
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
 
@@ -102,8 +124,10 @@ export class S3PackageSource implements PackageSource {
             `Environment ${environmentName} not found in ${s3Path}`,
          );
       }
-      await Promise.all(
-         objects.Contents?.map(async (object) => {
+      // Every file's task settles before a failure is answered (see
+      // settledOrThrow).
+      await settledOrThrow(
+         objects.Contents.map(async (object) => {
             const key = object.Key;
             if (!key) {
                return;
@@ -126,7 +150,13 @@ export class S3PackageSource implements PackageSource {
                Bucket: bucketName,
                Key: key,
             });
-            const item = await s3Client.send(command);
+            // Before the request: a cancel during the mkdir above starts no
+            // credential lookup or request.
+            signal?.throwIfAborted();
+            const item = await unlessAborted(
+               s3Client.send(command, abort),
+               signal,
+            );
             if (!item.Body) {
                return;
             }

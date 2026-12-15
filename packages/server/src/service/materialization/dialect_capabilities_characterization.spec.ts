@@ -24,10 +24,8 @@ import {
 } from "./plan/incremental_policy";
 import type { IncrementalDeclaration } from "./domain/incremental";
 import { planModelMaterialize } from "./plan/materialize_plan";
-import {
-   capturedDatabaseSchema,
-   swapIntoPlace,
-} from "./run/database_build_strategy";
+import { swapIntoPlace } from "./run/database_build_strategy";
+import { capturedDatabaseSchema } from "./run/database_schema_capture";
 import {
    planIncrementalStep,
    type DeltaTarget,

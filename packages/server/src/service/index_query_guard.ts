@@ -145,23 +145,17 @@ function boundAtPin(
    plan: IndexGuardPlan | undefined,
 ): boolean {
    const { snapshot } = pinned;
-   const withdrawn = snapshot.withdrawn;
    if (
       snapshot.bindings.some(
          (b) =>
             (b.kind === "materialize" || b.kind === "persist") &&
-            (b.sourceIDs ?? []).includes(sourceID) &&
-            !withdrawn?.has(b.virtualHandle),
+            (b.sourceIDs ?? []).includes(sourceID),
       )
    ) {
       return true;
    }
    const entityId = plan?.plannedEntityId(sourceID);
-   return (
-      entityId !== undefined &&
-      entityId in snapshot.entries &&
-      !withdrawn?.has(entityId)
-   );
+   return entityId !== undefined && entityId in snapshot.entries;
 }
 
 /**

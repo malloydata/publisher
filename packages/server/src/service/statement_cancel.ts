@@ -23,6 +23,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { QueryCancelledError } from "../errors";
+import { holdQuerySlotUntil } from "../query_concurrency";
 
 const statementSignal = new AsyncLocalStorage<AbortSignal>();
 
@@ -82,12 +83,21 @@ export function noteQueryDialect(dialect: () => Promise<string | undefined>) {
  * ends or when `signal` aborts, whichever is first: for a driver call that
  * takes no `abortSignal`, so its caller answers at the deadline or the
  * disconnect even where the driver runs on (DuckDB's is interrupted). The
- * abort rejects with `signal.reason`.
+ * abort rejects with `signal.reason`. The request's query slot and running
+ * count stay held until the call itself settles (holdQuerySlotUntil), so the
+ * concurrency cap and the memory governor still see work the database is
+ * doing after the answer.
  */
 export async function raceStatementAbort<T>(
    signal: AbortSignal,
    call: () => Promise<T>,
+   /** The connection's dialect, for the warning a slot released at its bound logs. */
+   dialect?: string,
 ): Promise<T> {
+   // Aborted before the call starts (a disconnect during the connection
+   // lookup): the request's slot may already be released, so a call started
+   // now would run on with nothing holding it. Never start it.
+   if (signal.aborted) throw signal.reason;
    let onAbort: (() => void) | undefined;
    const aborted = new Promise<never>((_resolve, reject) => {
       onAbort = () => reject(signal.reason);
@@ -95,7 +105,9 @@ export async function raceStatementAbort<T>(
       else signal.addEventListener("abort", onAbort, { once: true });
    });
    try {
-      return await Promise.race([withStatementAbort(signal, call), aborted]);
+      const work = withStatementAbort(signal, call);
+      holdQuerySlotUntil(work, dialect);
+      return await Promise.race([work, aborted]);
    } finally {
       if (onAbort) signal.removeEventListener("abort", onAbort);
    }

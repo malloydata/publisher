@@ -84,6 +84,8 @@ export interface MetricsHarness {
    ): Promise<{ count: number; sum: number; boundaries: number[] }>;
    /** The attribute set of every data point recorded for the named metric. */
    collectAttributes(name: string): Promise<Record<string, unknown>[]>;
+   /** The help text (OTel description) of the named metric, once it has recorded a point. */
+   collectDescription(name: string): Promise<string | undefined>;
    /**
     * Every counter's sum and every histogram's count recorded so far, by
     * `<name>{<attributes as JSON>}`: a snapshot of the whole registry, for a
@@ -170,6 +172,17 @@ export async function startMetricsHarness(): Promise<MetricsHarness> {
                   ),
                ),
          );
+      },
+      async collectDescription(name: string) {
+         const result = await reader.collect();
+         for (const scope of result.resourceMetrics.scopeMetrics) {
+            for (const metric of scope.metrics) {
+               if (metric.descriptor.name === name) {
+                  return metric.descriptor.description;
+               }
+            }
+         }
+         return undefined;
       },
       async collectAll(): Promise<Record<string, number>> {
          const result = await reader.collect();
