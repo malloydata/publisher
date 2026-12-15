@@ -53,7 +53,7 @@ class Registry(unittest.TestCase):
             self.assertTrue(b.startswith("scored sc-") and b.endswith(
                 "for 1 of 2 questions (1 on the first source returned). 0 more needed a second search, 0 a listing, "
                 "1 never got it. 0 questions have no field to search for. 2 could not be judged. Searches were "
-                "ranked by: lexical.\n"), b)
+                "ranked by: lexical, top hits only (no model picked the fields).\n"), b)
             sa, sb = a.split()[1].rstrip(":"), b.split()[1].rstrip(":")
             self.assertNotEqual(sa, sb)
             code, said = box("compare", "--base", sa, "--candidate", sb)

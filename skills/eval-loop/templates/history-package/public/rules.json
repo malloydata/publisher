@@ -585,6 +585,12 @@
     "words": "an agent reads the model as it is, then every question is asked and scored"
    }
   },
+  "picked": {
+   "": "",
+   "degraded": "the server's model picked the fields of some answers and not of others",
+   "model": "fields picked by the server's model",
+   "none": "top hits only (no model picked the fields)"
+  },
   "ranked": {
    "": "not recorded",
    "lexical": "lexical",
@@ -596,7 +602,7 @@
    "main": "The first search put everything a right answer reads on one source for {first_search} of {of} question{s} ({rank1} on the first source returned). {later_search} more needed a second search, {listing} a listing, {never_said}. {no_route} question{s_no} {have} no field to search for.",
    "never": "{never} never got it",
    "never_named": "{never} never got it from a search or a listing ({named} of them read the field's name in a description or a package guide that came back)",
-   "ranked": " Searches were ranked by: {ranked}.",
+   "ranked": " Searches were ranked by: {ranked}{picked}.",
    "undecided": " {undecided} could not be judged."
   },
   "settled": {

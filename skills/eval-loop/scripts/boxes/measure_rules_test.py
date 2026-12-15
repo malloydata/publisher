@@ -176,5 +176,45 @@ class TheQueryAnAnswerRestsOn(unittest.TestCase):
         self.assertEqual(set(M.FINAL_QUERY_SOURCES), {"lead_figure", "declared", "last_ok", "last"})
 
 
+class WhoPickedTheFields(unittest.TestCase):
+    """The owner, 2026-12-14: every search number so far was measured with no model configured, and no number
+    said so. A get_context answer says whether the server's model picked its fields. That is read from the
+    answer, never from what was configured."""
+
+    def test_an_answer_says_whether_the_servers_model_picked_its_fields(self):
+        from boxes import measure_rules as mr
+        base = {"retrieval": "semantic", "ranking": "relevance", "sources": []}
+        self.assertEqual(mr.picked({**base, "judge_model": "anthropic/claude-haiku"}), "model")
+        # No model configured: the server serves each target's top hits. `ranking` still reads relevance.
+        self.assertEqual(mr.picked({**base, "judge_model": "off"}), "none")
+        self.assertEqual(mr.picked(base), "none")
+        # A model is configured and its ranking step did not answer, in whole or for one source.
+        on = {**base, "judge_model": "anthropic/claude-haiku"}
+        self.assertEqual(mr.picked({**on, "ranking": "search"}), "degraded")
+        self.assertEqual(mr.picked({**on, "warnings": ["The final ranking step was unavailable, so these results are "
+                                                       "the top few search matches without it."]}), "degraded")
+        self.assertEqual(mr.picked({**on, "warnings": ["Source orders was not ranked because this request reached its "
+                                                       "limit on model calls, so ..."]}), "degraded")
+        unchecked = {**on, "sources": [{"entities": [{"entity_id": "measure:s:total", "matched_targets": [
+            {"search_text": "revenue", "match_reason": "A top search match for \"revenue\", served without the final "
+                                                       "ranking step's check."}]}]}]}
+        self.assertEqual(mr.picked(unchecked), "degraded")
+        # An answer that ranked nothing says nothing about a picker.
+        self.assertEqual(mr.picked({"retrieval": "indexing"}), "")
+        self.assertEqual(mr.picked(None), "")
+
+    def test_the_mode_of_a_check_is_what_its_answers_said(self):
+        from boxes import measure_rules as mr
+        self.assertEqual(mr.search_mode_said([("lexical", "none")] * 3), "lexical")
+        self.assertEqual(mr.search_mode_said([("semantic", "model")] * 3), "semantic+model")
+        self.assertEqual(mr.search_mode_said([("semantic", "model"), ("semantic", "degraded")]), "semantic+model-in-part")
+        self.assertEqual(mr.search_mode_said([("semantic", "model"), ("lexical", "model")]), "mixed+model")
+        self.assertEqual(mr.search_mode_said([("semantic", "model"), ("semantic", "none")]), "semantic+model-in-part")
+        self.assertEqual(mr.search_mode_said([]), "")
+        self.assertEqual(mr.ranking_of("semantic+model"), "semantic")
+        self.assertEqual((mr.picker_of("semantic+model"), mr.picker_of("lexical"), mr.picker_of("lexical+model-in-part")),
+                         ("model", "none", "degraded"))
+
+
 if __name__ == "__main__":
     unittest.main()

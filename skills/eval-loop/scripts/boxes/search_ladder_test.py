@@ -217,6 +217,31 @@ class TheHeadline(unittest.TestCase):
         # With none, the sentence is as it was.
         self.assertIn("2 never got it. ", R.search_sentence(R.search_counts(rows[:3] + rows[-2:])))
 
+    def test_the_sentence_says_whether_the_servers_model_picked_the_fields(self):
+        """A check measured with no model configured serves each target's top hits only. Every number says
+        which it was, from what the answers reported."""
+        none = [call("ranked", ["source:orders:orders", "dimension:orders:status", "measure:orders:revenue"])]
+        none[0]["picked"] = "none"
+        model = [{**none[0], "picked": "model"}]
+        r1 = routes(route("orders", ["status", "revenue"], {"revenue": "measure"}))
+        self.assertEqual((R.search_ladder(none, r1)["picked_by"], R.search_ladder(model, r1)["picked_by"]), ("none", "model"))
+        # One call of a try picked by the model and one not: said as that, never as either.
+        self.assertEqual(R.search_ladder([*model, *none], r1)["picked_by"], "degraded")
+        self.assertEqual(R.search_ladder([{**none[0], "picked": "degraded"}], r1)["picked_by"], "degraded")
+        rows = [{"ladder": "first_search", "rank": 1, "ranked_by": "semantic", "picked_by": "model"}] * 2
+        self.assertTrue(R.search_sentence(R.search_counts(rows)).endswith(
+            "Searches were ranked by: embeddings, fields picked by the server's model."))
+        rows = [{"ladder": "first_search", "rank": 1, "ranked_by": "lexical", "picked_by": "none"}] * 2
+        self.assertTrue(R.search_sentence(R.search_counts(rows)).endswith(
+            "Searches were ranked by: lexical, top hits only (no model picked the fields)."))
+        mixed = [{"ladder": "first_search", "rank": 1, "ranked_by": "lexical", "picked_by": "none"},
+                 {"ladder": "never", "ranked_by": "lexical", "picked_by": "model"}]
+        self.assertIn("the server's model picked the fields of some answers and not of others",
+                      R.search_sentence(R.search_counts(mixed)))
+        # A reading that recorded nothing of it says nothing of it.
+        self.assertTrue(R.search_sentence(R.search_counts([{"ladder": "first_search", "rank": 1, "ranked_by": "lexical"}]))
+                        .endswith("Searches were ranked by: lexical."))
+
     def test_a_check_converted_from_an_older_record_says_so(self):
         rows = [{"ladder": "first_search", "rank": 1, "ranked_by": "lexical", "converted": True},
                 {"ladder": "never", "ranked_by": "lexical", "converted": True}]

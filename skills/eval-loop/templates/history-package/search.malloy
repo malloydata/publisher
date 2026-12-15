@@ -361,7 +361,8 @@ source: search_tries is search_try extend {
     group_by: scorecard_id, instrument, check_run, workflow_run_id, try_n, run, model_version, started_at
     aggregate: questions, by_first_search, on_first_source, by_later_search, by_listing_only, never_returned,
       named_in_description, no_route, model_gap, not_judged, converted_tries,
-      ranked is string_agg_distinct(ranked_by, ',')
+      ranked is string_agg_distinct(ranked_by, ','),
+      picked is string_agg_distinct(picked_by, ',')
     order_by: started_at, check_run, try_n
     limit: 5000
   }

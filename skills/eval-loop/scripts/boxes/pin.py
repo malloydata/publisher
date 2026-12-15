@@ -17,7 +17,7 @@ import pathlib
 import subprocess
 from typing import Any
 
-from boxes import golden_rules, pin_rules, values
+from boxes import golden_rules, measure_rules, pin_rules, values
 
 import check_findable  # noqa: E402
 import config  # noqa: E402
@@ -223,7 +223,13 @@ def subject_of_run(run: dict[str, Any]) -> values.Subject:
     return values.Subject(content_hash=content, environment=run.get("environment") or "",
                           package=run.get("package") or "", model_path=run.get("modelPath") or "",
                           mcp_url=ledger.public_url(run.get("mcpUrl")) or "", publisher=run.get("publisher") or "",
-                          search_mode=run.get("retrievalMode") or "lexical",
+                          # How its searches were ranked, and whether the server's model picked the fields:
+                          # the one model every answer of the run named (run_baseline.models_of_run).
+                          search_mode=(run.get("retrievalMode") or "lexical") + (
+                              measure_rules.MODEL_PICKED if isinstance(run.get("retrievalJudgeModel"), str)
+                              and run["retrievalJudgeModel"] not in ("", "off") else
+                              measure_rules.MODEL_IN_PART if isinstance(run.get("retrievalJudgeModel"), list)
+                              and any(x not in ("", "off") for x in run["retrievalJudgeModel"]) else ""),
                           gate=json.dumps(run.get("retrievalGate"), sort_keys=True) if isinstance(
                               run.get("retrievalGate"), (dict, list)) else str(run.get("retrievalGate") or ""),
                           version_id=pv.get("id"), model_repo=run.get("modelRepo") or "",

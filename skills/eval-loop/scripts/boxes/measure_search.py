@@ -107,6 +107,10 @@ def call_event(qid: str, args: dict[str, Any], payload: Any, error: str | None,
     mode = payload.get("retrieval") if isinstance(payload, dict) else None
     warnings = payload.get("warnings") if isinstance(payload, dict) else None
     extra: dict[str, Any] = {}
+    if isinstance(payload, dict) and error is None:
+        # Who picked the fields, as the answer says it: the model it names, and whether its ranking step answered.
+        extra.update(judge_model=payload.get("judge_model") or "off", ranking=payload.get("ranking"),
+                     picked=measure_rules.picked(payload))
     if isinstance(warnings, list):
         extra["warnings"] = [str(w) for w in warnings]
     if args.get("givens"):
@@ -260,7 +264,7 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
     if probe is not None:
         first = wait_ready(probe, send, f"{subject.environment}/{subject.package}",
                            say or (lambda line: print(f"# {line}", file=sys.stderr)), sleep, clock,
-                           expect=subject.search_mode if searches else "")
+                           expect=measure_rules.ranking_of(subject.search_mode) if searches else "")
     started = ledger.now()
     out = []
     for n, it in enumerate(items, 1):
@@ -288,7 +292,13 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
             progress(n, len(items))
     return values.Measurement(
         instrument=INSTRUMENT, workload_id=workload_id, subject_id=subject.id,
-        search_mode=subject.search_mode, started_at=started, ended_at=ledger.now(),
+        # What the answers said: how they were ranked, and whether the server's model picked the fields
+        # (measure_rules.search_mode_said). The Subject's pinned mode stands only when no call was ranked.
+        search_mode=measure_rules.search_mode_said(
+            (e.get("retrieval_mode") or "", e.get("picked") or "") for it in out for e in events_of(it)
+            if e.get("rankedSummary") is not None and any(x.get("search_text") for x in e.get("search_targets") or [])
+        ) or subject.search_mode,
+        started_at=started, ended_at=ledger.now(),
         finished=all(i["error"] is None or measure_rules.skipped(i) for i in out), items=out,
         settings={"scope": scope, **(settings or {})})
 

@@ -720,7 +720,14 @@ SEARCH_SENTENCE_UNDECIDED = " {undecided} could not be judged."
 # Said beside the sentence of a check convert_record.py made from one stored before this measure.
 SEARCH_CONVERTED = ("converted from an older record: one merged request a question, so it cannot show a second "
                     "search or a listing")
-SEARCH_SENTENCE_RANKED = " Searches were ranked by: {ranked}."
+SEARCH_SENTENCE_RANKED = " Searches were ranked by: {ranked}{picked}."
+# Who picked the fields of the answers, after the ranking (measure_rules.PICKED): the server's chat model,
+# or nobody (the server then serves each target's top 2 measures and top 5 dimensions). The two give
+# different answers to the same search, so the sentence says which, from what the answers reported.
+SEARCH_PICKED_WORDS = {"model": "fields picked by the server's model",
+                       "none": "top hits only (no model picked the fields)",
+                       "degraded": "the server's model picked the fields of some answers and not of others",
+                       "": ""}
 
 
 def no_route(routes: dict[str, Any] | None) -> str:
@@ -798,6 +805,14 @@ def ranked_by(calls: Iterable[dict[str, Any]]) -> str:
     return "" if not said else said.pop() if len(said) == 1 else "mixed"
 
 
+def picked_by(calls: Iterable[dict[str, Any]]) -> str:
+    """Who picked the fields of a try's ranked answers (SEARCH_PICKED_WORDS): `model` or `none` when every
+    one says the same, `degraded` when they differ or one says its ranking step did not answer, "" when
+    none says."""
+    said = {str(c.get("picked") or "") for c in calls if c.get("mode") == RANKED_CALL} - {""}
+    return "" if not said else said.pop() if len(said) == 1 else "degraded"
+
+
 def _read(calls: list[dict[str, Any]], routes: list[tuple[int, dict[str, Any]]]) -> dict[str, Any]:
     """`search_ladder` over one list of routes."""
     numbered = list(enumerate(calls))
@@ -856,7 +871,8 @@ def search_ladder(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | None
     kinds = {"searches": sum(1 for c in calls if c.get("mode") == RANKED_CALL),
              "listings": sum(1 for c in calls if c.get("mode") != RANKED_CALL)}
     base = {"route": None, "source": "", "rank": None, "call": None, "needs": [], "missing": [],
-            "first_missing": [], "by_listing": [], "ranked_by": ranked_by(calls), **kinds, "note": "",
+            "first_missing": [], "by_listing": [], "ranked_by": ranked_by(calls), "picked_by": picked_by(calls),
+            **kinds, "note": "",
             # For a question with no route: what it lacks, a definition the model could have or data nobody holds.
             "lacks": ""}
     if routes is None:
@@ -915,13 +931,15 @@ def search_counts(readings: Iterable[dict[str, Any]]) -> dict[str, Any]:
     rows = list(readings)
     n = {k: sum(1 for r in rows if r.get("ladder") == k) for k in (*SEARCH_STATUSES, SEARCH_UNDECIDED)}
     said = {r.get("ranked_by") or "" for r in rows if r.get("ladder") in SEARCH_LADDER} - {""}
+    picks = {r.get("picked_by") or "" for r in rows if r.get("ladder") in SEARCH_LADDER} - {""}
     return {**n, "of": sum(n[k] for k in SEARCH_LADDER),
             # Of the `never`: the tries a description that came back named the missing field to.
             "named": sum(1 for r in rows if r.get("ladder") == "never" and (r.get("named") or r.get("named_in_docs"))),
             # A stored try convert_record.py made from a check stored before this measure (SEARCH_CONVERTED).
             "converted": any(r.get("converted") in (True, "true") for r in rows),
             "rank1": sum(1 for r in rows if r.get("ladder") == "first_search" and r.get("rank") == 1),
-            "ranked_by": "" if not said else said.pop() if len(said) == 1 else "mixed"}
+            "ranked_by": "" if not said else said.pop() if len(said) == 1 else "mixed",
+            "picked_by": "" if not picks else picks.pop() if len(picks) == 1 else "degraded"}
 
 
 def search_sentence(counts: dict[str, Any]) -> str:
@@ -932,7 +950,9 @@ def search_sentence(counts: dict[str, Any]) -> str:
                                  have="has" if c[NO_ROUTE] == 1 else "have", never_said=never)
     if c.get(SEARCH_UNDECIDED):
         out += SEARCH_SENTENCE_UNDECIDED.format(**c)
-    out += SEARCH_SENTENCE_RANKED.format(ranked=SEARCH_RANKED_WORDS.get(c.get("ranked_by") or "", c.get("ranked_by")))
+    who = SEARCH_PICKED_WORDS.get(c.get("picked_by") or "", "")
+    out += SEARCH_SENTENCE_RANKED.format(ranked=SEARCH_RANKED_WORDS.get(c.get("ranked_by") or "", c.get("ranked_by")),
+                                         picked=f", {who}" if who else "")
     return out + (f" {SEARCH_CONVERTED[0].upper()}{SEARCH_CONVERTED[1:]}." if c.get("converted") else "")
 
 

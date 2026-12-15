@@ -3105,6 +3105,12 @@ export function rankedWords(v) {
   const mode = said.length > 1 ? 'mixed' : said[0] ?? ''
   return searchRules().ranked[mode] ?? mode
 }
+/** Who picked the fields of the answers (rules.json search.picked): the server's model, nobody, or the model for some answers only. Several values mean it differed. */
+export function pickedWords(v) {
+  const said = [...new Set(String(v ?? '').split(',').map((x) => x.trim()).filter(Boolean))]
+  if (!said.length) return ''
+  return searchRules().picked[said.length > 1 ? 'degraded' : said[0]] ?? ''
+}
 /**
  * THE ONE SENTENCE a search number is said in, in questions (rules.json search.sentence, score_rules.SEARCH_SENTENCE),
  * from one try's counts: a search_tries -> sentence row (`questions`, `by_first_search`, `on_first_source`,
@@ -3120,7 +3126,9 @@ export function searchSentence(c) {
   let out = fill(r.sentence.main, { first_search: n('by_first_search'), of: n('questions'), s: n('questions') === 1 ? '' : 's', rank1: n('on_first_source'),
     later_search: n('by_later_search'), listing: n('by_listing_only'), never_said: never, no_route: n('no_route'), s_no: n('no_route') === 1 ? '' : 's', have: n('no_route') === 1 ? 'has' : 'have' })
   if (n('not_judged')) out += fill(r.sentence.undecided, { undecided: n('not_judged') })
-  out += fill(r.sentence.ranked, { ranked: rankedWords(c?.ranked ?? c?.ranked_by) })
+  // Who picked the fields of the answers, after the ranking: the server's model, or nobody (top hits only).
+  const who = pickedWords(c?.picked ?? c?.picked_by)
+  out += fill(r.sentence.ranked, { ranked: rankedWords(c?.ranked ?? c?.ranked_by), picked: who ? `, ${who}` : '' })
   // A check converted from an older record says so wherever its sentence shows (rules.json search.sentence.converted).
   return searchConverted(c) ? `${out} ${searchConvertedLine()}` : out
 }

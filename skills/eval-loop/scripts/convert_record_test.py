@@ -491,6 +491,10 @@ class SearchLadder(unittest.TestCase):
                           ("c", 1, "no_route", None, True, "data")])
         # Each is marked: the old check sent one merged request a question.
         self.assertEqual({t["converted"] for t in rows("search_try")}, {True})
+        # Every record made before the picker was recorded was measured with no model picking: said as that.
+        self.assertEqual({t["picked_by"] for t in rows("search_try") if t["ranked_by"]}, {"none"})
+        self.assertEqual((card["picked_by"], {v["search_picked_by"] for v in rows("verdict") if v.get("search_ranked_by")}),
+                         ("none", {"none"}))
         # The stored request and event take the shape Measure writes now: one try of one call.
         item = rows("measurement_item")[0]
         self.assertEqual(len(json.loads(item["request_json"])["tries"][0]["calls"]), 1)

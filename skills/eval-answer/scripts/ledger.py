@@ -130,6 +130,10 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      # provider. run_baseline copies both onto the call, and
                      # models_of_run reads them back into run.json.
                      "retrieval_model", "judge_model",
+                     # Who picked the fields of the answer, read from the answer
+                     # itself (eval-loop measure_rules.picked: model, none or
+                     # degraded), and its `ranking` as returned.
+                     "picked", "ranking",
                      # get_context's own `warnings`, as returned. A replay reads
                      # them to check that a target with no result was told so.
                      "warnings",

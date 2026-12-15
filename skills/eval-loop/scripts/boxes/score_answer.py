@@ -121,7 +121,7 @@ NOT_CHECKABLE = {"entities_required": None, "entities_delivered": None, "retriev
                  "retrieval_recall": None, "retrieval_recall_exact": None, "retrieval_needed": None,
                  "retrieval_found": None, "stale_routes": False, "stale_why": "",
                  "ladder": score_rules.SEARCH_UNDECIDED, "source": "", "rank": None, "route": None, "missing": [],
-                 "first_missing": [], "by_listing": [], "fell_short": None, "ranked_by": "", "searches": 0,
+                 "first_missing": [], "by_listing": [], "fell_short": None, "ranked_by": "", "picked_by": "", "searches": 0,
                  "listings": 0, "note": "", "first_search": "", "lacks": "", "hazards": {}, "named": [],
                  "own_route": False}
 
@@ -419,7 +419,8 @@ SEARCH_COLUMNS = ("entities_required", "entities_delivered", "retrieval", "retri
                   "retrieval_recall_exact", "retrieval_needed", "retrieval_found", "stale_routes")
 # The search measure of an answer's own calls, as its verdict's columns: the verdict's `search` key -> the column.
 LADDER_COLUMNS = {"ladder": "search_ladder", "source": "search_source", "rank": "search_rank",
-                  "ranked_by": "search_ranked_by", "searches": "searches", "listings": "listings"}
+                  "ranked_by": "search_ranked_by", "picked_by": "search_picked_by", "searches": "searches",
+                  "listings": "listings"}
 
 
 def verdict_columns(v: dict[str, Any]) -> dict[str, Any]:

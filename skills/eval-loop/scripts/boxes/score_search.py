@@ -80,6 +80,10 @@ def calls_of(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     A call that errored returned nothing and is left out."""
     return [{"mode": search_rows.mode(e), "ids": list(((e.get("rankedSummary") or {}).get("entityIds")) or []),
              "retrieval_mode": e.get("retrieval_mode"), "unmeasured": search_rows.unmeasured(e),
+             # Who picked the fields of the answer (measure_rules.picked). A call recorded before that was
+             # kept says it by the model the answer named, when it named one.
+             "picked": e.get("picked") or ("" if e.get("rankedSummary") is None or "judge_model" not in e else
+                                           "none" if e.get("judge_model") in (None, "", "off") else "model"),
              "searched": "; ".join(e.get("targets") or []) or search_words(e), "scopes": e.get("scopes") or [],
              # Its place among the try's tool calls, the `seq` of its `tool_call` row.
              "seq": n,
@@ -169,7 +173,7 @@ def need_rows_of(events: list[dict[str, Any]], got: dict[str, Any]) -> list[dict
 def undecided(qid: str, why: str, error: str | None = None) -> dict[str, Any]:
     return {"qid": qid, "status": UNDECIDED, "score": None, "why": why, "error": error, "tries": [],
             "needs": 0, "missed": 0, "missed_needs": [], "need_rows": [], "route": None, "source": "",
-            "rank": None, "ranked_by": ""}
+            "rank": None, "ranked_by": "", "picked_by": ""}
 
 
 def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, Any] | None) -> dict[str, Any]:
@@ -202,13 +206,16 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, 
                                            else "")
     rows = need_rows_of(worst["events"], worst)
     said_by = {t["ranked_by"] for t in tries} - {""}
+    picks = {t.get("picked_by") or "" for t in tries} - {""}
     return {"qid": qid, "status": status, "score": score_rules.rung_score([t["ladder"] for t in tries]),
             "why": why, "error": None,
             # Each try's reading (score_rules.search_ladder), without the events it was read from.
             "tries": [{k: v for k, v in t.items() if k != "events"} for t in tries],
             "needs": len(worst["needs"]), "missed": len(worst["missing"]), "missed_needs": list(worst["missing"]),
             "need_rows": rows, "route": worst["route"], "source": worst["source"], "rank": worst["rank"],
-            "ranked_by": "" if not said_by else said_by.pop() if len(said_by) == 1 else "mixed"}
+            "ranked_by": "" if not said_by else said_by.pop() if len(said_by) == 1 else "mixed",
+            # Who picked the fields of its tries' answers (score_rules.picked_by): `degraded` when they differ.
+            "picked_by": "" if not picks else picks.pop() if len(picks) == 1 else "degraded"}
 
 
 def try_counts(verdicts: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -232,11 +239,13 @@ def totals(verdicts: list[dict[str, Any]]) -> dict[str, Any]:
     count = {s: sum(1 for v in verdicts if v["status"] == s) for s in (*STATUSES, UNDECIDED)}
     judged = [v["score"] for v in verdicts if v["score"] is not None]
     said = {v.get("ranked_by") or "" for v in verdicts} - {""}
+    picks = {v.get("picked_by") or "" for v in verdicts} - {""}
     return {"items": n, **count, **{f"{s}_share": (count[s] / n if n else None) for s in count},
             # The mean height of the judged items' rungs: what the keep rule reads when a change names no question.
             "ladder": sum(judged) / len(judged) if judged else None, "judged": len(judged),
             "tries": try_counts(verdicts),
-            "ranked_by": "" if not said else said.pop() if len(said) == 1 else "mixed"}
+            "ranked_by": "" if not said else said.pop() if len(said) == 1 else "mixed",
+            "picked_by": "" if not picks else picks.pop() if len(picks) == 1 else "degraded"}
 
 
 def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
@@ -390,7 +399,8 @@ def try_row(t: dict[str, Any]) -> dict[str, Any]:
             "source": t.get("source") or "",
             "source_rank": t.get("rank"), "missing": ",".join(t.get("missing") or []),
             "first_missing": ",".join(t.get("first_missing") or []), "by_listing": ",".join(t.get("by_listing") or []),
-            "ranked_by": t.get("ranked_by") or "", "searches": t.get("searches"), "listings": t.get("listings"),
+            "ranked_by": t.get("ranked_by") or "", "picked_by": t.get("picked_by") or "",
+            "searches": t.get("searches"), "listings": t.get("listings"),
             "first_search": t.get("first_search") or "", "fell_short": short.get("searched") or "",
             "fell_short_scope": short.get("scope") or "", "fell_short_returned": ", ".join(short.get("returned") or []),
             "why": t.get("note") or "", "lacks": t.get("lacks") or "",
@@ -417,6 +427,7 @@ def verdict_columns(v: dict[str, Any]) -> dict[str, Any]:
     that decides it."""
     return {"split": v.get("split"), "search_ladder": v.get("status"), "search_source": v.get("source") or None,
             "search_rank": v.get("rank"), "search_ranked_by": v.get("ranked_by") or None,
+            "search_picked_by": v.get("picked_by") or None,
             "search_missing": ",".join(v.get("missed_needs") or []) or None}
 
 

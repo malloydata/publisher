@@ -79,6 +79,39 @@ class SendsWhatTheAgentSent(unittest.TestCase):
             {"target_type": "dimension", "search_text": "brand"}])
 
 
+class TheModeIsWhatTheAnswersSaid(unittest.TestCase):
+    """Every number so far was measured with no chat model configured, and nothing said so. A check's
+    search mode is read from its answers: how they were ranked, and whether the server's model picked the
+    fields. Compare refuses two checks of different modes, so one is never set against the other."""
+    ITEMS = [{"qid": q, "searchTargets": [{"target_type": "measure", "search_text": "revenue"}]} for q in "ab"]
+
+    def answer(self, **kw):
+        return lambda args: {"retrieval": "lexical", "ranking": "relevance", "sources": [], **kw}
+
+    def test_a_check_s_mode_and_each_call_say_who_picked(self):
+        none = measure_search.measure(self.ITEMS, fixtures.SUBJECT, "wl-1", self.answer(judge_model="off"))
+        self.assertEqual(none.search_mode, "lexical")
+        picked = measure_search.measure(self.ITEMS, fixtures.SUBJECT, "wl-1", self.answer(judge_model="anthropic/haiku"))
+        self.assertEqual(picked.search_mode, "lexical+model")
+        call = picked.items[0]["event"]["tries"][0]["calls"][0]
+        self.assertEqual((call["judge_model"], call["ranking"], call["picked"]), ("anthropic/haiku", "relevance", "model"))
+        self.assertEqual(none.items[0]["event"]["tries"][0]["calls"][0]["picked"], "none")
+        # Its ranking step failed on one answer: the check says the model picked in part, never "picked".
+        replies = iter([{"judge_model": "anthropic/haiku"}, {"judge_model": "anthropic/haiku", "ranking": "search"}])
+        part = measure_search.measure(self.ITEMS, fixtures.SUBJECT, "wl-1", lambda args: self.answer(**next(replies))(args))
+        self.assertEqual(part.search_mode, "lexical+model-in-part")
+
+    def test_compare_refuses_a_check_with_the_model_picking_against_one_without(self):
+        import dataclasses
+        from boxes import compare, score_search
+        with tempfile.TemporaryDirectory() as t:
+            w, _, k, sc = fixtures.chain(pathlib.Path(t))
+            other = dataclasses.replace(sc, search_mode="lexical+model")
+            with self.assertRaises(compare.CompareRefused) as e:
+                compare.compare(sc, other)
+            self.assertIn("search mode (base 'lexical', candidate 'lexical+model')", str(e.exception))
+
+
 class WaitsForTheIndex(unittest.TestCase):
     """Right after a load or a reload the server answers `retrieval: indexing` with nothing ranked. Sent
     then, a check read every call as an error (live: 0 measured, 88 errors). So the check waits first."""

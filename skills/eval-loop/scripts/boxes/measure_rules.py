@@ -76,6 +76,72 @@ def cost_cap(questions: int, answer_usd: float) -> float:
 # finished without it, and Score leaves it undecided.
 NO_SEARCH_TARGETS = "no search targets"
 
+# ---------------------------------------------------------------- who picked the fields of a search answer
+# A ranked get_context answer is made in two steps. Search ranks the fields (lexical, or `semantic` when an
+# embedding provider is configured). Then either the server's chat model picks, for each source, which of
+# the fields search found answer each target (`retrieval.llm` configured), or, with no model, the server
+# serves each target's top 2 measures and top 5 dimensions (the server's rerank.ts, `unjudged`). The two
+# give different answers to the same search, so every search number says which it was, and that is read
+# from the ANSWER, never from what was configured:
+#   model     the answer names a model (`judge_model`) and its ranking step answered
+#   none      no model picked (`judge_model` is "off" or absent): top hits only
+#   degraded  a model is configured and its ranking step did not answer, for the whole answer (`ranking`
+#             is `search`, or the degraded warning) or for a source (a warning names it, or a field is
+#             marked as served without the step's check)
+PICKED = ("model", "none", "degraded")
+# The words the server uses for a ranking step that did not answer (rerank.ts DEGRADED_WARNING and
+# leftOutWarnings; response.ts uncheckedReason).
+_PICK_FAILED = ("final ranking step", "not ranked because this request reached its limit on model calls")
+_UNCHECKED = "served without the final ranking step's check"
+
+
+def picked(payload: Any) -> str:
+    """Who picked the fields of one get_context answer: one of PICKED, or "" for an answer that ranked
+    nothing (still indexing, an error, a listing)."""
+    if not isinstance(payload, dict) or payload.get("retrieval") not in ("lexical", "semantic"):
+        return ""
+    model = payload.get("judge_model")
+    if not isinstance(model, str) or model in ("", "off"):
+        return "none"
+    warnings = " ".join(str(w) for w in payload.get("warnings") or [])
+    unchecked = any(_UNCHECKED in str(t.get("match_reason") or "")
+                    for s in payload.get("sources") or [] if isinstance(s, dict)
+                    for e in s.get("entities") or [] if isinstance(e, dict)
+                    for t in e.get("matched_targets") or [] if isinstance(t, dict))
+    if payload.get("ranking") == "search" or unchecked or any(x in warnings for x in _PICK_FAILED):
+        return "degraded"
+    return "model"
+
+
+# A search mode as a Subject, a Measurement and a Scorecard carry it: how the searches were ranked, then
+# "+model" when the server's model picked the fields of every answer, or "+model-in-part" when it picked
+# some and not others. Compare refuses two Scorecards of different modes, so a check measured with the
+# model picking is never compared with one measured without.
+MODEL_PICKED, MODEL_IN_PART = "+model", "+model-in-part"
+
+
+def search_mode_said(answers: Iterable[tuple[str, str]]) -> str:
+    """The search mode of a check from what its ranked answers said: each (how it was ranked, who picked).
+    "" with no ranked answer."""
+    said = [(r, p) for r, p in answers if r]
+    if not said:
+        return ""
+    ranked = {r for r, _ in said}
+    picks = {p or "none" for _, p in said}
+    how = ranked.pop() if len(ranked) == 1 else "mixed"
+    return how + ("" if picks == {"none"} else MODEL_PICKED if picks == {"model"} else MODEL_IN_PART)
+
+
+def ranking_of(mode: str | None) -> str:
+    """How the searches of a search mode were ranked: lexical, semantic or mixed."""
+    return str(mode or "").split("+", 1)[0]
+
+
+def picker_of(mode: str | None) -> str:
+    """Who picked the fields under a search mode (PICKED)."""
+    m = str(mode or "")
+    return "degraded" if m.endswith(MODEL_IN_PART) else "model" if m.endswith(MODEL_PICKED) else "none"
+
 
 def skipped(item: dict) -> bool:
     """An item Measure had nothing to send for (NO_SEARCH_TARGETS)."""

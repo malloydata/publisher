@@ -2500,7 +2500,8 @@ function measurementSearch(rows) {
   return searchSentence({ questions: n('first_search') + n('later_search') + n('listing') + n('never'), by_first_search: n('first_search'),
     on_first_source: mine.filter((a) => a.search_ladder === 'first_search' && Number(a.search_rank) === 1).length, by_later_search: n('later_search'),
     by_listing_only: n('listing'), never_returned: n('never'), no_route: n('no_route'), not_judged: n('undecided'),
-    ranked: [...new Set(mine.map((a) => a.search_ranked_by).filter(Boolean))].join(',') })
+    ranked: [...new Set(mine.map((a) => a.search_ranked_by).filter(Boolean))].join(','),
+    picked: [...new Set(mine.map((a) => a.search_picked_by).filter(Boolean))].join(',') })
 }
 
 // ---- A golden, shown to the person ----

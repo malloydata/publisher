@@ -32,7 +32,7 @@ class EveryItem(unittest.TestCase):
         self.assertEqual(score_search.sentences(sc.totals), [
             "The first search put everything a right answer reads on one source for 1 of 2 questions (1 on the "
             "first source returned). 0 more needed a second search, 0 a listing, 1 never got it. 0 questions have "
-            "no field to search for. 2 could not be judged. Searches were ranked by: lexical."])
+            "no field to search for. 2 could not be judged. Searches were ranked by: lexical, top hits only (no model picked the fields)."])
 
 
 class ByRoute(unittest.TestCase):
@@ -135,10 +135,10 @@ class EveryStoredTry(unittest.TestCase):
         self.assertEqual(score_search.report_lines(sc), [
             "try 1 (run-1): The first search put everything a right answer reads on one source for 0 of 1 "
             "question (0 on the first source returned). 0 more needed a second search, 1 a listing, 0 never got "
-            "it. 0 questions have no field to search for. Searches were ranked by: lexical.",
+            "it. 0 questions have no field to search for. Searches were ranked by: lexical, top hits only (no model picked the fields).",
             "try 2 (run-2): The first search put everything a right answer reads on one source for 0 of 1 "
             "question (0 on the first source returned). 0 more needed a second search, 0 a listing, 1 never got "
-            "it. 0 questions have no field to search for. Searches were ranked by: lexical.",
+            "it. 0 questions have no field to search for. Searches were ranked by: lexical, top hits only (no model picked the fields).",
             "needed a listing (1 question):",
             '  q (try 1): the search "measure: spend" over the package returned measure:order_items:total_sales; '
             "only a listing returned measure:customers:total_spend",

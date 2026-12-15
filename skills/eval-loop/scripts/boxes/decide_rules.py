@@ -729,6 +729,8 @@ def _search_rules() -> dict[str, Any]:
                          "ranked": score_rules.SEARCH_SENTENCE_RANKED, "never": score_rules.SEARCH_SENTENCE_NEVER,
                          "never_named": score_rules.SEARCH_SENTENCE_NEVER_NAMED,
                          "converted": score_rules.SEARCH_CONVERTED},
+            # Who picked the fields of the answers, said after how they were ranked.
+            "picked": dict(score_rules.SEARCH_PICKED_WORDS),
             "attested": golden_rules.ATTESTED_LABEL,
             "ranked": dict(score_rules.SEARCH_RANKED_WORDS),
             "phases": {k: dict(v) for k, v in loop_rules.APP_PHASES.items()},

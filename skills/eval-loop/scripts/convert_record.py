@@ -945,7 +945,7 @@ def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
                      **score_search.verdict_columns(got))
         t = score_search.totals(verdicts)
         c.update(statuses_json=json.dumps(score_search.STATUSES), totals_json=json.dumps(t, sort_keys=True),
-                 undecided=t["undecided"], **{k: t.get(k) for k in (*score_rules.SEARCH_STATUSES, "ladder", "ranked_by")})
+                 undecided=t["undecided"], **{k: t.get(k) for k in (*score_rules.SEARCH_STATUSES, "ladder", "ranked_by", "picked_by")})
         own = {"scorecard_id": sid, "measurement_id": c.get("measurement_id"), "target": c.get("target") or "",
                "workflow_run_id": c.get("workflow_run_id") or ""}
         for got in verdicts:
@@ -1021,6 +1021,14 @@ def fill_search_ladder(out: dict[pathlib.Path, tuple[str, list[dict]]],
     for c in comps.values():
         mine = [i for i in rows("comparison_item") if i.get("comparison_id") == c["comparison_id"]]
         c.update({w: sum(1 for i in mine if i.get("moved") == w) for w in ("gained", "lost", "same", "undecided")})
+    # Who picked the fields (measure_rules.PICKED) was not recorded before 2026-12-14, and every record
+    # made before then was measured with no chat model configured: the server served each target's top
+    # hits. So a ranked reading that says nothing of it reads `none`.
+    for t, col, ranked in (("search_try", "picked_by", "ranked_by"), ("scorecard", "picked_by", "ranked_by"),
+                           ("verdict", "search_picked_by", "search_ranked_by")):
+        for r in rows(t):
+            if r.get(ranked) and not r.get(col):
+                r[col] = "none"
     # A change kept at the search check stored the loop's standing from its base (search_loop.bar). Its
     # base counts are said again in the new measure, so the page sets like beside like. Whether the gain
     # reached the bar stays as the rule of its day decided it.

@@ -1187,7 +1187,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # the judged items' rungs, and how the searches were ranked (lexical, semantic or mixed).
         ("first_search", "integer", V), ("later_search", "integer", V), ("listing", "integer", V),
         ("never", "integer", V), ("no_route", "integer", V), ("ladder", "double", V),
-        ("ranked_by", "varchar", V)]),
+        ("ranked_by", "varchar", V),
+        # Who picked the fields of the answers (measure_rules.PICKED): the server's model, nobody (top hits
+        # only), or the model for some answers and not others. Read from the answers.
+        ("picked_by", "varchar", ("model", "none", "degraded", ""))]),
     # A Comparison of two Scorecards, and how each item moved (boxes/compare.py).
     "comparison": (("comparison_id",), [
         ("comparison_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
@@ -1301,7 +1304,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # verdict is a `search_try` row.
         ("search_ladder", "varchar", (*score_rules.SEARCH_STATUSES, score_rules.SEARCH_UNDECIDED, "")),
         ("search_source", "varchar", V), ("search_rank", "integer", V), ("search_missing", "varchar", V),
-        ("search_ranked_by", "varchar", V), ("searches", "integer", V), ("listings", "integer", V)]),
+        ("search_ranked_by", "varchar", V), ("searches", "integer", V), ("listings", "integer", V),
+        ("search_picked_by", "varchar", ("model", "none", "degraded", ""))]),
     # How far two Scorecards of the same items agree (boxes/agree.py): each
     # side's instrument, Scorer and the reading that reduced its verdicts to
     # pass, fail or undecided, the counts, and the share that agree over the
@@ -1395,6 +1399,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # agent could read of them without any search or listing returning them, which the measure cannot
         # count as returned.
         ("named_in_docs", "varchar", V),
+        # Who picked the fields of this try's answers (measure_rules.PICKED), read from the answers.
+        ("picked_by", "varchar", ("model", "none", "degraded", "")),
         # True on a try convert_record.py made from a search check stored before this measure: the old
         # check sent ONE merged request a question, so the try cannot show a second search or a listing.
         ("converted", "boolean", V)]),
@@ -6794,6 +6800,10 @@ def measure_search(a, st: State) -> int:
         print(f"#   {line}", file=sys.stderr)
     for f in found[:8]:
         print(f"#   {diagnose_search.lines(f)[0]}", file=sys.stderr)
+    if sc.totals.get("picked_by") == "none":
+        # Said by the answers, not by a setting: no chat model picked the fields. A flag, never a refusal.
+        print("# get_context is serving each target's top 2 measures and top 5 dimensions: no model picks. Set "
+              "PUBLISHER_RETRIEVAL_LLM_PROVIDER, _MODEL and _API_KEY to turn the picker on.", file=sys.stderr)
     errored = [i for i in m.items if i.get("error") and not measure_rules.skipped(i)]
     if errored:
         # An errored call returned nothing that can be read: the question is not judged, never "never

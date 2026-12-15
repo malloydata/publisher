@@ -2482,6 +2482,10 @@ test('the search headline compares the first and latest check made the same way,
   for (const t of [head.title, ...head.lines]) assert.doesNotMatch(t, /things|whole route/)
   // A try that never got a field may have read its name in a description that came back: said, when any did.
   assert.match(searchSentence({ ...sentences[0], named_in_description: 2 }), /6 a listing, 5 never got it from a search or a listing \(2 of them read the field’?'?s name in a description or a package guide that came back\)\. 10 questions/)
+  // Who picked the fields is said after how the searches were ranked, from what the answers reported.
+  assert.match(searchSentence({ ...sentences[0], picked: 'none' }), /Searches were ranked by: lexical, top hits only \(no model picked the fields\)\.$/)
+  assert.match(searchSentence({ ...sentences[0], ranked: 'semantic', picked: 'model' }), /Searches were ranked by: embeddings, fields picked by the server’?'?s model\.$/)
+  assert.match(searchSentence({ ...sentences[0], picked: 'model,none' }), /the server’?'?s model picked the fields of some answers and not of others\.$/)
   // A check converted from an older record says so wherever its sentence shows, and is never on the comparing line.
   const old = sentences.map((x) => ({ ...x, converted_tries: 53 }))
   assert.match(searchSentence(old[0]), /Searches were ranked by: lexical\. Converted from an older record: one merged request a question, so it cannot show a second search or a listing\.$/)

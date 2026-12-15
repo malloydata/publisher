@@ -1328,6 +1328,7 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                     calls.append({**info, "error": text[:300] if failed else None,
                                   "retrieval_mode": (payload or {}).get("retrieval"),
                                   **retrieval_models(payload),
+                                  "picked": measure_rules.picked(payload),
                                   "rankedSummary": {
                                       "entityIds": ids,
                                       # `hits` carries each entity's position

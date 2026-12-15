@@ -70,7 +70,7 @@ source: answer is verdict extend {
     input_tokens is i.input_tokens, output_tokens is i.output_tokens, entities_required, entities_delivered,
     retrieval, retrieval_recall, retrieval_recall_exact, retrieval_needed, retrieval_found, model_gap,
     // the one search measure, read off this answer's own calls (search.malloy, search_tries)
-    search_ladder is search_ladder ?? '', search_source, search_rank, search_missing, search_ranked_by,
+    search_ladder is search_ladder ?? '', search_source, search_rank, search_missing, search_ranked_by, search_picked_by,
     searches, listings,
     scorer is pick 'person' when o.outcome is not null else scorer ?? '', judge_votes, judge_agree, counts,
     search_group is o.search_group ?? search_group,
@@ -157,7 +157,7 @@ source: answers is answer extend {
     select: `key`, run_id, workflow_run_id, measurement_label, measured_at, measurement_role, measurement_rerun,
       measurement_candidate, split, verdict, passed, outcome, no_golden, flip_cause, `seconds`, turns,
       retrieval_group, retrieval_state, entities_needed, entities_found, try_outcome, wrong_tag, route_check,
-      stale_routes, model_version, search_ladder, search_source, search_rank, search_missing, search_ranked_by
+      stale_routes, model_version, search_ladder, search_source, search_rank, search_missing, search_ranked_by, search_picked_by
     order_by: measured_at desc, run_id
     limit: 2000
   }
@@ -166,7 +166,7 @@ source: answers is answer extend {
     select: `key`, qid, question, split, verdict, passed, outcome, flip_cause, doubted, no_golden, `seconds`,
       turns, tool_calls, input_tokens, output_tokens, retrieval_group, retrieval_state, recall, entities_needed,
       entities_found, try_outcome, wrong_tag, route_check, final_query, search_ladder, search_source,
-      search_rank, search_missing, search_ranked_by, searches, listings
+      search_rank, search_missing, search_ranked_by, search_picked_by, searches, listings
     order_by: split, qid
     limit: 5000
   }
@@ -178,7 +178,7 @@ source: answers is answer extend {
       tool_calls, input_tokens, output_tokens, entities_required, entities_delivered, retrieval_state, recall,
       entities_needed, entities_found, retrieval_group, scorer, judge_votes, judge_agree, try_outcome, wrong_tag,
       route_check, stale_routes, model_version, search_ladder, search_source, search_rank, search_missing,
-      search_ranked_by, searches, listings
+      search_ranked_by, search_picked_by, searches, listings
   }
   #(doc) One measurement's answers that were not right, filtered by run_id, each with the judge's reason: the Quality page's "why not all of them".
   view: misses is {

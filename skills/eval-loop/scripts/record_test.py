@@ -3240,6 +3240,20 @@ class SearchFirstTest(Base):
         self.R("measure", "--search")
         self.assertEqual(self.sent[0]["scopes"], [{"environment": "e", "package": TARGET, "model_path": "m.malloy"}])
 
+    def test_a_search_check_says_when_no_model_picked_the_fields(self):
+        """The answers of the fake server name no model, as a server with no `retrieval.llm` does. The check
+        says so in its sentence and in one plain line, and does not refuse."""
+        import run_baseline
+        self.baseline()
+        self.assertEqual(self.R("measure", "--search")[0], 0)
+        self.assertIn("Searches were ranked by: lexical, top hits only (no model picked the fields).", self.err)
+        self.assertIn("# get_context is serving each target's top 2 measures and top 5 dimensions: no model picks. "
+                      "Set PUBLISHER_RETRIEVAL_LLM_PROVIDER, _MODEL and _API_KEY to turn the picker on.", self.err)
+        (card,) = [r for r in self.rows("opt_scorecard__") if r["instrument"] == "search"]
+        self.assertEqual(card["picked_by"], "none")
+        (m,) = [r for r in self.rows("opt_measurement__") if r["instrument"] == "search"]
+        self.assertEqual(m["retrieval_mode"], "lexical")
+
     def test_a_search_check_waits_while_the_server_answers_indexing(self):
         """Live: a check sent right after a reload read every call as an error (0 measured, 88 errors). The
         server answers `retrieval: indexing` until its index is built, on a lexical server too, where the
