@@ -369,4 +369,11 @@ export type UpstreamSchemaReader = (args: {
    digestsRead?: Map<string, string>;
    /** Filled with each table whose read failed, by `upstreamTableKey`. */
    failures?: Map<string, { transient: boolean; detail?: string }>;
+   /**
+    * When the load the read serves must end (epoch ms), for a caller outside
+    * that load's async context (the package-load pool answering its worker):
+    * a read the session broker turns away is retried until then, less one
+    * read's bound (`readUpstreamSchemas`).
+    */
+   deadline?: number;
 }) => Promise<Record<string, UpstreamSchemaReading>>;

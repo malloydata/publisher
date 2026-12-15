@@ -47,6 +47,7 @@ import {
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { relationDescribeSQL } from "./warehouse_sql";
 import { inMetadataLane, withStatementDeadline } from "../../sessions/scope";
+import { packageLoadDeadlineEpochMs } from "../../package_load_deadline";
 
 /**
  * How long a `DESCRIBE` or a catalog read may take before it reads as
@@ -127,6 +128,8 @@ export async function readUpstreamSchemas(args: {
     * (redacted), for a caller that treats the two apart.
     */
    failures?: Map<string, UpstreamReadFailure>;
+   /** See {@link UpstreamSchemaReader}'s; absent, the current load's. */
+   deadline?: number;
 }): Promise<Record<string, UpstreamSchemaReading>> {
    const keepLast = args.keepLastOnFailure ?? true;
    const out: Record<string, UpstreamSchemaReading> = {};
@@ -207,10 +210,10 @@ export async function readUpstreamSchemas(args: {
    if (toRead.length === 0) return out;
    const timeoutMs = args.timeoutMs ?? DESCRIBE_TIMEOUT_MS;
    const started = Date.now();
-   // A read this server's session broker turned away says nothing of the
-   // table, so it is sent again until the request's own deadline (the
-   // load's), not only within one read's budget.
-   const brokerUntil = brokerRetryUntil(timeoutMs, undefined, started);
+   // A read the session broker turned away says nothing of the table: it
+   // is sent again until the load's deadline, not only within its budget.
+   const load = args.deadline ?? packageLoadDeadlineEpochMs();
+   const brokerUntil = brokerRetryUntil(timeoutMs, undefined, started, load);
    let budgetEnd = started + timeoutMs;
    let pending = toRead;
    for (let attempt = 0; ; attempt++) {

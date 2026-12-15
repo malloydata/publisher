@@ -587,10 +587,14 @@ export function brokerRetryUntil(
    timeoutMs: number,
    deadline: number | undefined,
    now: number = Date.now(),
+   /**
+    * The load's deadline (epoch ms), when the caller holds it: a read made
+    * for a load's worker runs outside the load's own async context.
+    */
+   loadDeadline: number | undefined = packageLoadDeadlineEpochMs(),
 ): number {
    if (deadline !== undefined) return deadline;
-   const load = packageLoadDeadlineEpochMs();
-   return Math.max(now + timeoutMs, (load ?? 0) - timeoutMs);
+   return Math.max(now + timeoutMs, (loadDeadline ?? 0) - timeoutMs);
 }
 
 /**
