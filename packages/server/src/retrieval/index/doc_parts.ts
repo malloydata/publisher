@@ -104,8 +104,9 @@ export function listItems(sentence: string): string[] {
  * The first sentence is always "what it is", because it is where a doc says
  * what the field is: "Number of distinct checklists, valid rows only." is a
  * definition that happens to contain "only". When it also reads as a rule it
- * is shown to the judge as one too. Only a first sentence that reads as
- * Malloy is left out of the searched text.
+ * is shown to the judge as one too, and when it lists values ("Values: DTC,
+ * B2B or Amazon.") they seed the value list too. Only a first sentence that
+ * reads as Malloy is left out of the searched text.
  */
 export function splitDocByRules(doc: string): DocParts {
    const sentences = sentencesOf(doc);
@@ -121,6 +122,7 @@ export function splitDocByRules(doc: string): DocParts {
       else if (i === 0) {
          what.push(s);
          if (RULE.test(s)) rules.push(s);
+         else values.push(...listItems(s));
       } else if (RULE.test(s)) rules.push(s);
       else {
          const items = listItems(s);

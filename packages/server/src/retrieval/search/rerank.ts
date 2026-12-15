@@ -246,14 +246,16 @@ function unjudgedCut(
 
 /**
  * Caller-visible: with no ranking model, a target whose search matches were
- * cut to its top few. Names the target and how many were left out.
+ * cut to its top few. Names the target and how many were considered: the
+ * response can carry fewer, since box 6's field limits apply after this cut
+ * and warn on their own.
  */
 export function unjudgedCutWarnings(
    cut: ReadonlyArray<{ target: Target; kept: number; offered: number }>,
 ): string[] {
    return cut.map(
       ({ target, kept, offered }) =>
-         `No ranking model is configured, so the ${target.type} target ${JSON.stringify(target.text)} returned only its top ${kept} of ${offered} search matches, by search rank. If a field you need is missing, call get_context again with \`scopes\` set to its source and one target per missing concept.`,
+         `No ranking model is configured, so only the top ${kept} of ${offered} search matches for the ${target.type} target ${JSON.stringify(target.text)} were considered, by search rank. If a field you need is missing, call get_context again with \`scopes\` set to its source and one target per missing concept.`,
    );
 }
 

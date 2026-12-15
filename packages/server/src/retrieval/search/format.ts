@@ -115,7 +115,15 @@ export function limitPicks(
    const weight = ranked.map((r) => {
       const counts = own(r);
       return {
-         targets: counts.filter((n) => n > 0).length,
+         // A reply may list one target twice: count it once.
+         targets: new Set(
+            r.picks
+               .filter(
+                  (p) =>
+                     p.target !== PERIOD_TARGET && mine(r, p.keys).length > 0,
+               )
+               .map((p) => p.target),
+         ).size,
          fields: counts.reduce((a, b) => a + b, 0),
       };
    });
@@ -165,9 +173,10 @@ export interface DroppedPick {
 
 /**
  * What {@link limitPicks} left out: each picked field of a card's own source
- * that is not in `limited`. A period's date fields are not listed (no target
- * of the Call asked for them), nor a field of another source, which is
- * served on its own card.
+ * that the limited card does not carry for any target. A field is listed
+ * once per card, under the first target that picked it. A period's date
+ * fields are not listed (no target of the Call asked for them), nor a field
+ * of another source, which is served on its own card.
  */
 export function droppedPicks(
    ranked: readonly RankedSource[],
@@ -176,17 +185,20 @@ export function droppedPicks(
 ): DroppedPick[] {
    const out: DroppedPick[] = [];
    ranked.forEach((r, i) => {
+      const served = new Set(limited[i]?.picks.flatMap((q) => q.keys) ?? []);
+      const listed = new Set<string>();
+      const byTarget = new Map<number, string[]>();
       for (const p of r.picks) {
          if (p.target === PERIOD_TARGET) continue;
-         const kept = new Set(
-            limited[i]?.picks.find((q) => q.target === p.target)?.keys ?? [],
-         );
-         const keys = p.keys.filter(
-            (k) => fieldOf(k)?.sourceKey === r.source && !kept.has(k),
-         );
-         if (keys.length > 0)
-            out.push({ source: r.source, target: p.target, keys });
+         for (const k of p.keys) {
+            if (fieldOf(k)?.sourceKey !== r.source) continue;
+            if (served.has(k) || listed.has(k)) continue;
+            listed.add(k);
+            byTarget.set(p.target, [...(byTarget.get(p.target) ?? []), k]);
+         }
       }
+      for (const [target, keys] of byTarget)
+         out.push({ source: r.source, target, keys });
    });
    return out;
 }

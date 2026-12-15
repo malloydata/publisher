@@ -570,14 +570,14 @@ describe("rerank (box 5)", () => {
       });
       // Each target whose search matches were cut says so, with the counts.
       const cut = out.warnings.map((w) =>
-         /^No ranking model is configured, so the (\w+) target "(.*)" returned only its top (\d+) of (\d+) search matches, by search rank\. If a field you need is missing, call get_context again with `scopes` set to its source and one target per missing concept\.$/
+         /^No ranking model is configured, so only the top (\d+) of (\d+) search matches for the (\w+) target "(.*)" were considered, by search rank\. If a field you need is missing, call get_context again with `scopes` set to its source and one target per missing concept\.$/
             .exec(w)
             ?.slice(1),
       );
       expect(cut.length).toBeGreaterThan(0);
       for (const m of cut) {
          expect(m).toBeDefined();
-         const [type, , kept, offered] = m!;
+         const [kept, offered, type] = m!;
          expect(Number(kept)).toBe(UNJUDGED_HITS[type]);
          expect(Number(offered)).toBeGreaterThan(Number(kept));
       }

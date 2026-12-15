@@ -609,6 +609,45 @@ describe("limitPicks", () => {
       }
    });
 
+   it("does not count a field the card serves, for a target listed twice or under another target", () => {
+      // A reply that lists target 0 twice: both picks are served.
+      const twice = [
+         {
+            source: "a",
+            picks: [
+               { target: 0, keys: ["a|f1"] },
+               { target: 0, keys: ["a|f2"] },
+            ],
+         },
+      ];
+      expect(droppedPicks(twice, limitPicks(twice, owner), owner)).toEqual([]);
+      // a is the main card (six picks to b's four). b keeps two per pick:
+      // b.f1, third for target 0, is cut there but served for target 1, so
+      // it is on the card and not left out.
+      const ranked = [
+         {
+            source: "a",
+            picks: [
+               { target: 0, keys: keys("a", 3) },
+               { target: 1, keys: keys("a", 3) },
+            ],
+         },
+         {
+            source: "b",
+            picks: [
+               { target: 0, keys: ["b|f2", "b|f3", "b|f1"] },
+               { target: 1, keys: ["b|f1"] },
+            ],
+         },
+      ];
+      const out = limitPicks(ranked, owner);
+      expect(out[1].picks.map((p) => p.keys)).toEqual([
+         ["b|f2", "b|f3"],
+         ["b|f1"],
+      ]);
+      expect(droppedPicks(ranked, out, owner)).toEqual([]);
+   });
+
    it("lists each picked field the cut left out, by source and target", () => {
       const ranked = [
          { source: "a", picks: [{ target: 0, keys: keys("a", 3) }] },

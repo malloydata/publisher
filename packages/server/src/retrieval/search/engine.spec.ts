@@ -1355,7 +1355,9 @@ describe("a package's retrieval settings reach box 5", () => {
          expect(payload.retrieval_trace_full.fcj.rerank.mode).toBe("unjudged");
          expect(payload.sources.length).toBeGreaterThan(0);
          for (const w of payload.warnings ?? []) {
-            expect(w).toStartWith("No ranking model is configured, so the ");
+            expect(w).toStartWith(
+               "No ranking model is configured, so only the top ",
+            );
          }
          // The full trace says what each offered node was searched by.
          const indexed = payload.retrieval_trace_full.fcj.indexed as Array<{
