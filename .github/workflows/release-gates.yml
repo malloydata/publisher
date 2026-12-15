@@ -6,7 +6,7 @@
 # publisher/main-thread), and the release takes the newest commit whose marks
 # pass (release.yml, RELEASING.md).
 #
-# - push to main: gates main as it moves. A run takes about an hour, so the
+# - push to main: gates main as it moves. A run takes about 20 minutes, so the
 #   concurrency group debounces: one run at a time, and while one runs, only
 #   the newest push waits. A push that arrives while another waits replaces
 #   it, so after a run ends the next one tests the newest commit, which holds
@@ -38,7 +38,11 @@ on:
 permissions: {}
 
 # One run per branch at a time; GitHub keeps at most one pending run in a
-# group and replaces it with a newer one, which is the debounce.
+# group and replaces it with a newer one, which is the debounce. Not
+# cancel-in-progress: a cancelled gate leaves no mark, and main often takes
+# pushes closer together than a run lasts, so cancelling would leave no commit
+# marked until main went quiet. Waiting means every run finishes and marks its
+# commit, and the next one tests the newest push.
 concurrency:
   group: release-gates-${{ github.ref_name }}
   cancel-in-progress: false
@@ -117,9 +121,10 @@ jobs:
             node scripts/release/statuses.mjs set --sha "$GITHUB_SHA" --context "$1" \
               --state "$2" --description "$2" --url "$RUN_URL"
           }
+          # The roll-up passes only when every macOS and Windows job (the
+          # client suites and each server shard) ran and passed.
           mark publisher/cross-platform "$(verdict "$CROSS_PLATFORM" \
-            "Gate (macOS, Windows) / Platform: (macos-latest)" \
-            "Gate (macOS, Windows) / Platform: (windows-latest)")"
+            "Gate (macOS, Windows) / Platform: (macOS, Windows)")"
           mark publisher/main-thread "$(verdict "$MAIN_THREAD" \
             "Gate (main thread) / main-thread regression")"
 

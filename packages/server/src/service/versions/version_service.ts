@@ -22,6 +22,7 @@ import { logger } from "../../logger";
 import type { TransactionQueries } from "../../storage/duckdb/DuckDBConnection";
 import { assertSafePackageName } from "../../path_safety";
 import {
+   CapturedVersionContract,
    PromoteRule,
    ResourceRepository,
    Version,
@@ -175,16 +176,11 @@ export interface VersionHost<P> {
     */
    onVersionDeleted?(packageName: string, versionId: string): void;
    /**
-    * Keep what a publish's load settled about the version's contract (the
-    * location the publish named, or the contract it captured), once its row
-    * exists: a contract is written only for a version that has a row.
+    * The contract a publish's load captured, for its commit to write with
+    * the version's row; undefined when it captured none, or this server
+    * keeps no contracts.
     */
-   keepCommittedContract?(
-      packageName: string,
-      version: { versionId: string; contentHash: string },
-      loaded: P,
-      contractLocation: string | undefined,
-   ): Promise<void>;
+   capturedContractOf?(loaded: P): CapturedVersionContract | undefined;
    /** The contract location `loaded` compiled against, if it read one. */
    loadedContractLocationOf?(loaded: P): string | undefined;
    /**
@@ -941,6 +937,10 @@ export class VersionService<P = unknown> {
             // Inside the rollback below: a load cancelled by now removes its
             // placement, and one that passes commits.
             commitLoad();
+            const captured =
+               options.contractLocation === undefined
+                  ? host.capturedContractOf?.(loaded)
+                  : undefined;
             // A package new to this server gets its row in the same
             // transaction as its first version, so a crash before the commit
             // leaves no package without a version. Only under the package
@@ -972,6 +972,13 @@ export class VersionService<P = unknown> {
                   // placement never commits without it (docs/inputs.md, §2).
                   ...(options.contractLocation !== undefined
                      ? { contractLocation: options.contractLocation }
+                     : {}),
+                  // Standalone, the contract the load captured, with the
+                  // row: never written after the commit, where a crash or a
+                  // failed write would leave the version to capture a
+                  // drifted warehouse as its baseline at its next load.
+                  ...(captured !== undefined
+                     ? { capturedContract: captured }
                      : {}),
                   // The package's own description is one a request set. A
                   // package that was unversioned may carry one synced from
@@ -1007,15 +1014,6 @@ export class VersionService<P = unknown> {
             throw err;
          }
 
-         // A location was recorded by the commit; a capture is kept now.
-         if (options.contractLocation === undefined) {
-            await host.keepCommittedContract?.(
-               packageName,
-               { versionId, contentHash: staged.contentHash },
-               loaded,
-               undefined,
-            );
-         }
          this.adopt(packageName, versionId, loaded);
          if (committed.promoted) {
             this.latestSeen.set(packageName, versionId);

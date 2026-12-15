@@ -750,10 +750,15 @@ export class MaterializationService {
          // A build's statements go in its database's `build` lane. The build's
          // own signal stays the build's: its cleanup (a staging table's
          // DROP, the swap) must still run after a cancel, which a scope
-         // signal would refuse.
+         // signal would refuse; `signal: undefined` keeps a caller's out too.
          buildOneSource: (options) =>
             withSessionScope(
-               { lane: "build", path: "build", reservations: new Map() },
+               {
+                  lane: "build",
+                  path: "build",
+                  reservations: new Map(),
+                  signal: undefined,
+               },
                () => buildSource(options),
             ),
          dropManifestEntries: (...args) =>
@@ -2229,7 +2234,12 @@ export class MaterializationService {
          ...builder,
          build: (node: ExtractNode) =>
             withSessionScope(
-               { lane: "build", path: "extract", reservations: new Map() },
+               {
+                  lane: "build",
+                  path: "extract",
+                  reservations: new Map(),
+                  signal: undefined,
+               },
                () => builder.build(node),
             ),
       };
