@@ -166,9 +166,11 @@ export function grantAdmits(
 
 /**
  * Whether a connection test's probe may take `k` more sessions: any free
- * session under the cap, past the `metadata` lane's ceiling, leaving direct
- * queries one slot of their floor whenever they have one (a build's borrowing
- * leaves them the same). It may take a free session the `metadata` floor
+ * session under the cap, past the `metadata` lane's ceiling, leaving a direct
+ * query room to enter beside it whenever none holds a session and query has
+ * a floor (a build's borrowing leaves them the same): {@link laneAdmits}
+ * must still admit one query once the probe holds its sessions, the floors
+ * it keeps for the other lanes included. It may take a free session the `metadata` floor
  * holds, for the moment a probe runs, but never counts toward that floor or
  * the lane's ceiling: `probes`, the sessions probes hold now, are outside
  * `inUse`. Its own allowance, {@link PROBE_STATEMENT_LIMIT}, is checked by
@@ -179,13 +181,24 @@ export function probeAdmits(
    cap: number,
    inUse: PerLane,
    attached = 0,
+   granted = 0,
    probes = 0,
 ): boolean {
    const { floor } = laneLimits(cap);
    const used = LANES.reduce((sum, l) => sum + inUse[l], 0) + probes;
-   const queryKept = Math.min(floor.query, 1);
-   const held = Math.max(0, queryKept - (inUse.query - attached));
-   return used + k + held <= cap;
+   if (used + k > cap) return false;
+   // Direct queries hold a session, or have no floor: nothing to keep.
+   if (inUse.query - attached >= 1 || floor.query === 0) return true;
+   return laneAdmits(
+      "query",
+      1,
+      cap,
+      inUse,
+      attached,
+      false,
+      granted,
+      probes + k,
+   );
 }
 
 /**

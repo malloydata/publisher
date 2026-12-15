@@ -1164,7 +1164,25 @@ export class SessionBroker {
          if (db.probeStatements + k > PROBE_STATEMENT_LIMIT) {
             return "statements";
          }
-         if (!probeAdmits(k, cap, db.inUse, db.longLived, db.probeStatements)) {
+         if (
+            !probeAdmits(
+               k,
+               cap,
+               db.inUse,
+               db.longLived,
+               db.grantedBuild,
+               db.probeStatements,
+            )
+         ) {
+            // In the breaker's cool-down, a probe only a login could serve
+            // is told at once, with the cool-down left as its Retry-After.
+            if (
+               this.loginsHeld(db) &&
+               db.loginsHeldFailFast &&
+               this.failFastDuringCooldown(waiter)
+            ) {
+               return "served";
+            }
             if (this.inUseTotal(db) + k > cap) {
                return cap < this.attachCap(db) ? "breaker" : "cap";
             }

@@ -2174,6 +2174,55 @@ describe("connection test probes beside catalog reads", () => {
       probe.close();
    });
 
+   it("leaves a direct query room to enter beside a probe and a build", () => {
+      // Cap 3, an in-warehouse build holds one session: a probe would leave
+      // the one free session that query admission keeps for the catalog
+      // floor, so no direct query could enter.
+      expect(probeAdmits(1, 3, { query: 0, metadata: 0, build: 1 })).toBe(
+         false,
+      );
+      expect(probeAdmits(1, 3, { query: 0, metadata: 0, build: 0 })).toBe(true);
+      // A direct query already holding a session needs nothing kept.
+      expect(probeAdmits(1, 3, { query: 1, metadata: 0, build: 1 })).toBe(true);
+   });
+
+   it("tells a probe at once in the breaker's cool-down, with the cool-down left", async () => {
+      let refuse = false;
+      const f = fakeDriver({ refuse: () => refuse });
+      const broker = new SessionBroker(
+         limits({ perDatabase: 5, waitMs: 2_000 }),
+         "throw",
+         undefined,
+         { breakerCooldownMs: 3_000 },
+      );
+      const live = member(broker, f.driver);
+      const held = [
+         await live.acquire("query", "q"),
+         await live.acquire("query", "q"),
+      ];
+      // A refused login lowers the cap below the sessions held.
+      refuse = true;
+      const pooled = member(broker, f.driver, { group: "g3", reuse: false });
+      await pooled.acquire("query", "q").catch(() => undefined);
+      const probe = member(broker, f.driver, {
+         name: "probe",
+         group: "probe:1",
+         reuse: false,
+         probe: true,
+      });
+      const started = performance.now();
+      const refused = (await probe
+         .acquire("metadata", "test")
+         .catch((e) => e)) as ConnectionPoolExhaustedError;
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(refused.pool?.cause).toBe("breaker");
+      expect(refused.retryAfterSeconds).toBe(3);
+      for (const l of held) l.release();
+      await live.close();
+      await pooled.close();
+      await probe.close();
+   });
+
    it("bounds catalog reads' queue by catalog waiters, and probes' by probes", async () => {
       const { live, probe } = setup({ perDatabase: 4, queueMax: 1 });
       const reads = [

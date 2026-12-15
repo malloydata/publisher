@@ -4552,7 +4552,8 @@ paths:
         SQL Server test for which this server had no free database session is not a failed
         test: it answers `503` with `reason: CONNECTION_POOL_EXHAUSTED`, the `pool` body field
         saying why, and a `Retry-After`, as every other route does. Retry after the
-        `Retry-After`; nothing is wrong with the configuration. Its message still says the
+        `Retry-After`: the configuration was not tested, so whether it works is unknown until a
+        retry completes. Its message still says the
         connection "has no free database session". A test does not wait behind catalog reads:
         it has its own allowance, one test at a time per database, under the database's cap.
       requestBody:
