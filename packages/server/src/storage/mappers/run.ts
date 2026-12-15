@@ -14,12 +14,17 @@ import type { Materialization } from "../DatabaseInterface";
  */
 export function toApiRun(
    run: Materialization,
-): Omit<Materialization, "version" | "leaseOwner" | "leaseExpiresAt"> {
-   // The lease is the server's own bookkeeping, not a field of the resource.
+): Omit<
+   Materialization,
+   "version" | "leaseOwner" | "leaseExpiresAt" | "revision"
+> {
+   // The lease is the server's own bookkeeping, not a field of the resource;
+   // the revision is v1's ETag, which v0's Materialization does not declare.
    const {
       version: _version,
       leaseOwner: _leaseOwner,
       leaseExpiresAt: _leaseExpiresAt,
+      revision: _revision,
       ...wire
    } = run;
    return wire;
