@@ -7,7 +7,7 @@
  * else the package schedule, else the 24-hour built-in default for indexes.
  */
 
-import { beforeAll, describe, expect, it } from "bun:test";
+import { beforeAll, describe, expect, it, setSystemTime } from "bun:test";
 import { createCatalogTables } from "../../storage/duckdb/schema";
 import {
    compileFcjFixture,
@@ -69,8 +69,11 @@ describe("a value index build under a refresh rule", () => {
       fixture = await compileFcjFixture();
    });
    const asked: string[] = [];
+   // How long the live read takes, on a frozen clock.
+   let readTakesMs = 0;
    const fetcher: IndexValueFetcher = async (req) => {
       asked.push(req.source);
+      if (readTakesMs > 0) setSystemTime(new Date(Date.now() + readTakesMs));
       return { values: [{ value: "x", count: 1 }], truncated: false };
    };
    const build = (
@@ -115,6 +118,29 @@ describe("a value index build under a refresh rule", () => {
          await build(db, 0);
          expect(asked).toEqual(["flights"]);
       } finally {
+         await close();
+      }
+   });
+
+   it("is due a window after the read completes, not after it started", async () => {
+      const { db, close } = await openTempDb(createCatalogTables);
+      const start = Date.parse("2026-12-13T12:00:00.000Z");
+      setSystemTime(new Date(start));
+      readTakesMs = 2_000;
+      try {
+         const first = await build(db, 10);
+         // Each read moves the clock 2 s; the live one is read second at
+         // the latest, and its window runs from when it finished.
+         const live = await build(db, 10);
+         expect(asked).toContain("flights");
+         expect(first.valuesDueAt).toBeGreaterThanOrEqual(
+            start + 2_000 + 10_000,
+         );
+         // Reused inside the window it stored.
+         expect(live.valuesDueAt).toBe(first.valuesDueAt);
+      } finally {
+         readTakesMs = 0;
+         setSystemTime();
          await close();
       }
    });

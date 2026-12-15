@@ -947,16 +947,21 @@ export async function buildValueIndex(args: {
             ? old
             : undefined;
       });
+      // When each combination was read: a kept read's own time, a new
+      // read's once it completes. One not read (failed, or past the
+      // budget) keeps this build's start, so it is tried again a window on.
+      const readAts = kept.map((k) => k?.readAt ?? now);
       // The earliest of this dimension's reads to come due again.
-      if (rule) {
-         const readAts = kept.map((k) => k?.readAt ?? now);
+      const noteDue = () => {
+         if (!rule) return;
          const due = Math.min(...readAts.map(dueAt));
          if (valuesDueAt === undefined || due < valuesDueAt) {
             valuesDueAt = due;
          }
-      }
+      };
       const allKept = kept.every((k) => k !== undefined);
       if (!allKept && Date.now() - started >= budgetMs) {
+         noteDue();
          report.failed.push({
             dimension: node.key,
             reason: `not read: this build's value reads used their ${Math.round(budgetMs / 1000)} s budget`,
@@ -996,6 +1001,8 @@ export async function buildValueIndex(args: {
                        }
                      : {}),
                });
+               const readAt = Date.now();
+               readAts[i] = readAt;
                if (readKey) {
                   reads.push({
                      dimension: node.key,
@@ -1003,7 +1010,7 @@ export async function buildValueIndex(args: {
                      readKey,
                      truncated: fresh.truncated,
                      values: fresh.values,
-                     readAt: Date.now(),
+                     readAt,
                   });
                }
                return fresh;
@@ -1054,6 +1061,8 @@ export async function buildValueIndex(args: {
                ? `the read needs the given ${unset[1]}, which has no default. Fix: name its values for this package in publisher.config.json, "retrieval": { "dimensionValues": { "givens": { "${args.read.packageName}": { "${unset[1]}": [...] } } } }`
                : `the read failed: ${message.slice(0, 200)}`,
          });
+      } finally {
+         noteDue();
       }
    }
    if (args.db && args.read) {
