@@ -4404,12 +4404,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       }
    }
 
-   /** {@link joinBypasses}, memoized per models map and listing. */
+   /**
+    * {@link joinBypasses}, memoized per models map and listing. Judged over
+    * every source a request may reach, not only the surface: a hidden file's
+    * sources are reachable with `includeHiddenFilesAndSources`, so a join
+    * from one that bypasses a gate is the author's to see too.
+    */
    private joinBypassFindings(): string[] {
       const memo = this.currentClassificationMemo();
       if (!memo.joinBypass) {
          const { isListed, includeHidden } = this.gateScope();
-         memo.joinBypass = joinBypasses(this.models, isListed, includeHidden);
+         memo.joinBypass = joinBypasses(this.models, isListed, includeHidden, {
+            isListed: (modelPath) => modelPath.endsWith(MODEL_FILE_SUFFIX),
+            includeHidden: true,
+         });
       }
       return memo.joinBypass;
    }

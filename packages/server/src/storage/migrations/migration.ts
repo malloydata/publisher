@@ -1,8 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { TransactionQueries } from "../duckdb/DuckDBConnection";
-import { MIGRATION_CHECKSUMS } from "./checksums";
+import type { CatalogQueries } from "../catalog_driver";
+import { MIGRATION_CHECKSUMS, MIGRATION_PREVIOUS_CHECKSUMS } from "./checksums";
 
 /**
  * One recorded, forward-only change to `publisher.db` (docs/migrations.md).
@@ -39,7 +39,7 @@ export interface Migration {
     * `statements` in order.
     */
    readonly run?: (
-      tx: TransactionQueries,
+      tx: CatalogQueries,
       applyStatements: () => Promise<void>,
    ) => Promise<void>;
 }
@@ -62,6 +62,17 @@ export function migrationChecksum(migration: Migration): string {
       );
    }
    return checksum;
+}
+
+/**
+ * Checksums of earlier copies of `migration` that a store may have recorded
+ * and still opens with: a shipped migration rewritten on purpose
+ * (`--accept-previous`). Empty for almost every migration.
+ */
+export function migrationPreviousChecksums(
+   migration: Migration,
+): readonly string[] {
+   return MIGRATION_PREVIOUS_CHECKSUMS[migrationLabel(migration)] ?? [];
 }
 
 /** `0001_drop_projects_schema`, as logs and refusals name a migration. */

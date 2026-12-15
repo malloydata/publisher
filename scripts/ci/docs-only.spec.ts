@@ -9,7 +9,6 @@ const REPO_ROOT = join(import.meta.dir, "..", "..");
 
 describe("isDocPath", () => {
   it.each([
-    ".coderabbit.yaml",
     "REVIEW.md",
     "RELEASING.md",
     "docs/deployment.md",
@@ -23,6 +22,7 @@ describe("isDocPath", () => {
 
   it.each([
     // Read by a spec or written by a generator.
+    ".coderabbit.yaml", // coderabbit-config.spec.ts
     "README.md",
     "docs/configuration.md",
     "docs/annotation-reference.md",
@@ -52,11 +52,12 @@ describe("isDocPath", () => {
 
 describe("isDocsOnly", () => {
   it("is true when every file is an added or modified doc", () => {
-    expect(isDocsOnly("M\tREVIEW.md\nA\tdocs/new-plan.md\nM\t.coderabbit.yaml\n")).toBe(true);
+    expect(isDocsOnly("M\tREVIEW.md\nA\tdocs/new-plan.md\n")).toBe(true);
   });
 
   it("is false when any file is not documentation", () => {
     expect(isDocsOnly("M\tdocs/deployment.md\nM\tpackages/server/src/server.ts\n")).toBe(false);
+    expect(isDocsOnly("M\tREVIEW.md\nM\t.coderabbit.yaml\n")).toBe(false);
   });
 
   it("is false for an edit to a doc a spec reads", () => {

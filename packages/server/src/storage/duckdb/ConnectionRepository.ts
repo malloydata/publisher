@@ -3,11 +3,11 @@
 
 import { logger } from "../../logger";
 import { ConnectionRecord } from "../DatabaseInterface";
-import { DuckDBConnection } from "./DuckDBConnection";
+import type { CatalogDriver } from "../catalog_driver";
 import { newId, Row, rowTimestamps, updateRow } from "./rows";
 
 export class ConnectionRepository {
-   constructor(private db: DuckDBConnection) {}
+   constructor(private db: CatalogDriver) {}
 
    async listConnections(environmentId: string): Promise<ConnectionRecord[]> {
       try {
