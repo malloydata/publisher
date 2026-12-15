@@ -565,9 +565,53 @@ describe("limitPicks", () => {
       expect(droppedPicks(ranked, out, owner)).toEqual([]);
    });
 
+   it("breaks a tie on targets by the most fields picked, whatever the served order, and fills the limit from the main card first", () => {
+      // Two runs of one request: the ordering call put checklists first in
+      // one and observations first in the other. Both cover all three
+      // targets; observations, with the most picks, is the main card both
+      // times and keeps the season field its call picked third.
+      const checklists = {
+         source: "checklists",
+         picks: [
+            { target: 0, keys: ["checklists|f1"] },
+            { target: 1, keys: ["checklists|j1"] },
+            { target: 2, keys: ["checklists|j2", "checklists|j3"] },
+         ],
+      };
+      const season = [
+         "observations|j1",
+         "observations|j2",
+         "observations|f1",
+         ...joined("observations", 9).slice(2),
+      ];
+      const observations = {
+         source: "observations",
+         picks: [
+            { target: 0, keys: ["observations|f2"] },
+            { target: 1, keys: ["observations|j9"] },
+            { target: 2, keys: season },
+         ],
+      };
+      for (const ranked of [
+         [checklists, observations],
+         [observations, checklists],
+      ]) {
+         const out = limitPicks(ranked, owner);
+         const obs = out.find((r) => r.source === "observations")!;
+         const chk = out.find((r) => r.source === "checklists")!;
+         expect(out.map((r) => r.source)).toEqual(ranked.map((r) => r.source));
+         // Ten picks for target 2: the main card fills the limit of eight
+         // first, and nothing is left for checklists.
+         expect(obs.picks[2].keys).toEqual(season.slice(0, FIELDS_PER_TARGET));
+         expect(obs.picks[2].keys).toContain("observations|f1");
+         expect(chk.picks[2].keys).toEqual([]);
+         expect(chk.picks[0].keys).toEqual(["checklists|f1"]);
+      }
+   });
+
    it("lists each picked field the cut left out, by source and target", () => {
       const ranked = [
-         { source: "a", picks: [{ target: 0, keys: keys("a", 2) }] },
+         { source: "a", picks: [{ target: 0, keys: keys("a", 3) }] },
          {
             source: "b",
             picks: [
@@ -577,7 +621,8 @@ describe("limitPicks", () => {
          },
       ];
       const out = limitPicks(ranked, owner);
-      // a and b tie on one target each: a, served first, is the main card.
+      // a and b tie on one target and three fields each: a, served first,
+      // is the main card.
       // b's third pick is cut; a's field on b's list and b's second date
       // field are not listed.
       expect(droppedPicks(ranked, out, owner)).toEqual([

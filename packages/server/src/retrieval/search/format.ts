@@ -88,12 +88,15 @@ export interface PickedField {
  *
  * - The main card keeps every pick for a target; every other card keeps its
  *   best pick and at most one more ({@link FIELDS_PER_PICK_AFTER_FIRST}).
- *   The main card is the one with fields on it for the most of the Call's
- *   targets, the earlier in served order on a tie: the source a query that
- *   answers every target would be written from. The served order is not
- *   changed.
- * - Then each target is cut to {@link FIELDS_PER_TARGET}, filled in
- *   served-source order and the judge's order within a source.
+ *   The main card is the source a query that answers every target would be
+ *   written from: the one with fields on it for the most of the Call's
+ *   targets, then the one with the most fields picked, then the earlier in
+ *   served order. The ordering call's order is not what decides it, since
+ *   that order can change between two runs of one request. The served order
+ *   is not changed.
+ * - Then each target is cut to {@link FIELDS_PER_TARGET}: the main card's
+ *   fields first, then the others' in served order, each in the judge's
+ *   order within its source.
  *
  * {@link droppedPicks} lists what the cut left out, for a warning.
  */
@@ -103,17 +106,30 @@ export function limitPicks(
 ): RankedSource[] {
    const mine = (r: RankedSource, keys: readonly string[]) =>
       keys.filter((k) => fieldOf(k)?.sourceKey === r.source);
-   // How many of the Call's targets a source has a field on its own card for.
-   const covered = (r: RankedSource) =>
-      r.picks.filter(
-         (p) => p.target !== PERIOD_TARGET && mine(r, p.keys).length > 0,
-      ).length;
+   const own = (r: RankedSource) =>
+      r.picks
+         .filter((p) => p.target !== PERIOD_TARGET)
+         .map((p) => mine(r, p.keys).length);
+   // How many of the Call's targets a source has a field on its own card
+   // for, then how many fields in all.
+   const weight = ranked.map((r) => {
+      const counts = own(r);
+      return {
+         targets: counts.filter((n) => n > 0).length,
+         fields: counts.reduce((a, b) => a + b, 0),
+      };
+   });
    let main = -1;
-   ranked.forEach((r, i) => {
-      if (covered(r) > (main < 0 ? 0 : covered(ranked[main]))) main = i;
+   weight.forEach((w, i) => {
+      const best = main < 0 ? { targets: 0, fields: 0 } : weight[main];
+      if (
+         w.targets > best.targets ||
+         (w.targets === best.targets && w.targets > 0 && w.fields > best.fields)
+      )
+         main = i;
    });
    const perTarget = new Map<number, number>();
-   return ranked.map((r, i) => ({
+   const limit = (r: RankedSource, i: number): RankedSource => ({
       ...r,
       picks: [...r.picks]
          .sort((a, b) => a.target - b.target)
@@ -134,7 +150,10 @@ export function limitPicks(
             perTarget.set(p.target, used + kept.length);
             return { ...p, keys: kept };
          }),
-   }));
+   });
+   // The main card takes its share of each target's limit first.
+   const mainLimited = main >= 0 ? limit(ranked[main], main) : undefined;
+   return ranked.map((r, i) => (i === main ? mainLimited! : limit(r, i)));
 }
 
 /** One source's fields the model picked for a target and {@link limitPicks} left out. */
