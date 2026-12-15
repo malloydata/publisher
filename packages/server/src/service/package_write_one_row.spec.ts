@@ -128,6 +128,27 @@ describe("a package write reads one row and loads one package", () => {
       expect(created.length).toBe(1);
    });
 
+   it("writes the package's row from Environment.addPackage itself, as the store wires it, with no caller asking", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      const { calls, repository } = repositoryCalls();
+      const proto = EnvironmentStore.prototype as unknown as Record<
+         string,
+         unknown
+      >;
+      const store = {
+         ...storeOver(env, repository),
+         hooks: { packageLoaded: null, packageRetiring: null },
+         attachHooks: proto.attachHooks,
+         addPackageToDatabase: proto.addPackageToDatabase,
+      };
+      (proto.attachPackageHooks as (env: Environment) => void).call(store, env);
+      writePackage("delta");
+
+      await env.addPackage("delta");
+
+      expect(calls).toEqual(["getEnvironmentByName", "ensurePackage:delta"]);
+   });
+
    it("does not record a load error on another package", async () => {
       environment = await restoredEnvironment(["alpha", "gamma"]);
       const { repository } = repositoryCalls();
