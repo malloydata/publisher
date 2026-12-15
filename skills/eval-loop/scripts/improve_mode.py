@@ -856,6 +856,7 @@ def on_a_branch(R: Any, found: list[dict[str, Any]], try_one: Any, nothing: str)
     spent = sum(v or 0 for v in ((R.result.get("number") or {}).get("costUsd") or {}).values())
     capped = None
     stop_after = getattr(R.a, "max_dropped", None)
+    settled = base  # the branch's tip once every edit tried so far is kept or taken off
     try:
         for k, issue in enumerate(issues, 1):
             # The loop's stop rules (boxes/loop_rules.py): the cost cap, and
@@ -876,6 +877,16 @@ def on_a_branch(R: Any, found: list[dict[str, Any]], try_one: Any, nothing: str)
             e["costUsd"] = edit_cost(R, issue, e)
             spent += e["costUsd"]
             edits.append(e)
+            # Every edit so far is settled: kept as a commit, or taken off.
+            settled = git(repo, "rev-parse", "HEAD").stdout.strip()
+    except BaseException:
+        # An edit cut short (an error, an interrupt) is written and not decided. It is put back before the
+        # branch is left: its files would follow the checkout to the branch the run started on, and its
+        # candidate commit would sit on the branch a person merges. The repository was clean when the run
+        # began (repo_not_ready), so nothing else is lost.
+        git(repo, "reset", "-q", "--hard", settled)
+        git(repo, "clean", "-fdq", "--", ".")
+        raise
     finally:
         moved = git(repo, "rev-parse", "HEAD").stdout.strip() != base
         git(repo, "checkout", "-q", start)

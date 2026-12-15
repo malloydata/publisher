@@ -726,6 +726,47 @@ class Speed(Base):
         R = FakeRoutine(self.cfg, "night", {"improve": improve, "query-replay": replay})
         return im.improve_speed(R), R
 
+    def cut_short(self, where: str, exc: BaseException):
+        """The speed routine with its edit written (and, for `replay`, committed as a candidate), then cut
+        short by `exc` raised from that step. Returns what the model's repository holds afterwards."""
+        self.write_replay("night", self.replay_rows())
+        start = sh(self.repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        head = sh(self.repo, "rev-parse", "HEAD").strip()
+
+        def improve(*args):
+            d = self.run / "artifacts" / "clusters" / "perf-hot-orders"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "result.json").write_text(json.dumps({"edit": "materialize orders"}))
+            (self.repo / "pkg" / "m.malloy").write_text("#(materialize)\nsource: orders is t\n")
+            if where == "improve":
+                raise exc
+            return 0
+
+        def replay(*args):
+            raise exc
+        R = FakeRoutine(self.cfg, "night", {"improve": improve, "query-replay": replay})
+        with self.assertRaises(type(exc)):
+            im.improve_speed(R)
+        return {"branch": sh(self.repo, "rev-parse", "--abbrev-ref", "HEAD").strip(), "start": start,
+                "head": sh(self.repo, "rev-parse", "HEAD").strip(), "was": head,
+                "dirty": sh(self.repo, "status", "--porcelain").strip(),
+                "model": (self.repo / "pkg" / "m.malloy").read_text(),
+                "branches": sh(self.repo, "branch", "--list", "eval/*").strip()}
+
+    def test_an_edit_cut_short_is_never_left_in_the_model_s_files_or_on_the_branch(self):
+        # The second review, finding 1, in the routine: an edit that is written and not yet decided is put
+        # back on every way out. An error or an interrupt left the edit's files in the working tree, which
+        # the checkout back carried to the branch the run started on, or left its undecided candidate commit
+        # on the branch a person merges.
+        for where, exc in (("improve", RuntimeError("the improver crashed")), ("replay", RuntimeError("boom")),
+                           ("replay", KeyboardInterrupt())):
+            with self.subTest(where=where, exc=type(exc).__name__):
+                self.tearDown(), self.setUp()
+                got = self.cut_short(where, exc)
+                self.assertEqual((got["branch"], got["head"], got["dirty"]), (got["start"], got["was"], ""), got)
+                self.assertNotIn("#(materialize)", got["model"])
+                self.assertEqual(got["branches"], "", "an undecided candidate was left on the branch to merge")
+
     def test_a_simulated_materialization_is_never_kept_by_the_scheduled_routine(self):
         # The reviewer's case (P1-3). The rows are the base's, the aimed query is routed to a rollup that
         # simulated materialization never built, and its time is quicker. The boxes say undecided
