@@ -2183,11 +2183,87 @@ class Compiles(unittest.TestCase):
         self.assertIn("PUBLISHER_CHECK_OK", out)
 
 
+class _R(record_test.Base):
+    """R on a fresh out folder, for a test that resumes a fixture's run. A fixture, not a test."""
+
+    def runTest(self):
+        pass
+
+
+class ReadersOfStoredRows(Served):
+    """A reader that rebuilds state in Python reads each stored table's own source through the model, rows as
+    stored, and never a derived source. Found by running it, 2026-12-15: `R begin --resume W --print-queries`
+    named derived sources. `steps` gave one row a step with no `event` column, so the resume crashed.
+    `measurements` left out the search measurements, so the resume lost the run's search phase."""
+
+    # What differs between two resumes of one run whatever they read: the folder, the mark made now, a tag.
+    VOLATILE = ("rows_dir", "audit_marks", "tag")
+
+    def fetched(self, name: str, wf: str) -> pathlib.Path:
+        """The rows of the queries the resume prints, run through the Publisher and saved as the docs say."""
+        r = _R()
+        r.setUp()
+        try:
+            _, out = r.R("begin", "--resume", wf, "--print-queries")
+        finally:
+            r.tearDown()
+        d = TMP / f"fetched-{name}"
+        shutil.rmtree(d, ignore_errors=True)
+        d.mkdir()
+        for line in out.splitlines():
+            q = json.loads(line)
+            rows = SERVER.rows(name, q["query"])
+            self.assertLess(len(rows), record.RESUME_ROW_LIMIT, q["table"])
+            (d / q["file"]).write_text("".join(json.dumps(x) + "\n" for x in rows))
+        return d
+
+    def resumed(self, wf: str, rows: pathlib.Path) -> tuple[dict, set]:
+        """(the state a resume from `rows` rebuilds, the tables it read)."""
+        r = _R()
+        r.setUp()
+        read: set[str] = set()
+        real = record.read_rows
+
+        def spy(d, table, **where):
+            read.add(table)
+            return real(d, table, **where)
+        try:
+            with mock.patch.object(record, "read_rows", spy):
+                r.R("begin", "--resume", wf, "--rows", str(rows), "--target", record_test.TARGET)
+            st = r.state()
+        finally:
+            r.tearDown()
+        return {k: v for k, v in st.items() if k not in self.VOLATILE}, read
+
+    def test_a_resume_from_the_printed_queries_is_the_resume_from_the_store(self):
+        for name, wf in (("done", WF), ("lost", LOST_WF), ("repaired", DECIDED_R.rsplit("_c", 1)[0])):
+            with self.subTest(record=name):
+                folder = self.fetched(name, wf)
+                from_queries, _ = self.resumed(wf, folder)
+                from_store, read = self.resumed(wf, SERVER.rows_dir(name))
+                self.assertEqual(from_queries, from_store)
+                # Every table the resume reads is one it prints a query for: a new read cannot be forgotten.
+                self.assertEqual(sorted(read - set(record.RESUME_TABLES)), [])
+
+    def test_the_fixtures_hold_what_a_derived_source_left_out(self):
+        # So the test above runs each case, and does not pass because a record has none of it.
+        stored = lambda name, t, wf: record.read_rows(SERVER.rows_dir(name), t, workflow_run_id=wf)  # noqa: E731
+        SERVER.use("done")
+        self.assertTrue([m for m in stored("done", "measurement", WF) if m.get("instrument") == "search"])
+        self.assertEqual({s["event"] for s in stored("done", "step", WF)}, {"started", "ended"})
+        self.assertGreater(len(stored("done", "step", WF)), len(SERVER.rows("done", f"run: steps -> {{ where: workflow_run_id = '{WF}'; select: seq; limit: 5000 }}")))
+        SERVER.use("lost")
+        rules = {d["rule"] for d in stored("lost", "decision", LOST_WF)}
+        self.assertTrue(rules & {"confirm_check", "stated"}, rules)
+        SERVER.use("repaired")
+        self.assertGreater(max(int(g["revision"]) for g in record.read_rows(SERVER.rows_dir("repaired"), "golden")), 1)
+
+
 def load_tests(loader, tests, pattern):
     """Only this module's own tests: not the record_test methods _Loop inherits."""
     suite = unittest.TestSuite()
     for case in (SearchFamily, CheckFamily, AnswerFamily, AnswerPage, PageMore, StabilityFamily, ChangeFamily, LatencyFamily,
-                 BeforeAndAfter, StoredRecord, Compiles):
+                 BeforeAndAfter, StoredRecord, Compiles, ReadersOfStoredRows):
         suite.addTests(loader.loadTestsFromTestCase(case))
     return suite
 

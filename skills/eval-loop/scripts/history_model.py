@@ -302,9 +302,16 @@ import "runs.malloy"
 import "targets.malloy"
 import "boxes.malloy"
 
+// Every stored table as stored: the record file's own source for it, one source a table, exported under
+// stored_<table> (record.stored_source). A reader that rebuilds state in Python from rows reads these and no
+// derived source: a resume from another machine (R begin --resume W --print-queries) and pull_set.py.
+import {{
+{stored}
+}} from "record.malloy"
+
 // Every source the app, the scripts and the agents read is in the template's static files, imported above, apart
-// from the ones below. pull_set.py reads the set's newest settings as `set_meta`; set.malloy names it set_meta_now,
-// because record.malloy's stored table is set_meta.
+// from the ones below. The app reads the set's newest settings as `set_meta`; set.malloy names it set_meta_now,
+// because record.malloy's stored table is set_meta (which pull_set.py reads, as stored_set_meta).
 source: set_meta is set_meta_now
 
 // ---- Still SQL: the searches an answer made, what the set's questions need, and the search loop ----
@@ -526,6 +533,18 @@ def inline_filters(text: str) -> list[tuple[int, str]]:
     return out
 
 
+def record_sources(form: str) -> dict[str, str]:
+    """The record file's source for each stored table, by table: named for the table, except where the
+    table's name is a word Malloy keeps (`case` is `case_row`). Read from the file's own table lines."""
+    text = record.RECORD_FILES[form].read_text()
+    named = {t: s for s, t in re.findall(r"^source: (\w+) is \w+\.table\('(?:rows/|\w+\.)(\w+?)(?:\.parquet)?'\)", text, re.M)}
+    missing = [t for t in record.SCHEMA if t not in named]
+    if missing:
+        raise ValueError(f"record.{form}.malloy has no source for the stored table(s) {', '.join(missing)}. "
+                         f"Fix: add one source a table, as the file's other tables have.")
+    return named
+
+
 def build(form: str) -> str:
     """history.malloy over the record file of `form` (local or hosted): the
     static files' imports and the sources still written as SQL."""
@@ -533,7 +552,9 @@ def build(form: str) -> str:
     sql = sources(refs)
     head = ["// Written by eval-loop/scripts/history_model.py from record.py's SCHEMA.",
             f"// Do not edit: write it again. It reads the {form} record (record.{form}.malloy)."]
-    body = MALLOY.format(db=db, **{k: "\n    " + v + "\n  " for k, v in sql.items()})
+    named = record_sources(form)
+    stored = ",\n".join(f"  {record.stored_source(t)} is {named[t]}" for t in record.SCHEMA)
+    body = MALLOY.format(db=db, stored=stored, **{k: "\n    " + v + "\n  " for k, v in sql.items()})
     return "\n".join(head) + "\n" + body
 
 

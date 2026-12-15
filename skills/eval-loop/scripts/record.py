@@ -3423,9 +3423,19 @@ def read_rows(rows_dir: pathlib.Path, table: str, **where: str) -> list[dict]:
         else:
             data = json.loads(f.read_text())
             rows = data if isinstance(data, list) else data.get("rows") or []
+        stamps = {c for c, t, _ in SCHEMA[table][1] if t == "timestamp"} if f.suffix in (".jsonl", ".json") else ()
         for r in rows:
             r = {k: ("" if v is None else ("true" if v is True else "false" if v is False else str(v)))
                  for k, v in r.items()}
+            for c in stamps:
+                # A row fetched through the history model says a timestamp as "2026-12-14T15:07:23.000Z"; the
+                # store says the same instant as "2026-12-14T15:07:23+00:00" (parquet_rows). One form.
+                if r.get(c):
+                    try:
+                        r[c] = datetime.datetime.fromisoformat(r[c].replace("Z", "+00:00")).astimezone(
+                            datetime.timezone.utc).isoformat()
+                    except ValueError:
+                        pass
             if all(r.get(c) == v for c, v in where.items()):
                 k = tuple(r.get(c) for c in keys) + ((r.get("revision"),) if "revision" in r else ())
                 out.pop(k, None)
@@ -3442,24 +3452,46 @@ def truthy(v) -> bool:
     return str(v).lower() == "true"
 
 
-# The tables resume reads, and the history package's source for each: the
-# model `history_model.py` writes, which only modelers can read.
-RESUME_TABLES = {"workflow": "workflows", "golden_pin": "golden_pins", "run_copy": "run_copies",
-                 "spend": "spends",
-                 "step": "steps", "measurement": "measurements", "check": "checks",
-                 "candidate": "candidates", "candidate_run": "candidate_runs", "candidate_event": "candidate_events",
-                 "decision": "decisions",
-                 "golden": "goldens", "log_sample": "log_samples", "option": "options",
-                 "candidate_target": "candidate_targets",
-                 "measurement_void": "measurement_voids"}
+# A stored table's own source in the history model: the record file's source for the table (one source a
+# table, its rows as stored: record.local.malloy, record.hosted.malloy), which history.malloy exports under
+# this name (history_model.MALLOY). A reader that rebuilds state in Python from rows (a resume, pull_set.py)
+# reads these and nothing else. A derived source of the model filters, groups or renames: `steps` is one row
+# a step with no `event`, `measurements` leaves the search measurements out, `decisions` leaves out the
+# confirm check's, `goldens` keeps a question's newest revision only.
+STORED_SOURCE = "stored_{}"
+
+
+def stored_source(table: str) -> str:
+    """The history model's source for the stored table `table`, rows as stored."""
+    if table not in SCHEMA:
+        raise ValueError(f"Invalid table {table!r}: expected a table record.py stores (record.SCHEMA).")
+    return STORED_SOURCE.format(table)
+
+
+# The tables resume reads: R's own, and the boxes' values the search phase is rebuilt from (the search
+# check's Scorecard and its verdicts, each search decision's Comparison, the Workload the searches came from).
+# Each is read from its stored source (stored_source), never from a derived one. A test resumes a run from
+# these queries alone, through a Publisher, and fails when the resume reads a table that is not here.
+RESUME_TABLES = ("workflow", "golden_pin", "run_copy", "spend", "step", "measurement", "check", "candidate",
+                 "candidate_run", "candidate_event", "decision", "golden", "log_sample", "option",
+                 "candidate_target", "measurement_void",
+                 "scorecard", "verdict", "comparison", "workload", "workload_item")
+# The limit each printed query sets. With none, Publisher cuts a query at its default (1,000 rows) and says so
+# only in the response. This is Publisher's default row cap (`query.maxRows`), and a server with a lower cap
+# answers a longer result with HTTP 413, not with part of it. No table of one run comes near it, and a file
+# that holds this many rows was cut, so the resume refuses it.
+RESUME_ROW_LIMIT = 100_000
 
 
 def print_resume_queries(wf: str) -> int:
     print(f"# Save each query's rows as <folder>/<table>.jsonl, one row a line, from the {HISTORY_PACKAGE} "
-          f"package's history model, then: R begin --resume {wf} --rows <folder>", file=sys.stderr)
-    for table, source in RESUME_TABLES.items():
+          f"package's history model, then: R begin --resume {wf} --rows <folder>. Each query reads a stored "
+          f"table as stored and sets its own limit ({RESUME_ROW_LIMIT:,} rows): a response that says it was cut "
+          f"is not the table, and the resume refuses a file that long.", file=sys.stderr)
+    for table in RESUME_TABLES:
         print(json.dumps({"table": table, "file": f"{table}.jsonl",
-                          "query": f"run: {source} -> {{ where: workflow_run_id = '{wf}'; select: * }}"}))
+                          "query": f"run: {stored_source(table)} -> {{ where: workflow_run_id = '{wf}'; select: *; "
+                                   f"limit: {RESUME_ROW_LIMIT} }}"}))
     return 0
 
 
@@ -3478,6 +3510,12 @@ def resume(a) -> int:
                       f"or the local store's rows folder")
     rows_dir = pathlib.Path(a.rows).resolve()
     R = {t: read_rows(rows_dir, t, workflow_run_id=wf) for t in RESUME_TABLES}
+    cut = [t for t in RESUME_TABLES if len(R[t]) >= RESUME_ROW_LIMIT]
+    if cut:
+        raise Refused(f"{cut[0]} holds {len(R[cut[0]]):,} rows, the limit of its query, so rows may be missing"
+                      + (f" (and {len(cut) - 1} more table(s) the same)" if len(cut) > 1 else "") + ".",
+                      f"read the table in pages (order_by its key, a limit a page) into the same file, or "
+                      f"resume from the stored rows themselves (--rows <the local store's rows folder>)")
     if not any(R[t] for t in ("workflow", "step", "measurement")):
         raise Refused(f"no stored row of workflow run {wf} in {rows_dir}.",
                       "check the id (R ends every reply with it), and fetch its rows (--print-queries)")

@@ -6591,15 +6591,42 @@ class BatchedLoadTest(Base):
         self.assertIn("no stored row of workflow run", self.refused("begin", "--resume", "261204070312_3fa9c1",
                                                                      "--rows", str(empty), "--target", TARGET))
 
-    def test_print_queries_names_each_table(self):
+    def test_print_queries_names_each_table_s_stored_source_and_never_a_derived_one(self):
+        # A resume rebuilds the run's state in Python from the rows as stored. The queries named derived
+        # sources of the history model: `steps` gave one row a step with no `event` column, and the resume
+        # crashed; `measurements` left the search measurements out, and the resume lost the search phase. Each
+        # query now names the stored table's own source, which the model exports as stored_<table>.
         _, out = self.R("begin", "--resume", "261204070312_3fa9c1", "--print-queries")
         q = {json.loads(l)["table"]: json.loads(l)["query"] for l in out.splitlines()}
-        self.assertIn("step", q)
-        self.assertIn("workflow_run_id = '261204070312_3fa9c1'", q["step"])
-        # Each query names a source the history model defines.
-        defined = set(re.findall(r"^source: ([a-z_]+) is",
-                                 history_model.model_text("local"), re.M))
-        self.assertEqual({t: v for t, v in record.RESUME_TABLES.items() if v not in defined}, {})
+        self.assertEqual(set(q), set(record.RESUME_TABLES))
+        text = {form: history_model.model_text(form) for form in ("local", "hosted")}
+        for table, query in q.items():
+            source = record.stored_source(table)
+            self.assertEqual(query, f"run: {source} -> {{ where: workflow_run_id = '261204070312_3fa9c1'; select: *; "
+                                    f"limit: {record.RESUME_ROW_LIMIT} }}", table)
+            for form, model in text.items():
+                # The model exports the record file's source for the table under that name (a line of its one
+                # import from record.malloy), that source is the table itself, and nothing else has the name.
+                named = history_model.record_sources(form)[table]
+                self.assertIn(f"  {source} is {named}", model, (form, table))
+                self.assertRegex(model, rf"(?m)^source: {named} is \w+\.table\('[\w./]*{table}(\.parquet)?'\)", (form, table))
+                self.assertNotRegex(model, rf"(?m)^source: {source} is", (form, table))
+        # Every stored table is exported that way, not only the ones a resume reads.
+        self.assertEqual(set(history_model.record_sources("local")), set(record.SCHEMA))
+
+    def test_a_table_cut_at_the_query_s_limit_is_refused(self):
+        # Publisher cuts a query at its limit and says so only in the response. A file with as many rows as
+        # the limit was cut: the resume refuses it.
+        rows = self.tmp / "cut"
+        rows.mkdir()
+        wf = "261204070312_3fa9c1"
+        (rows / "workflow.jsonl").write_text(json.dumps({"workflow_run_id": wf, "target": TARGET}) + "\n")
+        with mock.patch.object(record, "RESUME_ROW_LIMIT", 3):
+            (rows / "step.jsonl").write_text("".join(json.dumps(
+                {"workflow_run_id": wf, "seq": n, "event": "started", "task": "improve-quality"}) + "\n" for n in range(1, 4)))
+            msg = self.refused("begin", "--resume", wf, "--rows", str(rows), "--target", TARGET)
+        self.assertIn("step holds 3 rows, the limit of its query", msg)
+        self.assertIn("so rows may be missing", msg)
 
 class StepStatusTest(Base):
     def test_the_next_step_ends_the_one_left_open(self):
