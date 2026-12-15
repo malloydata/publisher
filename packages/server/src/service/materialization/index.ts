@@ -30,10 +30,7 @@ export {
    type MaterializationSummary,
 } from "./materialization_summary";
 export { removeStaleBuildDirs } from "./run/materialization_build_session";
-export {
-   readDuckLakeTableHorizon,
-   readDuckLakeTableStats,
-} from "./run/ducklake_table_stats";
+export { readDuckLakeTableStats } from "./run/ducklake_table_stats";
 export { MaterializationService } from "./run/materialization_service";
 export { keptTablesResolverFor, Reclaimer } from "./run/reclaimer";
 // The extract binding confirms a generation's snapshot as its build does.

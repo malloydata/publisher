@@ -32,7 +32,6 @@ import { parseLimitParam } from "../query_param_utils";
 import { redactSecrets, redactSecretsDeep } from "../redaction";
 import {
    apiRoute,
-   disconnectSignal,
    logRefusal,
    sendRouteError,
    unhandledErrorMiddleware,
@@ -180,12 +179,11 @@ export function registerAdminRoutes(
    );
    app.get(
       table,
-      adminRoute(catalogs, (c, req, res) =>
+      adminRoute(catalogs, (c, req) =>
          c.getTable(
             req.params.catalogName,
             req.params.schemaName,
             req.params.tableName,
-            { signal: disconnectSignal(res) },
          ),
       ),
    );

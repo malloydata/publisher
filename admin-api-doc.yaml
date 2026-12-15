@@ -355,7 +355,7 @@ paths:
       tags: [tables]
       operationId: get-table
       summary: Get a table
-      description: The table's columns, its partition spec, and its row count. The count is read from the catalog's metadata; when that gives no exact count (it cannot account for every delete, does not answer, or the table changed while it was read) the table is scanned and counted, which holds a load slot like other heavy work.
+      description: The table's columns, its partition spec, and its row count when the catalog's metadata gives it exactly.
       responses:
         "200":
           description: The table
@@ -372,11 +372,7 @@ paths:
         "409":
           $ref: "#/components/responses/OwnerUnsupported"
         "503":
-          description: "No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or the read needed a counting scan and was refused as busy (`LOAD_BUSY`, with a `LoadBusyDetail`): no load slot freed within 60 seconds. Nothing was changed, so retry"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
+          $ref: "#/components/responses/NotConfigured"
         "500":
           $ref: "#/components/responses/InternalServerError"
     put:
@@ -436,7 +432,9 @@ paths:
         if it committed (and otherwise runs as a new write); past 30 seconds it
         answers `409 LOAD_IN_PROGRESS` with `Retry-After: 10`.
         A key ends with the table its copy wrote: a DELETE or a later replace
-        of the table drops it.
+        of the table drops it. The answer's `table.rowCount` is the count the
+        copy's load took when it committed; a replay answers the table as it
+        is now.
 
         **A define** (`columnsFrom`) creates the table empty, with the columns a
         first load of `columnsFrom.objects` would give it, so that a package
@@ -538,7 +536,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "503":
-          description: "No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or the write was refused as busy (`LOAD_BUSY`, with a `LoadBusyDetail`): no load slot freed within 60 seconds, the table's lock is held, the lock was lost, or (for a request with no key) an earlier write's catalog connection has not ended. Nothing was written, so retry. A keyed resend of a copy that had committed, which replays it, can also be refused `LOAD_BUSY` when answering with the table's row count needs a counting scan and no load slot is free; the copy is already committed, and sending the request again is safe"
+          description: "No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or the write was refused as busy (`LOAD_BUSY`, with a `LoadBusyDetail`): no load slot freed within 60 seconds, the table's lock is held, the lock was lost, or (for a request with no key) an earlier write's catalog connection has not ended. Nothing was written, so retry"
           content:
             application/json:
               schema:
@@ -1386,7 +1384,7 @@ components:
 
     Table:
       type: object
-      required: [schema, name, columns, rowCount, partitionedBy]
+      required: [schema, name, columns, partitionedBy]
       properties:
         schema:
           type: string
@@ -1405,7 +1403,7 @@ components:
         rowCount:
           type: integer
           format: int64
-          description: The number of rows the table holds now
+          description: "The table's live rows as of this read, exact: read from the catalog's metadata, never estimated and never counted by scanning. Absent when the metadata does not account for every row"
         partitionedBy:
           type: array
           description: The table's partition spec in key order; empty when it is not partitioned

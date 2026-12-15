@@ -56,6 +56,8 @@ import {
 import {
    CommitOutcomeUnknownError,
    createIsolatedBuildSession,
+   inTransaction,
+   type IsolatedSessionConnection,
 } from "./materialization/run/materialization_build_session";
 import {
    cleanupStorageFiles,
@@ -99,10 +101,8 @@ import {
    tableFileMissing,
 } from "./materialization/run/storage_table_load";
 import { runSQLBounded } from "./bounded_sql";
-import { statementCancelled } from "./statement_cancel";
 import {
    parseOwnedTableComment,
-   readDuckLakeTableHorizon,
    readDuckLakeTableStats,
 } from "./materialization";
 
@@ -429,7 +429,7 @@ export interface CatalogTable {
    schema: string;
    name: string;
    columns: { name: string; type: string }[];
-   rowCount: number;
+   rowCount?: number;
    /** The partition spec in key order; empty when the table is not partitioned. */
    partitionedBy: PartitionKey[];
 }
@@ -513,40 +513,34 @@ export class CatalogAdmin {
 
    /**
     * The table's live row count from the catalog's metadata alone (the stats
-    * route's read), or undefined when that gives no exact count. Its statements
-    * are separate reads, so the table's horizon is taken before and after and
-    * the count kept only when the two are equal: a commit that changed the
-    * table in between could make the numbers describe no one state.
+    * route's read), or undefined unless that gives it exactly. One transaction
+    * makes the reader's statements one snapshot of the catalog database, so a
+    * commit to the table in between cannot tear the count.
     */
    private async metadataRowCount(
-      session: DuckDBConnection,
+      session: IsolatedSessionConnection,
       catalog: string,
       schema: string,
       table: string,
    ): Promise<number | undefined> {
-      const run = (sql: string) => rows(session, sql);
-      const parts = [catalog, schema, table];
       try {
-         const before = await readDuckLakeTableHorizon(
-            run,
-            parts,
-            catalog,
-            "duckdb",
-         );
-         const stats = await readDuckLakeTableStats(
-            run,
-            parts,
-            catalog,
-            "duckdb",
+         const stats = await inTransaction(
+            session,
+            `${q(catalog)}.${q(schema)}.${q(table)}`,
+            () =>
+               readDuckLakeTableStats(
+                  (sql) => rows(session, sql),
+                  [catalog, schema, table],
+                  catalog,
+                  "duckdb",
+               ),
+            "Failed to roll back a table's row-count read",
          );
          if (
-            before !== undefined &&
             stats &&
             "rowCount" in stats &&
             stats.rowCount !== null &&
-            !stats.rowCountBand &&
-            before ===
-               (await readDuckLakeTableHorizon(run, parts, catalog, "duckdb"))
+            !stats.rowCountBand
          ) {
             return stats.rowCount;
          }
@@ -559,34 +553,8 @@ export class CatalogAdmin {
    }
 
    /**
-    * Counts the table's rows by scanning it, under a load slot and a session of
-    * its own, opened once the slot is held: a busy slot opens no catalog
-    * connection. Stops with `signal`.
-    */
-   private countRows(
-      catalog: string,
-      schema: string,
-      table: string,
-      signal?: AbortSignal,
-   ): Promise<number> {
-      return this.withLoadSlot(async () => {
-         if (signal?.aborted) throw statementCancelled(signal);
-         return this.withAttached(catalog, "read", async (session) => {
-            // Dropped while this waited for the slot: the 404 the first read gives.
-            await requireTable(session, catalog, schema, table);
-            const [counted] = await rows(
-               session,
-               `SELECT count(*) AS n FROM ${q(catalog)}.${q(schema)}.${q(table)}`,
-               signal,
-            );
-            return Number(counted?.n ?? 0);
-         });
-      });
-   }
-
-   /**
-    * Runs one heavy table write or scan holding one of this process's load slots. A
-    * caller waits for a slot, then is refused (503 `LOAD_BUSY` `slot`), so the caller
+    * Runs one heavy table write holding one of this process's load slots. A write
+    * waits for a slot, then is refused (503 `LOAD_BUSY` `slot`), so the caller
     * retries, possibly on another replica.
     */
    async withLoadSlot<T>(fn: () => Promise<T>): Promise<T> {
@@ -869,12 +837,12 @@ export class CatalogAdmin {
       name: string,
       schema: string,
       table: string,
-      /** `rowCount`: the count a write just committed, so the read counts nothing. `signal` stops a counting scan. */
-      options: { signal?: AbortSignal; rowCount?: number } = {},
+      /** `rowCount`: the count a write just committed, answered as it is. */
+      options: { rowCount?: number } = {},
    ): Promise<CatalogTable> {
       identifier(schema, "schema");
       identifier(table, "table");
-      const read = await this.withAttached(name, "read", async (s) => {
+      return this.withAttached(name, "read", async (s) => {
          await requireTable(s, name, schema, table);
          const columns = (
             (await rows(s, `DESCRIBE ${q(name)}.${q(schema)}.${q(table)}`)) as {
@@ -894,17 +862,14 @@ export class CatalogAdmin {
             schema,
             table,
          );
-         return { columns, rowCount, partitionedBy };
+         return {
+            schema,
+            name: table,
+            columns,
+            ...(rowCount === undefined ? {} : { rowCount }),
+            partitionedBy,
+         };
       });
-      return {
-         schema,
-         name: table,
-         columns: read.columns,
-         rowCount:
-            read.rowCount ??
-            (await this.countRows(name, schema, table, options.signal)),
-         partitionedBy: read.partitionedBy,
-      };
    }
 
    /**
@@ -2227,7 +2192,7 @@ export class CatalogAdmin {
    private async withAttached<T>(
       name: string,
       mode: "read" | "write",
-      fn: (session: DuckDBConnection) => Promise<T>,
+      fn: (session: IsolatedSessionConnection) => Promise<T>,
    ): Promise<T> {
       attachableCatalogName(name, "catalog");
       const owner = await this.withCatalogDatabase(async (pg) => {
@@ -2411,13 +2376,8 @@ export class CatalogAdmin {
 async function rows(
    session: DuckDBConnection,
    sql: string,
-   signal?: AbortSignal,
 ): Promise<Record<string, unknown>[]> {
-   const result = (await runSQLBounded(
-      session,
-      sql,
-      signal ? { abortSignal: signal } : {},
-   )) as unknown;
+   const result = (await runSQLBounded(session, sql)) as unknown;
    if (Array.isArray(result)) return result as Record<string, unknown>[];
    return ((result as { rows?: unknown[] })?.rows ?? []) as Record<
       string,

@@ -21,7 +21,7 @@ import {
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import type { components } from "../../../src/api";
-import { ConflictError, QueryCancelledError } from "../../../src/errors";
+import { ConflictError } from "../../../src/errors";
 import { logger } from "../../../src/logger";
 import { resetInstrumentsForTesting } from "../../../src/telemetry";
 import { startMetricsHarness } from "../../../src/test_helpers/metrics_harness";
@@ -1248,8 +1248,19 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          expect(await rowsOf("rc_merge")).toHaveLength(7);
          expect(merged.rowCount).toBe(7);
          // The read answers from the catalog's metadata, never by scanning the table.
+         const warn = spyOn(logger, "warn");
          const read = await recorded(() => countOf("rc_merge"));
+         const warned = warn.mock.calls.map((c) => String(c[0]));
+         warn.mockRestore();
+         // No failed statement inside the read's transaction: the last modification still reads.
+         expect(warned.filter((w) => w.includes("last modification"))).toEqual(
+            [],
+         );
          expect(read.value).toBe(7);
+         // One reader pass: the files' totals are read once.
+         expect(
+            read.seen.filter((t) => t.includes("uncounted_files")),
+         ).toHaveLength(1);
          expect(read.seen.some((t) => t.includes("ducklake_data_file"))).toBe(
             true,
          );
@@ -1330,118 +1341,91 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          expect(await countOf("rc_empty")).toBe(0);
       });
 
+      /** Five rows, two of them rewritten. */
+      async function seeded(table: string): Promise<void> {
+         await merge(table, [
+            await parquet(
+               "SELECT i AS id, 'v' || i AS v FROM range(1, 6) t(i)",
+            ),
+         ]);
+         await merge(table, [
+            await parquet("SELECT * FROM (VALUES (1, 'a'), (2, 'b')) t(id, v)"),
+         ]);
+      }
+
+      /** Runs `run`, `onStatement` called before each DuckDB statement, and with `failing` the catalog's file totals unreadable so the metadata gives no count; the statements it ran come back. */
+      async function unreadable<T>(
+         run: () => Promise<T>,
+         onStatement: (sql: string) => void | Promise<void> = () => undefined,
+         failing = true,
+      ) {
+         const original = DuckDBConnection.prototype.runSQL;
+         const seen: string[] = [];
+         const spy = spyOn(
+            DuckDBConnection.prototype,
+            "runSQL",
+         ).mockImplementation(async function (
+            this: DuckDBConnection,
+            ...args: Parameters<typeof original>
+         ) {
+            seen.push(args[0]);
+            await onStatement(args[0]);
+            if (failing && args[0].includes("uncounted_files")) {
+               throw new Error("metadata unreadable");
+            }
+            return original.apply(this, args);
+         });
+         try {
+            return { value: await run(), seen };
+         } finally {
+            spy.mockRestore();
+         }
+      }
+
+      it("answers while the one load slot is held, since a read takes no slot", async () => {
+         await seeded("rc_slot_free");
+         expect(await admin.withLoadSlot(() => countOf("rc_slot_free"))).toBe(
+            5,
+         );
+      });
+
       describe("when the metadata gives no exact count", () => {
-         const FALLBACK = (table: string, catalog = CATALOG) =>
+         const SCAN = (table: string, catalog = CATALOG) =>
             new RegExp(
                `count\\(\\*\\) AS n FROM "${catalog}"\\."s"\\."${table}"`,
             );
 
-         /** Five rows, two of them rewritten. */
-         async function seeded(table: string): Promise<void> {
-            await merge(table, [
-               await parquet(
-                  "SELECT i AS id, 'v' || i AS v FROM range(1, 6) t(i)",
-               ),
-            ]);
-            await merge(table, [
-               await parquet(
-                  "SELECT * FROM (VALUES (1, 'a'), (2, 'b')) t(id, v)",
-               ),
-            ]);
-         }
-
-         /** Runs `run`, `onStatement` called before each DuckDB statement, and with `failing` the catalog's file totals unreadable so the metadata gives no count; the statements it ran come back. */
-         async function unreadable<T>(
-            run: () => Promise<T>,
-            onStatement: (sql: string) => void | Promise<void> = () =>
-               undefined,
-            failing = true,
-         ) {
-            const original = DuckDBConnection.prototype.runSQL;
-            const seen: string[] = [];
-            const spy = spyOn(
-               DuckDBConnection.prototype,
-               "runSQL",
-            ).mockImplementation(async function (
-               this: DuckDBConnection,
-               ...args: Parameters<typeof original>
-            ) {
-               seen.push(args[0]);
-               await onStatement(args[0]);
-               if (failing && args[0].includes("uncounted_files")) {
-                  throw new Error("metadata unreadable");
-               }
-               return original.apply(this, args);
-            });
-            try {
-               return { value: await run(), seen };
-            } finally {
-               spy.mockRestore();
-            }
-         }
-
-         it("counts the rows, holding a load slot and opening no session while it waits", async () => {
-            await seeded("rc_scan");
-            let attaches = 0;
+         /** The read answers the columns and the partition spec, no rowCount, and counts nothing. */
+         async function answersWithoutCount(table: string, failing: boolean) {
             const read = await unreadable(
-               async () => {
-                  const counted = await countOf("rc_scan");
-                  const scanned = attaches;
-                  attaches = 0;
-                  // The one slot is held, so the scan is refused as a load is.
-                  await admin.withLoadSlot(async () => {
-                     const error = await refusal(countOf("rc_scan"));
-                     expect([error.status, error.reason]).toEqual([
-                        503,
-                        "LOAD_BUSY",
-                     ]);
-                  });
-                  // The refused read opened the metadata session only; the scan's own comes after the slot.
-                  expect(attaches * 2).toBe(scanned);
-                  return counted;
-               },
-               (sql) => {
-                  if (/^\s*ATTACH/i.test(sql)) attaches++;
-               },
+               () => admin.getTable(CATALOG, "s", table),
+               undefined,
+               failing,
             );
-            expect(read.value).toBe(5);
-            expect(
-               read.seen.filter((t) => FALLBACK("rc_scan").test(t)),
-            ).toHaveLength(1);
-            // A table the metadata counts takes no slot: it reads while the one slot is held.
-            await seeded("rc_slot_free");
-            expect(
-               await admin.withLoadSlot(() => countOf("rc_slot_free")),
-            ).toBe(5);
+            expect(read.value.columns.map((c) => c.name)).toEqual(["id", "v"]);
+            expect(read.value.partitionedBy).toEqual([]);
+            expect(read.value).not.toHaveProperty("rowCount");
+            expect(read.seen.filter((t) => SCAN(table).test(t))).toEqual([]);
+         }
+
+         it("answers 200 without a rowCount when the file totals do not read", async () => {
+            await seeded("rc_unread");
+            await answersWithoutCount("rc_unread", true);
          });
 
-         it("stops with the request once the count has started, and frees the slot", async () => {
-            await seeded("rc_abort");
-            const controller = new AbortController();
-            await unreadable(
-               async () => {
-                  await expect(
-                     admin.getTable(CATALOG, "s", "rc_abort", {
-                        signal: controller.signal,
-                     }),
-                  ).rejects.toBeInstanceOf(QueryCancelledError);
-               },
-               (sql) => {
-                  if (FALLBACK("rc_abort").test(sql)) controller.abort();
-               },
+         it("answers 200 without a rowCount when a live delete file records no delete_count", async () => {
+            await seeded("rc_null_delete");
+            const nulled = await superuser(
+               `update ${CATALOG}.ducklake_delete_file set delete_count = null where end_snapshot is null ` +
+                  `and table_id = (select table_id from ${CATALOG}.ducklake_table where table_name = 'rc_null_delete' and end_snapshot is null) ` +
+                  "returning delete_file_id",
+               DB,
             );
-            await admin.withLoadSlot(async () => undefined);
-            // Already gone when the slot frees: cancelled, not a 500.
-            await unreadable(async () => {
-               await expect(
-                  admin.getTable(CATALOG, "s", "rc_abort", {
-                     signal: AbortSignal.abort(),
-                  }),
-               ).rejects.toBeInstanceOf(QueryCancelledError);
-            });
+            expect(nulled.length).toBeGreaterThan(0);
+            await answersWithoutCount("rc_null_delete", false);
          });
 
-         it("answers a committed PUT with the rows its load counted, never reading the metadata or taking a slot", async () => {
+         it("answers a committed PUT with the rows its load counted, never reading the files' totals", async () => {
             const uri = await parquet(
                "SELECT i AS id, 'w' || i AS v FROM range(1, 5) t(i)",
             );
@@ -1479,7 +1463,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                "INSERT INTO inl_rc.s.rc_race VALUES (1, 'a'), (2, 'b'), (3, 'c')",
             );
             expect(await inlinedRows("inl_rc", "rc_race")).toBe(3);
-            // Between the count read's file totals and its inlined rows: the rows move into a file.
+            // Between the read's file totals and its inlined rows: the rows move into a file.
             let reads = 0;
             const read = await unreadable(
                async () =>
@@ -1487,7 +1471,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                async (statement) => {
                   if (
                      statement.includes("ducklake_inlined_data_tables") &&
-                     ++reads === 2
+                     ++reads === 1
                   ) {
                      await sql(
                         inl,
@@ -1497,11 +1481,14 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                },
                false,
             );
-            // The horizon before, the count read, the horizon after.
-            expect(reads).toBe(3);
+            expect(reads).toBe(1);
             expect(read.value).toBe(3);
             expect(
-               read.seen.filter((t) => FALLBACK("rc_race", "inl_rc").test(t)),
+               read.seen.filter((t) => SCAN("rc_race", "inl_rc").test(t)),
+            ).toEqual([]);
+            // One pass of the reader.
+            expect(
+               read.seen.filter((t) => t.includes("uncounted_files")),
             ).toHaveLength(1);
          });
 
@@ -1532,44 +1519,30 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                   DB,
                ),
             ).toHaveLength(1);
-            // At the counting read's inlined deletes (after the horizon's): they become a delete file.
+            // At the read's inlined deletes: they become a delete file.
             let reads = 0;
             const read = await unreadable(
                async () => (await admin.getTable("inl_del", "s", "t")).rowCount,
                async (statement) => {
                   if (
-                     statement.includes("ducklake_inlined_delete_") &&
-                     ++reads === 2
+                     /FROM\s+"inl_del"\."ducklake_inlined_delete_\d+"/.test(
+                        statement,
+                     ) &&
+                     ++reads === 1
                   ) {
                      await sql(w, flush);
                   }
                },
                false,
             );
-            // The horizon before, the count read, the horizon after.
-            expect(reads).toBe(3);
+            expect(reads).toBe(1);
             expect(read.value).toBe(4);
             expect(
-               read.seen.filter((t) => FALLBACK("t", "inl_del").test(t)),
+               read.seen.filter((t) => SCAN("t", "inl_del").test(t)),
+            ).toEqual([]);
+            expect(
+               read.seen.filter((t) => t.includes("uncounted_files")),
             ).toHaveLength(1);
-         });
-
-         it("refuses with 404 a table dropped while its scan waited for the slot", async () => {
-            await seeded("rc_drop");
-            let dropped = false;
-            const error = await unreadable(
-               () => refusal(countOf("rc_drop")),
-               async (statement) => {
-                  if (!dropped && statement.includes("uncounted_files")) {
-                     dropped = true;
-                     await sql(writer, `DROP TABLE ${CATALOG}.s.rc_drop`);
-                  }
-               },
-            );
-            expect([error.value.status, error.value.reason]).toEqual([
-               404,
-               "TABLE_NOT_FOUND",
-            ]);
          });
       });
    });
