@@ -110,7 +110,7 @@ describe("extractZipInto bounds what an archive may write", () => {
          maxEntries: 10,
       });
       expect(error).toBeInstanceOf(PayloadTooLargeError);
-      expect((error as Error).message).toContain("150-byte");
+      expect((error as Error).message).toContain("past 150 bytes");
    });
 
    it("refuses with a 413 an archive with more entries than the cap", async () => {
