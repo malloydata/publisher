@@ -1419,25 +1419,26 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             await seeded("rc_abort");
             const controller = new AbortController();
             await unreadable(
-               () =>
-                  expect(
+               async () => {
+                  await expect(
                      admin.getTable(CATALOG, "s", "rc_abort", {
                         signal: controller.signal,
                      }),
-                  ).rejects.toBeInstanceOf(QueryCancelledError),
+                  ).rejects.toBeInstanceOf(QueryCancelledError);
+               },
                (sql) => {
                   if (FALLBACK("rc_abort").test(sql)) controller.abort();
                },
             );
             await admin.withLoadSlot(async () => undefined);
             // Already gone when the slot frees: cancelled, not a 500.
-            await unreadable(() =>
-               expect(
+            await unreadable(async () => {
+               await expect(
                   admin.getTable(CATALOG, "s", "rc_abort", {
                      signal: AbortSignal.abort(),
                   }),
-               ).rejects.toBeInstanceOf(QueryCancelledError),
-            );
+               ).rejects.toBeInstanceOf(QueryCancelledError);
+            });
          });
 
          it("answers a committed PUT with the rows its load counted, never reading the metadata or taking a slot", async () => {
