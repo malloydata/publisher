@@ -141,6 +141,8 @@ describe.skipIf(!POSTGRES_URL)(
       async function buildFast(): Promise<void> {
          const m = await settle((await start()).id);
          expect([m.status, m.error]).toEqual(["MANIFEST_FILE_READY", null]);
+         // A finished build gives every statement's session back.
+         expect(inUse()).toBe(0);
       }
 
       /** Open the gate, start a run, and wait for its marked statement. */
