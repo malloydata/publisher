@@ -60,6 +60,7 @@ import {
 import { errMessage } from "../../../utils";
 import {
    applyDeltaScript,
+   cancellableRunner,
    countLateRows,
    deltaHoldsNullKey,
    isMergeKeyGuardFailure,
@@ -72,6 +73,7 @@ import {
    probeServerVersion,
    lineageMatchColumns,
    seedCoveredThrough,
+   throwIfCancelled,
    type DeltaTarget,
    type ExtensionParent,
    type IncrementalLineage,
@@ -1123,9 +1125,17 @@ export async function applyIncrementalStep(params: {
       };
    }
 
+   // A read over the delta's range, before its script: under the run's signal
+   // like the planner's reads, so a stopped run does not leave it running.
    if (
       step.nullKeyProbe &&
-      (await deltaHoldsNullKey(target.runner, step.nullKeyProbe))
+      (await deltaHoldsNullKey(
+         cancellableRunner(target.runner, target.abortSignal),
+         step.nullKeyProbe,
+      ).catch((err: unknown) => {
+         throwIfCancelled(target.abortSignal);
+         throw err;
+      }))
    ) {
       throw new MergeKeyNullError(params.sourceName, lineage.mergeKeys);
    }

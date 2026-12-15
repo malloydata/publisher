@@ -23,7 +23,10 @@ import {
    type IncrementalLineage,
    type RecordedBoundary,
 } from "./incremental_apply";
-import { advanceLedgerAfterSeed } from "./incremental_build";
+import {
+   advanceLedgerAfterSeed,
+   applyIncrementalStep,
+} from "./incremental_build";
 import type { DatabaseBuildRequest } from "./tier";
 
 type Call = { sql: string; signal: AbortSignal | undefined };
@@ -166,6 +169,20 @@ describe("which statements carry the run's signal", () => {
       expect(reads.map((c) => c.signal)).toEqual([run.signal, run.signal]);
    });
 
+   it("gives it to a merge delta's null-key probe", async () => {
+      const run = new AbortController();
+      // Its script fails, so the step ends before any boundary is written.
+      const { calls, runner } = recording(
+         () => [],
+         (sql) => {
+            if (sql.includes("MERGE")) throw new Error("script not run here");
+         },
+      );
+      await nullKeyStep(runner, run.signal).catch(() => undefined);
+      const probe = calls.find((c) => c.sql.includes("null_key"));
+      expect(probe?.signal).toBe(run.signal);
+   });
+
    it("gives it to the late-row check's statement", async () => {
       const run = new AbortController();
       const { calls, runner } = recording(() => [{ late_rows: 0 }]);
@@ -176,6 +193,45 @@ describe("which statements carry the run's signal", () => {
       expect(calls[0].signal!.aborted).toBe(true);
    });
 });
+
+/** A merge delta whose step carries a null-key probe, as on a dialect whose statement cannot guard its keys (SQL Server). */
+function nullKeyStep(
+   runner: (sql: string) => Promise<{ rows: unknown[] }>,
+   signal: AbortSignal,
+) {
+   const lineage = {
+      ...LINEAGE,
+      mergeKeys: ["id"],
+      strategy: "merge",
+   } as unknown as IncrementalLineage;
+   return applyIncrementalStep({
+      context: {
+         packageName: "pkg",
+         now: new Date("2026-03-01T00:00:00Z"),
+      } as never,
+      lineage,
+      step: {
+         mode: "delta",
+         start: { malloyType: "timestamp", value: "2026-01-01 00:00:00" },
+         end: { malloyType: "timestamp", value: "2026-01-02 00:00:00" },
+         coveredThrough: {
+            malloyType: "timestamp",
+            value: "2026-01-02 00:00:00",
+         },
+         statements: ["MERGE INTO t USING s ON true"],
+         nullKeyProbe: "SELECT 1 AS null_key FROM (SELECT 1) AS __n",
+      } as never,
+      target: warehouseDeltaTarget({
+         dialect: "postgres",
+         runner,
+         quotedTablePath: '"t"',
+         lineage,
+         sourceSQL: "SELECT 1 AS w",
+         abortSignal: signal,
+      }),
+      sourceName: "s",
+   });
+}
 
 function lateRows(
    runner: (sql: string) => Promise<{ rows: unknown[] }>,
@@ -215,6 +271,23 @@ describe("a read cancelled mid-flight is not taken for an answer", () => {
       await expect(plan(runner, run.signal)).rejects.toBeInstanceOf(
          BuildCancelledError,
       );
+   });
+
+   it("throws, rather than the driver's error, when the null-key probe was cancelled", async () => {
+      const run = new AbortController();
+      const { calls, runner } = recording(
+         () => [],
+         (sql) => {
+            if (!sql.includes("null_key")) return;
+            run.abort();
+            throw new Error("canceling statement due to user request");
+         },
+      );
+      await expect(nullKeyStep(runner, run.signal)).rejects.toBeInstanceOf(
+         BuildCancelledError,
+      );
+      // Stopped before its script: nothing was written.
+      expect(calls.some((c) => c.sql.includes("MERGE"))).toBe(false);
    });
 
    it("reports no error for a late-row check the run's stop cancelled", async () => {
