@@ -3034,10 +3034,11 @@ export class WriteRolledBackError extends Error {
  * A build manifest set on a version (`PUT …/versions/{version}/manifest`) or
  * a package (`PATCH …/packages/{package}`) that could not be fetched or
  * bound. The caller's own input when `problem` says so: nothing at the
- * location (424), or what is there does not parse or is not a manifest
- * (422). A fetch the location refused is 424 and one that could not reach it
- * is 502, as for a package location. Otherwise the server's (a bind that
- * threw on a manifest that read): 500. Every one answers `reason`
+ * location, or a fetch the location refused (400), or what is there does not
+ * parse or is not a manifest (422). A fetch that could not reach the location
+ * is 503 with a `Retry-After`, as a transient database error is. Both are
+ * told apart by the classifier a package location's fetch uses. Otherwise the
+ * server's (a bind that threw on a manifest that read): 500. Every one answers `reason`
  * `MANIFEST_UNAVAILABLE`. Nothing of it is applied:
  * the `manifestLocation` stays what it was (a PATCH is undone whole), and
  * the package serves what it served before, the manifest it had bound or,
@@ -3062,8 +3063,8 @@ export class ManifestBindFailedError extends Error {
        */
       readonly transient: boolean = false,
       /**
-       * The fetch failed (nothing was applied): 424 when the location
-       * `refused` the read, 502 when it was `unreachable`. The message says
+       * The fetch failed (nothing was applied): 400 when the location
+       * `refused` the read, 503 when it was `unreachable`. The message says
        * which and never the upstream status or errno.
        */
       readonly fetchFailure?: "refused" | "unreachable",
@@ -4878,17 +4879,17 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          error.problem === "invalid"
             ? 422
             : error.problem === "not_found" || error.fetchFailure === "refused"
-              ? 424
-              : error.fetchFailure === "unreachable"
-                ? 502
-                : error.transient
-                  ? 503
-                  : 500,
+              ? 400
+              : error.fetchFailure === "unreachable" || error.transient
+                ? 503
+                : 500,
       reason: "MANIFEST_UNAVAILABLE",
       // A transient failure's 503 says when to send it again: the database
       // retries back off from 2 s, so sooner only meets it still busy.
       headers: (error) =>
-         error.transient ? { "Retry-After": "5" } : undefined,
+         error.transient || error.fetchFailure === "unreachable"
+            ? { "Retry-After": "5" }
+            : undefined,
       // Never raised on an MCP path; internal, so a path in it is redacted.
       mcp: { advice: "internal" },
    },

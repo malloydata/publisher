@@ -137,8 +137,8 @@ describe("PUT …/versions/{v}/manifest answers what is missing", () => {
       const res = await put(ENV, PKG, "1.0.0", {
          manifestLocation: path.join(root, "no-such-manifest.json"),
       });
-      // Nothing at the location: the location refused the read, 424.
-      expect(res.status).toBe(424);
+      // Nothing at the location: the caller's input, 400.
+      expect(res.status).toBe(400);
       expect(res.body.reason).toBe("MANIFEST_UNAVAILABLE");
    });
 
@@ -195,7 +195,7 @@ describe("PUT …/versions/{v}/manifest answers what is missing", () => {
       const gone = await put(ENV, PKG, "1.0.0", {
          manifestLocation: path.join(root, "no-such-manifest.json"),
       });
-      expect(gone.status).toBe(424);
+      expect(gone.status).toBe(400);
       expect(gone.body.reason).toBe("MANIFEST_UNAVAILABLE");
    });
 

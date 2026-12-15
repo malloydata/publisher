@@ -444,17 +444,17 @@ describe("a package published from a signed https .zip", () => {
       };
 
       it.each([
-         // Refused, 424: a 4xx but 408 and 429, a 400 (GCS's ExpiredToken) included.
-         ["a 404", answering(404), 424],
-         ["a 403", answering(403), 424],
-         ["a 400, ExpiredToken", answering(400), 424],
-         // Unreachable, 502.
-         ["a 408", answering(408), 502],
-         ["a 429", answering(429), 502],
-         ["a 500", answering(500), 502],
-         ["a 503", answering(503), 502],
-         ["a reset", failing(reset), 502],
-         ["an expired certificate", failing(cert), 502],
+         // Refused, 400: a 4xx but 408 and 429, a 400 (GCS's ExpiredToken) included.
+         ["a 404", answering(404), 400],
+         ["a 403", answering(403), 400],
+         ["a 400, ExpiredToken", answering(400), 400],
+         // Unreachable, 503.
+         ["a 408", answering(408), 503],
+         ["a 429", answering(429), 503],
+         ["a 500", answering(500), 503],
+         ["a 503", answering(503), 503],
+         ["a reset", failing(reset), 503],
+         ["an expired certificate", failing(cert), 503],
       ])(
          "%s answers %i MANIFEST_UNAVAILABLE, naming no upstream status",
          async (_label, scripted, status) => {

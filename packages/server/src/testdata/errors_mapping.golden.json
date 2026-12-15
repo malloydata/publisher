@@ -5321,9 +5321,9 @@
   "ManifestBindFailedError (not found)": {
     "class": "ManifestBindFailedError",
     "http": {
-      "status": 424,
+      "status": 400,
       "json": {
-        "code": 424,
+        "code": 400,
         "message": "The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
         "reason": "MANIFEST_UNAVAILABLE"
       },
@@ -5356,9 +5356,9 @@
   "ManifestBindFailedError (refused fetch)": {
     "class": "ManifestBindFailedError",
     "http": {
-      "status": 424,
+      "status": 400,
       "json": {
-        "code": 424,
+        "code": 400,
         "message": "The build manifest <storage path> could not be bound (the location did not serve it: nothing is there, or the request or its credential was refused), so it was not applied: the package serves what it served before.",
         "reason": "MANIFEST_UNAVAILABLE"
       },
@@ -5391,11 +5391,14 @@
   "ManifestBindFailedError (unreachable fetch)": {
     "class": "ManifestBindFailedError",
     "http": {
-      "status": 502,
+      "status": 503,
       "json": {
-        "code": 502,
+        "code": 503,
         "message": "The build manifest <storage path> could not be bound (the location could not be reached, so it may serve it on a retry), so it was not applied: the package serves what it served before.",
         "reason": "MANIFEST_UNAVAILABLE"
+      },
+      "headers": {
+        "Retry-After": "5"
       },
       "logged": false,
       "logs": []
