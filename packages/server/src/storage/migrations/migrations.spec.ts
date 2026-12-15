@@ -14,9 +14,18 @@ import { logger } from "../../logger";
 import { DuckDBConnection } from "../duckdb/DuckDBConnection";
 import { initializeSchema, RETRIEVAL_CACHE_TABLES } from "../duckdb/schema";
 import { MIGRATIONS } from "./index";
-import { MIGRATION_CHECKSUMS } from "./checksums";
-import { fileChecksums, mergeChecksums } from "./file_checksums";
-import { type Migration, migrationChecksum, migrationLabel } from "./migration";
+import { MIGRATION_CHECKSUMS, MIGRATION_PREVIOUS_CHECKSUMS } from "./checksums";
+import {
+   checksumsModule,
+   fileChecksums,
+   mergeChecksums,
+} from "./file_checksums";
+import {
+   type Migration,
+   migrationChecksum,
+   migrationLabel,
+   migrationPreviousChecksums,
+} from "./migration";
 import {
    LEDGER_TABLE,
    migrate,
@@ -264,7 +273,14 @@ describe("the ledger", () => {
       const ledger = await readLedger(db);
       expect(
          ledger.map((row) => [row.version, row.name, row.checksum]),
-      ).toEqual(MIGRATIONS.map((m) => [m.id, m.name, migrationChecksum(m)]));
+      ).toEqual(
+         // A rewritten migration records its original checksum (runner.ts).
+         MIGRATIONS.map((m) => [
+            m.id,
+            m.name,
+            migrationPreviousChecksums(m)[0] ?? migrationChecksum(m),
+         ]),
+      );
       expect(ledger.every((row) => row.compatible_with_prior)).toBe(true);
 
       const second = await migrate(db);
@@ -572,9 +588,94 @@ describe("--init", () => {
    });
 });
 
+describe("a migration rewritten after it shipped", () => {
+   // As a store that applied 0002 from an earlier copy of its file, which this
+   // release lists as an accepted earlier checksum.
+   const EARLIER = "checksum-of-an-earlier-copy";
+   // Beside the migrations' own lists, so a store that recorded another
+   // rewritten migration's original checksum still opens.
+   const earlierOf2 = (m: Migration): readonly string[] =>
+      m.id === 2 ? [EARLIER] : migrationPreviousChecksums(m);
+
+   it("opens a store that recorded an accepted earlier copy, keeps the checksum it recorded, and logs it at debug, since every store holds the original", async () => {
+      const db = await store();
+      await migrate(db);
+      await db.run(
+         `UPDATE ${LEDGER_TABLE} SET checksum = ? WHERE version = 2`,
+         [EARLIER],
+      );
+      const debug = spyOn(logger, "debug");
+      try {
+         await migrate(db, MIGRATIONS, migrationChecksum, earlierOf2);
+         const accepted = (debug.mock.calls as unknown[][]).find(
+            (call) =>
+               (call[1] as { code?: string } | undefined)?.code ===
+               "store_migration_earlier_copy",
+         );
+         expect(accepted).toBeDefined();
+         expect(JSON.stringify(accepted)).toContain(
+            "0002_environments_packages_connections",
+         );
+      } finally {
+         debug.mockRestore();
+      }
+      // Not restamped: the release before this one still recognizes the row.
+      const row = (await readLedger(db)).find((r) => r.version === 2);
+      expect(row?.checksum).toBe(EARLIER);
+   });
+
+   it("records a rewritten migration's original checksum on a store that applies it for the first time, so the release before can still open that store", async () => {
+      const db = await store();
+      await migrate(db, MIGRATIONS, migrationChecksum, earlierOf2);
+      const row = (await readLedger(db)).find((r) => r.version === 2);
+      expect(row?.checksum).toBe(EARLIER);
+      // The release before knows 0002 only by its original checksum.
+      // It knows each migration by its original checksum, 0002's included.
+      const releaseBefore = (m: Migration) =>
+         m.id === 2
+            ? EARLIER
+            : (migrationPreviousChecksums(m)[0] ?? migrationChecksum(m));
+      await expect(
+         migrate(db, MIGRATIONS, releaseBefore, () => []),
+      ).resolves.toBeDefined();
+   });
+
+   it("still refuses a checksum that is neither the current one nor a listed earlier one", async () => {
+      const db = await store();
+      await migrate(db);
+      await db.run(
+         `UPDATE ${LEDGER_TABLE} SET checksum = 'edited-elsewhere' WHERE version = 2`,
+      );
+      await expect(
+         migrate(db, MIGRATIONS, migrationChecksum, earlierOf2),
+      ).rejects.toBeInstanceOf(StoreMigrationChangedError);
+   });
+
+   it("accepts an earlier checksum only for the migration that lists it", async () => {
+      const db = await store();
+      await migrate(db);
+      await db.run(
+         `UPDATE ${LEDGER_TABLE} SET checksum = ? WHERE version = 5`,
+         [EARLIER],
+      );
+      await expect(
+         migrate(db, MIGRATIONS, migrationChecksum, earlierOf2),
+      ).rejects.toThrow("0005_themes with checksum " + EARLIER);
+   });
+});
+
 describe("checksums.ts", () => {
    it("holds every migration file's checksum: a new migration adds its line with `bun run generate-migration-checksums`, and a recorded one never changes", () => {
       expect(MIGRATION_CHECKSUMS).toEqual(fileChecksums());
+   });
+
+   it("lists earlier checksums only for known migrations, each different from that migration's current checksum", () => {
+      for (const [label, earlier] of Object.entries(
+         MIGRATION_PREVIOUS_CHECKSUMS,
+      )) {
+         expect(MIGRATION_CHECKSUMS[label]).toBeDefined();
+         expect(earlier).not.toContain(MIGRATION_CHECKSUMS[label]);
+      }
    });
 
    it("names exactly the migrations index.ts lists", () => {
@@ -617,6 +718,61 @@ describe("the checksum generator", () => {
       expect(m.merged["0001_a"]).toBe("a2");
       expect(m.rewritten).toEqual(["0001_a"]);
       expect(m.changed).toEqual([]);
+   });
+
+   it("moves a shipped migration's recorded checksum into its earlier list when it is named in --accept-previous", () => {
+      const m = mergeChecksums(
+         recorded,
+         { "0001_a": "a2", "0002_b": "b1" },
+         new Set(),
+         { acceptPrevious: new Set(["0001_a"]), previous: {} },
+      );
+      expect(m.merged["0001_a"]).toBe("a2");
+      expect(m.previous).toEqual({ "0001_a": ["a1"] });
+      expect(m.accepted).toEqual(["0001_a"]);
+      expect(m.changed).toEqual([]);
+   });
+
+   it("refuses a migration named in both --rewrite and --accept-previous, since the two keep different checksums", () => {
+      expect(() =>
+         mergeChecksums(
+            recorded,
+            { "0001_a": "a2", "0002_b": "b1" },
+            new Set(["0001_a"]),
+            { acceptPrevious: new Set(["0001_a"]) },
+         ),
+      ).toThrow("0001_a");
+   });
+
+   it("keeps the earlier checksums already listed for a migration and adds the one it replaces", () => {
+      const m = mergeChecksums(
+         recorded,
+         { "0001_a": "a2", "0002_b": "b1" },
+         new Set(),
+         {
+            acceptPrevious: new Set(["0001_a"]),
+            previous: { "0001_a": ["a0"] },
+         },
+      );
+      expect(m.previous).toEqual({ "0001_a": ["a0", "a1"] });
+   });
+
+   it("writes each migration's earlier checksums into the module, and leaves out an empty list", () => {
+      const text = checksumsModule(
+         { "0001_a": "a2", "0002_b": "b1" },
+         { "0001_a": ["a0", "a1"], "0002_b": [] },
+      );
+      expect(text).toContain(
+         'export const MIGRATION_PREVIOUS_CHECKSUMS: Readonly<\n   Record<string, readonly string[]>\n> = {\n   "0001_a": [\n      "a0",\n      "a1",\n   ],\n};',
+      );
+      expect(text).not.toContain('"0002_b": [');
+   });
+
+   it("carries the earlier lists of migrations it does not touch", () => {
+      const m = mergeChecksums(recorded, recorded, new Set(), {
+         previous: { "0002_b": ["b0"] },
+      });
+      expect(m.previous).toEqual({ "0002_b": ["b0"] });
    });
 
    it("keeps, and reports, a recorded migration whose file is gone", () => {

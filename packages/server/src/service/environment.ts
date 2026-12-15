@@ -27,6 +27,7 @@ import {
    type LoadFinding,
 } from "./inputs/binding_check";
 import type {
+   CapturedVersionContract,
    StoredVersionContract,
    VersionContractStore,
 } from "../storage/DatabaseInterface";
@@ -615,6 +616,11 @@ function servesTablesFromItsSandbox(pkg: Package): boolean {
    return connections === null || connections.has(PACKAGE_SANDBOX_CONNECTION);
 }
 
+/** A version's key in the host-owned sets (hostOwnedVersionKeys). */
+function hostOwnedKey(packageName: string, versionId: string): string {
+   return `${packageName}@${versionId}`;
+}
+
 /** A version's key in the build registry (registerVersionBuild). */
 function versionBuildKey(packageName: string, versionId: string): string {
    return `${packageName}@${versionId}`;
@@ -802,6 +808,10 @@ export class Environment {
    // before the mark still counts. A loaded copy's own mark is on its
    // materialization (PackageMaterialization.isHostOwned).
    private readonly hostOwnedVersionKeys = new Set<string>();
+   // The versions marked host-owned in memory whose registry row write
+   // failed, by `package@version`: the next bind writes it again, so a
+   // restart never binds this server's own run store for a host's version.
+   private readonly hostOwnedUnrecorded = new Set<string>();
    // Called when a version is archived, to reclaim the tables it alone owns.
    // Set by EnvironmentStore (see setVersionArchivedHook).
    private versionArchivedHook:
@@ -3792,18 +3802,7 @@ export class Environment {
                : undefined,
             loadedContractLocationOf: (loaded) =>
                loaded.getLoadedContractLocation(),
-            keepCommittedContract: (
-               packageName,
-               version,
-               loaded,
-               contractLocation,
-            ) =>
-               this.keepVersionContract(
-                  packageName,
-                  version,
-                  loaded,
-                  contractLocation,
-               ),
+            capturedContractOf: (loaded) => this.capturedContractOf(loaded),
             discardVersionContract: async (packageName, versionId) => {
                const store = this.contractStore;
                if (!store) return;
@@ -3880,9 +3879,12 @@ export class Environment {
                }
             },
             packageRemoved: (packageName, purgeAttempted) => {
-               for (const key of this.hostOwnedVersionKeys) {
-                  if (key.startsWith(`${packageName}@`)) {
-                     this.hostOwnedVersionKeys.delete(key);
+               for (const keys of [
+                  this.hostOwnedVersionKeys,
+                  this.hostOwnedUnrecorded,
+               ]) {
+                  for (const key of keys) {
+                     if (key.startsWith(`${packageName}@`)) keys.delete(key);
                   }
                }
                this.clearPackageLoadFailure(packageName);
@@ -3937,6 +3939,21 @@ export class Environment {
     * (standalone, the record is recomputed on each load).
     */
    private readonly appliedGenerations = new Map<string, number>();
+   /**
+    * The refusals each version's applied binding records set, by
+    * `<package>@<version>` and then by handle key: a host's refusal stands
+    * until a newer record heals it, so every load and re-check of the
+    * version applies them again over its own check (docs/inputs.md, §3).
+    * Beside {@link appliedGenerations}, and forgotten with it.
+    */
+   private readonly hostRefusals = new Map<
+      string,
+      {
+         /** The content they were set on: never another content's. */
+         contentHash: string | undefined;
+         verdicts: Map<string, InputVerdict>;
+      }
+   >();
    /**
     * Each version's copy a load compiled and accepted, by
     * `<package>@<version>`, until a later load replaces it: a record applied
@@ -4207,6 +4224,20 @@ export class Environment {
     * replaces.
     */
    private readonly refusedRecheckCarried = new Map<string, number>();
+   /**
+    * The copies that loaded unchecked because the contract store could not
+    * be read: each is re-checked on the timer, as a missing table's refusal
+    * is, until a load reads the store.
+    */
+   private readonly storeUnreadCopies = new WeakSet<Package>();
+   /**
+    * Whether `loaded` is re-checked on the timer: it holds a refusal a
+    * missing table made, found by this server's own check, or it loaded
+    * unchecked because the contract store could not be read.
+    */
+   private needsTimedRecheck(loaded: Package): boolean {
+      return holdsTableRefusal(loaded) || this.storeUnreadCopies.has(loaded);
+   }
    /** The timed re-checks running now: at most {@link REFUSED_RECHECK_CONCURRENCY}. */
    private timedRechecksRunning = 0;
    /** The first re-check's delay, doubled each time one finds the table still refused. */
@@ -4217,7 +4248,8 @@ export class Environment {
    /**
     * Re-check `loaded`, a version's copy now served, on a timer while it
     * holds a refusal a missing table made, so the version
-    * heals with no host action once the table is back. Backed off: each
+    * heals with no host action once the table is back, or while it loaded
+    * unchecked because the contract store could not be read. Backed off: each
     * re-check that finds it still refused doubles the wait, up to
     * {@link REFUSED_RECHECK_MAX_MS}. A copy with no such refusal stops it.
     */
@@ -4236,7 +4268,7 @@ export class Environment {
       if (
          this.closed ||
          this.planRefreshesClosed ||
-         !holdsTableRefusal(loaded)
+         !this.needsTimedRecheck(loaded)
       ) {
          this.refusedRechecks.delete(key);
          return;
@@ -4333,7 +4365,7 @@ export class Environment {
       const entry = this.refusedRechecks.get(
          versionInputsKey(packageName, versionId),
       );
-      if (!holdsTableRefusal(loaded)) {
+      if (!this.needsTimedRecheck(loaded)) {
          this.stopRefusedRecheck(packageName, versionId, loaded);
          this.refusedRecheckCarried.delete(
             versionInputsKey(packageName, versionId),
@@ -4517,6 +4549,24 @@ export class Environment {
       // its last load reached them for.
       const prior = this.lastVerdicts.get(key);
       const forContent = contentHash ?? prior?.contentHash;
+      // A refusal stands until a newer record heals it: every later load of
+      // the version applies it again over its own check.
+      const held = this.hostRefusals.get(key);
+      const refusals = new Map(
+         held && held.contentHash === forContent ? held.verdicts : [],
+      );
+      for (const [k, v] of verdicts) {
+         if (v.verdict === "refused") refusals.set(k, v);
+         else refusals.delete(k);
+      }
+      if (refusals.size > 0) {
+         this.hostRefusals.set(key, {
+            contentHash: forContent,
+            verdicts: refusals,
+         });
+      } else {
+         this.hostRefusals.delete(key);
+      }
       if (appliedTo) {
          const now = appliedTo.getInputVerdicts();
          if (now) {
@@ -4570,6 +4620,31 @@ export class Environment {
    }
 
    /**
+    * Apply the refusals `version`'s binding records set to `loaded` again,
+    * after a load's or a re-check's own check: that check reads each input
+    * fresh and would heal a handle the host refused, while the version still
+    * reports the generation that refused it. A host's heal is not applied
+    * again: a handle this server's own check refuses stays refused.
+    */
+   private reapplyHostRefusals(
+      packageName: string,
+      version: { versionId: string; contentHash?: string },
+      loaded: Package,
+   ): void {
+      const held = this.hostRefusals.get(
+         versionInputsKey(packageName, version.versionId),
+      );
+      if (
+         !held ||
+         (held.contentHash !== undefined &&
+            held.contentHash !== version.contentHash)
+      ) {
+         return;
+      }
+      loaded.applyRecordedVerdicts(held.verdicts, new Date());
+   }
+
+   /**
     * Forget what this server holds of a version's binding record: its
     * applied generation, the verdicts a later load keeps, and its compiled
     * copy. For a version whose row is gone, or a publish refused before its
@@ -4578,6 +4653,7 @@ export class Environment {
    private forgetBindingRecord(packageName: string, versionId: string): void {
       const key = versionInputsKey(packageName, versionId);
       this.appliedGenerations.delete(key);
+      this.hostRefusals.delete(key);
       this.lastVerdicts.delete(key);
       this.compiledCopies.delete(key);
    }
@@ -4590,6 +4666,7 @@ export class Environment {
       );
       for (const map of [
          this.appliedGenerations,
+         this.hostRefusals,
          this.lastVerdicts,
          this.compiledCopies,
          this.queryRecheckAt,
@@ -5046,7 +5123,12 @@ export class Environment {
          manifestPath: string | null;
       },
       contractLocation: string | undefined,
-   ): Promise<{ load: PackageLoadInputs; location?: string }> {
+   ): Promise<{
+      load: PackageLoadInputs;
+      location?: string;
+      /** The store could not be read: the copy compiles unchecked, and is re-checked on a timer. */
+      storeUnread?: true;
+   }> {
       // One the request names is the caller's: refused (400) when it is not
       // allowed or holds no contract, whatever the store holds.
       if (contractLocation !== undefined) {
@@ -5066,6 +5148,7 @@ export class Environment {
                capture: false,
                unreadable: "the server's store could not be read",
             },
+            storeUnread: true,
          };
       }
       const stored = read;
@@ -5173,6 +5256,26 @@ export class Environment {
          });
          return "unread";
       }
+   }
+
+   /**
+    * The contract `loaded`'s load captured, in the form the store keeps, for
+    * a publish's commit to write with the version's row; undefined when it
+    * captured none or this server keeps no contracts.
+    */
+   private capturedContractOf(
+      loaded: Package,
+   ): CapturedVersionContract | undefined {
+      if (!this.contractStore || this.boundEnvironmentId === null) {
+         return undefined;
+      }
+      const contract = loaded.getInputContract();
+      if (!contract || !loaded.capturedInputContract()) return undefined;
+      return {
+         contract: JSON.stringify(contract),
+         contractsMalloy: contractsMalloyText(contract),
+         capturedAt: contract.capturedAt,
+      };
    }
 
    /**
@@ -5333,6 +5436,13 @@ export class Environment {
             );
          }
          loaded.setLoadedContractLocation(inputs.location);
+         // Unchecked only until the store reads again: the timed re-check
+         // loads it again, with its backoff, rather than serving it
+         // unchecked until its next load.
+         if (inputs.storeUnread) this.storeUnreadCopies.add(loaded);
+         // A host's refusal stands over this load's own check until a newer
+         // record heals it (an eviction's reload never heals it).
+         this.reapplyHostRefusals(packageName, version, loaded);
          // Kept past an eviction, for the next load's check that does not
          // finish.
          const keepVerdicts = (
@@ -5350,14 +5460,16 @@ export class Environment {
          keepVerdicts(loaded.getInputVerdicts());
          // A manifest bind checks the copy's inputs again: what it reached is
          // kept too, while this copy is the one served.
-         loaded.setInputVerdictsListener((verdicts) => {
+         loaded.setInputVerdictsListener(() => {
+            // A host's refusal stands over the bind's check too.
+            this.reapplyHostRefusals(packageName, version, loaded);
             if (
                this.versionService?.cache.peek(
                   packageName,
                   version.versionId,
                ) === loaded
             ) {
-               keepVerdicts(verdicts);
+               keepVerdicts(loaded.getInputVerdicts());
                // A refusal or heal in place starts or stops its timer.
                this.reconcileRefusedRecheck(packageName, loaded);
             }
@@ -5830,30 +5942,55 @@ export class Environment {
 
    /** Forget that a host owns `versionId`: a version published again starts unmarked. */
    private forgetHostMark(packageName: string, versionId: string): void {
-      this.hostOwnedVersionKeys.delete(`${packageName}@${versionId}`);
+      this.hostOwnedVersionKeys.delete(hostOwnedKey(packageName, versionId));
+      this.hostOwnedUnrecorded.delete(hostOwnedKey(packageName, versionId));
+   }
+
+   /**
+    * Write that a host owns `versionId` to its registry row. `strict` (a
+    * host's instructed run, before it commits) throws a failed write, so the
+    * run fails rather than commit tables a restart would bind from this
+    * server's store; otherwise a failed write is logged and kept, for the
+    * next bind to write again.
+    */
+   private async recordHostOwned(
+      packageName: string,
+      versionId: string,
+      strict: boolean,
+   ): Promise<void> {
+      const versions = this.versionService;
+      if (!versions) return;
+      const key = hostOwnedKey(packageName, versionId);
+      try {
+         await versions.markHostOwned(packageName, versionId);
+         this.hostOwnedUnrecorded.delete(key);
+      } catch (error) {
+         this.hostOwnedUnrecorded.add(key);
+         if (strict) throw error;
+         logger.warn("Could not record that a host owns a version", {
+            packageName,
+            versionId,
+            error: errMessage(error),
+         });
+      }
    }
 
    /**
     * Mark a loaded version host-owned, in memory and on its registry row
     * (which a version being published does not have yet: its publish's
     * commit records the mark, see VersionHost.hostMarked). A row that cannot
-    * be written is logged: the version is host-owned until it unloads.
+    * be written is logged and written again by the next bind
+    * ({@link recordHostOwned}); `strict` throws it instead.
     */
-   private async markHostOwned(pkg: Package): Promise<void> {
+   private async markHostOwned(pkg: Package, strict = false): Promise<void> {
       const versionId = pkg.getVersionId();
       const mz = pkg.materialization();
-      if (versionId === undefined || mz.isHostOwned()) return;
+      if (versionId === undefined) return;
+      const key = hostOwnedKey(pkg.getPackageName(), versionId);
+      if (mz.isHostOwned() && !this.hostOwnedUnrecorded.has(key)) return;
       mz.markHostOwned();
-      this.hostOwnedVersionKeys.add(`${pkg.getPackageName()}@${versionId}`);
-      await this.versionService
-         ?.markHostOwned(pkg.getPackageName(), versionId)
-         .catch((error) =>
-            logger.warn("Could not record that a host owns a version", {
-               packageName: pkg.getPackageName(),
-               versionId,
-               error: errMessage(error),
-            }),
-         );
+      this.hostOwnedVersionKeys.add(key);
+      await this.recordHostOwned(pkg.getPackageName(), versionId, strict);
    }
 
    /**
@@ -5871,39 +6008,36 @@ export class Environment {
       if (!versions) return;
       await this.trackPackageLoad(packageName, () =>
          versions.withVersionLock(packageName, versionId, async () => {
-            this.hostOwnedVersionKeys.add(`${packageName}@${versionId}`);
+            this.hostOwnedVersionKeys.add(hostOwnedKey(packageName, versionId));
             const loaded = versions.cache.peek(packageName, versionId);
+            // Strict: a run whose host mark is not on the row fails before
+            // it commits, rather than leave tables a restart would bind
+            // from this server's own store.
             if (!loaded) {
-               await versions
-                  .markHostOwned(packageName, versionId)
-                  .catch((error) =>
-                     logger.warn(
-                        "Could not record that a host owns a version",
-                        {
-                           packageName,
-                           versionId,
-                           error: errMessage(error),
-                        },
-                     ),
-                  );
+               await this.recordHostOwned(packageName, versionId, true);
                return;
             }
-            await this.markHostOwned(loaded);
+            await this.markHostOwned(loaded, true);
             if (loaded.getManifestLocation()) return;
             const mz = loaded.materialization();
             if (mz.hasBoundTableNameManifest() || mz.hasBoundExtractEntries()) {
                // Never fails the run before it commits: its tables would
                // go unrecorded. A copy that does not recompile keeps its
                // database tables until it next loads, live (host-owned).
+               // Reported live only once it is: a copy that did not
+               // recompile still serves its stored tables, and says so.
+               let tookLive = true;
                try {
                   await loaded.reloadAllModels({});
                } catch (error) {
+                  tookLive = false;
                   logger.warn(
-                     "Could not take a version a host built live; it serves live from its next load",
+                     "Could not take a version a host built live; it serves its stored tables until its next load, which serves live",
                      { packageName, versionId, error: errMessage(error) },
                   );
                }
                await mz.bindCompiled({ extracts: {} });
+               if (!tookLive) return;
             }
             mz.markServingLive();
          }),
@@ -5926,7 +6060,7 @@ export class Environment {
          pkg.materialization().isHostOwned() ||
          (versionId !== undefined &&
             this.hostOwnedVersionKeys.has(
-               `${pkg.getPackageName()}@${versionId}`,
+               hostOwnedKey(pkg.getPackageName(), versionId),
             ))
       );
    }
@@ -7508,9 +7642,15 @@ export class Environment {
          const keepServed = options.restoring
             ? new Set<string>()
             : pkg.materialization().servedTableIds();
-         // Recompile first: it is the only step that can throw, and the catch
-         // reports "no manifest applied", which would be false if the new
-         // extract generations were already bound.
+         // The database tier serving now, which an extract bind that fails
+         // after the recompile puts back.
+         const databaseBefore = pkg
+            .materialization()
+            .boundTables()
+            .boundDatabaseEntries();
+         // Recompile first, so the catch's "no manifest applied" holds when
+         // it throws; an extract bind that throws after it puts the database
+         // tier back (below), so it holds then too.
          const recompiled =
             (hasDatabase || hadDatabase) &&
             (await pkg.reloadAllModels(tableNameManifest, {
@@ -7518,9 +7658,21 @@ export class Environment {
                refuseTransientlyUnread: keepServed,
             }));
          if (hasStorage || hadStorage) {
-            await pkg.materialization().bindCompiled({
-               extracts: extractEntries,
-            });
+            try {
+               await pkg.materialization().bindCompiled({
+                  extracts: extractEntries,
+               });
+            } catch (extractError) {
+               if (hasDatabase || hadDatabase) {
+                  await this.restoreDatabaseTier(
+                     pkg,
+                     databaseBefore,
+                     manifestLocation,
+                     extractError,
+                  );
+               }
+               throw extractError;
+            }
          }
 
          // Unconditionally bound, even for a manifest that binds nothing:
@@ -7556,6 +7708,38 @@ export class Environment {
          // never as a bind failure that serves live.
          const loadSignal = packageLoadSignal();
          if (loadSignal?.aborted && err === loadSignal.reason) throw err;
+         // The new database tables serve, the extracts did not bind, and
+         // the tables before could not be put back: a partial bind, never
+         // reported bound to the manifest (its extracts did not land) nor
+         // as serving live. Reported `bind_failed`, and bound again when
+         // the failure was transient. A caller that refuses puts its
+         // previous binding back itself.
+         if (
+            err instanceof DatabaseTierBoundError &&
+            onFailure === "serve-live"
+         ) {
+            recordManifestBind("failed");
+            logger.warn(
+               "Failed to bind a build manifest's extracts, and its stored tables serve: reported bind_failed",
+               {
+                  environmentName: this.environmentName,
+                  packageName,
+                  manifestLocation,
+                  transient: isTransientDatabaseError(err.extractError),
+                  error: errMessage(err.extractError),
+               },
+            );
+            pkg.materialization().markManifestBindFailed();
+            this.retryManifestBindIfTransient(
+               pkg,
+               manifestLocation,
+               err.extractError,
+               attemptKey,
+               recompile,
+               options.fromRetry === true,
+            );
+            return;
+         }
          const timedOut =
             err instanceof Error && err.message.includes("Timed out after");
          // Stopped before it applied anything: the tables bound before
@@ -7636,6 +7820,38 @@ export class Environment {
             recompile,
             options.fromRetry === true,
          );
+      }
+   }
+
+   /**
+    * Put back the database tier `pkg` served before a manifest bind whose
+    * recompile applied the new manifest's tables and whose extract bind then
+    * failed, so the failure it reports (live, or the tables bound before)
+    * is what serves. A put-back that fails leaves the new tables serving,
+    * and throws DatabaseTierBoundError: the bind reports `bind_failed` and
+    * is tried again when the extract failure was transient.
+    */
+   private async restoreDatabaseTier(
+      pkg: Package,
+      before: FreshnessManifest | undefined,
+      manifestLocation: string,
+      extractError: unknown,
+   ): Promise<void> {
+      try {
+         await pkg.reloadAllModels(before ?? {});
+      } catch (error) {
+         logger.error(
+            "Could not put back a package's stored tables after its manifest's extracts failed to bind; the manifest's tables serve",
+            {
+               environmentName: this.environmentName,
+               packageName: pkg.getPackageName(),
+               versionId: pkg.getVersionId(),
+               manifestLocation,
+               extractError: errMessage(extractError),
+               error: errMessage(error),
+            },
+         );
+         throw new DatabaseTierBoundError(extractError);
       }
    }
 
@@ -9514,6 +9730,18 @@ export function refusedRecheckDelay(
  * binder refused, which a reload does not change.
  */
 const TABLE_REFUSAL_CODES = new Set(["load-table-missing"]);
+
+/**
+ * A manifest bind's extracts failed after its recompile bound the new
+ * database tables, and those could not be put back: the new tables serve.
+ */
+class DatabaseTierBoundError extends Error {
+   constructor(readonly extractError: unknown) {
+      super(
+         `The build manifest's extracts did not bind, and its stored tables serve: ${errMessage(extractError)}`,
+      );
+   }
+}
 
 /** A timed re-check whose copy left service before it ran: it loads nothing. */
 class StaleRecheckError extends Error {

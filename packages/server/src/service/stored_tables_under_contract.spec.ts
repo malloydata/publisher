@@ -453,6 +453,45 @@ describe("a stored answer whose fallback refuses live", () => {
       ).toBe(false);
    });
 
+   it("is never retried on the warehouse: a rollup over a live base whose own entry declares refuse", () => {
+      const base = table(60, "live");
+      // The rollup's own table, declared refuse.
+      const own: Binding = {
+         ...table(60, "refuse"),
+         kind: "rollup",
+         sourceName: "orders_rollup",
+         sourceIDs: ["orders_rollup@m"],
+         virtualHandle: "orders_rollup@m",
+         tablePath: "t_orders_rollup",
+      };
+      const pinned = pin(makeSnapshot([base, own]), NOW);
+      const routed = rollupOver(base);
+      const answer: Answer = {
+         ...routed,
+         answer: {
+            ...(routed as unknown as { answer: object }).answer,
+            rollupMember: "orders_rollup",
+            // As the rollup leg names its own table (serve/leg.ts).
+            gateTablesRead: [
+               {
+                  tier: "database",
+                  virtualHandle: "orders_rollup@m",
+                  kind: "rollup",
+               } as never,
+            ],
+         },
+      } as unknown as Answer;
+      const refuses = stage().answerRefusesLive(answer, pinned);
+      expect(refuses).toBe(true);
+      expect(
+         canDegradeToLive(answer, failed, {
+            hasLiveRunnable: true,
+            aborted: false,
+            refusesLive: refuses,
+         }),
+      ).toBe(false);
+   });
+
    it("a rollup over a live base still degrades, as before", () => {
       const base = table(60, "live");
       const pinned = pin(makeSnapshot([base]), NOW);
