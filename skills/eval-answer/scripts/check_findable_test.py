@@ -705,5 +705,33 @@ class EmbeddingIndexRead(unittest.TestCase):
         self.assertIsNone(self.read({"embeddingIndex": {}}))
 
 
+class WhatTheWordListLeavesOutOfTheIndex(unittest.TestCase):
+    """Live, FeederWatch: `checklist_count` is written "Number of distinct checklists, valid rows only. A
+    checklist that reported no birds at all has no valid row, so it is not counted." The word "only" files
+    the first sentence as a rule, and the server (with no chat model) indexed only the second. A search for
+    "number of checklists" ranked the field fifth."""
+
+    def test_a_sentence_with_a_rule_word_is_named_with_the_word(self):
+        doc = ("Number of distinct checklists, valid rows only. A checklist that reported no birds at all has "
+               "no valid row, so it is not counted.")
+        self.assertEqual(check_findable.rule_sentences(doc), [("Number of distinct checklists, valid rows only.", "only")])
+        # A doc of one sentence is never split, whatever it says.
+        self.assertEqual(check_findable.rule_sentences("Number of distinct sites that submitted counts, valid rows only."), [])
+        self.assertEqual(check_findable.rule_sentences("Total sales. A second plain sentence."), [])
+        # Every sentence a rule: the first is kept as what the field is.
+        self.assertEqual(check_findable.rule_sentences("Never average it. Do not sum it either."),
+                         [("Do not sum it either.", "do not")])
+
+    def test_a_field_row_carries_its_doc_and_its_rule_sentences(self):
+        f = {"name": "checklist_count", "kind": "measure", "annotations": [
+            {"value": "#(doc) Number of distinct checklists, valid rows only. A checklist with no birds is not counted.\n"}]}
+        (row,) = check_findable.field_rows("observations", [f], "index.malloy")
+        self.assertEqual((row["doc"], row["rule_sentences"], row["rule_words"]),
+                         ("Number of distinct checklists, valid rows only. A checklist with no birds is not counted.",
+                          "Number of distinct checklists, valid rows only.", "only"))
+        (plain,) = check_findable.field_rows("s", [{"name": "x", "kind": "dimension"}], "m.malloy")
+        self.assertEqual((plain["doc"], plain["rule_sentences"], plain["rule_words"]), ("", "", ""))
+
+
 if __name__ == "__main__":
     unittest.main()

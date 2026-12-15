@@ -319,6 +319,11 @@ source: try_field is eval_data.table('opt.try_field') extend {
   primary_key: `key`
 }
 
+#(doc) Every stored search_candidate row: one per run_id, qid, attempt, seq, target_index and entity_id.
+source: search_candidate is eval_data.table('opt.search_candidate') extend {
+  primary_key: `key`
+}
+
 // Not a stored table, and the one exception to the rule above: eight constant rows, numbered 1 to 8,
 // because Malloy has no union. A source that lists rows of different kinds together joins each kind
 // to its own slot (`on slot = 1`, `on slot = 2`, ...), so each slot's rows come back once.

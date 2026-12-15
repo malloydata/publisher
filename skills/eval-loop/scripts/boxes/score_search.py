@@ -280,7 +280,8 @@ def measure_cli(a: Any, w: values.Workload, s: values.Subject) -> values.Measure
     from boxes import measure_rules, measure_search
     import run_baseline as rb  # noqa: E402
     timeout = a.timeout or measure_rules.SEARCH_TIMEOUT_S
-    send = lambda args: rb.mcp_call(s.mcp_url, "get_context", args, timeout=timeout)  # noqa: E731
+    send = lambda args: rb.mcp_call(s.mcp_url, "get_context", args, timeout=timeout,  # noqa: E731
+                                    headers=measure_rules.TRACE_HEADERS)
     try:
         return measure_search.measure(w.items, s, w.id, send, settings={"timeout": timeout})
     except measure_search.NotReady as e:

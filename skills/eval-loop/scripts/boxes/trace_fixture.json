@@ -1,0 +1,780 @@
+{
+ "no_model": {
+  "retrieval": "semantic",
+  "ranking": "relevance",
+  "judge_model": "off",
+  "retrieval_trace": {
+   "engine": "fcj",
+   "stages": [
+    {
+     "name": "rerank",
+     "status": "skipped",
+     "ms": 1,
+     "in": 4,
+     "out": 4,
+     "llm_calls": 0,
+     "tokens": {
+      "input": 0,
+      "output": 0
+     }
+    }
+   ]
+  },
+  "retrieval_trace_full": {
+   "fcj": {
+    "search": [
+     {
+      "target_index": 0,
+      "target_type": "measure",
+      "text": "average number of feeders",
+      "lists": {
+       "close": 18,
+       "keyword": 18,
+       "value": 0,
+       "valueMeaning": 0
+      },
+      "value_phrases": [],
+      "candidates": [
+       {
+        "rank": 1,
+        "id": "measure:checklists:avg_birds_per_checklist",
+        "key": "measure:checklists@index.malloy:avg_birds_per_checklist",
+        "score": 0.032018,
+        "ranks": {
+         "close": 4,
+         "keyword": 1
+        },
+        "cosine": 0.4718,
+        "facet": "derived",
+        "bm25": 2.7482
+       },
+       {
+        "rank": 2,
+        "id": "measure:checklists:avg_species_per_checklist",
+        "key": "measure:checklists@index.malloy:avg_species_per_checklist",
+        "score": 0.032002,
+        "ranks": {
+         "close": 3,
+         "keyword": 2
+        },
+        "cosine": 0.5068,
+        "facet": "derived",
+        "bm25": 2.6756
+       },
+       {
+        "rank": 3,
+        "id": "measure:sites:avg_feeders",
+        "key": "measure:sites@index.malloy:avg_feeders",
+        "score": 0.031778,
+        "ranks": {
+         "close": 1,
+         "keyword": 5
+        },
+        "cosine": 0.6976,
+        "facet": "derived",
+        "bm25": 1.9788
+       },
+       {
+        "rank": 4,
+        "id": "measure:observations:sites.avg_feeders",
+        "key": "measure:observations@index.malloy:sites.avg_feeders",
+        "score": 0.031754,
+        "ranks": {
+         "close": 2,
+         "keyword": 4
+        },
+        "cosine": 0.6938,
+        "facet": "derived",
+        "bm25": 2.3148
+       },
+       {
+        "rank": 5,
+        "id": "measure:sites:described_site_count",
+        "key": "measure:sites@index.malloy:described_site_count",
+        "score": 0.030303,
+        "ranks": {
+         "close": 6,
+         "keyword": 6
+        },
+        "cosine": 0.458,
+        "facet": "derived",
+        "bm25": 0.0097
+       },
+       {
+        "rank": 6,
+        "id": "measure:observations:birds_per_checklist",
+        "key": "measure:observations@index.malloy:birds_per_checklist",
+        "score": 0.029958,
+        "ranks": {
+         "close": 11,
+         "keyword": 3
+        },
+        "cosine": 0.4147,
+        "facet": "derived",
+        "bm25": 2.5412
+       }
+      ]
+     },
+     {
+      "target_index": 1,
+      "target_type": "dimension",
+      "text": "season 2023-24",
+      "lists": {
+       "close": 50,
+       "keyword": 23,
+       "value": 0,
+       "valueMeaning": 0
+      },
+      "value_phrases": [],
+      "candidates": [
+       {
+        "rank": 1,
+        "id": "dimension:sites:season",
+        "key": "dimension:sites@index.malloy:season",
+        "score": 0.032018,
+        "ranks": {
+         "close": 1,
+         "keyword": 4
+        },
+        "cosine": 0.5684,
+        "facet": "derived",
+        "bm25": 4.398
+       },
+       {
+        "rank": 2,
+        "id": "dimension:checklists:season",
+        "key": "dimension:checklists@index.malloy:season",
+        "score": 0.032002,
+        "ranks": {
+         "close": 3,
+         "keyword": 2
+        },
+        "cosine": 0.5045,
+        "facet": "derived",
+        "bm25": 5.1633
+       },
+       {
+        "rank": 3,
+        "id": "dimension:observations:season_label",
+        "key": "dimension:observations@index.malloy:season_label",
+        "score": 0.031778,
+        "ranks": {
+         "close": 5,
+         "keyword": 1
+        },
+        "cosine": 0.4895,
+        "facet": "derived",
+        "bm25": 10.1375
+       },
+       {
+        "rank": 4,
+        "id": "dimension:observations:sites.season",
+        "key": "dimension:observations@index.malloy:sites.season",
+        "score": 0.031514,
+        "ranks": {
+         "close": 2,
+         "keyword": 5
+        },
+        "cosine": 0.5554,
+        "facet": "derived",
+        "bm25": 4.1465
+       },
+       {
+        "rank": 5,
+        "id": "dimension:observations:season",
+        "key": "dimension:observations@index.malloy:season",
+        "score": 0.031498,
+        "ranks": {
+         "close": 4,
+         "keyword": 3
+        },
+        "cosine": 0.4974,
+        "facet": "derived",
+        "bm25": 4.7341
+       },
+       {
+        "rank": 6,
+        "id": "dimension:sites:feeds_year_round",
+        "key": "dimension:sites@index.malloy:feeds_year_round",
+        "score": 0.029644,
+        "ranks": {
+         "close": 6,
+         "keyword": 9
+        },
+        "cosine": 0.2728,
+        "facet": "derived",
+        "bm25": 1.1667
+       }
+      ]
+     }
+    ],
+    "group": {
+     "kept": [
+      {
+       "source": "checklists",
+       "score": 1.5,
+       "offers": {
+        "0": [
+         {
+          "rank": 1,
+          "id": "measure:checklists:avg_birds_per_checklist"
+         },
+         {
+          "rank": 2,
+          "id": "measure:checklists:avg_species_per_checklist"
+         }
+        ],
+        "1": [
+         {
+          "rank": 2,
+          "id": "dimension:checklists:season"
+         }
+        ]
+       }
+      },
+      {
+       "source": "sites",
+       "score": 1.333333,
+       "offers": {
+        "0": [
+         {
+          "rank": 3,
+          "id": "measure:sites:avg_feeders"
+         },
+         {
+          "rank": 5,
+          "id": "measure:sites:described_site_count"
+         }
+        ],
+        "1": [
+         {
+          "rank": 1,
+          "id": "dimension:sites:season"
+         },
+         {
+          "rank": 6,
+          "id": "dimension:sites:feeds_year_round"
+         }
+        ]
+       }
+      },
+      {
+       "source": "observations",
+       "score": 0.583333,
+       "offers": {
+        "0": [
+         {
+          "rank": 4,
+          "id": "measure:observations:sites.avg_feeders"
+         },
+         {
+          "rank": 6,
+          "id": "measure:observations:birds_per_checklist"
+         }
+        ],
+        "1": [
+         {
+          "rank": 3,
+          "id": "dimension:observations:season_label"
+         },
+         {
+          "rank": 4,
+          "id": "dimension:observations:sites.season"
+         },
+         {
+          "rank": 5,
+          "id": "dimension:observations:season"
+         }
+        ]
+       }
+      },
+      {
+       "source": "species",
+       "score": 0.144444,
+       "offers": {
+        "0": [],
+        "1": []
+       }
+      }
+     ],
+     "unresolved": []
+    },
+    "rerank": {
+     "mode": "unjudged",
+     "order": "box4",
+     "calls": [],
+     "sources": [
+      {
+       "source": "checklists",
+       "picks": [
+        {
+         "target_index": 0,
+         "ids": [
+          "measure:checklists:avg_birds_per_checklist",
+          "measure:checklists:avg_species_per_checklist"
+         ]
+        },
+        {
+         "target_index": 1,
+         "ids": [
+          "dimension:checklists:season"
+         ]
+        }
+       ]
+      },
+      {
+       "source": "sites",
+       "picks": [
+        {
+         "target_index": 0,
+         "ids": []
+        },
+        {
+         "target_index": 1,
+         "ids": [
+          "dimension:sites:season"
+         ]
+        }
+       ]
+      },
+      {
+       "source": "observations",
+       "picks": [
+        {
+         "target_index": 0,
+         "ids": []
+        },
+        {
+         "target_index": 1,
+         "ids": [
+          "dimension:observations:season_label",
+          "dimension:observations:sites.season",
+          "dimension:observations:season"
+         ]
+        }
+       ]
+      },
+      {
+       "source": "species",
+       "picks": [
+        {
+         "target_index": 0,
+         "ids": []
+        },
+        {
+         "target_index": 1,
+         "ids": []
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "sources": []
+ },
+ "model": {
+  "retrieval": "semantic",
+  "ranking": "relevance",
+  "judge_model": "vertex/gemini-3.1-flash-lite",
+  "retrieval_trace": {
+   "engine": "fcj",
+   "stages": [
+    {
+     "name": "rerank",
+     "status": "ran",
+     "ms": 1443,
+     "in": 4,
+     "out": 4,
+     "llm_calls": 5,
+     "tokens": {
+      "input": 5521,
+      "output": 297
+     }
+    }
+   ]
+  },
+  "retrieval_trace_full": {
+   "fcj": {
+    "search": [
+     {
+      "target_index": 0,
+      "target_type": "measure",
+      "text": "average number of feeders",
+      "lists": {
+       "close": 18,
+       "keyword": 18,
+       "value": 0,
+       "valueMeaning": 0
+      },
+      "value_phrases": [],
+      "candidates": [
+       {
+        "rank": 1,
+        "id": "measure:observations:sites.avg_feeders",
+        "key": "measure:observations@index.malloy:sites.avg_feeders",
+        "score": 0.032522,
+        "ranks": {
+         "close": 2,
+         "keyword": 1
+        },
+        "cosine": 0.8015,
+        "facet": "q1",
+        "bm25": 3.0087
+       },
+       {
+        "rank": 2,
+        "id": "measure:sites:avg_feeders",
+        "key": "measure:sites@index.malloy:avg_feeders",
+        "score": 0.031778,
+        "ranks": {
+         "close": 1,
+         "keyword": 5
+        },
+        "cosine": 0.8015,
+        "facet": "q1",
+        "bm25": 2.4487
+       },
+       {
+        "rank": 3,
+        "id": "measure:observations:birds_per_checklist",
+        "key": "measure:observations@index.malloy:birds_per_checklist",
+        "score": 0.031754,
+        "ranks": {
+         "close": 4,
+         "keyword": 2
+        },
+        "cosine": 0.4809,
+        "facet": "q3",
+        "bm25": 2.9363
+       },
+       {
+        "rank": 4,
+        "id": "measure:checklists:avg_birds_per_checklist",
+        "key": "measure:checklists@index.malloy:avg_birds_per_checklist",
+        "score": 0.031025,
+        "ranks": {
+         "close": 6,
+         "keyword": 3
+        },
+        "cosine": 0.4643,
+        "facet": "q1",
+        "bm25": 2.6629
+       },
+       {
+        "rank": 5,
+        "id": "measure:observations:site_count",
+        "key": "measure:observations@index.malloy:site_count",
+        "score": 0.031025,
+        "ranks": {
+         "close": 3,
+         "keyword": 6
+        },
+        "cosine": 0.6417,
+        "facet": "q3",
+        "bm25": 0.0099
+       },
+       {
+        "rank": 6,
+        "id": "measure:checklists:avg_species_per_checklist",
+        "key": "measure:checklists@index.malloy:avg_species_per_checklist",
+        "score": 0.03101,
+        "ranks": {
+         "close": 5,
+         "keyword": 4
+        },
+        "cosine": 0.4682,
+        "facet": "derived",
+        "bm25": 2.5849
+       }
+      ]
+     },
+     {
+      "target_index": 1,
+      "target_type": "dimension",
+      "text": "season 2023-24",
+      "lists": {
+       "close": 50,
+       "keyword": 14,
+       "value": 0,
+       "valueMeaning": 0
+      },
+      "value_phrases": [],
+      "candidates": [
+       {
+        "rank": 1,
+        "id": "dimension:observations:season_label",
+        "key": "dimension:observations@index.malloy:season_label",
+        "score": 0.032787,
+        "ranks": {
+         "close": 1,
+         "keyword": 1
+        },
+        "cosine": 0.6245,
+        "facet": "q2",
+        "bm25": 12.848
+       },
+       {
+        "rank": 2,
+        "id": "dimension:checklists:season",
+        "key": "dimension:checklists@index.malloy:season",
+        "score": 0.032002,
+        "ranks": {
+         "close": 2,
+         "keyword": 3
+        },
+        "cosine": 0.5015,
+        "facet": "derived",
+        "bm25": 6.3632
+       },
+       {
+        "rank": 3,
+        "id": "dimension:observations:season",
+        "key": "dimension:observations@index.malloy:season",
+        "score": 0.032002,
+        "ranks": {
+         "close": 3,
+         "keyword": 2
+        },
+        "cosine": 0.4907,
+        "facet": "derived",
+        "bm25": 6.7118
+       },
+       {
+        "rank": 4,
+        "id": "dimension:observations:sites.season",
+        "key": "dimension:observations@index.malloy:sites.season",
+        "score": 0.03125,
+        "ranks": {
+         "close": 4,
+         "keyword": 4
+        },
+        "cosine": 0.3933,
+        "facet": "q1",
+        "bm25": 2.1739
+       },
+       {
+        "rank": 5,
+        "id": "dimension:sites:season",
+        "key": "dimension:sites@index.malloy:season",
+        "score": 0.030769,
+        "ranks": {
+         "close": 5,
+         "keyword": 5
+        },
+        "cosine": 0.3926,
+        "facet": "derived",
+        "bm25": 2.1379
+       },
+       {
+        "rank": 6,
+        "id": "dimension:observations:sites.latitude",
+        "key": "dimension:observations@index.malloy:sites.latitude",
+        "score": 0.029236,
+        "ranks": {
+         "close": 11,
+         "keyword": 6
+        },
+        "cosine": 0.1751,
+        "facet": "derived",
+        "bm25": 1.2853
+       }
+      ]
+     }
+    ],
+    "group": {
+     "kept": [
+      {
+       "source": "observations",
+       "score": 2,
+       "offers": {
+        "0": [
+         {
+          "rank": 1,
+          "id": "measure:observations:sites.avg_feeders"
+         },
+         {
+          "rank": 3,
+          "id": "measure:observations:birds_per_checklist"
+         },
+         {
+          "rank": 5,
+          "id": "measure:observations:site_count"
+         }
+        ],
+        "1": [
+         {
+          "rank": 1,
+          "id": "dimension:observations:season_label"
+         },
+         {
+          "rank": 3,
+          "id": "dimension:observations:season"
+         },
+         {
+          "rank": 4,
+          "id": "dimension:observations:sites.season"
+         },
+         {
+          "rank": 6,
+          "id": "dimension:observations:sites.latitude"
+         }
+        ]
+       }
+      },
+      {
+       "source": "checklists",
+       "score": 0.75,
+       "offers": {
+        "0": [
+         {
+          "rank": 4,
+          "id": "measure:checklists:avg_birds_per_checklist"
+         },
+         {
+          "rank": 6,
+          "id": "measure:checklists:avg_species_per_checklist"
+         }
+        ],
+        "1": [
+         {
+          "rank": 2,
+          "id": "dimension:checklists:season"
+         }
+        ]
+       }
+      },
+      {
+       "source": "sites",
+       "score": 0.7,
+       "offers": {
+        "0": [
+         {
+          "rank": 2,
+          "id": "measure:sites:avg_feeders"
+         }
+        ],
+        "1": [
+         {
+          "rank": 5,
+          "id": "dimension:sites:season"
+         }
+        ]
+       }
+      },
+      {
+       "source": "species",
+       "score": 0.066667,
+       "offers": {
+        "0": []
+       }
+      }
+     ],
+     "unresolved": []
+    },
+    "judge_model": "vertex/gemini-3.1-flash-lite",
+    "rerank": {
+     "mode": "judged",
+     "order": "ordered",
+     "calls": [
+      {
+       "source": "observations",
+       "outcome": "answered",
+       "attempts": 1
+      },
+      {
+       "source": "checklists",
+       "outcome": "answered",
+       "attempts": 1
+      },
+      {
+       "source": "sites",
+       "outcome": "answered",
+       "attempts": 1
+      },
+      {
+       "source": "species",
+       "outcome": "answered",
+       "attempts": 1
+      }
+     ],
+     "sources": [
+      {
+       "source": "sites",
+       "picks": [
+        {
+         "target_index": 0,
+         "ids": [
+          "measure:sites:avg_feeders"
+         ]
+        },
+        {
+         "target_index": 1,
+         "ids": [
+          "dimension:sites:season"
+         ]
+        }
+       ]
+      },
+      {
+       "source": "observations",
+       "picks": [
+        {
+         "target_index": 0,
+         "ids": [
+          "measure:observations:sites.avg_feeders"
+         ]
+        },
+        {
+         "target_index": 1,
+         "ids": [
+          "dimension:observations:season_label",
+          "dimension:observations:season",
+          "dimension:observations:sites.season"
+         ]
+        },
+        {
+         "target_index": -1,
+         "ids": [
+          "dimension:observations:observation_date"
+         ]
+        }
+       ]
+      },
+      {
+       "source": "checklists",
+       "picks": [
+        {
+         "target_index": 0,
+         "ids": []
+        },
+        {
+         "target_index": 1,
+         "ids": [
+          "dimension:checklists:season"
+         ]
+        },
+        {
+         "target_index": -1,
+         "ids": [
+          "dimension:checklists:observation_date"
+         ]
+        }
+       ]
+      },
+      {
+       "source": "species",
+       "picks": [
+        {
+         "target_index": 0,
+         "ids": []
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "sources": []
+ }
+}

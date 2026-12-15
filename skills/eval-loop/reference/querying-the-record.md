@@ -118,6 +118,7 @@ got its fields: `first_search`, `later_search`, `listing`, `never`,
 | `search_cards` | one source of one call's response | the source's rank among the sources returned, and the fields it held |
 | `search_calls` | one `get_context` call | the scope it was sent under, and whether it was a search or a listing |
 | `question_routes` | one route of one question on one model version | the source and fields, where the route came from, and whether it gives the golden's value there |
+| `search_candidates` | one candidate of one target of one call a check sent | what the server ranked: cosine, keyword score, served or cut, and the field's doc |
 
 7. The one sentence, as numbers, for every check and every answer run:
 
@@ -158,6 +159,19 @@ got its fields: `first_search`, `later_search`, `listing`, `never`,
     checked by a script.
 
         run: question_routes -> attested
+
+15. What the server ranked for one question at one check, target by
+    target: every candidate with its cosine, its keyword score, whether it
+    was served and what cut it, the needed field flagged, and each field's
+    `#(doc)` beside it. It is the server's own trace, kept by the check.
+
+        run: search_candidates -> of_target + {
+          where: check_run = '<run>' and qid = '<qid>'
+        }
+
+    The needed fields search found and the response cut:
+
+        run: search_candidates -> needed_and_cut + { where: check_run = '<run>' }
 
 ## Writing a source of the model
 

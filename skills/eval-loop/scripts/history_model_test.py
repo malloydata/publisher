@@ -248,6 +248,53 @@ def latency_run(d: pathlib.Path) -> None:
              for n in (1, 2)])
 
 
+class WhatTheServerRanked(unittest.TestCase):
+    """The owner's screenshot: for one search target, every candidate with its cosine, its keyword score and
+    whether it was served, the needed field marked. The record keeps the server's trace, and the model
+    reads it with each field's doc beside it."""
+
+    def test_the_candidate_table_of_one_target_flags_the_needed_field_and_carries_its_doc(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        wf = "t_2612140000"
+        cand = lambda rank, eid, cos, cr, bm, kr, served, cut: {  # noqa: E731
+            "run_id": "ms-1", "workflow_run_id": wf, "target": "t", "qid": "q", "attempt": 1, "seq": 1, "target_index": 0,
+            "target_type": "measure", "target_text": "number of sites", "picking": "unjudged", "fused_rank": rank,
+            "entity_id": eid, "kind": "measure", "source": eid.split(":")[1], "field": eid.split(":")[2], "cosine": cos,
+            "facet": "derived", "cosine_rank": cr, "bm25": bm, "keyword_rank": kr, "kept": True, "served": served,
+            "picked_by_model": None, "cut_by": cut}
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(d, "measurement", "s1", [{"run_id": f"s-{wf}-base1", "measurement_id": "ms-1", "workflow_run_id": wf,
+                                                   "target": "t", "instrument": "search", "subject_id": "sb-1",
+                                                   "content_hash": "c0ffee", "started_at": "2026-12-14T00:00:00+00:00"}])
+            record.write(d, "scorecard", "sc1", [{"scorecard_id": "sc-1", "measurement_id": "ms-1", "target": "t",
+                                                  "instrument": "search", "subject_id": "sb-1"}])
+            record.write(d, "search_need", "sc1", [{"scorecard_id": "sc-1", "measurement_id": "ms-1", "target": "t", "qid": "q",
+                                                    "need": "measure:observations:site_count", "delivery": "missing"}])
+            record.write(d, "subject_field", "sb1", [{"subject_id": "sb-1", "target": "t", "model_path": "index.malloy",
+                                                      "source": "observations", "name": "site_count", "kind": "measure",
+                                                      "described": True, "indexed": False,
+                                                      "doc": "Number of distinct sites. Valid rows only, never the rest.",
+                                                      "rule_sentences": "Valid rows only, never the rest.", "rule_words": "only"}])
+            record.write(d, "search_candidate", "ms1", [
+                cand(1, "measure:sites:site_description_count", 0.5476, 3, 0.8291, 1, True, ""),
+                cand(2, "measure:sites:described_site_count", 0.5645, 2, 0.8174, 2, True, ""),
+                cand(3, "measure:observations:site_count", 0.5671, 1, 0.7184, 5, False, "top_hits")])
+        rows = model_rows(d, f"run: search_candidates -> of_target + {{ where: check_run = 's-{wf}-base1' and qid = 'q' }}")
+        self.assertEqual([(r["fused_rank"], r["field_name"], r["needed"], r["cosine_rank"], r["keyword_rank"], r["served"], r["cut_by"])
+                          for r in rows],
+                         [(1, "sites.site_description_count", False, 3, 1, True, None),
+                          (2, "sites.described_site_count", False, 2, 2, True, None),
+                          (3, "observations.site_count", True, 1, 5, False, "top_hits")])
+        need = rows[2]
+        self.assertEqual((need["target_type"], need["target_text"], need["picking"], need["cosine"], need["bm25"], need["doc"],
+                          need["rule_sentences"], need["rule_words"]),
+                         ("measure", "number of sites", "unjudged", 0.5671, 0.7184,
+                          "Number of distinct sites. Valid rows only, never the rest.", "Valid rows only, never the rest.", "only"))
+        (cut,) = model_rows(d, "run: search_candidates -> needed_and_cut")
+        self.assertEqual((cut["field_name"], cut["fused_rank"], cut["cut_by"]), ("observations.site_count", 3, "top_hits"))
+
+
 class CandidateStatus(unittest.TestCase):
     def test_a_reopened_candidates_last_activity_is_its_reopening(self):
         d = pathlib.Path(tempfile.mkdtemp())

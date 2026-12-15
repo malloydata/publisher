@@ -160,6 +160,35 @@ def call_rows(run_id: str, target: str, events: list[dict[str, Any]]) -> dict[st
             for t in ("tool_call", "search_target", "search_hit")}
 
 
+def candidate_rows(run_id: str, target: str, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The candidates of each traced call (measure_rules.trace_of) as `search_candidate` rows, the call named
+    as its `tool_call` row is: by question, attempt and its place among the attempt's tool calls."""
+    seq: dict[tuple, int] = {}
+    out = []
+    for e in events:
+        if e.get("kind") != "tool_call":
+            continue
+        key = (e.get("qid"), e.get("sample") or 0)
+        seq[key] = seq.get(key, 0) + 1
+        trace = e.get("trace")
+        if not isinstance(trace, dict):
+            continue
+        for t in trace.get("targets") or []:
+            for c in t.get("candidates") or []:
+                kind, _, rest = str(c.get("id") or "").partition(":")
+                source, _, field = rest.partition(":")
+                out.append({"run_id": run_id, "target": target, "qid": e.get("qid"), "attempt": e.get("sample") or 0,
+                            "seq": seq[key], "target_index": t.get("index"), "target_type": t.get("type"),
+                            "target_text": record.clip("search_candidate", "target_text", t.get("text")),
+                            "picking": trace.get("picking"), "fused_rank": c.get("rank"), "entity_id": c.get("id"),
+                            "kind": kind, "source": source, "field": field, "cosine": c.get("cosine"),
+                            "facet": c.get("facet"), "cosine_rank": c.get("cosine_rank"), "bm25": c.get("bm25"),
+                            "keyword_rank": c.get("keyword_rank"), "kept": bool(c.get("kept")),
+                            "served": bool(c.get("served")), "picked_by_model": c.get("picked_by_model"),
+                            "cut_by": c.get("cut_by") or ""})
+    return out
+
+
 class Store:
     def __init__(self, out: pathlib.Path, target: str, quiet: bool = True, workflow_run_id: str = ""):
         self.out = pathlib.Path(out)
@@ -229,7 +258,9 @@ class Store:
 
     def subject_fields(self, subject_id: str) -> list[dict[str, Any]] | None:
         """The fields Pin stored for a Subject, or None when it stored none."""
-        return [{k: r[k] for k in ("model_path", "source", "name", "kind", "described", "indexed")}
+        return [{**{k: r[k] for k in ("model_path", "source", "name", "kind", "described", "indexed")},
+                 # Its doc and the sentences the server's word list files as rules, when Pin read them.
+                 **{k: r[k] for k in ("doc", "rule_sentences", "rule_words") if r.get(k)}}
                 for r in self.rows("subject_field", subject_id=subject_id)] or None
 
     def write_routes(self, r: values.Routes) -> str:
@@ -328,6 +359,9 @@ class Store:
             if m.instrument == measure_search.INSTRUMENT else [it["event"] for it in m.items if it["event"]]
         for t, rows in call_rows(m.id, self.target, events).items():
             self.put(t, m.id, rows)
+        if m.instrument == measure_search.INSTRUMENT:
+            # The server's own trace of each call, when it sent one: a row per candidate.
+            self.put("search_candidate", m.id, candidate_rows(m.id, self.target, events))
         return m.id
 
     def write_scorecard(self, sc: values.Scorecard) -> str:

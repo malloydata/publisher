@@ -244,7 +244,7 @@ class SearchOptimizeBase(OptimizeBase):
             mcp_url="http://m/mcp", publisher="http://p", search_mode="lexical", gate="")
         pin.fields = lambda server: (None, None)
         found = {"baseline": [self.TOTAL], "bad": [], "region": [self.TOTAL, self.REGION]}
-        run_baseline.mcp_call = lambda url, tool, args, timeout=None: record_test.search_response(
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None, headers=None: record_test.search_response(
             found.get(self.fake.serving, [self.TOTAL, self.REGION, self.CITY]), args)
         # (model served, targets, extra reply fields), one per conductor call that edits. The bad edit tries the
         # region's finding; the city's is still untried, so the search phase goes on.

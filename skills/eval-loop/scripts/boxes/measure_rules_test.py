@@ -216,5 +216,50 @@ class WhoPickedTheFields(unittest.TestCase):
                          ("model", "none", "degraded"))
 
 
+class TheServersOwnTrace(unittest.TestCase):
+    """The owner asked to see each failed search as the server ranked it: every candidate with its cosine,
+    its keyword score, and what cut it. The server says all of it in its trace
+    (`X-Publisher-Retrieval-Trace: full`). The fixture is two real answers to one call ("average number of
+    feeders"), the first six candidates of each target: one with no model configured, one with a model."""
+
+    def setUp(self):
+        import json, pathlib
+        self.fx = json.loads((pathlib.Path(__file__).parent / "trace_fixture.json").read_text())
+
+    def test_with_no_model_the_needed_field_is_a_candidate_cut_by_the_top_two(self):
+        from boxes import measure_rules as mr
+        t = mr.trace_of(self.fx["no_model"])
+        self.assertEqual((t["picking"], t["kept_sources"][:2]), ("unjudged", ["checklists", "sites"]))
+        target = t["targets"][0]
+        self.assertEqual((target["type"], target["text"], target["on_cosine_list"], target["on_keyword_list"]),
+                         ("measure", "average number of feeders", 18, 18))
+        rows = {c["id"]: c for c in target["candidates"]}
+        need = rows["measure:sites:avg_feeders"]
+        # The best cosine of every measure, fifth on the keyword list, third after fusing: not served.
+        self.assertEqual((need["rank"], need["cosine"], need["facet"], need["cosine_rank"], need["bm25"], need["keyword_rank"]),
+                         (3, 0.6976, "derived", 1, 1.9788, 5))
+        self.assertEqual((need["kept"], need["served"], need["picked_by_model"], need["cut_by"]), (True, False, None, "top_hits"))
+        top = rows["measure:checklists:avg_birds_per_checklist"]
+        self.assertEqual((top["rank"], top["served"], top["cut_by"]), (1, True, ""))
+        self.assertEqual([c["rank"] for c in target["candidates"]], [1, 2, 3, 4, 5, 6])
+
+    def test_with_a_model_each_candidate_says_whether_the_model_picked_it(self):
+        from boxes import measure_rules as mr
+        t = mr.trace_of(self.fx["model"])
+        self.assertEqual((t["picking"], t["model_calls"], t["tokens_in"] > 0), ("judged", 5, True))
+        rows = {c["id"]: c for c in t["targets"][0]["candidates"]}
+        self.assertEqual((rows["measure:sites:avg_feeders"]["served"], rows["measure:sites:avg_feeders"]["picked_by_model"],
+                          rows["measure:sites:avg_feeders"]["cut_by"]), (True, True, ""))
+        other = rows["measure:checklists:avg_birds_per_checklist"]
+        self.assertEqual((other["kept"], other["served"], other["picked_by_model"], other["cut_by"]),
+                         (True, False, False, "not_picked"))
+
+    def test_an_answer_with_no_trace_has_none(self):
+        from boxes import measure_rules as mr
+        self.assertIsNone(mr.trace_of({"retrieval": "lexical", "sources": []}))
+        self.assertIsNone(mr.trace_of(None))
+        self.assertEqual(set(mr.CUT_WORDS), {"top_hits", "not_picked", "source_not_kept", "not_offered"})
+
+
 if __name__ == "__main__":
     unittest.main()

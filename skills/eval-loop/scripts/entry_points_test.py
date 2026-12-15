@@ -593,7 +593,7 @@ class SearchEntryPoints(unittest.TestCase):
         lines += [{**x, "model": "hash-lost"} for x in lines if x["model"] == "hash-good"]
         (h.set / "routes.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
 
-        def mcp_call(url, tool, args, timeout=None):
+        def mcp_call(url, tool, args, timeout=None, headers=None):
             h.sent.append(args)
             return record_test.search_response({"base": [h.TOTAL], "lost": [h.REGION]}[h.served], args)
         run_baseline.mcp_call = mcp_call

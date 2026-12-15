@@ -1038,7 +1038,8 @@ class SearchFamily(Served):
             # a field with no row in this record (a replayed query, an option) still has to run
             where = f"{field} = '{ids.get(field, 'none')}'" if field else ""
             got = self.run_view("done", source, view, where)
-            if source.startswith("search_"):
+            # The fixture's server sent no trace of its ranking, so its record holds no candidates: the view runs.
+            if source.startswith("search_") and source != "search_candidates":
                 self.assertTrue(got, f"{source} -> {view} by {field}")
 
     def test_the_statuses_of_a_check_add_up_to_its_questions(self):

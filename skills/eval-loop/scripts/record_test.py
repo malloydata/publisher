@@ -2782,7 +2782,7 @@ class SearchFirstTest(Base):
             [{"target_type": "dimension", "search_text": f"region {q}"}] if q in self.MISSING else
             [{"target_type": "dimension", "search_text": f"city {q}"}] if q in self.MISSING_CITY else [])
 
-        def mcp_call(url, tool, args, timeout=None):
+        def mcp_call(url, tool, args, timeout=None, headers=None):
             self.sent.append(args)
             return search_response({"base": [self.TOTAL], "bad": [], "good": [self.TOTAL, self.REGION],
                                     "best": [self.TOTAL, self.REGION, self.CITY]}[self.served], args)
@@ -3017,7 +3017,7 @@ class SearchFirstTest(Base):
         returns = {"new": [self.TOTAL], "fixed": [self.TOTAL, SEASON]}
         self.sent_new = []
 
-        def mcp_call(url, tool, args, timeout=None):
+        def mcp_call(url, tool, args, timeout=None, headers=None):
             self.sent_new.append(args)
             return search_response(returns[self.served], args)
         run_baseline.mcp_call = mcp_call
@@ -3092,7 +3092,7 @@ class SearchFirstTest(Base):
         (self.set / "routes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
         answer = run_baseline.mcp_call
         # The base returns the region only as the report source's copy of it.
-        run_baseline.mcp_call = lambda url, tool, args, timeout=None: (
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None, headers=None: (
             search_response([self.TOTAL, COPY], args) if self.served == "base" else answer(url, tool, args, timeout))
         self.baseline()
         self.R("measure", "--search")
@@ -3140,7 +3140,7 @@ class SearchFirstTest(Base):
         self.fake.searches = lambda q: [{"target_type": "measure", "search_text": "total"}] if q == "q4" \
             else searches(q)
         answer = run_baseline.mcp_call
-        run_baseline.mcp_call = lambda url, tool, args, timeout=None: (
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None, headers=None: (
             search_response([self.TOTAL, PER], args) if args["search_targets"][0]["search_text"] == "total"
             else answer(url, tool, args, timeout))
         self.baseline()
@@ -3253,6 +3253,9 @@ class SearchFirstTest(Base):
         self.assertEqual(card["picked_by"], "none")
         (m,) = [r for r in self.rows("opt_measurement__") if r["instrument"] == "search"]
         self.assertEqual(m["retrieval_mode"], "lexical")
+        # The fake server sends no trace, as an older or a hosted one: said once, and nothing fails.
+        self.assertEqual(self.err.count("sent no trace of its ranking"), 1)
+        self.assertEqual(self.rows("opt_search_candidate__"), [])
 
     def test_a_search_check_waits_while_the_server_answers_indexing(self):
         """Live: a check sent right after a reload read every call as an error (0 measured, 88 errors). The
@@ -3263,7 +3266,7 @@ class SearchFirstTest(Base):
         self.baseline()
         calls = {"n": 0}
 
-        def indexing_twice(url, tool, args, timeout=None):
+        def indexing_twice(url, tool, args, timeout=None, headers=None):
             calls["n"] += 1
             return {"retrieval": "indexing"} if calls["n"] <= 2 else search_response([self.TOTAL], args)
         run_baseline.mcp_call = indexing_twice
@@ -3282,7 +3285,7 @@ class SearchFirstTest(Base):
         self.baseline()
         n = {"calls": 0}
 
-        def third_errors(url, tool, args, timeout=None):
+        def third_errors(url, tool, args, timeout=None, headers=None):
             n["calls"] += 1
             if n["calls"] == 3:
                 raise OSError("connection reset")
@@ -3295,7 +3298,7 @@ class SearchFirstTest(Base):
         self.assertIn("R measure --search again: it is free, and it replaces this check", why)
         # Nothing took it as the loop's base, so the next check is the base's again.
         self.assertFalse((self.state().get("search") or {}).get("base"))
-        run_baseline.mcp_call = lambda url, tool, args, timeout=None: search_response([self.TOTAL], args)
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None, headers=None: search_response([self.TOTAL], args)
         self.assertEqual(self.R("measure", "--search")[0], 0)
         self.assertTrue(self.state()["search"]["base"])
 
@@ -3303,7 +3306,7 @@ class SearchFirstTest(Base):
         import run_baseline
         from boxes import measure_search
         self.baseline()
-        run_baseline.mcp_call = lambda url, tool, args, timeout=None: {"retrieval": "indexing"}
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None, headers=None: {"retrieval": "indexing"}
         every, wait = measure_search.READY_EVERY_S, measure_search.READY_WAIT_S
         measure_search.READY_EVERY_S = measure_search.READY_WAIT_S = 0
         try:
@@ -3330,7 +3333,7 @@ class SearchFirstTest(Base):
                "--attested-by", "the finance handbook, s3", "--target-ok", "q3",
                "--why", "the season is asked for and not defined")
         returns = {"found": [self.TOTAL, SEASON], "unfindable": [self.TOTAL], "restored": [self.TOTAL, SEASON]}
-        run_baseline.mcp_call = lambda url, tool, args, timeout=None: search_response(returns[self.served], args)
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None, headers=None: search_response(returns[self.served], args)
         paid = len(self.answer_runs())
         after = lambda text, first, then: self.assertLess(text.index(first), text.index(then))  # noqa: E731
         with contextlib.ExitStack() as stack:
@@ -3380,7 +3383,7 @@ class SearchFirstTest(Base):
         self.R("candidate", "--targets", "q3", "--title", "build the season", "--edit-kind", "structure",
                "--skip-search", "its test is the answer", "--target-ok", "q3",
                "--why", "the season is asked for and not built")
-        run_baseline.mcp_call = lambda url, tool, args, timeout=None: search_response([self.TOTAL], args)
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None, headers=None: search_response([self.TOTAL], args)
         self.served = "new"
         paid = len(self.answer_runs())
         with contextlib.ExitStack() as stack:
@@ -3420,7 +3423,7 @@ class SearchFirstTest(Base):
                "--why", "the season is asked for and not defined")
         # The route reads the city, which no search of the base returned for q3, and the new season.
         returns = {"added": [self.TOTAL, SEASON], "unfindable": [self.TOTAL]}
-        run_baseline.mcp_call = lambda url, tool, args, timeout=None: search_response(returns[self.served], args)
+        run_baseline.mcp_call = lambda url, tool, args, timeout=None, headers=None: search_response(returns[self.served], args)
         paid = len(self.answer_runs())
         with contextlib.ExitStack() as stack:
             for h in self.golden_agent_writes({"q3": [self.CITY, SEASON]}, []):
@@ -3449,7 +3452,7 @@ class SearchFirstTest(Base):
                "--attested-by", "the finance handbook, s3", "--target-ok", "q3",
                "--why", "the season is asked for and not defined")
 
-        def mcp_call(url, tool, args, timeout=None):
+        def mcp_call(url, tool, args, timeout=None, headers=None):
             got = search_response([self.TOTAL], args)
             for src in got["sources"]:
                 src["source_info"]["doc"] = "For a season, filter on sales_season."
@@ -3712,7 +3715,7 @@ class SearchFirstTest(Base):
             [{"target_type": "dimension", "search_text": f"region {q}"}] if q in self.MISSING else [])
         self.fake.default = {**self.fake.default, "q3": "no_match"}
 
-        def mcp_call(url, tool, args, timeout=None):
+        def mcp_call(url, tool, args, timeout=None, headers=None):
             got = search_response({"base": [self.TOTAL], "good": [self.TOTAL, self.REGION]}[self.served], args)
             for s in got["sources"]:
                 s["source_info"]["doc"] = "Each order ships to the customer's home_city."
@@ -9482,6 +9485,7 @@ class SchemaTest(unittest.TestCase):
         # A person's reason for an override is free text too (its name is a code elsewhere).
         self.assertEqual(have | {("answer_override", "reason"), ("build", "error"), ("tool_call", "arguments"),
                                 ("tool_call", "error"), ("search_target", "search_text"),
+                                ("search_candidate", "target_text"),
                                 ("host_build_unit", "message"), ("host_build", "error"),
                                 ("decision", "explanation"), ("decision", "detail"), ("candidate", "why"),
                                 ("workflow", "caveat"),

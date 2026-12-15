@@ -113,6 +113,67 @@ def picked(payload: Any) -> str:
     return "model"
 
 
+# ---------------------------------------------------------------- the server's own trace of a search
+# Asked for with this header, a ranked answer carries what each of the server's steps kept
+# (retrieval/search/engine.ts): every candidate of every target in fused rank order with its cosine and
+# its keyword score, the sources grouping kept and what each offers, and the fields served. A server that
+# sends none (an older one, a hosted one) is read as having none: the check stores no candidates.
+TRACE_HEADERS = {"X-Publisher-Retrieval-Trace": "full"}
+# Why a candidate was not served.
+CUT_WORDS = {
+    "top_hits": "with no model picking, the response serves only the top 2 measures and top 5 dimensions of a "
+                "target, counted over every kept source, and this field ranked below them",
+    "not_picked": "the server's model was shown it on its source and did not pick it",
+    "source_not_kept": "grouping did not keep its source: at most 7 sources are kept for a request",
+    "not_offered": "its source was kept and did not offer it for this target (it is reached there through a "
+                   "join, and served on its own source instead)",
+}
+
+
+def trace_of(payload: Any) -> dict[str, Any] | None:
+    """One answer's trace as the record keeps it, or None when the answer carries none: how the fields
+    were picked (`picking`: judged by the model, unjudged, or degraded), the sources grouping kept, the
+    model calls and tokens the answer cost, and per target its candidates in fused rank order, each
+    {"rank", "id", "cosine", "facet" (the embedding row that gave the cosine), "cosine_rank", "bm25",
+    "keyword_rank", "kept" (its own source was kept and offers it), "served", "picked_by_model" (None with no
+    model), "cut_by" (CUT_WORDS, "" when served)}."""
+    full = payload.get("retrieval_trace_full") if isinstance(payload, dict) else None
+    f = full.get("fcj") if isinstance(full, dict) else None
+    if not isinstance(f, dict) or not isinstance(f.get("search"), list):
+        return None
+    kept = [k.get("source") for k in (f.get("group") or {}).get("kept") or []]
+    rerank = f.get("rerank") or {}
+    picking = str(rerank.get("mode") or "")
+    judged = picking == "judged"
+    targets = []
+    for t in f["search"]:
+        i = t.get("target_index")
+        own = {c.get("id") for c in t.get("candidates") or []}
+        offered = {o.get("id") for k in (f.get("group") or {}).get("kept") or [] for o in (k.get("offers") or {}).get(str(i)) or []
+                   if o.get("id") in own and str(o.get("id")).split(":")[1:2] == [k.get("source")]}
+        served = {x for s in rerank.get("sources") or [] for p in s.get("picks") or [] if p.get("target_index") == i
+                  for x in p.get("ids") or []}
+        rows = []
+        for c in t.get("candidates") or []:
+            cid = c.get("id")
+            src = str(cid).split(":")[1] if str(cid).count(":") >= 2 else ""
+            cut = "" if cid in served else "source_not_kept" if src not in kept else "not_offered" if cid not in offered \
+                else "not_picked" if judged else "top_hits"
+            ranks = c.get("ranks") or {}
+            rows.append({"rank": c.get("rank"), "id": cid, "cosine": c.get("cosine"), "facet": c.get("facet"),
+                         "cosine_rank": ranks.get("close"), "bm25": c.get("bm25"), "keyword_rank": ranks.get("keyword"),
+                         "kept": cid in offered, "served": cid in served,
+                         "picked_by_model": (cid in served) if judged else None, "cut_by": cut})
+        lists = t.get("lists") or {}
+        targets.append({"index": i, "type": t.get("target_type"), "text": t.get("text"),
+                        "on_cosine_list": lists.get("close"), "on_keyword_list": lists.get("keyword"), "candidates": rows})
+    stages = ((payload.get("retrieval_trace") or {}).get("stages") or []) if isinstance(payload.get("retrieval_trace"), dict) else []
+    return {"picking": picking, "kept_sources": kept, "targets": targets,
+            "model_calls": sum(s.get("llm_calls") or 0 for s in stages),
+            "tokens_in": sum((s.get("tokens") or {}).get("input") or 0 for s in stages),
+            "tokens_out": sum((s.get("tokens") or {}).get("output") or 0 for s in stages)}
+
+
 # A search mode as a Subject, a Measurement and a Scorecard carry it: how the searches were ranked, then
 # "+model" when the server's model picked the fields of every answer, or "+model-in-part" when it picked
 # some and not others. Compare refuses two Scorecards of different modes, so a check measured with the

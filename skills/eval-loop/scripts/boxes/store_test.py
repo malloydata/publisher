@@ -26,6 +26,36 @@ class RoundTrip(unittest.TestCase):
             st.write_routes(r)
             self.assertEqual(st.routes(r.id), r)
 
+    def test_a_search_check_s_trace_is_stored_a_row_a_candidate(self):
+        """The owner asked to see, in the app, each candidate of a failed search with its scores and what cut
+        it. The check asks the server for its trace, and the record keeps it: one row per candidate."""
+        import json
+        from boxes import measure_search
+        fx = json.loads((pathlib.Path(__file__).parent / "trace_fixture.json").read_text())
+        item = {"qid": "q", "searchTargets": [{"target_type": "measure", "search_text": "average number of feeders"},
+                                               {"target_type": "dimension", "search_text": "season 2023-24"}]}
+        with tempfile.TemporaryDirectory() as t:
+            st = Store(pathlib.Path(t) / "record", "p")
+            w, _, _, _ = fixtures.chain(pathlib.Path(t))
+            m = measure_search.measure([item], fixtures.SUBJECT, w.id, lambda args: fx["no_model"])
+            st.write_measurement(m, fixtures.SUBJECT, w)
+            rows = st.rows("search_candidate", run_id=m.id)
+            self.assertEqual(len(rows), 12)   # two targets, the fixture's six candidates each
+            need = next(r for r in rows if r["entity_id"] == "measure:sites:avg_feeders")
+            self.assertEqual((need["qid"], need["attempt"], need["seq"], need["target_index"], need["target_type"],
+                              need["target_text"], need["picking"]),
+                             ("q", 1, 1, 0, "measure", "average number of feeders", "unjudged"))
+            self.assertEqual((need["fused_rank"], need["kind"], need["source"], need["field"], need["cosine"], need["facet"],
+                              need["cosine_rank"], need["bm25"], need["keyword_rank"]),
+                             (3, "measure", "sites", "avg_feeders", 0.6976, "derived", 1, 1.9788, 5))
+            self.assertEqual((need["kept"], need["served"], need["picked_by_model"], need["cut_by"]),
+                             (True, False, None, "top_hits"))
+            # A server that sends no trace: the check is stored, with no candidate row.
+            st2 = Store(pathlib.Path(t) / "record2", "p")
+            m2 = measure_search.measure([item], fixtures.SUBJECT, w.id, lambda args: {"retrieval": "lexical", "sources": []})
+            st2.write_measurement(m2, fixtures.SUBJECT, w)
+            self.assertEqual(st2.rows("search_candidate", run_id=m2.id), [])
+
     def test_each_value_written_reads_back_equal(self):
         with tempfile.TemporaryDirectory() as t:
             w, m, _, sc = fixtures.chain(pathlib.Path(t))

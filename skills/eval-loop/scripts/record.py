@@ -1336,7 +1336,12 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     "subject_field": (("subject_id", "source", "name"), [
         ("subject_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("model_path", "varchar", V), ("source", "varchar", V), ("name", "varchar", V), ("kind", "varchar", V),
-        ("described", "boolean", V), ("indexed", "boolean", V)]),
+        ("described", "boolean", V), ("indexed", "boolean", V),
+        # The field's `#(doc)` as the model writes it, and the sentences of it the server's word list files
+        # as rules (check_findable.rule_sentences), joined by " | ", with the words that did it. With no
+        # chat model configured a rule sentence is not embedded or keyword-indexed, so search cannot find
+        # the field by it. With a model configured the model splits the doc and this does not say how.
+        ("doc", "varchar", V), ("rule_sentences", "varchar", V), ("rule_words", "varchar", V)]),
     # Each query an answer ran (ME1; boxes/measure_rules.query_record), keyed by its Measurement's run
     # and the question: what it entered and read, as the served model reports it (`known` False when the
     # server sent no report), whether it failed and its error, and whether it is the final query, whose
@@ -1412,6 +1417,23 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("target", "varchar", V), ("qid", "varchar", V), ("source", "varchar", V), ("field", "varchar", V),
         ("delivery", "varchar", ("first_search", "later_search", "listing", "no_call")),
         ("call_seq", "integer", V)]),
+    # The server's own trace of each ranked call a search check sent (boxes/measure_rules.trace_of): one
+    # row per candidate of each target, in the server's fused rank order. `run_id`, `qid`, `attempt` and
+    # `seq` name the call as its `tool_call` row does. `cosine` is the closeness of the target's words to
+    # the field's best embedding row (`facet` names the row), `bm25` its keyword score, each with its rank
+    # on its own list; a lexical answer has no cosine. `kept`: grouping kept its source and offers it.
+    # `served`: the response served it. `picked_by_model`: the server's model picked it (empty when no
+    # model picked). `cut_by` says why it was not served (measure_rules.CUT_WORDS). `picking` is how the
+    # fields of the answer were picked: judged (by the model), unjudged or degraded. A check of a server
+    # that sends no trace has no row here.
+    "search_candidate": (("run_id", "qid", "attempt", "seq", "target_index", "entity_id"), [
+        ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("qid", "varchar", V),
+        ("attempt", "integer", V), ("seq", "integer", V), ("target_index", "integer", V),
+        ("target_type", "varchar", V), ("target_text", "varchar", V), ("picking", "varchar", V),
+        ("fused_rank", "integer", V), ("entity_id", "varchar", V), ("kind", "varchar", V), ("source", "varchar", V),
+        ("field", "varchar", V), ("cosine", "double", V), ("facet", "varchar", V), ("cosine_rank", "integer", V),
+        ("bm25", "double", V), ("keyword_rank", "integer", V), ("kept", "boolean", V), ("served", "boolean", V),
+        ("picked_by_model", "boolean", V), ("cut_by", "varchar", (*measure_rules.CUT_WORDS, ""))]),
 }
 
 # The package that holds every target's history in an environment (the history
@@ -1428,7 +1450,7 @@ from check_contamination import HISTORY_PACKAGE  # noqa: E402
 STORED_TEXT = {("candidate", "title"): 200, ("candidate", "summary"): 2000, ("step", "label"): 120,
                ("answer_override", "reason"): 500, ("build", "error"): 1000,
                ("tool_call", "arguments"): 16000, ("tool_call", "error"): 4000,
-               ("search_target", "search_text"): 1000, ("host_build_unit", "message"): 2000,
+               ("search_target", "search_text"): 1000, ("search_candidate", "target_text"): 1000, ("host_build_unit", "message"): 2000,
                ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("decision", "detail"): 8000, ("candidate", "why"): 2000, ("candidate", "attested_source"): 500,
                ("candidate", "overfit_why"): 1000,
                ("workflow", "caveat"): 2000, ("set_audit", "skip_reason"): 2000,
@@ -6789,7 +6811,8 @@ def measure_search(a, st: State) -> int:
     route_copies(a, store, s)
     timeout = measure_rules.SEARCH_TIMEOUT_S
     m, sc, found = search_check_or_refuse(
-        store, w, k, s, lambda args: rb.mcp_call(server.mcp_url, "get_context", args, timeout=timeout), label,
+        store, w, k, s, lambda args: rb.mcp_call(server.mcp_url, "get_context", args, timeout=timeout,
+                                                       headers=measure_rules.TRACE_HEADERS), label,
         fields=fields, bookkeeping={**base_row(st), "run_id": label, "seq": st.next_seq(), "candidate_id": cid,
                                     "role": ""},
         batch=label, timeout=timeout)
@@ -6800,6 +6823,12 @@ def measure_search(a, st: State) -> int:
         print(f"#   {line}", file=sys.stderr)
     for f in found[:8]:
         print(f"#   {diagnose_search.lines(f)[0]}", file=sys.stderr)
+    ranked_calls = [e for i in m.items for e in measure_search_box.events_of(i)
+                    if e.get("rankedSummary") is not None and (e.get("search_targets") or e.get("targets"))]
+    if ranked_calls and not any(e.get("trace") for e in ranked_calls):
+        print("# the model server sent no trace of its ranking (an older or a hosted server), so the record holds "
+              "no candidates for this check: the question pages cannot show what search ranked and cut.",
+              file=sys.stderr)
     if sc.totals.get("picked_by") == "none":
         # Said by the answers, not by a setting: no chat model picked the fields. A flag, never a refusal.
         print("# get_context is serving each target's top 2 measures and top 5 dimensions: no model picks. Set "
@@ -7161,7 +7190,8 @@ def reach_check(a, st: State, n: int, c: dict, server, content: str, asked: bool
     label = f"s-{st.wf}-c{n}" + (f"-{k_}" if k_ > 1 else "")
     timeout = measure_rules.SEARCH_TIMEOUT_S
     m, sc, _ = search_check_or_refuse(
-        store, w, k, s, lambda args: rb.mcp_call(server.mcp_url, "get_context", args, timeout=timeout), label,
+        store, w, k, s, lambda args: rb.mcp_call(server.mcp_url, "get_context", args, timeout=timeout,
+                                                       headers=measure_rules.TRACE_HEADERS), label,
         fields=fields, bookkeeping={**base_row(st), "run_id": label, "seq": st.next_seq(), "candidate_id": c["id"],
                                     "role": ""},
         batch=label, timeout=timeout)

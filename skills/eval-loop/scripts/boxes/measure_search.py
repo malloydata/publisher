@@ -111,6 +111,10 @@ def call_event(qid: str, args: dict[str, Any], payload: Any, error: str | None,
         # Who picked the fields, as the answer says it: the model it names, and whether its ranking step answered.
         extra.update(judge_model=payload.get("judge_model") or "off", ranking=payload.get("ranking"),
                      picked=measure_rules.picked(payload))
+        # The server's own trace, when it sent one: each target's candidates, and what was served or cut.
+        trace = measure_rules.trace_of(payload)
+        if trace is not None:
+            extra["trace"] = trace
     if isinstance(warnings, list):
         extra["warnings"] = [str(w) for w in warnings]
     if args.get("givens"):
