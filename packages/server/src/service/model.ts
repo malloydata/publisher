@@ -323,6 +323,31 @@ export const RENDER_TAG_CODE = "render-tag";
 export const RENDER_TAG_CHECK_FAILED_CODE = "render-tag-check-failed";
 
 /** What a {@link Model} is built from; only the first four are always known. */
+/**
+ * The larger parts of a model read to build (model.controller.ts: a read's
+ * `include` names them; with no `include`, every part is built).
+ */
+export interface ModelReadParts {
+   /** The served `modelDef`: outside the spec, and most of a large model's read. */
+   modelDef: boolean;
+   modelInfo: boolean;
+   sourceInfos: boolean;
+}
+
+/** Every part, as a read that names none has always been served. */
+export const ALL_MODEL_READ_PARTS: ModelReadParts = Object.freeze({
+   modelDef: true,
+   modelInfo: true,
+   sourceInfos: true,
+});
+
+/** No larger part: a caller that only needs to know the file compiled. */
+export const NO_MODEL_READ_PARTS: ModelReadParts = Object.freeze({
+   modelDef: false,
+   modelInfo: false,
+   sourceInfos: false,
+});
+
 export interface ModelState {
    packageName: string;
    modelPath: string;
@@ -2947,13 +2972,19 @@ export class Model {
       return prepared;
    }
 
-   public async getModel(): Promise<ApiCompiledModel> {
+   /**
+    * The compiled model a model read serves, with only the larger `parts` it
+    * names built; every part when none are named.
+    */
+   public async getModel(
+      parts: ModelReadParts = ALL_MODEL_READ_PARTS,
+   ): Promise<ApiCompiledModel> {
       if (this.compilationError) {
          throw this.compilationError;
       }
 
       if (this.modelType === "model") {
-         return this.getStandardModel();
+         return this.getStandardModel(parts);
       } else {
          throw new ModelNotFoundError(
             `${this.modelPath} is not a valid model name.  Model files must end in .malloy.`,
@@ -4118,7 +4149,7 @@ export class Model {
       }
    }
 
-   private getStandardModel(): ApiCompiledModel {
+   private getStandardModel(parts: ModelReadParts): ApiCompiledModel {
       const published = this.publishedNames();
       const keep = <T extends { name?: string }>(items: T[] | undefined) =>
          published && items
@@ -4132,23 +4163,38 @@ export class Model {
          modelPath: this.modelPath,
          malloyVersion: MALLOY_VERSION,
          dataStyles: JSON.stringify(this.dataStyles),
-         modelDef: this.withoutExtractInternals(
-            JSON.stringify(this.publishedModelDef(published)),
-         ),
+         // The served `modelDef` is most of a large model's read, in time and
+         // in memory, and outside the spec: built only for a read that does
+         // not say which parts it wants (`include`).
+         ...(parts.modelDef
+            ? {
+                 modelDef: this.withoutExtractInternals(
+                    JSON.stringify(this.publishedModelDef(published)),
+                 ),
+              }
+            : {}),
          // Precomputed and export-curated by Malloy; `keep` adds a dashboard's
          // surface rule.
-         modelInfo: JSON.stringify(
-            this.modelInfo
-               ? {
-                    ...this.modelInfo,
-                    entries: keep(this.modelInfo.entries),
-                    anonymous_queries: this.publishedRuns(published),
-                 }
-               : {},
-         ),
-         sourceInfos: keep(this.getSourceInfos())?.map((sourceInfo) =>
-            JSON.stringify(sourceInfo),
-         ),
+         ...(parts.modelInfo
+            ? {
+                 modelInfo: JSON.stringify(
+                    this.modelInfo
+                       ? {
+                            ...this.modelInfo,
+                            entries: keep(this.modelInfo.entries),
+                            anonymous_queries: this.publishedRuns(published),
+                         }
+                       : {},
+                 ),
+              }
+            : {}),
+         ...(parts.sourceInfos
+            ? {
+                 sourceInfos: keep(this.getSourceInfos())?.map((sourceInfo) =>
+                    JSON.stringify(sourceInfo),
+                 ),
+              }
+            : {}),
          sources: keep(this.getSources()),
          queries: keep(this.getQueries()),
          givens: this.givens,

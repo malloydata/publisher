@@ -14,6 +14,10 @@ import {
    withRequestLoadDeadline,
 } from "../service/package_load_deadline";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
+import {
+   MODEL_READ_INCLUDES,
+   type ModelReadInclude,
+} from "../controller/model.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import {
    liveReloadEventData,
@@ -756,6 +760,14 @@ function registerPackageRoutes(
             "includeHiddenFilesAndSources",
          );
          const givens = givensParam(req);
+         // Absent: every part, as a read has always been answered; empty
+         // (`include=`): no larger part; else the parts it lists.
+         const include =
+            req.query.include === undefined
+               ? undefined
+               : req.query.include === ""
+                 ? new Set<ModelReadInclude>()
+                 : includeParam(req, MODEL_READ_INCLUDES);
          return modelController.getModel(
             req.params.environmentName,
             req.params.packageName,
@@ -764,6 +776,7 @@ function registerPackageRoutes(
                includeHiddenFilesAndSources,
                versionId: versionRefOf(req),
                ...(givens ? { givens } : {}),
+               ...(include ? { include } : {}),
             },
          );
       }),

@@ -176,7 +176,15 @@ describe("the prop forms", () => {
          getModel.mock.calls.find(
             (call) => call[2] === "dashboards/overview.malloy",
          ),
-      ).toEqual(["env", "pkg", "dashboards/overview.malloy", undefined]);
+      ).toEqual([
+         "env",
+         "pkg",
+         "dashboards/overview.malloy",
+         undefined,
+         undefined,
+         undefined,
+         ["content"],
+      ]);
       // The manifest is read by path, not by the basename.
       await waitFor(() =>
          expect(getReport.mock.calls[0]?.[2]).toBe(
@@ -210,6 +218,9 @@ describe("the prop forms", () => {
          "pkg",
          "dashboards/overview.malloy",
          undefined,
+         undefined,
+         undefined,
+         ["content"],
       ]);
    });
 });
@@ -229,10 +240,26 @@ describe("versionId", () => {
          getModel.mock.calls.find(
             (call) => call[2] === "dashboards/overview.malloy",
          ),
-      ).toEqual(["env", "pkg", "dashboards/overview.malloy", "v7"]);
+      ).toEqual([
+         "env",
+         "pkg",
+         "dashboards/overview.malloy",
+         "v7",
+         undefined,
+         undefined,
+         ["content"],
+      ]);
       expect(
          getModel.mock.calls.find((call) => call[2] === "data_app.malloy"),
-      ).toEqual(["env", "pkg", "data_app.malloy", "v7"]);
+      ).toEqual([
+         "env",
+         "pkg",
+         "data_app.malloy",
+         "v7",
+         undefined,
+         undefined,
+         ["modelInfo", "sourceInfos"],
+      ]);
       // The reader's request, which also carries its abort signal.
       expect(getReport.mock.calls[0].slice(0, 4)).toEqual([
          "env",

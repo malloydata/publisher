@@ -282,6 +282,8 @@ export function ReportEditor(props: ReportEditorProps) {
             modelPath,
             versionId,
             notebook ? true : undefined,
+            undefined,
+            ["content"],
          ),
       enabled: uriNamesBoth && !legacyFormat && !textHeld,
    });

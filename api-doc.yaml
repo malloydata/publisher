@@ -3028,6 +3028,29 @@ paths:
             400.
           schema:
             type: string
+        - name: include
+          in: query
+          required: false
+          description: |
+            The larger parts of the model to build and return: `content` (the
+            file's text, as `sourceText`), `modelInfo` and `sourceInfos`.
+            Absent, the response is the one servers have always returned:
+            every part, and the model's full `modelDef` besides (a large
+            serialized field outside this schema that only the server's own
+            older SDK reads). Given, only the parts it names are built and
+            returned, `modelDef` never is, and the rest (`sources`, `queries`,
+            `givens`, `imports`) is returned as always. Empty (`include=`)
+            builds none of them. On a large model most of a read's time and
+            memory is `modelDef`, so a client that does not read it should send
+            `include`. A value that is not one of the listed parts is a 400; so
+            is a repeated parameter.
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [content, modelInfo, sourceInfos]
       responses:
         "200":
           description: Compiled Malloy model
@@ -5827,8 +5850,7 @@ components:
       description: >-
         One database's sessions under the session broker
         (`GET /api/v0/status` `databases`).
-      required:
-        [connections, open, inUse, waiting, cap, capEffective, breaker]
+      required: [connections, open, inUse, waiting, cap, capEffective, breaker]
       properties:
         connections:
           type: array
@@ -6019,7 +6041,15 @@ components:
             refusal and sends it to every replica.
           items:
             type: object
-            required: [environment, package, versionId, refused, hiddenRefused, refusedInputs]
+            required:
+              [
+                environment,
+                package,
+                versionId,
+                refused,
+                hiddenRefused,
+                refusedInputs,
+              ]
             properties:
               environment:
                 type: string
@@ -6958,7 +6988,15 @@ components:
                 enum: [bound, refused]
               reason:
                 type: string
-                enum: [fixture, provider, environment, runtime-default, refused, healed]
+                enum:
+                  [
+                    fixture,
+                    provider,
+                    environment,
+                    runtime-default,
+                    refused,
+                    healed,
+                  ]
                 description: >-
                   `refused` with `verdict: refused`. With `bound`, only
                   `runtime-default` or `healed` in this release: the runtime
@@ -6987,7 +7025,8 @@ components:
         format with `scope`, `cause`, `phase`, `detectedAt` and `id` added.
         `message` names sources as the model writes them; physical names are
         only in the operator-only `detail`.
-      required: [id, scope, cause, code, severity, message, why, phase, detectedAt]
+      required:
+        [id, scope, cause, code, severity, message, why, phase, detectedAt]
       properties:
         id:
           type: string
@@ -10131,15 +10170,26 @@ components:
         malloyVersion:
           type: string
           description: Version of the Malloy compiler used to generate the model data
+        imports:
+          type: array
+          description: >-
+            The version-relative paths of the files this model imports,
+            directly; empty when it imports none. Returned whatever `include`
+            asks for.
+          items:
+            type: string
         modelInfo:
           type: string
-          description: JSON string containing model metadata and structure information
+          description: >-
+            JSON string containing model metadata and structure information.
+            With `include`, returned only when it names `modelInfo`.
         sourceInfos:
           type: array
           description:
             Array of JSON strings, one Malloy `SourceInfo` for each source the
             model can resolve. A named query is not a source and is listed in
-            `queries` only.
+            `queries` only. With `include`, returned only when it names
+            `sourceInfos`.
           items:
             type: string
         queries:
@@ -10171,7 +10221,8 @@ components:
             model is never withheld for want of its text; and omitted when the
             file text names a source it does not publish, on a package with a
             surface, unless `includeHiddenFilesAndSources` is true. A
-            dashboard's text is always returned.
+            dashboard's text is always returned. With `include`, returned only
+            when it names `content`.
 
     View:
       type: object
@@ -15913,8 +15964,7 @@ components:
             `string`).
         markRule:
           type: string
-          enum:
-            [zoned_clock, zoneless_clock_minus_12h, newest_value, unknown]
+          enum: [zoned_clock, zoneless_clock_minus_12h, newest_value, unknown]
           description: >-
             Which rule placed `coveredThrough`, so an operator can tell why it
             sits where it does: `zoneless_clock_minus_12h`, a date or

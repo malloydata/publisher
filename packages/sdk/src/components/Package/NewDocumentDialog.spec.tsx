@@ -478,6 +478,9 @@ describe("NewDocumentDialog: what a model read is cached under", () => {
          "pkg",
          "storefront.malloy",
          "v3",
+         undefined,
+         undefined,
+         ["modelInfo"],
       ]);
       const [key] = cacheKeys("new-document-model");
       expect(key).toContain('"v3"');

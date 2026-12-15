@@ -41,6 +41,7 @@ function buildController(
    },
    getModelFileText: sinon.SinonStub = sinon.stub().resolves(SOURCE_TEXT),
    plan: { getBuildPlan?: () => unknown } = {},
+   imports: string[] = [],
 ) {
    // The text is read from the PACKAGE on getPackage's lock-free fast path,
    // never through the environment's locked read — the fake environment
@@ -57,6 +58,7 @@ function buildController(
          ...model,
       }),
       getModelFileText,
+      importedModelPaths: () => imports,
       isBuildPlanUnavailable: () => plan.getBuildPlan === undefined,
       ...plan,
    };
@@ -136,7 +138,11 @@ describe("ModelController.getModel", () => {
 
       const result = await controller.getModel("env", "faa", "flights.malloy");
 
-      expect(result).toEqual({ ...COMPILED, sourceText: SOURCE_TEXT });
+      expect(result).toEqual({
+         ...COMPILED,
+         imports: [],
+         sourceText: SOURCE_TEXT,
+      });
       expect(getModelFileText.calledOnceWithExactly("flights.malloy")).toBe(
          true,
       );
@@ -170,7 +176,7 @@ describe("ModelController.getModel", () => {
 
       const result = await controller.getModel("env", "faa", "flights.malloy");
 
-      expect(result).toEqual(COMPILED);
+      expect(result).toEqual({ ...COMPILED, imports: [] });
       expect("sourceText" in result).toBe(false);
    });
 
@@ -202,7 +208,7 @@ describe("ModelController.getModel", () => {
 
       const result = await controller.getModel("env", "faa", "index.malloy");
 
-      expect(result).toEqual(COMPILED);
+      expect(result).toEqual({ ...COMPILED, imports: [] });
       // The decision is made on the text itself.
       expect(showsFileText.calledOnceWithExactly(SOURCE_TEXT)).toBe(true);
    });
@@ -225,7 +231,11 @@ describe("ModelController.getModel", () => {
 
       // The compiled body is the model's own, curated as ever; only the 404
       // and the text's withholding are lifted.
-      expect(result).toEqual({ ...COMPILED, sourceText: SOURCE_TEXT });
+      expect(result).toEqual({
+         ...COMPILED,
+         imports: [],
+         sourceText: SOURCE_TEXT,
+      });
       expect(assertFileOnSurface.called).toBe(false);
       expect(showsFileText.called).toBe(false);
    });
@@ -324,5 +334,158 @@ describe("GET …/models/{path} error mapping", () => {
       );
       expect(res.status).toBe(500);
       expect(res.text).not.toContain("secret detail");
+   });
+});
+
+describe("ModelController.getModel with include", () => {
+   const compiled = () => sinon.stub().resolves(COMPILED);
+
+   it("builds every part, the served modelDef too, and reads the text when the read names none", async () => {
+      const getModel = compiled();
+      const { controller, getModelFileText } = buildController({
+         getType: () => "model",
+         getModel,
+      });
+      await controller.getModel("env", "faa", "flights.malloy");
+      expect(getModel.firstCall.args[0]).toEqual({
+         modelDef: true,
+         modelInfo: true,
+         sourceInfos: true,
+      });
+      expect(getModelFileText.called).toBe(true);
+   });
+
+   it("builds only the parts the read names, never the served modelDef, and reads no text without content", async () => {
+      const getModel = compiled();
+      const { controller, getModelFileText } = buildController({
+         getType: () => "model",
+         getModel,
+      });
+      const result = await controller.getModel("env", "faa", "flights.malloy", {
+         include: new Set(["modelInfo"] as const),
+      });
+      expect(getModel.firstCall.args[0]).toEqual({
+         modelDef: false,
+         modelInfo: true,
+         sourceInfos: false,
+      });
+      expect(getModelFileText.called).toBe(false);
+      expect(result.sourceText).toBeUndefined();
+   });
+
+   it("reads the text when the read names content", async () => {
+      const getModel = compiled();
+      const { controller, getModelFileText } = buildController({
+         getType: () => "model",
+         getModel,
+      });
+      const result = await controller.getModel("env", "faa", "flights.malloy", {
+         include: new Set(["content"] as const),
+      });
+      expect(getModel.firstCall.args[0]).toEqual({
+         modelDef: false,
+         modelInfo: false,
+         sourceInfos: false,
+      });
+      expect(getModelFileText.calledOnceWithExactly("flights.malloy")).toBe(
+         true,
+      );
+      expect(result.sourceText).toBe(SOURCE_TEXT);
+   });
+
+   it("builds no larger part and reads no text for an empty include", async () => {
+      const getModel = compiled();
+      const { controller, getModelFileText } = buildController({
+         getType: () => "model",
+         getModel,
+      });
+      await controller.getModel("env", "faa", "flights.malloy", {
+         include: new Set(),
+      });
+      expect(getModel.firstCall.args[0]).toEqual({
+         modelDef: false,
+         modelInfo: false,
+         sourceInfos: false,
+      });
+      expect(getModelFileText.called).toBe(false);
+   });
+
+   it("names the files the model imports, whatever the read includes", async () => {
+      const { controller } = buildController(
+         { getType: () => "model", getModel: compiled() },
+         sinon.stub().resolves(SOURCE_TEXT),
+         {},
+         ["airports.malloy", "lib/carriers.malloy"],
+      );
+      for (const include of [undefined, new Set<never>()]) {
+         const result = await controller.getModel(
+            "env",
+            "faa",
+            "flights.malloy",
+            include ? { include } : {},
+         );
+         expect(result.imports).toEqual([
+            "airports.malloy",
+            "lib/carriers.malloy",
+         ]);
+      }
+   });
+});
+
+describe("GET …/models/{path} include", () => {
+   const path = `${API_PREFIX}/environments/env/packages/pkg/models/m.malloy`;
+   /** The route's answer to `query`, and the options it gave the controller. */
+   async function readWith(query: string) {
+      let options: { include?: ReadonlySet<string> } | undefined;
+      const modelController = {
+         getModel: async (
+            _env: string,
+            _pkg: string,
+            _path: string,
+            given: { include?: ReadonlySet<string> },
+         ) => {
+            options = given;
+            return {};
+         },
+      };
+      const res = await request(
+         buildRouteApp({
+            modelController: modelController as unknown as ModelController,
+         }),
+      ).get(`${path}${query}`);
+      return { res, include: options?.include };
+   }
+
+   it("passes no include when the read names none", async () => {
+      const { res, include } = await readWith("");
+      expect(res.status).toBe(200);
+      expect(include).toBeUndefined();
+   });
+
+   it("passes an empty include for include=", async () => {
+      const { res, include } = await readWith("?include=");
+      expect(res.status).toBe(200);
+      expect(include && [...include]).toEqual([]);
+   });
+
+   it("passes the parts a comma-separated include lists", async () => {
+      const { res, include } = await readWith("?include=modelInfo,sourceInfos");
+      expect(res.status).toBe(200);
+      expect(include && [...include].sort()).toEqual([
+         "modelInfo",
+         "sourceInfos",
+      ]);
+   });
+
+   it("refuses a part it does not offer, the served modelDef among them", async () => {
+      const { res, include } = await readWith("?include=modelDef");
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain("'modelDef'");
+      expect(include).toBeUndefined();
+   });
+
+   it("refuses a repeated include", async () => {
+      const { res } = await readWith("?include=content&include=modelInfo");
+      expect(res.status).toBe(400);
    });
 });

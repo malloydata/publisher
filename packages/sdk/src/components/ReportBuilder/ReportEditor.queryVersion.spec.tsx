@@ -205,6 +205,9 @@ describe("queryVersionId", () => {
          "pkg",
          REPORT,
          undefined,
+         undefined,
+         undefined,
+         ["content"],
       ]);
       // The queries: the manifest, the listing, the catalog and the tiles.
       expect(getReport.mock.calls[0].slice(0, 4)).toEqual([
@@ -217,7 +220,15 @@ describe("queryVersionId", () => {
       expect(listModels.mock.calls[0]).toEqual(["env", "pkg", "v7"]);
       expect(
          getModel.mock.calls.find((call) => call[2] === "data_app.malloy"),
-      ).toEqual(["env", "pkg", "data_app.malloy", "v7"]);
+      ).toEqual([
+         "env",
+         "pkg",
+         "data_app.malloy",
+         "v7",
+         undefined,
+         undefined,
+         ["modelInfo", "sourceInfos"],
+      ]);
       for (const call of tileCalls()) expect(call[3].versionId).toBe("v7");
    });
 

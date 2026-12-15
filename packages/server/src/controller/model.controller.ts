@@ -12,7 +12,11 @@ import { malloyIdentifiers } from "../service/query_text";
 import { parseSourceID } from "../service/source_identity";
 import type { GivenValue } from "@malloydata/malloy";
 import type { VersionRef } from "../service/identity";
-import type { Model } from "../service/model";
+import {
+   ALL_MODEL_READ_PARTS,
+   type Model,
+   type ModelReadParts,
+} from "../service/model";
 import { loadedPackage } from "./loaded_package";
 
 type ApiModel = components["schemas"]["Model"];
@@ -36,6 +40,32 @@ export interface ModelReadOptions {
     * which no caller may enter.
     */
    givens?: Record<string, GivenValue>;
+   /**
+    * The larger parts to build and return (the read's `include`). Absent:
+    * every part, and the served `modelDef` besides, as a read has always
+    * been answered. Given: only those parts, and never `modelDef`.
+    */
+   include?: ReadonlySet<ModelReadInclude>;
+}
+
+/** The larger parts a model read may name in its `include` query parameter. */
+export const MODEL_READ_INCLUDES = [
+   "content",
+   "modelInfo",
+   "sourceInfos",
+] as const;
+export type ModelReadInclude = (typeof MODEL_READ_INCLUDES)[number];
+
+/** The parts of the compiled model to build for a read's `include`. */
+function partsFor(
+   include: ReadonlySet<ModelReadInclude> | undefined,
+): ModelReadParts {
+   if (!include) return ALL_MODEL_READ_PARTS;
+   return {
+      modelDef: false,
+      modelInfo: include.has("modelInfo"),
+      sourceInfos: include.has("sourceInfos"),
+   };
 }
 
 /**
@@ -338,26 +368,33 @@ export class ModelController {
       // The file text is read without the package lock (callers reachable
       // from `Model.getModel()` must not take it): a mid-swap read sees the
       // old file, the new one, or ENOENT, and ENOENT only withholds the text.
+      const wantsText = !options.include || options.include.has("content");
       const [compiled, sourceText] = await Promise.all([
-         model.getModel(),
+         model.getModel(partsFor(options.include)),
          // Withheld when the text names a source the file does not publish,
-         // unless the caller asked to see the files off the surface.
-         p
-            .getModelFileText(modelPath)
-            .then((text) =>
-               includeHiddenFilesAndSources || model.showsFileText(text)
-                  ? text
-                  : undefined,
-            )
-            .catch((error: unknown) => {
-               logger.warn("getModel: model source text unavailable", {
-                  environmentName,
-                  packageName,
-                  modelPath,
-                  error: error instanceof Error ? error.message : String(error),
-               });
-               return undefined;
-            }),
+         // unless the caller asked to see the files off the surface. Not read
+         // at all when `include` leaves `content` out.
+         wantsText
+            ? p
+                 .getModelFileText(modelPath)
+                 .then((text) =>
+                    includeHiddenFilesAndSources || model.showsFileText(text)
+                       ? text
+                       : undefined,
+                 )
+                 .catch((error: unknown) => {
+                    logger.warn("getModel: model source text unavailable", {
+                       environmentName,
+                       packageName,
+                       modelPath,
+                       error:
+                          error instanceof Error
+                             ? error.message
+                             : String(error),
+                    });
+                    return undefined;
+                 })
+            : undefined,
       ]);
       const withFacts = withAnnotationFacts(
          compiled,
@@ -378,7 +415,10 @@ export class ModelController {
       const textShown =
          sourceText !== undefined &&
          !namedInText(sourceText, model.getModelDef(), deniedByGivens);
-      return textShown ? { ...shown, sourceText } : shown;
+      const imports = p.importedModelPaths(modelPath);
+      return textShown
+         ? { ...shown, imports, sourceText }
+         : { ...shown, imports };
    }
 }
 
