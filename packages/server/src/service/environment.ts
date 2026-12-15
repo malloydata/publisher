@@ -147,6 +147,7 @@ import {
 } from "./materialization/run/manifest_loader";
 import type { RunManifestLoad } from "./materialization/domain/types";
 import type { KeptTable } from "./materialization/domain/types";
+import { UPSTREAM_CHECK_INCOMPLETE } from "./materialization/domain/omitted_sources";
 import { ApiConnection } from "./model";
 import {
    DESTINATION_BUILDS_INTO_MAIN,
@@ -4232,11 +4233,17 @@ export class Environment {
    private readonly storeUnreadCopies = new WeakSet<Package>();
    /**
     * Whether `loaded` is re-checked on the timer: it holds a refusal a
-    * missing table made, found by this server's own check, or it loaded
-    * unchecked because the contract store could not be read.
+    * missing table made, found by this server's own check, it loaded
+    * unchecked because the contract store could not be read, or its plan
+    * left a source out because the session broker turned away the catalog
+    * read of a table it reads (`upstream_check_incomplete`).
     */
    private needsTimedRecheck(loaded: Package): boolean {
-      return holdsTableRefusal(loaded) || this.storeUnreadCopies.has(loaded);
+      return (
+         holdsTableRefusal(loaded) ||
+         this.storeUnreadCopies.has(loaded) ||
+         holdsIncompleteUpstreamCheck(loaded)
+      );
    }
    /** The timed re-checks running now: at most {@link REFUSED_RECHECK_CONCURRENCY}. */
    private timedRechecksRunning = 0;
@@ -9769,6 +9776,25 @@ export function holdsTableRefusal(
       }
    }
    return false;
+}
+
+/**
+ * Whether `loaded`'s plan left a source out because this server's session
+ * broker turned away the catalog read of a table it reads, with no earlier
+ * reading of it (`upstream_check_incomplete`): a check that did not finish,
+ * which the timed re-check reads again. A plan that cannot be read now says
+ * nothing.
+ */
+export function holdsIncompleteUpstreamCheck(
+   loaded: Pick<Package, "getBuildPlan">,
+): boolean {
+   try {
+      return (loaded.getBuildPlan().omittedSources ?? []).some(
+         (o) => o.reason === UPSTREAM_CHECK_INCOMPLETE,
+      );
+   } catch {
+      return false;
+   }
 }
 
 /**

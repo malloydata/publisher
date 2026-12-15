@@ -59,6 +59,14 @@ export type UpstreamSchemaReading =
          * into an address.
          */
         detail?: string;
+        /**
+         * With a failed read: this server's session broker turned it away
+         * (`sessionBrokerRefusal`), so it says nothing of the table, and the
+         * sources that read it are left out of the plan as
+         * `upstream_check_incomplete` rather than refused. Never folded into
+         * an address.
+         */
+        brokerRefused?: true;
      };
 
 /** Every table a plan's sources read, by {@link upstreamTableKey}. */

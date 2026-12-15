@@ -479,6 +479,11 @@ export function rewrittenNames(
 export interface Refusals {
    findings: PackageAnnotationFinding[];
    dropped: ReadonlySet<string>;
+   /**
+    * Of `dropped`, those left out without a refusal (a check that could not
+    * finish), each with its omission's reason (`BuildPlan.omittedSources`).
+    */
+   omitted?: ReadonlyMap<string, string>;
 }
 
 export const NO_REFUSALS: Refusals = { findings: [], dropped: new Set() };

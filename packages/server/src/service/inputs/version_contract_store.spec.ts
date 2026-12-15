@@ -27,6 +27,7 @@ import {
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import {
    Environment,
+   holdsIncompleteUpstreamCheck,
    holdsTableRefusal,
    refusedRecheckDelay,
 } from "../environment";
@@ -1768,6 +1769,27 @@ describe("what a version's binding check reports", () => {
       // extract.
       expect(holdsTableRefusal(holding("load-table-unreadable"))).toBe(false);
       expect(holdsTableRefusal(holding("load-type-field-missing"))).toBe(false);
+   });
+
+   it("re-checks on its timer a plan whose upstream check the session broker cut short", () => {
+      const planned = (reason: string) => ({
+         getBuildPlan: () =>
+            ({ omittedSources: [{ sourceID: "s@f", reason }] }) as never,
+      });
+      expect(
+         holdsIncompleteUpstreamCheck(planned("upstream_check_incomplete")),
+      ).toBe(true);
+      expect(holdsIncompleteUpstreamCheck(planned("projection_failed"))).toBe(
+         false,
+      );
+      // A plan that cannot be read now says nothing.
+      expect(
+         holdsIncompleteUpstreamCheck({
+            getBuildPlan: () => {
+               throw new Error("refreshing");
+            },
+         } as never),
+      ).toBe(false);
    });
 
    it("stops re-checking a version on its timer once it unloads", async () => {

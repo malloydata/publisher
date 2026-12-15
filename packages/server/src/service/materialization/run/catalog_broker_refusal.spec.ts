@@ -1,0 +1,158 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A catalog read at load, publish or bind that this server's own session
+ * broker turns away (a full metadata lane: ConnectionPoolExhaustedError,
+ * cause `lane`) says nothing of the table. It is marked `brokerRefused`, sent
+ * again within the request's deadline, and never read as a failure of the
+ * table: the plan leaves its sources out unrefused
+ * (`upstream_check_incomplete`) and the bind keeps a bound table on its
+ * contract (0.25.5).
+ */
+import { describe, expect, it } from "bun:test";
+import { ConnectionPoolExhaustedError } from "../../../errors";
+import { SessionBroker } from "../../sessions/broker";
+import { withPackageLoadDeadline } from "../../package_load_deadline";
+import { upstreamTableKey } from "../domain/upstream_schemas";
+import { readTableColumns } from "./database_column_read";
+import { readUpstreamSchemas } from "./upstream_schema_read";
+
+/**
+ * A broker member on a database with a cap of 3, whose one metadata
+ * session (the lane's ceiling at that cap) a catalog read holds, and a
+ * Postgres connection whose catalog read asks that broker for a session.
+ */
+async function fullMetadataLane(answer: () => Record<string, unknown>[]) {
+   const broker = new SessionBroker(() => ({
+      perDatabase: 3,
+      total: 64,
+      waitMs: 50,
+      queueMax: 100,
+      idleMs: 10_000,
+      maxLifetimeMs: 0,
+      loginsPerSecond: 100,
+      loginBurst: 100,
+      statementsPerDatabase: undefined,
+      breaker: true,
+   }));
+   const member = broker.register<object>({
+      databaseKey: "db",
+      groupKey: "g",
+      connectionName: "pg",
+      reuse: true,
+      driver: {
+         open: async () => ({}),
+         reset: async () => undefined,
+         lend: async () => undefined,
+         cancel: async () => undefined,
+         close: () => undefined,
+         broken: () => false,
+         isRefusal: () => false,
+      },
+   });
+   const held = await member.acquire("metadata", "load");
+   let reads = 0;
+   const connection = {
+      dialectName: "postgres",
+      runSQL: async () => {
+         reads++;
+         const lease = await member.acquire("metadata", "bind");
+         lease.release();
+         return { rows: answer(), totalRows: 0 };
+      },
+   };
+   return { member, held, connection, reads: () => reads };
+}
+
+const TABLE = "public.deals";
+const COLUMN = { name: "id", type: "bigint", attnum: 1 };
+
+describe("a catalog read a full metadata lane turns away", () => {
+   it("is the lane's refusal, the 0.25.4 regression's cause", async () => {
+      const { member, held } = await fullMetadataLane(() => []);
+      const refusal = await member.acquire("metadata", "bind").then(
+         () => undefined,
+         (e: unknown) => e,
+      );
+      expect(refusal).toBeInstanceOf(ConnectionPoolExhaustedError);
+      expect((refusal as ConnectionPoolExhaustedError).pool?.cause).toBe(
+         "lane",
+      );
+      held.release();
+      await member.close();
+   });
+
+   it("reads as brokerRefused, never as a failure of the table", async () => {
+      const lane = await fullMetadataLane(() => []);
+      const observed = await readTableColumns({
+         tables: [{ key: "t", connectionName: "pg", tableName: TABLE }],
+         connection: async () => lane.connection as never,
+         timeoutMs: 300,
+      });
+      expect(observed.get("t")).toMatchObject({
+         unread: "catalog_query_failed",
+         transient: true,
+         brokerRefused: true,
+      });
+      lane.held.release();
+      await lane.member.close();
+   });
+
+   it("is sent again within its bound, and reads the table once the lane frees", async () => {
+      const lane = await fullMetadataLane(() => [{ key: "t", ...COLUMN }]);
+      setTimeout(() => lane.held.release(), 300);
+      const observed = await readTableColumns({
+         tables: [{ key: "t", connectionName: "pg", tableName: TABLE }],
+         connection: async () => lane.connection as never,
+         timeoutMs: 5_000,
+      });
+      expect(observed.get("t")).toMatchObject({
+         columns: [{ name: "id", nativeType: "bigint" }],
+      });
+      expect(lane.reads()).toBeGreaterThan(1);
+      await lane.member.close();
+   });
+});
+
+describe("an upstream read at load a full metadata lane turns away", () => {
+   const key = upstreamTableKey({ connectionName: "pg", table: TABLE });
+
+   it("waits, past its own budget, until the load's deadline, then reads the table", async () => {
+      const lane = await fullMetadataLane(() => [{ key, ...COLUMN }]);
+      // Freed after the read's own 200 ms budget and its fixed retries.
+      setTimeout(() => lane.held.release(), 1_500);
+      const readings = await withPackageLoadDeadline(
+         "p",
+         () =>
+            readUpstreamSchemas({
+               tables: [{ connectionName: "pg", table: TABLE }],
+               connection: async () => lane.connection as never,
+               refresh: true,
+               timeoutMs: 200,
+            }),
+         { startedAt: performance.now() },
+      );
+      expect(readings[key]).toEqual({
+         columns: [{ name: "id", nativeType: "bigint" }],
+         dialect: "postgres",
+      });
+      await lane.member.close();
+   });
+
+   it("with no earlier reading, reads as brokerRefused when it never gets a session", async () => {
+      const lane = await fullMetadataLane(() => [{ key, ...COLUMN }]);
+      const readings = await readUpstreamSchemas({
+         tables: [{ connectionName: "pg", table: TABLE }],
+         connection: async () => lane.connection as never,
+         refresh: true,
+         timeoutMs: 200,
+      });
+      expect(readings[key]).toMatchObject({
+         unread: "catalog_query_failed",
+         brokerRefused: true,
+      });
+      lane.held.release();
+      await lane.member.close();
+   });
+});

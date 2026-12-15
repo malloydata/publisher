@@ -26,6 +26,8 @@ import { runBounded } from "../domain/bounded_pool";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
 import type { Connection } from "@malloydata/malloy";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
+import { sessionBrokerRefusal } from "../../../errors";
+import { packageLoadDeadlineEpochMs } from "../../package_load_deadline";
 import { errMessage } from "../../../utils";
 import { TablePath } from "../../quoting";
 import { connectionTypeOf } from "../../connection_type";
@@ -274,12 +276,14 @@ export async function readTableColumns(args: {
                }
                return Promise.resolve();
             }
-            return readBatch(
+            return readBatchUntilAdmitted(
                connection,
                dialect,
                ducklake,
                batch,
+               args.timeoutMs ?? BIND_READ_TIMEOUT_MS,
                timeoutMs,
+               args.deadline,
                out,
             );
          });
@@ -540,6 +544,73 @@ async function ducklakeTablesOf(
    );
 }
 
+/** The pause between reads of a batch the session broker turned away. */
+const BROKER_RETRY_DELAY_MS = 1_000;
+
+/**
+ * Until when a catalog read the session broker turned away may be sent
+ * again (epoch ms): the read's own `deadline` when it has one, else the
+ * package load's it runs in, less one read's bound so the load can still
+ * finish with what it read, else one read's bound from now. A broker
+ * refusal says nothing of the table, so it waits for a session within the
+ * request rather than end the check (docs/database-sessions.md §5).
+ */
+export function brokerRetryUntil(
+   timeoutMs: number,
+   deadline: number | undefined,
+   now: number = Date.now(),
+): number {
+   if (deadline !== undefined) return deadline;
+   const load = packageLoadDeadlineEpochMs();
+   return Math.max(now + timeoutMs, (load ?? 0) - timeoutMs);
+}
+
+/**
+ * {@link readBatch}, sent again after a pause while this server's session
+ * broker turns it away and time is left before {@link brokerRetryUntil}.
+ * Every other answer, and the last refusal, is recorded as read.
+ */
+async function readBatchUntilAdmitted(
+   connection: ReadConnection,
+   dialect: string,
+   ducklake: ReadonlySet<string>,
+   batch: CatalogBatch,
+   boundMs: number,
+   firstTimeoutMs: number,
+   deadline: number | undefined,
+   out: Map<string, ObservedColumns>,
+): Promise<void> {
+   const until = brokerRetryUntil(boundMs, deadline);
+   let timeoutMs = firstTimeoutMs;
+   for (;;) {
+      await readBatch(connection, dialect, ducklake, batch, timeoutMs, out);
+      const refused = batch.keys.some((key) => {
+         const read = out.get(key);
+         return read !== undefined && "unread" in read && read.brokerRefused;
+      });
+      if (!refused) return;
+      const left = until - Date.now() - BROKER_RETRY_DELAY_MS;
+      if (left <= 0) return;
+      await new Promise((resolve) =>
+         setTimeout(resolve, BROKER_RETRY_DELAY_MS),
+      );
+      timeoutMs = Math.min(boundMs, left);
+   }
+}
+
+/**
+ * Whether `err`, a catalog read's failure, is this server's session broker
+ * turning it away: its refusal anywhere in the cause chain
+ * (`sessionBrokerRefusal`), or a read that ran out of time still waiting for
+ * a session. Either says nothing of the table.
+ */
+export function isBrokerRefusedRead(err: unknown): boolean {
+   return (
+      sessionBrokerRefusal(err) !== undefined ||
+      (err instanceof CatalogReadTimeout && err.waitingForSession)
+   );
+}
+
 /** Run one batch and record each of its keys' answer. */
 async function readBatch(
    connection: ReadConnection,
@@ -570,14 +641,18 @@ async function readBatch(
       // A read that ran out of time while it still waited for a session of
       // this server's own waited on the broker, not on the database: its
       // budget is shorter than the broker's wait, so it ends as a timeout.
-      const poolFull =
-         err instanceof CatalogReadTimeout && err.waitingForSession;
+      const brokerRefused = isBrokerRefusedRead(err);
       const transient =
-         poolFull || isTransientDatabaseError(err)
+         brokerRefused || isTransientDatabaseError(err)
             ? { transient: true as const }
             : {};
       for (const key of batch.keys) {
-         out.set(key, { unread, detail, ...transient });
+         out.set(key, {
+            unread,
+            detail,
+            ...transient,
+            ...(brokerRefused ? { brokerRefused: true as const } : {}),
+         });
       }
       return;
    }
