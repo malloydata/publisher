@@ -901,8 +901,8 @@ tables.
 again when its read comes due: after its `#(index)` note's `freshness.window=`, else after the package
 default window (`materialization.freshness.window` in `publisher.json`), else once the package
 `materialization.schedule` has fired since the read, else after 24 hours. The 24-hour default is the
-value index's alone; a stored table with no window is built once and never refreshed on a clock. The
-first request that reaches the index after a read is due is answered from the index it has, and the
+value index's alone; a stored table with no window and no schedule is built once and never refreshed
+on a clock. The first request that reaches the index after a read is due is answered from the index it has, and the
 index is built again behind it, reading only the dimensions that are due. An index nobody uses is not
 read again until it is. A dimension that reads a stored table is read again when that table is rebuilt
 (above), and otherwise reuses its read for 24 hours. See [freshness](freshness.md).

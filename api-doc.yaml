@@ -11114,7 +11114,7 @@ components:
                 schedule (a read is due once the cron has fired since it was
                 made), else a built-in default of 24 hours. The 24-hour
                 default is the value index's alone: a stored table with no
-                window is built once. A dimension over a stored table is
+                window and no schedule is built once. A dimension over a stored table is
                 re-read when that table is rebuilt. The re-read happens when
                 the index is next used after the read comes due: the request
                 that finds it due is answered from the index it has, and the

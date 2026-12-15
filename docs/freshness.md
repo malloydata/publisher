@@ -237,8 +237,8 @@ advanced. A rollup that should refresh more slowly than its base is written as i
 materialized source, with a longer window. An index refresh re-reads the dimension's values, and
 embeds only the new ones.
 
-The 24-hour default is the value index's alone: a stored table with no window is built once, but a
-live-source index that declares nothing, in a package with no default window and no schedule, is
+The 24-hour default is the value index's alone: a stored table with no window and no schedule is
+built once, but a live-source index that declares nothing, in a package with no default window and no schedule, is
 read again every 24 hours. **Built in 0.26.0:** a read comes due on that rule, and the first request
 that reaches the index after it is answered from the index it has while the index is rebuilt
 behind it, re-reading only the dimensions that are due
