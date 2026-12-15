@@ -51,7 +51,7 @@
  * destination.
  */
 
-import { markTurnedAwayAs } from "./describe_extract";
+import { markTurnedAwayAs } from "./describe_turned_away";
 import { freshnessFallbackProblem } from "../materialization/domain/freshness";
 import { createHash } from "crypto";
 import { Annotations } from "@malloydata/malloy";

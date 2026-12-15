@@ -29,6 +29,7 @@ import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape
 import { connectionTypeOf } from "../connection_type";
 import { sessionBrokerRefusal } from "../../errors";
 import { packageLoadDeadlineEpochMs } from "../package_load_deadline";
+import { markTurnedAway } from "./describe_turned_away";
 import {
    BIGQUERY_CAST_TYPES,
    describeBigQueryColumns,
@@ -299,7 +300,7 @@ export async function describeExtractColumns(
          const refused = sessionBrokerRefusal(err) !== undefined;
          if (!refused || left <= 0) {
             const answer = unreachable(err);
-            if (refused) for (const f of answer.findings) TURNED_AWAY.add(f);
+            if (refused) for (const f of answer.findings) markTurnedAway(f);
             return answer;
          }
          await new Promise((resolve) =>
@@ -313,29 +314,6 @@ export async function describeExtractColumns(
 
 /** The pause between describes the session broker turned away. */
 const BROKER_RETRY_DELAY_MS = 1_000;
-
-/**
- * The findings of a describe this server's session broker turned away
- * (`sessionBrokerRefusal` on its error), by identity, and each copy made of
- * one ({@link markTurnedAwayAs}): never a field, so no response carries it.
- */
-const TURNED_AWAY = new WeakSet<object>();
-
-/** `copy`, a finding made from `from`, marked turned away when `from` was. */
-export function markTurnedAwayAs<T extends object>(copy: T, from: object): T {
-   if (TURNED_AWAY.has(from)) TURNED_AWAY.add(copy);
-   return copy;
-}
-
-/**
- * Whether `finding` is an origin that could not be described only because
- * this server's session broker had no free session for the describe: a
- * check that did not finish, which says nothing of the origin, so it never
- * refuses the extract (docs/extracts.md, "Findings").
- */
-export function describeTurnedAwayByBroker(finding: object): boolean {
-   return TURNED_AWAY.has(finding);
-}
 
 /** A description that refuses the whole extract query with one finding, which no edit fixes. */
 export function refusal(

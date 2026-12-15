@@ -11,10 +11,8 @@
 import type { Connection } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
 import { ConnectionPoolExhaustedError } from "../../errors";
-import {
-   describeExtractColumns,
-   describeTurnedAwayByBroker,
-} from "./describe_extract";
+import { describeExtractColumns } from "./describe_extract";
+import { describeTurnedAwayByBroker } from "./describe_turned_away";
 
 const refusal = () =>
    ConnectionPoolExhaustedError.forSessions({

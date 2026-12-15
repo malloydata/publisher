@@ -1423,9 +1423,11 @@ export class BindingLifecycle implements BoundTables {
       if (attempt > UNREAD_RETRY_ATTEMPTS) {
          recordReadRetry(tier, "exhausted");
          logger.warn(
-            kept === unread
-               ? "Gave up reading bound tables again; they keep serving on their column contracts until the next bind reads them"
-               : "Gave up reading bound tables again; those not kept on their column contracts answer live until the next bind",
+            kept === 0
+               ? "Gave up reading bound tables again; they answer live until the next bind"
+               : kept === unread
+                 ? "Gave up reading bound tables again; they keep serving on their column contracts until the next bind reads them"
+                 : "Gave up reading bound tables again; those not kept on their column contracts answer live until the next bind",
             {
                packageName: this.owner.packageName(),
                tier,
