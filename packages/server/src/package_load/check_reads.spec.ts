@@ -108,8 +108,8 @@ describe("a check read the database turned away", () => {
 
    it("refuses each dialect's missing table, in the driver's own words", () => {
       for (const error of [
-         // db-postgres: postgres_connection.js:291 throws it when
-         // information_schema has no rows, and :336 prefixes it.
+         // db-postgres (as patched): postgres_connection.js:309 throws it
+         // when information_schema has no rows, and :359 prefixes it.
          "Error fetching schema for public.t: Unable to read schema.",
          // Databricks: as database_swap.spec.ts:374 records it.
          "Error fetching schema for main.s.orders: [TABLE_OR_VIEW_NOT_FOUND] The table or view `orders` cannot be found.",

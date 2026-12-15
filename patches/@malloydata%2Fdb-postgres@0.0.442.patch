@@ -1,0 +1,188 @@
+diff --git a/dist/postgres_connection.d.ts b/dist/postgres_connection.d.ts
+index b1e9e43aa40dc9d6fb5b745f7c876dd445521de3..ee3472205e09230899779f9ee099273c695d534d 100644
+--- a/dist/postgres_connection.d.ts
++++ b/dist/postgres_connection.d.ts
+@@ -1,4 +1,4 @@
+-import type { Connection, ConnectionConfig, MalloyQueryData, PersistSQLResults, PooledConnection, QueryRecord, QueryOptionsReader, QueryRunStats, RunSQLOptions, SQLSourceDef, TableSourceDef, StreamingConnection, SQLSchemaRequest } from '@malloydata/malloy';
++import type { Connection, ConnectionConfig, FetchSchemaOptions, MalloyQueryData, PersistSQLResults, PooledConnection, QueryRecord, QueryOptionsReader, QueryRunStats, RunSQLOptions, SQLSourceDef, TableSourceDef, StreamingConnection, SQLSchemaRequest } from '@malloydata/malloy';
+ import { BaseConnection } from '@malloydata/malloy/connection';
+ import { Client, Pool } from 'pg';
+ import type { ClientBase, ClientConfig } from 'pg';
+@@ -63,6 +63,7 @@ export declare class PostgresConnection extends BaseConnection implements Connec
+     private queryOptionsReader;
+     private configReader;
+     private readonly dialect;
++    private readonly schemaBatches;
+     constructor(options: PostgresConnectionOptions, queryOptionsReader?: QueryOptionsReader);
+     constructor(name: string, queryOptionsReader?: QueryOptionsReader, configReader?: PostgresConnectionConfigurationReader);
+     private readQueryConfig;
+@@ -80,7 +81,22 @@ export declare class PostgresConnection extends BaseConnection implements Connec
+     protected runPostgresQuery(sqlCommand: string, _pageSize: number, _rowIndex: number, deJSON: boolean, values?: unknown[]): Promise<MalloyQueryData>;
+     fetchSelectSchema(sqlRef: SQLSchemaRequest): Promise<SQLSourceDef | string>;
+     private schemaFromQuery;
++    private addColumnFields;
+     fetchTableSchema(tableKey: string, tablePath: string): Promise<TableSourceDef | string>;
++    /**
++     * Reads a request's tables one catalog query per schema rather than one per
++     * table. Tables are grouped by schema, and the first table of a schema that
++     * the schema cache misses reads every requested table of that schema
++     * together; `fetchTableSchema` answers the rest from that read. A schema
++     * with one table in the request is read as before, and the cache, path
++     * validation and error strings are the base class's.
++     */
++    fetchSchemaForTables(missing: Record<string, string>, options: FetchSchemaOptions): Promise<{
++        schemas: Record<string, TableSourceDef>;
++        errors: Record<string, string>;
++    }>;
++    /** The columns of a batch's tables, by table, read once for the batch. */
++    private readSchemaBatch;
+     test(): Promise<void>;
+     connectionSetup(client: ClientBase): Promise<void>;
+     runSQL(sql: string, options?: RunSQLOptions, rowIndex?: number): Promise<MalloyQueryData>;
+diff --git a/dist/postgres_connection.js b/dist/postgres_connection.js
+index e1cce32bd7310b631352e90515974cc6c891cec9..b1c09afce09ba7e1398c8b5c494479a6412d45a9 100644
+--- a/dist/postgres_connection.js
++++ b/dist/postgres_connection.js
+@@ -8,6 +8,12 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
+ };
+ Object.defineProperty(exports, "__esModule", { value: true });
+ exports.PooledPostgresConnection = exports.PostgresConnection = void 0;
++// LTNOTE: we need this extension to be installed to correctly index
++//  postgres data...  We should probably do this on connection creation...
++//
++//     create extension if not exists tsm_system_rows
++//
++const async_hooks_1 = require("async_hooks");
+ const malloy_1 = require("@malloydata/malloy");
+ const connection_1 = require("@malloydata/malloy/connection");
+ const pg_1 = require("pg");
+@@ -67,12 +73,21 @@ function decodeDottedSegments(input) {
+         return undefined;
+     return result.segments.map(s => (s.quoted ? s.value : s.value.toLowerCase()));
+ }
++// The column read for one table and for a schema's tables together. The
++// LEFT JOIN supplies an array column's element type.
++const COLUMNS_SELECT = `
++      FROM information_schema.columns c LEFT JOIN information_schema.element_types e
++        ON ((c.table_catalog, c.table_schema, c.table_name, 'TABLE', c.dtd_identifier)
++          = (e.object_catalog, e.object_schema, e.object_name, e.object_type, e.collection_type_identifier))`;
+ class PostgresConnection extends connection_1.BaseConnection {
+     constructor(arg, queryOptionsReader, configReader) {
+         super();
+         this.queryOptionsReader = {};
+         this.configReader = {};
+         this.dialect = new malloy_1.PostgresDialect();
++        // The schema batches of the fetchSchemaForTables call in progress, so that
++        // concurrent calls on one connection never share or clobber each other's.
++        this.schemaBatches = new async_hooks_1.AsyncLocalStorage();
+         if (typeof arg === 'string') {
+             this.name = arg;
+             if (configReader) {
+@@ -286,8 +301,11 @@ class PostgresConnection extends connection_1.BaseConnection {
+         return structDef;
+     }
+     async schemaFromQuery(infoQuery, structDef, values) {
+-        const { rows, totalRows } = await this.runPostgresQuery(infoQuery, SCHEMA_PAGE_SIZE, 0, false, values);
+-        if (!totalRows) {
++        const { rows } = await this.runPostgresQuery(infoQuery, SCHEMA_PAGE_SIZE, 0, false, values);
++        this.addColumnFields(rows, structDef);
++    }
++    addColumnFields(rows, structDef) {
++        if (rows.length === 0) {
+             throw new Error('Unable to read schema.');
+         }
+         for (const row of rows) {
+@@ -304,6 +322,7 @@ class PostgresConnection extends connection_1.BaseConnection {
+         }
+     }
+     async fetchTableSchema(tableKey, tablePath) {
++        var _a, _b;
+         const structDef = {
+             type: 'table',
+             name: tableKey,
+@@ -321,22 +340,78 @@ class PostgresConnection extends connection_1.BaseConnection {
+             return 'Default schema not yet supported in Postgres';
+         }
+         const [schema, table] = segments.slice(-2);
+-        const infoQuery = `
+-      SELECT column_name, c.data_type, e.data_type as element_type
+-      FROM information_schema.columns c LEFT JOIN information_schema.element_types e
+-        ON ((c.table_catalog, c.table_schema, c.table_name, 'TABLE', c.dtd_identifier)
+-          = (e.object_catalog, e.object_schema, e.object_name, e.object_type, e.collection_type_identifier))
++        const batch = (_a = this.schemaBatches.getStore()) === null || _a === void 0 ? void 0 : _a.get(schema);
++        try {
++            if (batch === null || batch === void 0 ? void 0 : batch.tables.includes(table)) {
++                const columns = await this.readSchemaBatch(schema, batch);
++                this.addColumnFields((_b = columns.get(table)) !== null && _b !== void 0 ? _b : [], structDef);
++            }
++            else {
++                const infoQuery = `
++      SELECT column_name, c.data_type, e.data_type as element_type${COLUMNS_SELECT}
+         WHERE table_name = $1
+           AND table_schema = $2
+     `;
+-        try {
+-            await this.schemaFromQuery(infoQuery, structDef, [table, schema]);
++                await this.schemaFromQuery(infoQuery, structDef, [table, schema]);
++            }
+         }
+         catch (error) {
+             return `Error fetching schema for ${tablePath}: ${error.message}`;
+         }
+         return structDef;
+     }
++    /**
++     * Reads a request's tables one catalog query per schema rather than one per
++     * table. Tables are grouped by schema, and the first table of a schema that
++     * the schema cache misses reads every requested table of that schema
++     * together; `fetchTableSchema` answers the rest from that read. A schema
++     * with one table in the request is read as before, and the cache, path
++     * validation and error strings are the base class's.
++     */
++    async fetchSchemaForTables(missing, options) {
++        var _a;
++        const tablesBySchema = new Map();
++        for (const tablePath of Object.values(missing)) {
++            const segments = decodeDottedSegments(tablePath);
++            if (segments === undefined || segments.length < 2)
++                continue;
++            const [schema, table] = segments.slice(-2);
++            const tables = (_a = tablesBySchema.get(schema)) !== null && _a !== void 0 ? _a : new Set();
++            tables.add(table);
++            tablesBySchema.set(schema, tables);
++        }
++        const batches = new Map();
++        for (const [schema, tables] of tablesBySchema) {
++            if (tables.size > 1)
++                batches.set(schema, { tables: [...tables] });
++        }
++        if (batches.size === 0) {
++            return super.fetchSchemaForTables(missing, options);
++        }
++        return this.schemaBatches.run(batches, () => super.fetchSchemaForTables(missing, options));
++    }
++    /** The columns of a batch's tables, by table, read once for the batch. */
++    readSchemaBatch(schema, batch) {
++        var _a;
++        (_a = batch.read) !== null && _a !== void 0 ? _a : (batch.read = (async () => {
++            var _a;
++            const { rows } = await this.runPostgresQuery(`
++      SELECT c.table_name, column_name, c.data_type, e.data_type as element_type${COLUMNS_SELECT}
++        WHERE c.table_schema = $1
++          AND c.table_name = ANY($2::text[])
++        ORDER BY c.table_name, c.ordinal_position
++    `, SCHEMA_PAGE_SIZE, 0, false, [schema, batch.tables]);
++            const columns = new Map();
++            for (const row of rows) {
++                const table = row['table_name'];
++                const tableColumns = (_a = columns.get(table)) !== null && _a !== void 0 ? _a : [];
++                tableColumns.push(row);
++                columns.set(table, tableColumns);
++            }
++            return columns;
++        })());
++        return batch.read;
++    }
+     async test() {
+         await this.runSQL('SELECT 1');
+     }
