@@ -60,7 +60,7 @@ A dbt developer should be able to:
     not a replacement. Either way it reads dbt's artifacts (`semantic_manifest.json`,
     `manifest.json`, `catalog.json`, `run_results.json`). This reverses the earlier rule that
     Publisher never runs dbt.
-  - **dlt** (the ingest design (`docs/ingest-design.md`, proposed in #2476, not yet on main)): raw data lands in a DuckLake catalog through the admin API's
+  - **dlt** ([ingest](ingest-design.md)): raw data lands in a DuckLake catalog through the admin API's
     loads ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)); the `dlt-sync`
     skill runs a dlt pipeline locally and lands each stream that way today. Planned: ingestion
     declared in the package with `#(pipeline) dlt=`, which Publisher runs as a pipeline child.
