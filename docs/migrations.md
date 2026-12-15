@@ -320,9 +320,7 @@ release tags by `generate_schema_history.ts` there.
    example: a `versions.host_owned` of NULL reads as host-owned only when the row names a manifest.
 
    Every migration runs on both catalogs, the embedded `publisher.db` and a Postgres one (`store.backend=postgres`), so its
-   SQL must be portable. A migration that only reshapes what a release left in `publisher.db` sets
-   `embeddedOnly: true`: a Postgres catalog, which no earlier release wrote, records it without running it
-   (0001, whose guards read table names a shared schema can hold too).
+   SQL must be portable.
 4. Forward-only. A mistake is fixed by a new migration, never by editing one that has shipped: every store
    that applied it refuses to start (see [When a shipped migration is edited anyway](#when-a-shipped-migration-is-edited-anyway)).
    `introspect.ts` is frozen (see [The ledger](#the-ledger)): a new helper goes in a new module.
