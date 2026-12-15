@@ -276,6 +276,8 @@ const openedSecretDirectory = new WeakMap<object, string>();
 const secretDirectoryOf = new WeakMap<object, string>();
 /** Open instances of a file whose connection was deleted (retireDuckDBFile): never joined again; a later open of the path waits for each to close. */
 const retiredFiles = new WeakSet<OpenFile>();
+/** A deleted connection's file not yet moved aside (it was open where an open file cannot be renamed, as on Windows): any open of the path moves it first, or is refused. */
+const pendingMoves = new Map<string, () => Promise<void>>();
 /** Dead instances by file, with the scope that held them: a file reopens only after its dead instance closes, never a second open of it. */
 const deadFiles = new Map<string, OpenFile>();
 /** The share key each no-file instance was opened under: its connection's identity once the instance is gone. */
@@ -828,9 +830,9 @@ export function installDuckDBInstanceSharing(): void {
          open = undefined;
       }
       if (open && retiredFiles.has(open)) {
-         // Its connection was deleted and the file moved aside: never joined,
-         // and never a second instance of the path while it is open. Wait for
-         // the deleted generation to drain, then open the path afresh.
+         // Its connection was deleted: never joined, and never a second
+         // instance of the path while it is open. Wait for the deleted
+         // generation to drain, then open the path afresh.
          const held = open;
          return releasedWithin(held, lockedReopenWaitMs).then((released) => {
             if (!released) {
@@ -839,6 +841,21 @@ export function installDuckDBInstanceSharing(): void {
             }
             return proto.init.call(this);
          });
+      }
+      const moveAside = open ? undefined : pendingMoves.get(file);
+      if (moveAside) {
+         // The deleted database is moved before the path opens, never opened.
+         return moveAside().then(
+            () => {
+               if (pendingMoves.get(file) === moveAside) {
+                  pendingMoves.delete(file);
+               }
+               return proto.init.call(this);
+            },
+            () => {
+               this.setupError = new DuckDBInstanceReplacingError();
+            },
+         );
       }
       if (open && open.scope !== scope) {
          // Never aliased across scopes, and never a second instance of one
@@ -967,19 +984,29 @@ export function installDuckDBInstanceSharing(): void {
 let bindingWarned = false;
 
 /**
- * Retire the instance holding a deleted connection's file, if one is open: it
- * keeps serving the calls its draining generation still runs, but no later
- * connection joins it, so a connection recreated under the same name never
- * reads the deleted database. A later open of `databasePath` waits for it to
- * close and then opens the path afresh. An open of the file in flight is
- * waited for first, so the instance it registers is retired too.
+ * Retire a deleted connection's file. The instance still holding it, if one
+ * is open, keeps serving the calls its draining generation still runs, but no
+ * later connection joins it, so a connection recreated under the same name
+ * never reads the deleted database: a later open of `databasePath` waits for
+ * it to close. Until `moveAside` succeeds, an open of the path runs it first
+ * (after any retired instance closes), and is refused when it fails. An open
+ * of the file in flight is waited for first, so the instance it registers is
+ * retired too. Returns what forgets the pending move once the caller has
+ * moved the file itself.
  */
-export async function retireDuckDBFile(databasePath: string): Promise<void> {
+export async function retireDuckDBFile(
+   databasePath: string,
+   moveAside: () => Promise<void>,
+): Promise<() => void> {
    const file = canonicalDuckDBFile(databasePath);
-   if (!file) return;
+   if (!file) return () => {};
    await pendingOpens.get(file)?.catch(() => undefined);
    const open = openFiles.get(file);
    if (open && isLive(open)) retiredFiles.add(open);
+   pendingMoves.set(file, moveAside);
+   return () => {
+      if (pendingMoves.get(file) === moveAside) pendingMoves.delete(file);
+   };
 }
 
 /** Tie a connection's handle to `activeDB`, the instance its open joined (a dead one has left the share key), so a fatal error marks that instance only. */

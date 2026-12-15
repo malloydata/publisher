@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { DuckDBInstance } from "@duckdb/node-api";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -117,6 +117,58 @@ describe("deleting a DuckDB connection, then recreating it", () => {
       expect(await tableCount(env, "x", "kept")).toBe(1);
       // The deleted database was moved aside and is gone once released.
       expect(fs.readdirSync(path.join(dir, ".retired"))).toEqual([]);
+   });
+
+   it("starts the recreated connection empty where an open file cannot be renamed", async () => {
+      store = startedStore(new EnvironmentStore(path.join(root, "server")));
+      await store.finishedInitialization;
+      await store.addEnvironment({
+         name: ENV,
+         connections: [duck("x")],
+      } as never);
+      const env = await store.getEnvironment(parseEnvironmentName(ENV));
+      const dir = (env as unknown as { environmentPath: string })
+         .environmentPath;
+      const file = path.join(dir, "x.duckdb");
+      const deleted = await env.getMalloyConnection("x");
+      await deleted.runSQL("CREATE TABLE deleted_data AS SELECT 42 AS v");
+
+      // As on Windows: the open database cannot be renamed at the delete,
+      // nor (here) at the release, so the reopen must move it first.
+      const rename = fs.promises.rename.bind(fs.promises);
+      let refused = 0;
+      const spy = spyOn(fs.promises, "rename").mockImplementation(
+         async (from, to) => {
+            if (from === file && refused < 2) {
+               refused++;
+               throw Object.assign(new Error("EBUSY: resource busy"), {
+                  code: "EBUSY",
+               });
+            }
+            return rename(from, to);
+         },
+      );
+      try {
+         const service = new ConnectionService(store);
+         await service.deleteConnection(ENV, "x");
+         expect(refused).toBe(1);
+         expect(fs.existsSync(file)).toBe(true);
+         await service.addConnection(ENV, "x", duck("x"));
+
+         const recreated = tableCount(env, "x", "deleted_data");
+         await fireDrainTimer(env);
+         expect(await recreated).toBe(0);
+         expect(refused).toBe(2);
+
+         const live = await env.getMalloyConnection("x");
+         await live.runSQL("CREATE TABLE kept AS SELECT 7 AS v");
+         await live.runSQL("CHECKPOINT");
+         expect(fs.existsSync(file)).toBe(true);
+         expect(await tableCount(env, "x", "kept")).toBe(1);
+         expect(fs.readdirSync(path.join(dir, ".retired"))).toEqual([]);
+      } finally {
+         spy.mockRestore();
+      }
    });
 
    it("starts the recreated connection empty when the deleted one was never opened", async () => {
