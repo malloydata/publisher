@@ -36,6 +36,12 @@ export interface StorageConfig {
    postgresUrl?: string;
    /** How often the Postgres catalog is pinged (5s); a spec's own pace. */
    catalogPingMs?: number;
+   /**
+    * What to do when this process lost the Postgres store's lock and another
+    * process holds it now. Default: SIGTERM to this process, so it shuts down
+    * as on any stop and the other process keeps the store.
+    */
+   onStoreTakenOver?: () => void;
 }
 
 /**
@@ -251,7 +257,7 @@ export class StorageManager {
       }
    }
 
-   /** Whether store.postgresUrl is set: the catalog's records live in Postgres. */
+   /** Whether store.backend=postgres (the URL arrives only then): the catalog's records live in Postgres. */
    usesRemoteCatalog(): boolean {
       return Boolean(this.config.postgresUrl);
    }
@@ -268,9 +274,7 @@ export class StorageManager {
    /** Whether the catalog answers: always, for the DuckDB file; for Postgres, its last query or ping. */
    catalogReachable(): boolean {
       const remote = this.catalog ?? this.opening;
-      return remote instanceof PostgresCatalogDriver
-         ? remote.reachability.reachable
-         : true;
+      return remote instanceof PostgresCatalogDriver ? remote.available : true;
    }
    private repository: ResourceRepository | null = null;
    private stopLeaseSweep: (() => void) | null = null;
@@ -310,6 +314,29 @@ export class StorageManager {
       if (this.config.type !== "duckdb") {
          throw new Error(`Unsupported storage type: ${this.config.type}`);
       }
+      // The Postgres store first: its lock is what lets one process open the
+      // store, so a replacement on the same server root waits here for the
+      // old process to stop, before publisher.db's own lock would refuse it.
+      let remote: PostgresCatalogDriver | null = null;
+      if (this.config.postgresUrl) {
+         remote = new PostgresCatalogDriver(this.config.postgresUrl);
+         const opened = remote;
+         recordStoreBackend("postgres", () => opened.available);
+         try {
+            await this.initializeRemoteCatalog(opened, reinit);
+         } catch (error) {
+            if (typeof error === "object" && error !== null) {
+               remoteCatalogFailures.add(error);
+            }
+            await opened.close().catch(() => undefined);
+            throw error;
+         }
+         opened.onStoreTakenOver(
+            this.config.onStoreTakenOver ??
+               (() => process.kill(process.pid, "SIGTERM")),
+         );
+      }
+
       const connection = new DuckDBConnection(this.config.duckdb?.path);
       const previous =
          connection.path === ":memory:" ? null : previousClose(connection.path);
@@ -317,6 +344,7 @@ export class StorageManager {
          await connection.initialize();
          await initializeSchema(connection, reinit);
       } catch (error) {
+         await remote?.close().catch(() => undefined);
          // Never assigned, so close() would not reach it: release it here.
          await connection.close().catch((closeError: unknown) => {
             // Kept for close(): a shutdown must not report a clean close of
@@ -331,19 +359,7 @@ export class StorageManager {
       }
 
       let catalog: CatalogDriver = connection;
-      if (this.config.postgresUrl) {
-         const remote = new PostgresCatalogDriver(this.config.postgresUrl);
-         recordStoreBackend("postgres", () => remote.reachability.reachable);
-         try {
-            await this.initializeRemoteCatalog(remote, reinit);
-         } catch (error) {
-            if (typeof error === "object" && error !== null) {
-               remoteCatalogFailures.add(error);
-            }
-            await remote.close().catch(() => undefined);
-            await connection.close().catch(() => undefined);
-            throw error;
-         }
+      if (remote) {
          catalog = remote;
          this.stopCatalogPing = remote.startHealthPing(
             this.config.catalogPingMs,

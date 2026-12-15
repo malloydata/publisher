@@ -26,7 +26,10 @@ import { logger } from "../../logger";
 import { isRemoteCatalogFailure, StorageManager } from "../StorageManager";
 import { unusableStoreReason } from "../unusable_store";
 import { isConnectionFailure } from "./catalog_health";
-import { PostgresCatalogDriver } from "./PostgresCatalogDriver";
+import {
+   PostgresCatalogDriver,
+   StoreLockLostError,
+} from "./PostgresCatalogDriver";
 import { readLedger } from "../migrations/runner";
 import { MIGRATIONS } from "../migrations/index";
 
@@ -116,14 +119,17 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
       }
    }
 
-   function manager(): StorageManager {
+   function manager(
+      options: { catalogPingMs?: number; onStoreTakenOver?: () => void } = {},
+   ): StorageManager {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "catalog-pg-"));
       dirs.push(dir);
       const m = new StorageManager({
          type: "duckdb",
          duckdb: { path: path.join(dir, "publisher.db") },
          postgresUrl,
-         catalogPingMs: 100,
+         catalogPingMs: options.catalogPingMs ?? 100,
+         onStoreTakenOver: options.onStoreTakenOver ?? (() => undefined),
       });
       managers.push(m);
       return m;
@@ -315,6 +321,60 @@ describe.skipIf(!PG_URL)("the catalog on Postgres", () => {
       } finally {
          warn.mockRestore();
       }
+   }, 30_000);
+
+   /** End the session holding the store's lock, as a server restart would. */
+   async function dropStoreLockSession(): Promise<void> {
+      const ended = await admin((c) =>
+         c.query(
+            `SELECT pg_terminate_backend(l.pid) AS ended FROM pg_locks l
+             JOIN pg_database d ON d.oid = l.database
+             WHERE l.locktype = 'advisory' AND l.granted AND d.datname = $1`,
+            [database],
+         ),
+      );
+      expect(ended.rows).toHaveLength(1);
+   }
+
+   it("refuses statements once its store lock is lost, and serves again when it takes the lock back", async () => {
+      // A slow ping, so the next statement is what takes the lock back.
+      const first = manager({ catalogPingMs: 60_000 });
+      await first.initialize();
+      await dropStoreLockSession();
+      await until(() => !first.catalogReachable());
+      // Nobody else holds it: taken back before the statement runs.
+      await expect(
+         first.getCatalogDriver().all("SELECT 1 AS one"),
+      ).resolves.toEqual([{ one: 1 }]);
+      expect(first.catalogReachable()).toBe(true);
+   }, 30_000);
+
+   it("stops when another process took the store while its lock was lost: statements refused, readiness failed, the takeover handled once", async () => {
+      let takenOver = 0;
+      const first = manager({
+         catalogPingMs: 60_000,
+         onStoreTakenOver: () => takenOver++,
+      });
+      await first.initialize();
+      // A replacement waiting for the store, as in a rolling update.
+      const second = manager();
+      const opening = second.initialize();
+      await new Promise((r) => setTimeout(r, 300));
+      await dropStoreLockSession();
+      await opening;
+      expect(second.catalogReachable()).toBe(true);
+
+      const refused = await first
+         .getCatalogDriver()
+         .all("SELECT 1")
+         .catch((e: unknown) => e);
+      expect(refused).toBeInstanceOf(StoreLockLostError);
+      expect(first.catalogReachable()).toBe(false);
+      await first
+         .getCatalogDriver()
+         .all("SELECT 1")
+         .catch(() => undefined);
+      expect(takenOver).toBe(1);
    }, 30_000);
 
    it("--initialize-storage resets the Postgres catalog", async () => {

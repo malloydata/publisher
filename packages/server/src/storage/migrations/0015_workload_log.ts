@@ -10,6 +10,10 @@ export const workloadLog: Migration = {
    id: 15,
    name: "workload_log",
    compatibleWithPrior: true,
+   // Only publisher.db ever held a workload log: on a Postgres store this is
+   // recorded, not run, so a shared schema's own workload_log is neither
+   // adopted here nor dropped by 0018.
+   embeddedOnly: true,
    statements: [
       `
       CREATE TABLE IF NOT EXISTS workload_log (

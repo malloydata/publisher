@@ -554,6 +554,39 @@ describe("delete", () => {
       expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
    });
 
+   it("purges retrieval's rows before the last version's delete commits where they cannot ride its transaction, and not for a version the package outlives", async () => {
+      // Each purge records whether the package's row was still there: a
+      // purge after the commit leaves a removed package's indexed values on
+      // disk if the process stops between the two.
+      const purgedWhileRowExisted: boolean[] = [];
+      const svc = new VersionService<Loaded>(
+         repo,
+         ENV_ID,
+         new VersionStore(envPath),
+         {
+            ...host(),
+            purgeWithPackageRow: undefined,
+            purgeBeforePackageRemoval: async (pkg) => {
+               purgedWhileRowExisted.push(
+                  (await repo.getPackageByName(ENV_ID, pkg)) !== null,
+               );
+            },
+            packageRemoved: () => undefined,
+         },
+      );
+      await publish(svc, "1.0.0");
+      await publish(svc, "2.0.0");
+      await svc.setArchived(PKG, "1.0.0", true);
+      // Not the last version: the package stays, and so do its rows.
+      await svc.deleteVersion(PKG, "1.0.0");
+      expect(purgedWhileRowExisted).toEqual([]);
+
+      const deleted = await svc.deleteVersion(PKG, "2.0.0");
+      expect(deleted.packageRemoved).toBe(true);
+      expect(purgedWhileRowExisted).toEqual([true]);
+      expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+   });
+
    it("keeps the package when a publish of it starts while its last version's delete runs, and leaves its removal to that publish's end", async () => {
       // A registry whose version delete sees a publish start just before its
       // transaction: after any check the service makes before calling it.

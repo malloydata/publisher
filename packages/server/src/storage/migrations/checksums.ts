@@ -36,13 +36,13 @@ export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
    "0014_retrieval_catalog":
       "14f4a60c301ddbbc1a1fd6b002893659a25212d63ca79b5c7ba0d6e7adee64c3",
    "0015_workload_log":
-      "ccd9d2d98ae923f0c3e5a4dd0fadb43c3ffbe259a667ef39dbfd9f8142ed8f3a",
+      "1957f23ab88acac6bcb26c942537a318d34d33f810991611d0ffffd39ecf75a2",
    "0016_versions_host_owned":
       "f7f4a7bb920d1a102d66ac3124cb6306285090fb905ed1e84242fcfbe112d005",
    "0017_dimension_value_reads":
       "cff367b4cc83158ead5dbfed2e57ca2b98eaee7e6103c0736d51b33192307c79",
    "0018_drop_workload_log":
-      "33e19f3af63f3d6a9e473a4661a74076b101cbd499adf5a586db54924ac1ef38",
+      "771e374603aa19fbdd67168c97706edf7eb4c070172351b3ed00b01d30730092",
    "0019_versions_restore_status":
       "ccf79ff7c0f9a283a3afb6ee6bc874eaf732ff56fcb8d38457033414b3fc8282",
    "0020_materialization_leases":
@@ -74,5 +74,11 @@ export const MIGRATION_PREVIOUS_CHECKSUMS: Readonly<
    ],
    "0016_versions_host_owned": [
       "359c649a48872ae6b32674b4a408376dc7e26c8f1381a93a46db016c0251bfce",
+   ],
+   "0015_workload_log": [
+      "ccd9d2d98ae923f0c3e5a4dd0fadb43c3ffbe259a667ef39dbfd9f8142ed8f3a",
+   ],
+   "0018_drop_workload_log": [
+      "33e19f3af63f3d6a9e473a4661a74076b101cbd499adf5a586db54924ac1ef38",
    ],
 };

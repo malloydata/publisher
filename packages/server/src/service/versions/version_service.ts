@@ -283,6 +283,15 @@ export interface VersionHost<P> {
       packageName: string,
       tx: TransactionQueries,
    ): Promise<void>;
+   /**
+    * Where retrieval's rows cannot ride the package row's transaction (a
+    * Postgres catalog: they are in publisher.db), purge them before a removal
+    * that will take the package's row, so a crash between the two loses only
+    * rows the models rebuild, never leaves a removed package's indexed values
+    * behind. `packageRemoved` still cleans up after, for any row written in
+    * between. The host reports its own failure; this never throws.
+    */
+   purgeBeforePackageRemoval?(packageName: string): Promise<void>;
 }
 
 /** What {@link VersionHost.recordContractLocation} recorded. */
@@ -1613,6 +1622,16 @@ export class VersionService<P = unknown> {
             // the transaction, right before the package's rows go, so a
             // publish that starts while the delete runs is seen.
             const purge = host.purgeWithPackageRow?.bind(host);
+            // The package's only version, and no publish of it in flight: the
+            // delete takes the package, so retrieval's rows go first where
+            // they cannot go with it.
+            if (
+               !purge &&
+               all.length === 1 &&
+               (this.publishesInFlight.get(packageName) ?? 0) === 0
+            ) {
+               await host.purgeBeforePackageRemoval?.(packageName);
+            }
             const attempt = await this.deleteWithPurge(
                packageName,
                (within) =>
@@ -1698,6 +1717,15 @@ export class VersionService<P = unknown> {
          if ((this.publishesInFlight.get(packageName) ?? 0) > 0) {
             this.packagesToRemove.add(packageName);
             return false;
+         }
+         if (
+            !host.purgeWithPackageRow &&
+            host.purgeBeforePackageRemoval &&
+            (await this.registry.listVersions(this.environmentId, packageName))
+               .length === 0
+         ) {
+            // As in deleteVersion: first, where they cannot go with the row.
+            await host.purgeBeforePackageRemoval(packageName);
          }
          const { result: removed, purgeAttempted } = await this.deleteWithPurge(
             packageName,

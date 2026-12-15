@@ -93,7 +93,7 @@ describe.skipIf(!PG_URL)("PostgresCatalogDriver", () => {
       expect(constrained.get("fk_child.n")).toEqual(["CHECK"]);
    });
 
-   it("migrates a schema holding another application's projects table without dropping it", async () => {
+   it("migrates a schema holding another application's projects and workload_log tables without dropping either", async () => {
       const schema = `shared_${Date.now()}`;
       await driver.run(`CREATE SCHEMA "${schema}"`);
       const url = new URL(PG_URL!);
@@ -105,13 +105,21 @@ describe.skipIf(!PG_URL)("PostgresCatalogDriver", () => {
          // What migration 0001 reads as a 0.0.195 store in publisher.db.
          await shared.run("CREATE TABLE projects (id INTEGER PRIMARY KEY)");
          await shared.run("INSERT INTO projects VALUES (1)");
+         // What 0015 would adopt and 0018 drop: only publisher.db held one.
+         await shared.run("CREATE TABLE workload_log (id INTEGER PRIMARY KEY)");
+         await shared.run("INSERT INTO workload_log VALUES (2)");
          await initializeSchema(shared);
          expect(await shared.all("SELECT id FROM projects")).toEqual([
             { id: 1 },
          ]);
+         expect(await shared.all("SELECT id FROM workload_log")).toEqual([
+            { id: 2 },
+         ]);
          // Recorded, so the ledger has no gap.
          const ledger = await readLedger(shared);
-         expect(ledger[0]?.version).toBe(1);
+         expect(ledger.map((row) => row.version)).toEqual(
+            expect.arrayContaining([1, 15, 18]),
+         );
       } finally {
          await shared.close();
          await driver.run(`DROP SCHEMA "${schema}" CASCADE`);
@@ -127,20 +135,29 @@ describe.skipIf(!PG_URL)("PostgresCatalogDriver", () => {
          searchPath: schema,
       });
       try {
-         // golang-migrate's ledger.
-         await shared.run(
+         // golang-migrate's ledger, and one with a version and a checksum
+         // like Publisher's, but not its other columns.
+         for (const ddl of [
             "CREATE TABLE schema_migrations (version BIGINT PRIMARY KEY, dirty BOOLEAN NOT NULL)",
-         );
-         await shared.run("INSERT INTO schema_migrations VALUES (7, false)");
-         for (const reinit of [false, true]) {
-            const err = await initializeSchema(shared, reinit).catch(
-               (e: unknown) => e,
+            "CREATE TABLE schema_migrations (version BIGINT PRIMARY KEY, checksum VARCHAR NOT NULL)",
+         ]) {
+            await shared.run("DROP TABLE IF EXISTS schema_migrations");
+            await shared.run(ddl);
+            await shared.run(
+               ddl.includes("dirty")
+                  ? "INSERT INTO schema_migrations VALUES (7, false)"
+                  : "INSERT INTO schema_migrations VALUES (7, 'abc')",
             );
-            expect(String(err)).toContain("is not Publisher's");
+            for (const reinit of [false, true]) {
+               const err = await initializeSchema(shared, reinit).catch(
+                  (e: unknown) => e,
+               );
+               expect(String(err)).toContain("is not Publisher's");
+            }
+            expect(
+               await shared.all("SELECT version FROM schema_migrations"),
+            ).toEqual([{ version: 7n }]);
          }
-         expect(
-            await shared.all("SELECT version FROM schema_migrations"),
-         ).toEqual([{ version: 7n }]);
       } finally {
          await shared.close();
          await driver.run(`DROP SCHEMA "${schema}" CASCADE`);

@@ -1422,7 +1422,7 @@ export class EnvironmentStore
             throw new StoreUnusableError(
                reason,
                detail,
-               "store.onUnusable=recreate does not set the server root aside while store.postgresUrl is set: the records in Postgres name the package files under publisher_data/. To recover: move publisher.db and its .wal out of the server root (with store.postgresUrl they hold only what the models rebuild) and start again.",
+               "store.onUnusable=recreate does not set the server root aside with store.backend=postgres: the records in Postgres name the package files under publisher_data/. To recover: move publisher.db and its .wal out of the server root (with store.backend=postgres they hold only what the models rebuild) and start again.",
             );
          }
          if (mode !== "recreate" || !RECREATABLE.has(reason)) {
@@ -1846,6 +1846,20 @@ export class EnvironmentStore
                     );
                     throw error;
                  }
+              },
+         // On a Postgres catalog, retrieval's rows go before a removal that
+         // takes the package's row, as an explicit package delete does.
+         purgeBeforePackageRemoval: this.storageManager.catalogIsEmbedded()
+            ? undefined
+            : async (packageName) => {
+                 const hook = this.hooks.packageDeleted;
+                 await this.purgeAlone(
+                    "package",
+                    { environmentName, packageName },
+                    hook
+                       ? (tx) => hook(environmentName, packageName, tx)
+                       : null,
+                 );
               },
          packageRemoved: (packageName, purgeAttempted) => {
             // Only when the purge did not ride the row's transaction (it was
