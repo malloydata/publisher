@@ -3479,8 +3479,8 @@ export async function testConnectionConfig(
             ).test();
          // Other drivers stay unbounded: a resuming Trino cluster or Snowflake warehouse can legitimately take longer.
          const deadlineMs =
-            connectionConfig.type === "postgres" ||
-            connectionConfig.type === "sqlserver"
+            connectionConfig.type === POSTGRES.type ||
+            connectionConfig.type === SQLSERVER.type
                ? settings.get("sessions.metadataStatementTimeoutMs")
                : 0;
          await withSessionScope({ lane: "query", path: "test" }, () =>

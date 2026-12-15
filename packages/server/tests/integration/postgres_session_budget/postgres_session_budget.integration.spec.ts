@@ -17,6 +17,7 @@ import {
    tempDir,
    type SpawnedServer,
 } from "../../harness/spawn_server";
+import { withRolledBackTransaction } from "../../../src/test_helpers/rolled_back_transaction";
 import { fixtureDDL, writePackage } from "./fixture";
 import {
    describeSessions,
@@ -563,14 +564,10 @@ describe.skipIf(!enabled && !required)(
             const blocker = new Client({
                connectionString: blockerUrl.toString(),
             });
-            await blocker.connect();
             // Its own session: pg_stat_activity is frozen inside a transaction.
             const watcher = new Client({
                connectionString: blockerUrl.toString(),
             });
-            await watcher.connect();
-            await blocker.query("BEGIN");
-            await blocker.query("LOCK TABLE s1.t1 IN ACCESS EXCLUSIVE MODE");
             const read = () =>
                fetch(`${envUrl(server)}/connections/pg/sqlSource`, {
                   method: "POST",
@@ -579,32 +576,42 @@ describe.skipIf(!enabled && !required)(
                });
             let reads: Promise<Response>[] = [];
             try {
-               reads = [read(), read()];
-               // Until a read is seen waiting on the lock: it holds the lane.
-               const deadline = Date.now() + 30_000;
-               for (;;) {
-                  const { rows } = await watcher.query(
-                     "SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename = $1 AND wait_event_type = 'Lock'",
-                     [role],
-                  );
-                  if (rows[0].n > 0) break;
-                  if (Date.now() > deadline) {
-                     throw new Error("no catalog read ever started");
-                  }
-                  await new Promise((r) => setTimeout(r, 100));
-               }
-               const test = await fetch(
-                  `${server.baseUrl}/api/v0/connections/test`,
-                  {
-                     method: "POST",
-                     headers: json,
-                     body: JSON.stringify(connection()),
+               await blocker.connect();
+               await watcher.connect();
+               // The lock is held for the body, and released when it ends.
+               await withRolledBackTransaction(
+                  (sql) => blocker.query(sql),
+                  async () => {
+                     await blocker.query(
+                        "LOCK TABLE s1.t1 IN ACCESS EXCLUSIVE MODE",
+                     );
+                     reads = [read(), read()];
+                     // Until a read is seen waiting on the lock: it holds the lane.
+                     const deadline = Date.now() + 30_000;
+                     for (;;) {
+                        const { rows } = await watcher.query(
+                           "SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename = $1 AND wait_event_type = 'Lock'",
+                           [role],
+                        );
+                        if (rows[0].n > 0) break;
+                        if (Date.now() > deadline) {
+                           throw new Error("no catalog read ever started");
+                        }
+                        await new Promise((r) => setTimeout(r, 100));
+                     }
+                     const test = await fetch(
+                        `${server.baseUrl}/api/v0/connections/test`,
+                        {
+                           method: "POST",
+                           headers: json,
+                           body: JSON.stringify(connection()),
+                        },
+                     );
+                     expect(test.status).toBe(200);
+                     expect(await test.json()).toMatchObject({ status: "ok" });
                   },
                );
-               expect(test.status).toBe(200);
-               expect(await test.json()).toMatchObject({ status: "ok" });
             } finally {
-               await blocker.query("ROLLBACK");
                await blocker.end();
                await watcher.end();
             }
