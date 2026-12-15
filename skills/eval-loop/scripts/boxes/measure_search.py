@@ -164,7 +164,7 @@ class NotReady(Exception):
 def wait_ready(probe: dict[str, Any], send: Callable[[dict[str, Any]], Any], where: str,
                say: Callable[[str], None], sleep: Callable[[float], None] = time.sleep,
                clock: Callable[[], float] = time.time, wait_s: float | None = None,
-               every_s: float | None = None) -> tuple[Any, str | None, float]:
+               every_s: float | None = None, expect: str = "") -> tuple[Any, str | None, float]:
     """Wait until the server ranks a search for this package. The signal is
     the answer itself: after a load or a reload get_context answers
     `retrieval: indexing` with nothing ranked, on a lexical server too, where
@@ -174,27 +174,39 @@ def wait_ready(probe: dict[str, Any], send: Callable[[dict[str, Any]], Any], whe
     measurement, so nothing is recorded. An answer that is an error of
     another kind is not waited on: the check's own calls will say it.
     Returns the probe's last answer as `ask` gives it, which the check keeps
-    as that call's answer: every call is still sent once."""
+    as that call's answer: every call is still sent once.
+
+    `expect` is how the Subject was pinned as ranked. For `semantic` the
+    wait ends only on an answer that says it was ranked with embeddings: with
+    a provider configured, the first calls to a package answer `indexing` or
+    fall back to `lexical` while its vectors are built, and a check sent then
+    would mix two rankings under one name."""
     wait_s = READY_WAIT_S if wait_s is None else wait_s
     every_s = READY_EVERY_S if every_s is None else every_s
     started, told = clock(), False
     while True:
         payload, error, latency = ask(probe, send)
-        if not (isinstance(payload, dict) and payload.get("retrieval") == "indexing"):
+        mode = payload.get("retrieval") if isinstance(payload, dict) else None
+        waiting = mode == "indexing" or (expect == "semantic" and isinstance(payload, dict) and mode != "semantic"
+                                         and mode != "error")
+        if not waiting:
             if told:
                 say(f"retrieval on {where} is ready after {round(clock() - started)} s")
             return payload, error, latency
+        wanted = " The Subject is pinned as ranked with embeddings." if expect == "semantic" else ""
         if clock() - started >= wait_s:
             raise NotReady(
-                f"retrieval on {where} still answered `indexing` after {wait_s} s"
+                f"retrieval on {where} still answered `{mode or 'no ranking'}` after {wait_s} s"
                 + (f" ({payload.get('retrieval_reason')})" if payload.get("retrieval_reason") else "")
-                + ". No search was sent and nothing is recorded as measured.",
+                + f".{wanted} No search was sent and nothing is recorded as measured.",
                 "see why the index is not built (the server's log; GET <publisher>/api/v0/status and its "
                 "loadErrors), reload the package if it needs it, then run the check again")
         if not told:
             told = True
-            say(f"waiting for retrieval on {where}: the server answers `indexing` (it builds the package's "
-                f"index after a load or a reload). Asking again every {every_s} s, for up to {wait_s} s")
+            say(f"waiting for retrieval on {where}: the server answers `{mode or 'no ranking'}` (it builds the "
+                f"package's index after a load or a reload)."
+                + (" Waiting for an answer ranked with embeddings." if expect == "semantic" else "")
+                + f" Asking again every {every_s} s, for up to {wait_s} s")
         sleep(every_s)
 
 
@@ -239,11 +251,16 @@ def measure(items: list[dict[str, Any]], subject: values.Subject, workload_id: s
     if subject.model_path:
         scope["model_path"] = subject.model_path
     # Nothing is sent as a measurement until the server ranks a search (wait_ready).
-    probe = next((c for it in items for t in tries_of(it, scope) for c in t["calls"]), None)
+    # The probe is the first ranked search to be sent: only a ranked answer says how it was ranked. With
+    # none (every call is a listing), the first call, and no ranking mode to wait for.
+    every = [c for it in items for t in tries_of(it, scope) for c in t["calls"]]
+    searches = [c for c in every if any(x.get("search_text") for x in c.get("search_targets") or [])]
+    probe = (searches or every or [None])[0]
     first = None
     if probe is not None:
         first = wait_ready(probe, send, f"{subject.environment}/{subject.package}",
-                           say or (lambda line: print(f"# {line}", file=sys.stderr)), sleep, clock)
+                           say or (lambda line: print(f"# {line}", file=sys.stderr)), sleep, clock,
+                           expect=subject.search_mode if searches else "")
     started = ledger.now()
     out = []
     for n, it in enumerate(items, 1):

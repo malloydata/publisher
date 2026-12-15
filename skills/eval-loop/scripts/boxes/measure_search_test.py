@@ -97,6 +97,33 @@ class WaitsForTheIndex(unittest.TestCase):
         self.assertIn("waiting for retrieval on e/p: the server answers `indexing`", said[0])
         self.assertIn("retrieval on e/p is ready", said[1])
 
+    def test_a_subject_ranked_by_embeddings_waits_until_an_answer_says_embeddings(self):
+        """With an embedding provider, the first calls to a package answer `indexing`, or fall back to
+        `lexical`, while its vectors are built. A check sent then would mix two rankings under one name. So
+        for a Subject pinned as semantic the wait ends only on an answer that says it was ranked with
+        embeddings."""
+        import dataclasses
+        semantic = dataclasses.replace(fixtures.SUBJECT, search_mode="semantic")
+        good = {"retrieval": "semantic", "sources": []}
+        answers = [{"retrieval": "indexing"}, {"retrieval": "lexical", "sources": []}, good]
+        said, slept = [], []
+        m = measure_search.measure([self.ITEM], semantic, "wl-1", lambda args: answers.pop(0), say=said.append,
+                                   sleep=slept.append)
+        self.assertEqual(([i["error"] for i in m.items], answers, len(slept)), ([None], [], 2))
+        self.assertEqual(m.items[0]["event"]["tries"][0]["calls"][0]["retrieval_mode"], "semantic")
+        self.assertIn("waiting for retrieval on e/p: the server answers `indexing`", said[0])
+        self.assertIn("ranked with embeddings", said[0])
+        # It never does: nothing is measured, and the stop says what the server answered instead.
+        clock = iter(range(0, 10_000, 100))
+        with self.assertRaises(measure_search.NotReady) as e:
+            measure_search.measure([self.ITEM], semantic, "wl-1", lambda args: {"retrieval": "lexical", "sources": []},
+                                   say=lambda _: None, sleep=lambda _: None, clock=lambda: next(clock))
+        self.assertIn("still answered `lexical`", str(e.exception))
+        self.assertIn("pinned as ranked with embeddings", str(e.exception))
+        # A lexical Subject takes a lexical answer at once, as before.
+        measure_search.measure([self.ITEM], fixtures.SUBJECT, "wl-1", lambda args: self.GOOD, say=said.append,
+                               sleep=lambda _: self.fail("it slept"))
+
     def test_past_the_bound_it_stops_and_nothing_is_measured(self):
         clock = iter(range(0, 10_000, 100))
         with self.assertRaises(measure_search.NotReady) as e:
