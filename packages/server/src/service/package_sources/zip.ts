@@ -4,9 +4,25 @@
 import extract from "extract-zip";
 import * as fs from "fs";
 import * as path from "path";
-import { BadRequestError } from "../../errors";
+import { BadRequestError, PayloadTooLargeError } from "../../errors";
 import { formatDuration, logger } from "../../logger";
 import { assertSafeEnvironmentPath } from "../../path_safety";
+
+/**
+ * What an extract may write, whatever the scheme: a small archive can declare
+ * far more than it weighs (a zip bomb), so the compressed-size cap on a
+ * download does not bound the disk the extract fills.
+ */
+export interface ExtractLimits {
+   maxBytes: number;
+   maxEntries: number;
+}
+
+export const EXTRACT_LIMITS: ExtractLimits = {
+   // Four times the 2 GiB archive cap: room for a well-compressed package, not for a bomb.
+   maxBytes: 8 * 1024 ** 3,
+   maxEntries: 100_000,
+};
 
 /**
  * Run `download`, which writes the archive at `archivePath`, then extract it
@@ -94,7 +110,11 @@ export async function unzipEnvironment(absoluteEnvironmentPath: string) {
  * Never pass a path derived from an operator-supplied location: a sibling of
  * an operator's zip is the operator's directory, not ours.
  */
-export async function extractZipInto(archivePath: string, targetDir: string) {
+export async function extractZipInto(
+   archivePath: string,
+   targetDir: string,
+   limits: ExtractLimits = EXTRACT_LIMITS,
+) {
    const startedAt = Date.now();
    logger.info(`Detected zip file at "${archivePath}". Unzipping...`);
    await fs.promises.rm(targetDir, {
@@ -125,6 +145,17 @@ export async function extractZipInto(archivePath: string, targetDir: string) {
             }
             entryCount += 1;
             totalUncompressedBytes += entry.uncompressedSize ?? 0;
+            // yauzl holds each entry to its declared size, so the sum bounds what the extract writes.
+            if (entryCount > limits.maxEntries) {
+               throw new PayloadTooLargeError(
+                  `Refusing to unzip "${archivePath}": it holds more than ${limits.maxEntries} entries, which is fixed.`,
+               );
+            }
+            if (totalUncompressedBytes > limits.maxBytes) {
+               throw new PayloadTooLargeError(
+                  `Refusing to unzip "${archivePath}": it expands past ${limits.maxBytes} bytes, which is fixed.`,
+               );
+            }
          },
       });
    } catch (error) {

@@ -124,7 +124,7 @@ function isLocalWriteError(error: unknown): boolean {
    );
 }
 
-/** `body` as it streams, failing with a 413 once it passes `maxBytes`, so an endless or huge response fills no disk. */
+/** `body` as it streams, failing with a 413 once it passes `maxBytes`, so an endless response stops at the cap; what an extract may then write is bounded by `EXTRACT_LIMITS`. */
 function capped(
    body: ReadableStream<Uint8Array>,
    named: string,

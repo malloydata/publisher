@@ -11,7 +11,9 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { downloadAndUnzip } from "./zip";
+import { PayloadTooLargeError } from "../../errors";
+import { storedZip } from "../../test_helpers/stored_zip";
+import { downloadAndUnzip, extractZipInto } from "./zip";
 
 const FIXTURE_ZIP = path.join(
    __dirname,
@@ -70,5 +72,58 @@ describe("downloadAndUnzip removes the downloaded archive", () => {
 
       expect(fs.existsSync(archivePath)).toBe(false);
       expect(fs.readdirSync(staging)).toEqual([]);
+   });
+});
+
+describe("extractZipInto bounds what an archive may write", () => {
+   let dir: string;
+
+   beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "zip-bomb-"));
+   });
+
+   afterEach(() => {
+      fs.rmSync(dir, { recursive: true, force: true });
+   });
+
+   /** Extract `entries` under `limits`, returning the failure. */
+   async function extractWith(
+      entries: Parameters<typeof storedZip>[0],
+      limits: { maxBytes: number; maxEntries: number },
+   ): Promise<unknown> {
+      const archive = path.join(dir, "a.zip");
+      fs.writeFileSync(archive, storedZip(entries));
+      const target = path.join(dir, "out");
+      const error = await extractZipInto(archive, target, limits).then(
+         () => undefined,
+         (e: unknown) => e,
+      );
+      if (error) expect(fs.existsSync(target)).toBe(false);
+      return error;
+   }
+
+   const big = { name: "big.bin", content: "x".repeat(100) };
+
+   it("refuses with a 413 an archive whose declared sizes pass the byte cap, leaving nothing behind", async () => {
+      const error = await extractWith([big, { ...big, name: "b2.bin" }], {
+         maxBytes: 150,
+         maxEntries: 10,
+      });
+      expect(error).toBeInstanceOf(PayloadTooLargeError);
+      expect((error as Error).message).toContain("150-byte");
+   });
+
+   it("refuses with a 413 an archive with more entries than the cap", async () => {
+      const error = await extractWith(
+         [1, 2, 3].map((n) => ({ name: `f${n}`, content: "a" })),
+         { maxBytes: 1000, maxEntries: 2 },
+      );
+      expect(error).toBeInstanceOf(PayloadTooLargeError);
+      expect((error as Error).message).toContain("2 entries");
+   });
+
+   it("extracts an archive within both caps", async () => {
+      const error = await extractWith([big], { maxBytes: 100, maxEntries: 1 });
+      expect(error).toBeUndefined();
    });
 });
