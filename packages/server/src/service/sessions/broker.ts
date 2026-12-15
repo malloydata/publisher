@@ -38,6 +38,8 @@ import {
    laneLimits,
    longLivedAttachesAllowed,
    METADATA_STATEMENT_LIMIT,
+   PROBE_STATEMENT_LIMIT,
+   probeAdmits,
 } from "./lanes";
 import {
    buildSessionCapMessage,
@@ -132,6 +134,13 @@ export interface MemberSpec<S> {
    driver: SessionDriver<S>;
    /** A long-lived DuckDB attach's reservation ({@link DatabaseStatus} findings). */
    longLivedAttach?: true;
+   /**
+    * A connection test's: its statements take the probe allowance
+    * (`PROBE_STATEMENT_LIMIT`), beside the `metadata` lane's ceiling and
+    * catalog statement limit, and never wait behind catalog reads those
+    * hold; a freed session still goes to a catalog read that may take it.
+    */
+   probe?: true;
    /** Called once no connection uses its group and the group holds no session. */
    onGroupRetired?: () => void;
 }
@@ -274,6 +283,8 @@ interface Waiter<S> {
    statementTimeoutMs?: number;
    /** Its query's cancel record, read where it asked: its abort is dispatched elsewhere. */
    cancelRecord?: CancelRecord;
+   /** A connection test's statement: admitted by the probe allowance ({@link MemberSpec.probe}). */
+   probe: boolean;
    enqueuedAt: number;
    /** Whether its own login is running now: a deadline then answers it as the database's slowness, not a full pool. */
    loggingIn?: boolean;
@@ -296,6 +307,23 @@ interface Waiter<S> {
    detach: () => void;
 }
 
+/**
+ * A session held now, for the exhaustion log: its lane, the path that sent
+ * it (a fixed label such as `schema` or `build`, never SQL), the connection,
+ * when it was taken, and how many sessions (a reservation's `k`).
+ */
+interface Holder {
+   lane: Lane;
+   path: string;
+   connection: string;
+   since: number;
+   sessions: number;
+   reservation: boolean;
+}
+
+/** The most holders one "Database sessions exhausted" line lists, oldest first. */
+const HOLDERS_LOGGED = 10;
+
 interface InternalLease<S> extends Lease<S> {
    entry?: Entry<S>;
 }
@@ -313,6 +341,14 @@ interface Database<S> {
    /** Statements in flight (not reservations). */
    statements: number;
    metadataStatements: number;
+   /**
+    * Connection tests' probe statements in flight: their sessions, outside
+    * `inUse` and `metadataStatements`, so a probe never takes a catalog
+    * read's slot under the lane's ceiling or floor. They count against the cap.
+    */
+   probeStatements: number;
+   /** Every session lent now, statements and reservations, by its waiter: the exhaustion log's `holders`. */
+   holders: Map<object, Holder>;
    queues: Record<Lane, Waiter<S>[]>;
    tokens: number;
    tokensAt: number;
@@ -451,6 +487,8 @@ export class SessionBroker {
             grantedBuild: 0,
             statements: 0,
             metadataStatements: 0,
+            probeStatements: 0,
+            holders: new Map(),
             queues: { query: [], metadata: [], build: [] },
             tokens: limits.loginBurst,
             tokensAt: this.now(),
@@ -567,7 +605,7 @@ export class SessionBroker {
       return [...this.databases.values()].map((db) => ({
          connections: connectionRefs(db.members),
          open: db.open,
-         inUse: LANES.reduce((sum, l) => sum + db.inUse[l], 0),
+         inUse: this.inUseTotal(db),
          waiting: LANES.reduce((sum, l) => sum + db.queues[l].length, 0),
          cap: this.configuredCap(db),
          capEffective: this.effectiveCap(db),
@@ -673,7 +711,11 @@ export class SessionBroker {
          connection: db.label,
          open: db.open,
          capEffective: this.effectiveCap(db),
-         inUse: { ...db.inUse },
+         // A probe's session is a metadata-lane statement to an operator.
+         inUse: {
+            ...db.inUse,
+            metadata: db.inUse.metadata + db.probeStatements,
+         },
          waiting: {
             query: db.queues.query.length,
             metadata: db.queues.metadata.length,
@@ -839,6 +881,7 @@ export class SessionBroker {
             path,
             k,
             reservation,
+            probe: !reservation && member.spec.probe === true,
             enqueuedAt: this.now(),
             blockedOn: "cap",
             serving: false,
@@ -898,8 +941,12 @@ export class SessionBroker {
          }
          this.pump(db);
          // Served at once (an idle session, a login, a reset to claim), it
-         // never waited. Left waiting past the queue's bound, it is refused.
-         if (queue.includes(waiter) && queue.length - 1 >= limits.queueMax) {
+         // never waited. Left waiting past the queue's bound, it is refused:
+         // probes and the lane's other waiters each count only their own
+         // kind, so many tests never fill a catalog read's queue, nor the
+         // reverse.
+         const ahead = queue.filter((w) => w.probe === waiter.probe).length;
+         if (queue.includes(waiter) && ahead - 1 >= limits.queueMax) {
             waiter.settle({ error: this.exhausted(waiter, "queue_full") });
          }
       });
@@ -912,6 +959,7 @@ export class SessionBroker {
       if (db.statements + 1 > limit) return false;
       return !(
          waiter.lane === "metadata" &&
+         !waiter.probe &&
          db.metadataStatements >= METADATA_STATEMENT_LIMIT
       );
    }
@@ -931,12 +979,32 @@ export class SessionBroker {
          connection: waiter.member.connectionName,
          lane: waiter.lane,
          cap: this.effectiveCap(db),
-         inUse: LANES.reduce((sum, l) => sum + db.inUse[l], 0),
+         inUse: this.inUseTotal(db),
          waiting: LANES.reduce((sum, l) => sum + db.queues[l].length, 0),
          waitedMs,
          cause,
       };
-      logger.warn("Database sessions exhausted", detail);
+      // Who holds the database's sessions, oldest first, for the log only:
+      // never in the 503's `pool`, which goes to the caller.
+      const now = this.now();
+      const holders = [...db.holders.values()]
+         .sort((a, b) => a.since - b.since)
+         .slice(0, HOLDERS_LOGGED)
+         .map((h) => ({
+            lane: h.lane,
+            path: h.path,
+            connection: h.connection,
+            ageMs: Math.round(now - h.since),
+            ...(h.sessions !== 1 ? { sessions: h.sessions } : {}),
+            ...(h.reservation ? { reservation: true } : {}),
+         }));
+      logger.warn("Database sessions exhausted", {
+         ...detail,
+         holders,
+         ...(db.holders.size > holders.length
+            ? { holdersNotListed: db.holders.size - holders.length }
+            : {}),
+      });
       return ConnectionPoolExhaustedError.forSessions(
          detail,
          options.retryAfterSeconds,
@@ -957,7 +1025,10 @@ export class SessionBroker {
          let ungrantedBlocked = false;
          for (let i = 0; i < queue.length; ) {
             const waiter = queue[i];
-            if (ungrantedBlocked && waiter.grant === undefined) {
+            if (
+               waiter.probe ||
+               (ungrantedBlocked && waiter.grant === undefined)
+            ) {
                i++;
                continue;
             }
@@ -985,6 +1056,14 @@ export class SessionBroker {
             // token's timer or a session coming free wakes it.
             if (!ownGrantFull) break;
             i++;
+         }
+         // A connection test's probe has its own allowance: never held
+         // behind the lane's other waiters, nor holding them. Tried after
+         // them, so a session a waiting catalog read may take goes to it
+         // first, and successive tests never starve an older read.
+         for (const waiter of queue.filter((w) => w.probe)) {
+            const outcome = this.tryServe(waiter);
+            if (outcome !== "served") waiter.blockedOn = outcome;
          }
       }
    }
@@ -1079,7 +1158,39 @@ export class SessionBroker {
          if (waiter.grant.active >= waiter.grant.k) return "lane";
          // Never the slots held for catalog reads' floor and for direct
          // queries: both always find theirs beside a build's statements.
-         if (!grantAdmits(k, cap, db.inUse, db.longLived)) return "lane";
+         if (!grantAdmits(k, cap, db.inUse, db.longLived, db.probeStatements)) {
+            return "lane";
+         }
+      } else if (waiter.probe) {
+         // A connection test's probe: its own allowance, beside the
+         // metadata lane's ceiling, under the cap.
+         if (db.probeStatements + k > PROBE_STATEMENT_LIMIT) {
+            return "statements";
+         }
+         if (
+            !probeAdmits(
+               k,
+               cap,
+               db.inUse,
+               db.longLived,
+               db.grantedBuild,
+               db.probeStatements,
+            )
+         ) {
+            // In the breaker's cool-down, a probe only a login could serve
+            // is told at once, with the cool-down left as its Retry-After.
+            if (
+               this.loginsHeld(db) &&
+               db.loginsHeldFailFast &&
+               this.failFastDuringCooldown(waiter)
+            ) {
+               return "served";
+            }
+            if (this.inUseTotal(db) + k > cap) {
+               return cap < this.attachCap(db) ? "breaker" : "cap";
+            }
+            return "lane";
+         }
       } else if (
          waiter.reservation && lane === "build"
             ? // A federated build's attach: only with room for its statement.
@@ -1089,6 +1200,7 @@ export class SessionBroker {
                  db.inUse,
                  db.longLived,
                  db.grantedBuild,
+                 db.probeStatements,
               )
             : !laneAdmits(
                  lane,
@@ -1099,6 +1211,7 @@ export class SessionBroker {
                  waiter.reservation &&
                     waiter.member.spec.longLivedAttach === true,
                  db.grantedBuild,
+                 db.probeStatements,
               )
       ) {
          if (
@@ -1109,8 +1222,10 @@ export class SessionBroker {
          ) {
             return "served";
          }
-         const used = LANES.reduce((sum, l) => sum + db.inUse[l], 0);
-         if (used + k > cap || laneLimits(cap).ceiling[lane] < k) {
+         if (
+            this.inUseTotal(db) + k > cap ||
+            laneLimits(cap).ceiling[lane] < k
+         ) {
             return cap < this.attachCap(db) ? "breaker" : "cap";
          }
          return "lane";
@@ -1148,6 +1263,7 @@ export class SessionBroker {
          }
          this.totalOpen += k;
          db.inUse[lane] += k;
+         this.hold(waiter);
          this.served(waiter);
          const lease = this.reservationLease(waiter);
          if (!waiter.settle({ lease })) lease.release();
@@ -1275,12 +1391,35 @@ export class SessionBroker {
       return true;
    }
 
+   /** Sessions lent now: every lane's, and connection tests' probes. */
+   private inUseTotal<S>(db: Database<S>): number {
+      return (
+         LANES.reduce((sum, l) => sum + db.inUse[l], 0) + db.probeStatements
+      );
+   }
+
+   /** Record `waiter` as holding its sessions from now, for the exhaustion log. */
+   private hold<S>(waiter: Waiter<S>): void {
+      waiter.db.holders.set(waiter, {
+         lane: waiter.lane,
+         path: waiter.path,
+         connection: waiter.member.connectionName,
+         since: this.now(),
+         sessions: waiter.k,
+         reservation: waiter.reservation,
+      });
+   }
+
    /** Count a statement waiter's slot as taken. */
    private take<S>(waiter: Waiter<S>): void {
       const db = waiter.db;
-      db.inUse[waiter.lane]++;
+      this.hold(waiter);
       db.statements++;
-      if (waiter.lane === "metadata") db.metadataStatements++;
+      if (waiter.probe) db.probeStatements++;
+      else {
+         db.inUse[waiter.lane]++;
+         if (waiter.lane === "metadata") db.metadataStatements++;
+      }
       if (waiter.grant) {
          waiter.grant.active++;
          if (waiter.lane === "build") db.grantedBuild++;
@@ -1290,9 +1429,13 @@ export class SessionBroker {
    /** Give back a statement's slot. */
    private untake<S>(waiter: Waiter<S>): void {
       const db = waiter.db;
-      db.inUse[waiter.lane]--;
+      db.holders.delete(waiter);
       db.statements--;
-      if (waiter.lane === "metadata") db.metadataStatements--;
+      if (waiter.probe) db.probeStatements--;
+      else {
+         db.inUse[waiter.lane]--;
+         if (waiter.lane === "metadata") db.metadataStatements--;
+      }
       if (waiter.grant) {
          waiter.grant.active--;
          if (waiter.lane === "build") db.grantedBuild--;
@@ -1505,6 +1648,7 @@ export class SessionBroker {
             if (released) return;
             released = true;
             db.inUse[waiter.lane] -= waiter.k;
+            db.holders.delete(waiter);
             db.open -= waiter.k;
             db.reserved -= waiter.k;
             if (waiter.member.spec.longLivedAttach) db.longLived -= waiter.k;
@@ -1640,7 +1784,8 @@ export class SessionBroker {
          return;
       }
       // Back in a queue that is already full: refused, as on arrival.
-      if (queue.length >= this.limits().queueMax) {
+      const ahead = queue.filter((w) => w.probe === waiter.probe).length;
+      if (ahead >= this.limits().queueMax) {
          waiter.settle({ error: this.exhausted(waiter, "queue_full") });
          return;
       }
