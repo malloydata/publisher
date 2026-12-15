@@ -73,10 +73,10 @@ class Report(unittest.TestCase):
         base = card(5, "base")
         d, c = step(base, card(5, "c"), "dropped", "cd-1")
         f = values.Finding(instrument="search", scorecard_id=base.id, measurement_id="ms-base",
-                           need="measure:s:total", cause="not returned", code="NOT-RETURNED", owner="model",
+                           need="measure:s:total", cause="no_trace", code="NOT-RETURNED", owner="model",
                            items=[{"qid": "q9", "status": "never", "searches": [], "siblings": []}], model={})
         other = values.Finding(instrument="search", scorecard_id=base.id, measurement_id="ms-base",
-                               need="dimension:s:state", cause="not returned", code="NOT-RETURNED", owner="model",
+                               need="dimension:s:state", cause="no_trace", code="NOT-RETURNED", owner="model",
                                items=[{"qid": "q8", "status": "never", "searches": [], "siblings": []}], model={})
         cand = values.Candidate(base_subject_id="sb-1", diff="", aims=["q9"], title="say total")
         r = search_loop.report(search_loop.account(base, [(d, c)], {}, WORK), base, [f, other], {"cd-1": cand})

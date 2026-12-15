@@ -527,6 +527,58 @@
    "gain_items": 2,
    "gain_points": 5.0
   },
+  "causes": {
+   "asked_other_kind": {
+    "fix": "add the field of the kind people ask for (a measure for an aggregate people name: the largest, the smallest, the average of a per-row count), and keep the other",
+    "owner": "model",
+    "words": "the search asked for it as another kind of field"
+   },
+   "copy_gives_another_answer": {
+    "fix": "take that source out of what the package publishes (index.malloy), or say on it which rows it holds",
+    "owner": "model",
+    "words": "it came back only on a copy of its source that gives another answer"
+   },
+   "needs_absence": {
+    "fix": "a yes/no dimension on the source people query that says whether the match exists, so nobody writes a no-match join",
+    "owner": "model",
+    "words": "the answer tests for no match through a join"
+   },
+   "never_asked": {
+    "fix": "a dimension that means the whole thing people name, so nobody has to know the second field; or name the second field in the first sentence of the #(doc) of the field people search for",
+    "owner": "model",
+    "words": "no search asked for it"
+   },
+   "no_trace": {
+    "fix": "the words people search with in the field's #(doc), or #(index) when a value names it",
+    "owner": "model",
+    "words": "a search of its kind was sent and it did not come back; the check holds no trace of why"
+   },
+   "not_indexed": {
+    "fix": "keep the sentence that says what the field is first, in the words people search with, and free of rule words; put the rule in a second sentence",
+    "owner": "model",
+    "words": "the sentence that says what it is, is not in the search index"
+   },
+   "outside_data": {
+    "fix": "say on the source which period and which things the data holds, so an agent looks before it answers",
+    "owner": "model",
+    "words": "the question asks past what the data holds, and the search never looked"
+   },
+   "ranked_below_cut": {
+    "fix": "put the words people search with in the first sentence of its #(doc); #(index) when a value names it",
+    "owner": "model",
+    "words": "search found it and the response cut it"
+   },
+   "server_cut": {
+    "fix": "not a model fix: report it to whoever runs the search tool, with the trace row",
+    "owner": "retrieval",
+    "words": "the server picked it and left it out of the response"
+   },
+   "sibling_won": {
+    "fix": "say on each of the two which rows it counts; or publish one (index.malloy); a joined field served only under its own source takes a dimension on the source people query",
+    "owner": "model",
+    "words": "the same field on another source was served in its place"
+   }
+  },
   "cut": {
    "later_source": "it was picked for this target, and the response left it out: a source after the first one returned keeps its best 2 fields a target",
    "left_out": "it was picked for this target, and the response did not hold it",

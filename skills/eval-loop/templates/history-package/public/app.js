@@ -44,7 +44,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   groupTries, tryWords, wasCut, withoutMoney, searchHead, searchNotRightLine, notRightWords, groupsLine, SPLIT_LEAD, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, newestSimulation, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, unpairedLine, entityName, settledAt, settledWords, runSearchLine, timelinePhases, bySearchSide, STILL_LIVE,
-  LOOPS_LINE, NO_SEARCH_CHECK, NO_SEARCH_IN_RECORD, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS, searchHeadline, searchSentence, searchSentences, attestedLabel, traceTables, traceChecks, traceCheckName, traceRows, traceWhy, traceTargetTitle, servedWords, keptOffAim, cutWords, NO_TRACE, searchTone, searchStatusOrder, rankedWords, replacedWords, editCommitWords, answersRightWords, searchSplit, searchStatusOf, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState, beforeAnswers, searchOnLine,
+  LOOPS_LINE, NO_SEARCH_CHECK, NO_SEARCH_IN_RECORD, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS, searchHeadline, searchSentence, searchSentences, attestedLabel, traceTables, traceChecks, traceCheckName, traceRows, traceWhy, traceTargetTitle, servedWords, keptOffAim, cutWords, NO_TRACE, searchTone, searchStatusOrder, rankedWords, replacedWords, editCommitWords, answersRightWords, searchSplit, searchStatusOf, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchCauseWords, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState, beforeAnswers, searchOnLine,
   searchModeLine, lexicalWarning, auditWords, OWNER, noWorkingWords, fasterBy, timesShown, sameShown, notKeptSentence, BEFORE_LINE, recordingLine,
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
@@ -871,7 +871,7 @@ function beforeAnswersParts(r, items, c) {
       plainTable(mine, [{ label: 'Question', cell: (x) => link('question', x.qid, questionText(x.qid)) },
         { label: 'Search', cell: (x) => tone(cap(searchStatusOf(x.status, x.lacks).label), searchTone(x.status)) },
         { label: 'What came back first', cell: (x) => String(x.first_hits || '').split(', ').filter(Boolean).map(entityName).join(', ') || 'Nothing' },
-        { label: 'Why it was not found', cell: (x) => (searchFound(x.status) ? '' : x.causes ? cap(x.causes) : cap(searchStatusOf(x.status, x.lacks).words)) }], { open: (x) => ['question', x.qid] })) : null,
+        { label: 'Why it was not found', cell: (x) => (searchFound(x.status) ? '' : x.causes ? cap(searchCauseWords(x.causes)) : cap(searchStatusOf(x.status, x.lacks).words)) }], { open: (x) => ['question', x.qid] })) : null,
     // The run went on to the answer check with a field the searches did not reach: its stored reason is under More detail.
     unreached ? h('p', { class: 'asked', 'data-gate': 'search_unreached', text: `The run went on to the answer check with a reason: ${lower1(gateWords('search_unreached'))}. The reason is under “More detail”.` }) : null,
     h('p', { class: 'lead2__say' }, link('quality-search', null, 'The Search page: each question, what was sent and what came back'))]
@@ -1408,7 +1408,7 @@ const SEARCH_ITEM_COLUMNS = [{ label: 'Question', cell: (r) => link('question', 
   { label: 'What came back first', cell: (r) => String(r.first_hits || '').split(', ').filter(Boolean).map(entityName).join(', ') || 'Nothing' },
   // A term a later kept change defined is no longer undefined: the row says what the check saw, and which change defined it since.
   { label: 'Why it was not found', cell: (r) => (searchFound(r.status) ? '' : r.defined_by ? ['At this check, ', searchStatusWords(r.status), '. ', link('candidate', r.defined_by, candidateName(r.defined_by)), ', kept since, defines it. No search check has run with that change.']
-    : r.causes ? cap(r.causes) : cap(searchStatusOf(r.status, r.lacks).words)) },
+    : r.causes ? cap(searchCauseWords(r.causes)) : cap(searchStatusOf(r.status, r.lacks).words)) },
   { label: 'Who fixes it', cell: (r) => (searchFound(r.status) || r.defined_by ? '' : String(r.owners || '').split(',').filter(Boolean).map((o) => h('div', { text: OWNER[o] || o }))) }]
 const qualitySearchPage = detailPage('quality-search', 'Each question at the latest search check: the searches the agent sent, what came back first, and why the ones not found were missed.', () => blocks(
   block({
@@ -2838,7 +2838,7 @@ function questionPage(s) {
           { label: 'Search', cell: (r) => tone(cap(searchStatusLabel(r.status)), searchTone(r.status)) },
           { label: 'Searches sent', cell: (r) => r.searches || 'None' },
           { label: 'What came back first', cell: (r) => String(r.first_hits || '').split(', ').filter(Boolean).map(entityName).join(', ') || 'Nothing' },
-          { label: 'Why it was not found', optional: true, cell: (r) => (searchFound(r.status) ? '' : r.causes ? cap(r.causes) : cap(searchStatusWords(r.status))) }]),
+          { label: 'Why it was not found', optional: true, cell: (r) => (searchFound(r.status) ? '' : r.causes ? cap(searchCauseWords(r.causes)) : cap(searchStatusWords(r.status))) }]),
         h('p', { class: 'lead2__say' }, link('quality-search', null, 'The Search page'), ': every question at the latest search check.'))
       },
     })),

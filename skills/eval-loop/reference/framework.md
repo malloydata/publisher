@@ -242,23 +242,13 @@ The cause codes in each group:
 The codes in no group, and why:
 
 <!-- table: outside -->
-| Cause code | Why it is in no group |
+| Cause codes | Why they are in no group |
 |---|---|
-| `NEVER-ASKED` | the agent's own call or query: the shared answering skills, which the loop does not edit |
-| `VAGUE` | the agent's own call or query: the shared answering skills, which the loop does not edit |
-| `WRONG-TYPE-OR-SCOPE` | the agent's own call or query: the shared answering skills, which the loop does not edit |
-| `SYNTAX` | the agent's own call or query: the shared answering skills, which the loop does not edit |
-| `STUMBLED` | the agent's own call or query: the shared answering skills, which the loop does not edit |
+| `NEVER-ASKED`, `VAGUE`, `WRONG-TYPE-OR-SCOPE`, `SYNTAX`, `STUMBLED` | the agent's own call or query: the shared answering skills, which the loop does not edit |
 | `WRONG-DEFINITION` | a bug in the model's definition: Golden settles it when the model and the raw data disagree, before the question is scored |
-| `UNSTABLE-ANSWER` | a symptom (a question right on some tries): its cause is one of the groups, found by diagnosing the tries |
-| `UNSTABLE-UNSORTED` | a symptom (a question right on some tries): its cause is one of the groups, found by diagnosing the tries |
+| `UNSTABLE-ANSWER`, `UNSTABLE-UNSORTED` | a symptom (a question right on some tries): its cause is one of the groups, found by diagnosing the tries |
 | `UNSTABLE-EVIDENCE` | the harness showed the judges of one try another query's rows: the try is scored again, and no edit and no repair fixes it |
-| `TABLE-REFUSED` | a speed finding from a query replay, not a quality failure |
-| `TABLE-NOT-BUILT` | a speed finding from a query replay, not a quality failure |
-| `SLOW-QUERY` | a speed finding from a query replay, not a quality failure |
-| `LIVE-FALLBACK` | a speed finding from a query replay, not a quality failure |
-| `GATE-BLOCKED` | a speed finding from a query replay, not a quality failure |
-| `HOT-SOURCE` | a speed finding from a query replay, not a quality failure |
+| `TABLE-REFUSED`, `TABLE-NOT-BUILT`, `SLOW-QUERY`, `LIVE-FALLBACK`, `GATE-BLOCKED`, `HOT-SOURCE` | a speed finding from a query replay, not a quality failure |
 <!-- end table -->
 
 ## The kinds of edit
@@ -364,6 +354,25 @@ searched the same way. It waits until the server ranks a search, and a check wit
 not compared. A change is kept there when a question's search outcome got better and no
 question's got worse, whether or not it aimed at the ones that changed.
 
+For each field a first search lacked, Diagnose names one cause, from the server's own trace of that search
+(`diagnose_rules.search_cause`). The eval-diagnose skill says how each is recognised, and eval-improve what
+fixes it.
+
+<!-- table: search_causes -->
+| Cause of a search miss | In words | Owner | Edits that act on it |
+|---|---|---|---|
+| `server_cut` | The server picked it and left it out of the response | The search tool | None |
+| `outside_data` | The question asks past what the data holds, and the search never looked | The model | describe |
+| `needs_absence` | The answer tests for no match through a join | The model | structure |
+| `not_indexed` | The sentence that says what it is, is not in the search index | The model | describe |
+| `sibling_won` | The same field on another source was served in its place | The model | describe, curate, structure |
+| `ranked_below_cut` | Search found it and the response cut it | The model | describe, index |
+| `asked_other_kind` | The search asked for it as another kind of field | The model | structure |
+| `never_asked` | No search asked for it | The model | structure, describe |
+| `no_trace` | A search of its kind was sent and it did not come back; the check holds no trace of why | The model | describe, index |
+| `copy_gives_another_answer` | It came back only on a copy of its source that gives another answer | The model | curate, describe |
+<!-- end table -->
+
 ### A question's series of tries
 
 Compare keeps the outcome of each try, in order. Three tries that came out right, right by another route,
@@ -400,7 +409,7 @@ skills point at the modelling skills, never the reverse.
 | Measure | What was searched for and what came back; each query that was run, with its source, join path, fields and whether it failed | None |
 | Score | The outcome of one try and its tag. How a try got its fields from search, and the one sentence a search number is said in. The judge reads the golden's fields, not the framework. | `score_rules.TRY_OUTCOMES`, `score_rules.WRONG_TAGS`, `score_rules.SEARCH_OUTCOME_WORDS` |
 | Compare | The series over tries. A question whose golden's fixed part changed since the run's first pin is set aside for the rest of the run. The overfit note. | `compare_rules.SERIES_READINGS`, `compare_rules.OVERFIT_WORDS` |
-| Diagnose | Where to look for a failure, and the failure groups over its cause codes. Reading the model is Diagnose with a model version as its input and no scores. | `diagnose_rules.EVIDENCE`, `diagnose_rules.FAILURE_GROUPS`, `diagnose_rules.CODES_OUTSIDE_GROUPS` |
+| Diagnose | Where to look for a failure, the failure groups over its cause codes, and the causes of a search miss. Reading the model is Diagnose with a model version as its input and no scores. | `diagnose_rules.EVIDENCE`, `diagnose_rules.FAILURE_GROUPS`, `diagnose_rules.CODES_OUTSIDE_GROUPS`, `diagnose_rules.SEARCH_CAUSES` |
 | Propose | The kinds of edit, the attested-source rule, the checks a curate edit needs, and refusing an edit once the sign-off setting changed | `propose_rules.KINDS_OF_EDIT`, `propose_rules.NEEDS_ATTESTED_SOURCE`, `propose_rules.EDIT_CHECKS` |
 | Decide | No list of its own. The keep rules read what Compare hands them. | None |
 <!-- end table -->

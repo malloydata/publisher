@@ -399,11 +399,12 @@ def search_check(st: box_store.Store, w: values.Workload, k: values.Golden, s: v
         st.write_subject_fields(s.id, fields)
     m = measure_search.measure(w.items, s, w.id, send, settings={"timeout": timeout} if timeout else None)
     by = score_search.scorer()
-    sc = score_search.score(m, k, w, by, pin.routes_for(st, w.set_dir, w, s.id))
+    routes = pin.routes_for(st, w.set_dir, w, s.id)
+    sc = score_search.score(m, k, w, by, routes)
     st.write_measurement(m, s, w, run_id=run_id, bookkeeping=bookkeeping, batch=batch)
     if not st.rows("scorer", scorer_id=by.id):
         st.write_scorer(by)
     st.write_scorecard(sc)
-    found = diagnose_search.diagnose(sc, m, at=ledger.now(), fields=fields)
+    found = diagnose_search.diagnose(sc, m, at=ledger.now(), fields=fields, routes=routes)
     st.write_findings(sc.id, found)
     return m, sc, found

@@ -2278,7 +2278,7 @@ def search_show(a, st: State, splits: dict[str, str]) -> list[str]:
     for f in found:
         work = [i["qid"] for i in f.items if splits.get(i["qid"], "") in WORKING_SPLITS]
         heldf = len(f.items) - len(work)
-        cannot = diagnose_rules.search_fixable(f.cause, f.items)
+        cannot = diagnose_rules.search_fixable(f.cause, f.owner)
         by_edit = sorted(cid for cid, aims in kept if aims & set(work))
         left = len(set(work))
         where = (f"search cannot fix this: {cannot}" if cannot else
@@ -6114,7 +6114,7 @@ def open_search_findings(a, st: State, acc: dict) -> list:
     out = []
     for f in store.findings(acc["current_scorecard_id"]):
         work = {i["qid"] for i in f.items if splits.get(i["qid"], "") in WORKING_SPLITS}
-        if not diagnose_rules.search_fixable(f.cause, f.items) and work:
+        if not diagnose_rules.search_fixable(f.cause, f.owner) and work:
             out.append(f)
     facts = need_facts(a, store, acc["current_scorecard_id"])
     return sorted(out, key=lambda f: diagnose_rules.search_edit_order(f.cause, *facts(f.need)))

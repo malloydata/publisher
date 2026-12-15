@@ -69,9 +69,9 @@ class CheckCandidate(unittest.TestCase):
     def test_a_question_of_an_open_search_finding_search_can_test_is_a_target(self):
         # In no answer finding, it used to need --target-ok and --why.
         self.assertEqual(self.check(targets=["q2"]), [("not_actionable", True, "q2")])
-        self.assertEqual(self.check(targets=["q2"], search_findings=[{"cause": "not returned", "qids": ["q2"]}]), [])
+        self.assertEqual(self.check(targets=["q2"], search_findings=[{"cause": "no_trace", "qids": ["q2"]}]), [])
         # A search finding search cannot test does not count.
-        self.assertEqual(self.check(targets=["q2"], search_findings=[{"cause": "never asked", "qids": ["q2"]}]),
+        self.assertEqual(self.check(targets=["q2"], search_findings=[{"cause": "never_asked", "owner": "agent-skill", "qids": ["q2"]}]),
                          [("not_actionable", True, "q2")])
 
     def test_a_leak_and_a_repeat_are_read_from_the_diff(self):

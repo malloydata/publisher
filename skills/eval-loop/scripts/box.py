@@ -331,8 +331,10 @@ def cmd_diagnose(a: argparse.Namespace) -> int:
         print(f"Refused: no Diagnose for the {sc.instrument} instrument yet.")
         return 1
     box = importlib.import_module(name)
+    # The Routes value the Scorecard read: the search Diagnose reads a route's query and state for its causes.
+    read = st.routes(sc.routes_id) if sc.routes_id and st.rows("route", routes_id=sc.routes_id) else None
     found = box.diagnose(sc, st.measurement(sc.measurement_id), at=ledger.now(),
-                         fields=st.subject_fields(sc.subject_id))
+                         fields=st.subject_fields(sc.subject_id), routes=read)
     st.write_findings(sc.id, found)
     items = {i["qid"] for f in found for i in f.items}
     # The conductor runs this (R show prints it as the way to read a search check's evidence), so a

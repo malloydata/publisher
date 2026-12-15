@@ -49,7 +49,7 @@ class Findings(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             _, m, _, sc = fixtures.chain(pathlib.Path(t))
         [f] = diagnose_search.diagnose(sc, m)
-        self.assertEqual((f.need, f.cause, f.code, f.owner), (SPEND, "not returned", "NOT-RETURNED", "model"))
+        self.assertEqual((f.need, f.cause, f.code, f.owner), (SPEND, "no_trace", "NOT-RETURNED", "model"))
         [it] = f.items
         self.assertEqual((it["qid"], it["status"], it["got"], it["siblings"]),
                          ("missed", "never", "no call returned it", []))
@@ -84,7 +84,7 @@ class Findings(unittest.TestCase):
         self.assertEqual([v["status"] for v in sc.items], ["never", "never"])
         [f] = found
         self.assertEqual((f.cause, f.code, [i["qid"] for i in f.items], f.items[0]["siblings"]),
-                         ("only under a sibling source", "SCOPE", ["a", "b"], [OTHER_SPEND]))
+                         ("sibling_won", "SCOPE", ["a", "b"], [OTHER_SPEND]))
 
     def test_a_field_only_a_listing_returned_is_a_finding_and_says_so(self):
         """The signal of a search failure worth fixing: the search did not return it, a listing did."""
@@ -93,7 +93,7 @@ class Findings(unittest.TestCase):
                              {"q": [route("customers", [SPEND])]})
         self.assertEqual(sc.items[0]["status"], "listing")
         self.assertEqual((f.need, f.cause, f.items[0]["status"], f.items[0]["got"]),
-                         (SPEND, "not returned", "listing", "only a listing returned it"))
+                         (SPEND, "no_trace", "listing", "only a listing returned it"))
         self.assertIn("q (needed a listing: only a listing returned it)", "\n".join(diagnose_search.lines(f)))
 
     def test_a_question_the_first_search_served_has_no_finding(self):
@@ -121,10 +121,85 @@ class NeverAskedOwner(unittest.TestCase):
 
     def test_searches_an_answerer_sent_make_it_the_agents_skills(self):
         f = self.never_asked("run")
-        self.assertEqual((f.cause, f.code, f.owner), ("never asked", "NEVER-ASKED", "agent-skill"))
+        self.assertEqual((f.cause, f.code, f.owner), ("never_asked", "NEVER-ASKED", "agent-skill"))
 
     def test_searches_authored_in_the_set_make_it_the_sets(self):
         self.assertEqual(self.never_asked("set").owner, "dataset")
+
+
+def traced(payload, picking, targets):
+    """`payload` with the server's own trace of the search: `targets` is [(type, text, [(id, picked)])],
+    each target's candidates in rank order. Every candidate's source is kept and offers it."""
+    sources = sorted({c.split(":")[1] for _, _, cs in targets for c, _ in cs})
+    return {**payload, "judge_model": "a-model" if picking == "judged" else "off", "retrieval_trace_full": {"fcj": {
+        "search": [{"target_index": i, "target_type": kind, "text": text, "lists": {},
+                    "candidates": [{"id": c, "rank": n, "ranks": {"close": n, "keyword": n}}
+                                   for n, (c, _) in enumerate(cs, 1)]} for i, (kind, text, cs) in enumerate(targets)],
+        "group": {"kept": [{"source": src, "offers": {str(i): [{"id": c} for c, _ in cs if c.split(":")[1] == src]
+                                                      for i, (_, _, cs) in enumerate(targets)}} for src in sources]},
+        "rerank": {"mode": picking, "sources": [
+            {"source": src, "picks": [{"target_index": i, "ids": [c for c, got in cs if got and c.split(":")[1] == src]}
+                                      for i, (_, _, cs) in enumerate(targets)]} for src in sources]}}}}
+
+
+class WithTheServersTrace(unittest.TestCase):
+    """The first search's own trace says where the needed field ranked and what cut it, so the cause is
+    one of the list's (diagnose_rules.SEARCH_CAUSES), with the trace's row as evidence."""
+    NAME, CODE, BIRDS = ("dimension:observations:species.common_name", "dimension:observations:species.species_level_code",
+                         "measure:observations:birds_counted")
+
+    def check(self, returned, picking, targets, needs, **route_more):
+        def send(args):
+            return traced(fixtures.response(*returned, text="species name"), picking, targets)
+        w = values.Workload(set_name="s", version="v", items=[
+            {"qid": "q", "question": "q", "split": "dev", "searchesFrom": "run", "tries": [{"run": "run-1", "calls": [
+                call(*[(kind, text) for kind, text, _ in targets])]}]}])
+        m = measure_search.measure(w.items, SUBJECT, w.id, send)
+        r = values.Routes(workload_id=w.id, subject_id=SUBJECT.id, content_hash="h", items=[
+            {"qid": "q", "golden_sha": "", "state": "reproduces", "missing": [],
+             "routes": [route("observations", needs, **route_more)]}])
+        sc = score_search.score(m, values.Golden(workload_id=w.id, items=[{"qid": "q"}]), w, routes=r)
+        return diagnose_search.diagnose(sc, m, routes=r)
+
+    def test_a_field_nobody_asked_for_goes_with_the_field_the_search_returned(self):
+        [f] = self.check([self.NAME, self.BIRDS], "judged",
+                         [("dimension", "species name", [(self.NAME, True), (self.CODE, False)]),
+                          ("measure", "count of birds", [(self.BIRDS, True)])], [self.CODE, self.BIRDS])
+        self.assertEqual((f.need, f.cause, f.code, f.owner), (self.CODE, "never_asked", "NEVER-ASKED", "model"))
+        [it] = f.items
+        self.assertEqual(it["with"], self.NAME)
+        self.assertEqual(it["rows"], ['ranked 2 for dimension "species name" (cosine rank 2, keyword rank 2): '
+                                      "not picked by the server's model"])
+        shown = "\n".join(diagnose_search.lines(f))
+        self.assertIn("never_asked (no search asked for it)", shown)
+        self.assertIn(f"the search returned {self.NAME} for that target", shown)
+
+    def test_a_field_the_model_picked_and_the_response_did_not_hold_is_the_server_s(self):
+        [f] = self.check([self.NAME], "judged",
+                         [("dimension", "species name", [(self.NAME, True), (self.CODE, True)])], [self.CODE])
+        self.assertEqual((f.cause, f.code, f.owner), ("server_cut", "RETRIEVAL", "retrieval"))
+
+    def test_a_route_that_tests_a_joined_field_for_no_match(self):
+        site = "dimension:observations:sites.site_id"
+        [f] = self.check([self.BIRDS], "judged", [("measure", "count of birds", [(self.BIRDS, True)])],
+                         [site, self.BIRDS], query="run: observations -> { where: sites.site_id is null }")
+        self.assertEqual((f.need, f.cause, f.items[0]["test"]), (site, "needs_absence", "sites.site_id is null"))
+
+    def test_with_no_routes_value_the_trace_still_names_the_cause(self):
+        """box.py diagnose on a Scorecard whose Routes value is not at hand: no cause is read from a route."""
+        def send(args):
+            return traced(fixtures.response(self.NAME, text="species name"), "unjudged",
+                          [("dimension", "species level code", [(self.NAME, True), (self.CODE, False)])])
+        w = values.Workload(set_name="s", version="v", items=[
+            {"qid": "q", "question": "q", "split": "dev", "tries": [{"run": "run-1", "calls": [
+                call(("dimension", "species level code"))]}]}])
+        m = measure_search.measure(w.items, SUBJECT, w.id, send)
+        r = values.Routes(workload_id=w.id, subject_id=SUBJECT.id, content_hash="h", items=[
+            {"qid": "q", "golden_sha": "", "state": "reproduces", "missing": [], "routes": [route("observations", [self.CODE])]}])
+        sc = score_search.score(m, values.Golden(workload_id=w.id, items=[{"qid": "q"}]), w, routes=r)
+        [f] = diagnose_search.diagnose(sc, m)
+        self.assertEqual(f.cause, "ranked_below_cut")
+        self.assertIn("below the top hits a server with no model serves", f.items[0]["said"])
 
 
 class Copies(unittest.TestCase):
@@ -147,15 +222,15 @@ class Copies(unittest.TestCase):
         _, sc, found = self.check("differs")
         self.assertEqual(sc.items[0]["status"], "never")
         self.assertEqual({(f.need, f.cause, f.code) for f in found},
-                         {(fixtures.SALES, "only on a copy that gives another answer", "SCOPE"),
-                          (self.DATE, "only on a copy that gives another answer", "SCOPE")})
+                         {(fixtures.SALES, "copy_gives_another_answer", "SCOPE"),
+                          (self.DATE, "copy_gives_another_answer", "SCOPE")})
 
     def test_a_source_the_route_does_not_run_on_is_a_plain_sibling(self):
         _, sc, found = self.check("fails")
         self.assertEqual(sc.items[0]["status"], "never")
         # The measure it asked for came back on the other source; it sent no search for the date at all.
         self.assertEqual({(f.need, f.cause) for f in found},
-                         {(fixtures.SALES, "only under a sibling source"), (self.DATE, "never asked")})
+                         {(fixtures.SALES, "sibling_won"), (self.DATE, "never_asked")})
 
     def test_a_copy_that_could_not_be_checked_is_not_judged_and_no_finding(self):
         _, sc, found = self.check("unchecked")
@@ -170,7 +245,7 @@ class WhatTheConductorIsShown(unittest.TestCase):
     def test_a_hidden_question_is_counted_and_named_nowhere(self):
         f = values.Finding(
             instrument="search", scorecard_id="sc-1", measurement_id="ms-1", need="measure:s:total",
-            cause="not returned", code="NOT-RETURNED", owner="model",
+            cause="no_trace", code="NOT-RETURNED", owner="model",
             items=[{"qid": "q-dev", "status": "never", "siblings": [],
                     "searches": [{"target_type": "measure", "search_text": "total sales", "first_hits": []}]},
                    {"qid": "q-held", "status": "never", "siblings": ["measure:t:total"],

@@ -3107,6 +3107,9 @@ export function searchStatusOf(status, lacks = '') {
 }
 /** Whether a status counts as found: the first search of every stored try put everything on one source. */
 export const searchFound = (s) => searchRules().found.includes(s)
+/** The causes Diagnose named for one question (`search_finding_causes.causes`: cause codes joined by "; "), each in the rules' words (diagnose_rules.SEARCH_CAUSES). A code the rules do not hold is shown as it is. */
+export const searchCauseWords = (causes) => String(causes || '').split(';').map((c) => c.trim()).filter(Boolean)
+  .map((c) => searchRules().causes?.[c]?.words || c.replace(/_/g, ' ')).join('; ')
 /** A status's tone on a page: good when found by the first search, watch when a later search or a listing got it, bad when never, quiet when there was nothing to judge. */
 export const searchTone = (s) => (searchFound(s) ? 'good' : s === 'later_search' || s === 'listing' ? 'watch' : s === 'never' ? 'bad' : 'quiet')
 /** The statuses in the order a person reads them: the search outcomes, best first, then not judged. */

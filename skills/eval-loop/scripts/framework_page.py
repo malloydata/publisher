@@ -44,9 +44,10 @@ BOXES = [
     ("Compare", "The series over tries. A question whose golden's fixed part changed since the run's first pin is "
                 "set aside for the rest of the run. The overfit note.",
      ["compare_rules.SERIES_READINGS", "compare_rules.OVERFIT_WORDS"]),
-    ("Diagnose", "Where to look for a failure, and the failure groups over its cause codes. Reading the model "
-                 "is Diagnose with a model version as its input and no scores.",
-     ["diagnose_rules.EVIDENCE", "diagnose_rules.FAILURE_GROUPS", "diagnose_rules.CODES_OUTSIDE_GROUPS"]),
+    ("Diagnose", "Where to look for a failure, the failure groups over its cause codes, and the causes of a "
+                 "search miss. Reading the model is Diagnose with a model version as its input and no scores.",
+     ["diagnose_rules.EVIDENCE", "diagnose_rules.FAILURE_GROUPS", "diagnose_rules.CODES_OUTSIDE_GROUPS",
+      "diagnose_rules.SEARCH_CAUSES"]),
     ("Propose", "The kinds of edit, the attested-source rule, the checks a curate edit needs, and refusing an "
                 "edit once the sign-off setting changed",
      ["propose_rules.KINDS_OF_EDIT", "propose_rules.NEEDS_ATTESTED_SOURCE", "propose_rules.EDIT_CHECKS"]),
@@ -102,8 +103,13 @@ def tables() -> dict[str, str]:
                           v["example"]] for k, v in groups]),
         "codes": table(["#", "Cause codes in it"],
                        [[k, ", ".join(f"`{c}`" for c in v["codes"])] for k, v in groups]),
-        "outside": table(["Cause code", "Why it is in no group"],
-                         [[f"`{c}`", r] for c, r in d.CODES_OUTSIDE_GROUPS.items()]),
+        # Codes that share a reason share a row.
+        "outside": table(["Cause codes", "Why they are in no group"],
+                         [[", ".join(f"`{c}`" for c, x in d.CODES_OUTSIDE_GROUPS.items() if x == r), r]
+                          for r in dict.fromkeys(d.CODES_OUTSIDE_GROUPS.values())]),
+        "search_causes": table(["Cause of a search miss", "In words", "Owner", "Edits that act on it"],
+                               [[f"`{k}`", v["words"][0].upper() + v["words"][1:], d.OWNER_WORDS[v["owner"]],
+                                 ", ".join(v["edits"]) or "None"] for k, v in d.SEARCH_CAUSES.items()]),
         "kinds": table(["#", "Kind", "What it does", "Needs an attested source?", "Extra checks"],
                        [[k, v["words"], v["does"], v["source"], v["checks"]] for k, v in kinds.items()]),
         "edit_checks": table(["Kind", "What a script checks once the agent made the edit"],

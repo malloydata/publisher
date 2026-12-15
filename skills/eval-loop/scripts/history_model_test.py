@@ -610,7 +610,7 @@ class SearchLoop(unittest.TestCase):
                                  "base_found_share, candidate_found_share, items_same from {x}"),
                          f"{c.id},say spend,dropped,0.5,0.5,4")
         self.assertEqual(run_sql(self.d, "finding", "select cause, need, owner, qids from {x} order by cause"),
-                         "not returned,measure:customers:total_spend,model,missed")
+                         "no_trace,measure:customers:total_spend,model,missed")
 
 
 if __name__ == "__main__":

@@ -284,6 +284,11 @@ OLD_REASONS = {"key_read": "golden_read", "doubted_key": "doubted_golden", "key_
                # Until 2026-12-15 the search rule's conditions said a question moved up or down a "ladder".
                "no_question_moved_down": "no_question_got_worse", "a_question_moved_up": "a_question_got_better"}
 OLD_GATES = {"leaked_key": "leaked_golden"}
+# A search finding's cause before the causes were one list (diagnose_rules.SEARCH_CAUSES). An old check
+# held no trace, so "not returned" is what the list calls no_trace.
+OLD_SEARCH_CAUSES = {"not returned": "no_trace", "never asked": "never_asked",
+                     "only under a sibling source": "sibling_won",
+                     "only on a copy that gives another answer": "copy_gives_another_answer"}
 OLD_VERDICTS = {"wrong": "no_match", "refused_wrongly": "no_match", "near_match": "no_match"}
 # "Near match" is no outcome now (score_rules.TRY_OUTCOMES): close is wrong. An
 # old near match becomes wrong with the tag "just outside the tolerance",
@@ -555,6 +560,8 @@ def convert_row(table: str, r: dict, ctx: dict) -> dict:
     if table == "step" and r.get("event") == "ended" and r.get("status") == "stopped" \
             and r.get("reason") in record.NORMAL_END_REASONS:
         r["status"] = "done"
+    if table == "finding" and r.get("instrument") == "search" and r.get("cause") in OLD_SEARCH_CAUSES:
+        r["cause"] = OLD_SEARCH_CAUSES[r["cause"]]
     if table == "decision" and r.get("failed_rules"):
         r["failed_rules"] = ",".join(OLD_REASONS.get(c, c) for c in str(r["failed_rules"]).split(","))
     if table == "candidate" and r.get("gates"):

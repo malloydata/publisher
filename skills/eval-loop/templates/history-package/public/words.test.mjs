@@ -1855,6 +1855,19 @@ test('the app says a measurement the way R does, and names what is neither right
   assert.equal(qualityScoreLine([one]), 'At the latest measurement: the rate is 8 of 10 (80%).')
 })
 
+test('the cause of a search miss is said in the rules’ words, never as its code', async () => {
+  const { searchCauseWords } = await import('./words.js')
+  const rules = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
+  assert.equal(searchCauseWords('never_asked'), rules.search.causes.never_asked.words)
+  assert.equal(searchCauseWords('never_asked; sibling_won'), `${rules.search.causes.never_asked.words}; ${rules.search.causes.sibling_won.words}`)
+  // A code the rules do not hold is shown, without its underscores, and nothing is said of nothing.
+  assert.equal(searchCauseWords('some_new_cause'), 'some new cause')
+  assert.equal(searchCauseWords(''), '')
+  for (const c of ['asked_other_kind', 'never_asked', 'ranked_below_cut', 'sibling_won', 'not_indexed', 'needs_absence', 'outside_data', 'server_cut', 'no_trace']) {
+    assert.ok(rules.search.causes[c].words && rules.search.causes[c].owner && rules.search.causes[c].fix, c)
+  }
+})
+
 // ---- The search check ----
 test('the search check is said from rules.json and the stored rows, and a record without one says so once', async () => {
   const { NO_SEARCH_CHECK, LOOPS_LINE, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchCountLine, avoidedLine, searchStateWords, searchCard, WAITING_LABEL } = await import('./words.js')

@@ -9,34 +9,28 @@ no golden and edits nothing.
 A Finding is about a FIRST SEARCH that fell short. For each try whose first
 search did not put every field of one route on one source (the try needed a
 later search or a listing, or never got its fields), it names the cause of
-each field the first search lacked, in Score's words, and groups the items
-that share a field and a cause into one Finding. The fields are those of the
-route the try's reading names (Score's `first_missing`). The code and owner
-are eval-diagnose's (its SKILL.md tables), and each Finding stores its
-failure group (diagnose_rules.group_of):
+each field the first search lacked, and groups the items that share a field
+and a cause into one Finding. The fields are those of the route the try's
+reading names (Score's `first_missing`).
 
-  cause                         code           owner
-  not returned                  NOT-RETURNED   model     a search of its kind was sent
-  never asked                   NEVER-ASKED    (below)   the first search sent no target of its kind
-  only under a sibling source   SCOPE          model     the same name came back on another source only:
-                                                         the right field from the wrong source
-  only on a copy that gives     SCOPE          model     it came back only on a published source built on
-  another answer                                         the route's source, where the route's query gives
-                                                         another value: a hazard
+The causes are one fixed list, diagnose_rules.SEARCH_CAUSES, and the rule
+that picks one is diagnose_rules.search_cause. This file hands that rule what
+the record holds for the try's first search: its targets, the server's own
+trace of it (each target's candidates, with where the field ranked and what
+cut it), the route, and the field's stored facts. Each cause brings its
+eval-diagnose code, its owner and the kinds of edit that can act on it. A
+check of a server that sends no trace says so in the cause (`no_trace`) and
+reads what the calls alone show.
 
 Each item says how the try got the field in the end (`got`): by a later
 search, by a listing, or never. A listing is the sign of a search failure
-worth fixing: it does not scale to a large package.
+worth fixing: it does not scale to a large package. It also holds the
+evidence in one line (`said`) and the trace's rows about the field (`rows`).
 
 A field that came back on a published source built on the route's source,
 where the route's query gives the golden's value, is no finding: that source
 is another route for the question (golden_rules, "a route on a copy of its
 source"), and the try is read as found there.
-
-`never asked` is owned by whoever chose the searches
-(diagnose_rules.never_asked_owner): `agent-skill` when they are what an
-answerer sent in a run, so the agent did not ask; `dataset` when they were
-authored in the set.
 
 Per item a Finding says which searches of the first call could return the
 field, the first hits each returned in its place, and the same field on
@@ -57,21 +51,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from boxes import measure_search, score_rules, values
-from boxes.diagnose_rules import SEARCH_HAZARD_CAUSE, finding_group, never_asked_owner
+from boxes import diagnose_rules, measure_search, score_rules, values
+from boxes.diagnose_rules import SEARCH_HAZARD_CAUSE, finding_group, sibling_field
 
 import search_rows  # noqa: E402
 from score_retrieval import KINDS_BY_TARGET, split_entity, target_hits  # noqa: E402
 
 INSTRUMENT = "search"
 FIRST_HITS = 3
-# Cause -> (eval-diagnose code, owner), in the order Findings of equal size are listed.
-CAUSES = {
-    "not returned": ("NOT-RETURNED", "model"),
-    "never asked": ("NEVER-ASKED", "dataset"),  # the set's; diagnose_rules.never_asked_owner for a run's
-    "only under a sibling source": ("SCOPE", "model"),
-    SEARCH_HAZARD_CAUSE: ("SCOPE", "model"),
-}
+# Cause -> (eval-diagnose code, owner), in the order Findings of equal size are listed: the list's own
+# (diagnose_rules.SEARCH_CAUSES). The owner of a field no search asked for is search_owner's.
+CAUSES = {name: (c["code"], c["owner"]) for name, c in diagnose_rules.SEARCH_CAUSES.items()}
 HAZARD_CAUSE = SEARCH_HAZARD_CAUSE
 # The search outcomes a Finding is raised for: the first search fell short.
 FELL_SHORT = tuple(k for k in score_rules.SEARCH_OUTCOMES if k != "first_search")
@@ -146,14 +136,6 @@ def searches_for(need: str, event: dict[str, Any] | None) -> list[dict[str, Any]
             or kinds == {"field"}]
 
 
-def sibling_field(need_id: str, other: str) -> bool:
-    """The same kind and name on another source, or the field a joined path names
-    (`order_items:customers.customer_id` is `customers:customer_id`)."""
-    nk, _, nn = split_entity(need_id)
-    ok, osrc, on = split_entity(other)
-    return other != need_id and (nk == ok or nk == "field") and (nn == on or nn == f"{osrc}.{on}")
-
-
 def siblings(need: str, event: dict[str, Any] | None) -> list[str]:
     """Fields one call returned that are the needed field on another source."""
     returned = ((event or {}).get("rankedSummary") or {}).get("entityIds") or []
@@ -183,45 +165,85 @@ def model_facts(need: str, m: values.Measurement, fields: list[dict[str, Any]] |
     }
 
 
-def causes(reading: dict[str, Any], events: list[dict[str, Any]]) -> list[tuple[str, str, dict[str, Any]]]:
+def first_targets(first: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The targets of a try's first search as the cause rule reads them: each {"index", "type", "text",
+    "kinds"}. The trace's own, when the call holds one (the server numbers them); else the call's, in order."""
+    def kinds(t: str | None) -> list[str]:
+        return sorted(KINDS_BY_TARGET.get(str(t or "").lower(), set()))
+    trace = (first or {}).get("trace") or {}
+    if trace.get("targets"):
+        return [{"index": t.get("index"), "type": t.get("type"), "text": t.get("text"), "kinds": kinds(t.get("type"))}
+                for t in trace["targets"]]
+    return [{"index": n, "type": t.get("target_type"), "text": t.get("search_text"), "kinds": kinds(t.get("target_type"))}
+            for n, t in enumerate(search_rows.targets_of(first or {}))]
+
+
+def first_candidates(first: dict[str, Any] | None) -> list[dict[str, Any]] | None:
+    """The trace's rows of a try's first search, each with its target's index; None when the call holds
+    no trace."""
+    trace = (first or {}).get("trace")
+    if not trace or not trace.get("targets"):
+        return None
+    return [{**c, "target_index": t.get("index")} for t in trace["targets"] for c in t.get("candidates") or []]
+
+
+def route_of(reading: dict[str, Any], routes: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The route a try's reading names, from the question's item of the Routes value; None with none."""
+    at, have = reading.get("route"), (routes or {}).get("routes") or []
+    return have[at] if isinstance(at, int) and 0 <= at < len(have) else None
+
+
+def causes(reading: dict[str, Any], events: list[dict[str, Any]], routes: dict[str, Any] | None = None,
+           fields: list[dict[str, Any]] | None = None) -> list[tuple[str, str, dict[str, Any]]]:
     """(cause, need, evidence) for each field the first search of one try
-    did not put on the route's source. `reading` is the try's (Score's);
-    `events` the calls it was read from."""
+    did not put on the route's source (diagnose_rules.search_cause).
+    `reading` is the try's (Score's); `events` the calls it was read from;
+    `routes` the question's item of the Routes value; `fields` the served
+    model's stored fields."""
     first = first_search(events)
-    asked = {k for t in search_rows.targets_of(first or {})
-             for k in KINDS_BY_TARGET.get(str(t.get("target_type") or "").lower(), set())}
+    targets, rows = first_targets(first), first_candidates(first)
+    route = route_of(reading, routes)
+    trace = (first or {}).get("trace") or {}
+    picking = trace.get("picking") or ""
+    returned = ((first or {}).get("rankedSummary") or {}).get("entityIds") or []
+    # The sentences of each field's doc the index does not hold, when the server's trace reports what it
+    # indexed (measure_rules.trace_of, `not_indexed`); else the skill's own reading of the stored doc.
+    reported = trace.get("not_indexed")
     out = []
     for need in reading.get("first_missing") or []:
-        kind = split_entity(need)[0]
-        hazard = (reading.get("hazards") or {}).get(need)
-        if hazard:
-            # It came back, on a copy of its source where the same query gives another value.
-            cause, sib = HAZARD_CAUSE, [hazard]
-        elif first is None or (kind not in asked and kind != "field"):
-            cause, sib = "never asked", siblings(need, first)
-        elif siblings(need, first):
-            cause, sib = "only under a sibling source", siblings(need, first)
-        else:
-            cause, sib = "not returned", []
-        out.append((cause, need, {"searches": searches_for(need, first), "siblings": sib,
-                                  "got": GOT_WORDS[reading["search_outcome"]], "run": reading.get("run") or "",
-                                  "fell_short": reading.get("fell_short")}))
+        # A group of alternatives is read by its first member that names a field.
+        one = next((m for m in members(need) if ":" in m), need)
+        fact = field_of(one, fields or []) or {}
+        sentences = next((v for k, v in (reported or {}).items() if score_rules.same_field(one, k)), "") \
+            if reported is not None else str(fact.get("rule_sentences") or "")
+        got = diagnose_rules.search_cause(
+            one, targets=targets, candidates=rows, route=route, picking=picking,
+            rule_sentences=sentences, index_reported=reported is not None,
+            hazard=(reading.get("hazards") or {}).get(need) or "", returned=returned, searched=first is not None,
+            warnings=(first or {}).get("warnings") or [])
+        out.append((got["cause"], need, {
+            "searches": searches_for(need, first), "siblings": got["siblings"] or siblings(need, first),
+            "got": GOT_WORDS[reading["search_outcome"]], "run": reading.get("run") or "",
+            "fell_short": reading.get("fell_short"), "said": got["said"], "rows": got["rows"],
+            **{k: got[k] for k in ("with", "target", "test", "sentences", "warnings") if got[k]}}))
     return out
 
 
 def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",
-             fields: list[dict[str, Any]] | None = None) -> list[values.Finding]:
+             fields: list[dict[str, Any]] | None = None, routes: values.Routes | None = None) -> list[values.Finding]:
     """One Finding per (field the first search lacked, cause), largest first.
     Every item with a try whose first search fell short is in at least one.
-    An item is named once on a Finding, by its lowest try that shows the
+    An item is named once on a Finding, by its worst try that shows the
     cause. `fields` are the served model's fields Pin stored for the Subject
-    (Store.subject_fields), or None."""
+    (Store.subject_fields), or None; `routes` the Routes value the Scorecard
+    read, or None: without it no cause is read from a route's query or state."""
     if sc.instrument != INSTRUMENT or m.instrument != INSTRUMENT:
         raise ValueError(f"Refused: this Diagnose is for the {INSTRUMENT} instrument, got a {sc.instrument} "
                          f"scorecard and a {m.instrument} measurement.")
     if sc.measurement_id != m.id:
         raise ValueError(f"Refused: scorecard {sc.id} scored measurement {sc.measurement_id}, not {m.id}.")
     by_qid = {it["qid"]: it for it in m.items}
+    by_route = {x["qid"]: x for x in (routes.items if routes else [])}
     groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for v in sc.items:
         item = by_qid.get(v["qid"]) or {"qid": v["qid"]}
@@ -234,8 +256,8 @@ def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",
             if t["search_outcome"] not in FELL_SHORT:
                 continue
             events = (tried[n].get("calls") or []) if n < len(tried) else []
-            for cause, need, evidence in causes(t, events):
-                owner = never_asked_owner(item.get("searches_from")) if cause == "never asked" else CAUSES[cause][1]
+            for cause, need, evidence in causes(t, events, by_route.get(v["qid"]), fields):
+                owner = diagnose_rules.search_owner(cause, item.get("searches_from"), evidence.get("with") or "")
                 named = groups.setdefault((need, cause, owner), [])
                 if all(i["qid"] != v["qid"] for i in named):
                     named.append({"qid": v["qid"], "status": t["search_outcome"], **evidence})
@@ -251,7 +273,8 @@ def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",
 def lines(f: values.Finding, hidden: frozenset[str] | set[str] = frozenset()) -> list[str]:
     """A Finding in plain words, for box.py. A question in `hidden` (a held-out one, when the conductor
     reads this) is counted, and never named with its status, its searches or what came back."""
-    head = f"{f.id}: {f.cause}: {f.need} ({len(f.items)} item(s); " \
+    words = (diagnose_rules.SEARCH_CAUSES.get(f.cause) or {}).get("words")
+    head = f"{f.id}: {f.cause}" + (f" ({words})" if words else "") + f": {f.need} ({len(f.items)} item(s); " \
            + (f"{f.code}, " if f.code else "") + f"owner {f.owner})"
     out = [head]
     for it in f.items:
@@ -259,6 +282,8 @@ def lines(f: values.Finding, hidden: frozenset[str] | set[str] = frozenset()) ->
             continue
         label = (score_rules.SEARCH_OUTCOME_WORDS.get(it["status"]) or {}).get("label") or it["status"]
         out.append(f"  {it['qid']} ({label}" + (f": {it['got']}" if it.get("got") else "") + ")")
+        if it.get("said"):
+            out.append(f"    {it['said']}")
         for s in it["searches"]:
             out.append(f"    {s['target_type']} \"{s['search_text']}\": first hits "
                        + (", ".join(s["first_hits"]) or "nothing"))

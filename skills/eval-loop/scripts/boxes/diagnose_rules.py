@@ -71,59 +71,387 @@ ANSWER_OWNER = {"never_asked": "agent-skill", "no_coverage": "model", "not_decli
                 "not_returned": "", "coverage_unknown": "", "delivered_wrong": "", "no_entities": ""}
 
 
-# Who owns a need the search check's searches never asked for, by where
-# those searches came from (boxes/chain.searched_workload): an answerer's own
-# searches in a run mean the agent did not ask (its skills); searches
-# authored in the set mean the set is missing one (dataset).
+# ------------------------------------------------------------ why a first search fell short
+# THE CAUSES OF A SEARCH MISS, one fixed list (SEARCH_CAUSES). A first search fell short when it did not
+# put every field of one route on one source. For each field it lacked, Diagnose names one cause from what
+# the record holds: the try's calls, the route, the model's stored fields, and the server's own trace of
+# that search (measure_rules.trace_of), which says where the field ranked for each target and what cut
+# it. A script decides it (`search_cause`), and the evidence it quotes is the trace's rows. What a script
+# cannot tell is said on the cause (`judge`): an agent or a person settles that before an edit is aimed.
+#
+# Each cause names:
+#   words         the cause in a few plain words
+#   when          the evidence that proves it
+#   code          eval-diagnose's code for it (the tables of its SKILL.md)
+#   owner         who fixes it (OWNERS): the model, the question (`dataset`), the server (`retrieval`)
+#   edits         the kinds of edit that can act on it (propose_rules.KINDS_OF_EDIT), best first; none
+#                 when no edit to the model's files can
+#   fix           the generic fix (malloy-modeling's reference/same-answer-every-time.md has each as a habit)
+#   search_check  whether the search check can see the fix: it sends the searches the stored tries
+#                 sent, so it sees a fix that changes what those searches return, and not one that
+#                 changes what an agent asks for
+#   judge         what the script cannot tell, "" when the evidence is whole
+SEARCH_CAUSES: dict[str, dict[str, Any]] = {
+    "server_cut": {
+        "words": "the server picked it and left it out of the response",
+        "when": "the trace says the server's model picked the field for a target (or the response's own cut "
+                "is named), and the response did not hold it",
+        "code": "RETRIEVAL", "owner": "retrieval", "edits": (),
+        "fix": "not a model fix: report it to whoever runs the search tool, with the trace row",
+        "search_check": False, "judge": ""},
+    "outside_data": {
+        "words": "the question asks past what the data holds, and the search never looked",
+        "when": "the route only runs (the golden holds no value to compare with, because the data does not "
+                "cover the period or thing asked), and the first search sent no target that returned the "
+                "field that shows it",
+        "code": "ASSUMED", "owner": "model", "edits": ("describe",),
+        "fix": "say on the source which period and which things the data holds, so an agent looks before it "
+               "answers",
+        "search_check": False, "judge": ""},
+    "needs_absence": {
+        "words": "the answer tests for no match through a join",
+        "when": "the route's query tests a joined field for null (`sites.site_id is null`), and that field is "
+                "the one the first search lacked",
+        "code": "RULE_UNWRITTEN", "owner": "model", "edits": ("structure",),
+        "fix": "a yes/no dimension on the source people query that says whether the match exists, so nobody "
+               "writes a no-match join",
+        "search_check": True, "judge": ""},
+    "not_indexed": {
+        "words": "the sentence that says what it is, is not in the search index",
+        "when": "no model is configured on the server, the field ranked below the cut, and a sentence of its "
+                "#(doc) holds a word that files it as a rule (\"only\", \"must\", \"always\", \"never\"), which "
+                "such a server leaves out of the index",
+        "code": "NOT-RETURNED", "owner": "model", "edits": ("describe",),
+        "fix": "keep the sentence that says what the field is first, in the words people search with, and free "
+               "of rule words; put the rule in a second sentence",
+        "search_check": True, "judge": ""},
+    "sibling_won": {
+        "words": "the same field on another source was served in its place",
+        "when": "a target asked for it (its words name it, or nothing on its source ranked above it), it was "
+                "not served, and a field of the same name on another source was",
+        "code": "SCOPE", "owner": "model", "edits": ("describe", "curate", "structure"),
+        "fix": "say on each of the two which rows it counts; or publish one (index.malloy); a joined field "
+               "served only under its own source takes a dimension on the source people query",
+        "search_check": True,
+        "judge": "a field of the same meaning under another name is not seen by the script: only the same name is"},
+    "ranked_below_cut": {
+        "words": "search found it and the response cut it",
+        "when": "a target asked for it (its words name it, or nothing on its source ranked above it), it was a "
+                "candidate, and the response cut it: below the top hits a server with no model serves, not "
+                "picked by the server's model, or its source not kept",
+        "code": "NOT-RETURNED", "owner": "model", "edits": ("describe", "index"),
+        "fix": "put the words people search with in the first sentence of its #(doc); #(index) when a value "
+               "names it",
+        "search_check": True, "judge": ""},
+    "asked_other_kind": {
+        "words": "the search asked for it as another kind of field",
+        "when": "the field is a dimension, no dimension target asked for it, and a measure target whose words "
+                "share its name returned nothing the route reads; or the reverse",
+        "code": "WRONG-TYPE-OR-SCOPE", "owner": "model", "edits": ("structure",),
+        "fix": "add the field of the kind people ask for (a measure for an aggregate people name: the largest, "
+               "the smallest, the average of a per-row count), and keep the other",
+        "search_check": True,
+        "judge": "whether the target meant this field is read from shared words, not from meaning"},
+    "never_asked": {
+        "words": "no search asked for it",
+        "when": "no target of its kind names it or ranked it in the top ranks with nothing of its source "
+                "above it. When a field of its source was served for the target it ranked best under, it "
+                "goes with that field (the finding says which)",
+        "code": "NEVER-ASKED", "owner": "model", "edits": ("structure", "describe"),
+        "fix": "a dimension that means the whole thing people name, so nobody has to know the second field; "
+               "or name the second field in the first sentence of the #(doc) of the field people search for",
+        "search_check": True,
+        "judge": "whether the two fields always go together is a judgement: the script sees only which field "
+                 "the search returned in its place"},
+    "no_trace": {
+        "words": "a search of its kind was sent and it did not come back; the check holds no trace of why",
+        "when": "the server sent no trace of its ranking (an older or a hosted server), a target of the field's "
+                "kind was sent, and the field did not come back on any source",
+        "code": "NOT-RETURNED", "owner": "model", "edits": ("describe", "index"),
+        "fix": "the words people search with in the field's #(doc), or #(index) when a value names it",
+        "search_check": True, "judge": "with no trace nothing says where it ranked or what cut it"},
+    "copy_gives_another_answer": {
+        "words": "it came back only on a copy of its source that gives another answer",
+        "when": "the field came back only on a published source built on the route's source, where the "
+                "route's own query ran and gave another value",
+        "code": "SCOPE", "owner": "model", "edits": ("curate", "describe"),
+        "fix": "take that source out of what the package publishes (index.malloy), or say on it which rows "
+               "it holds",
+        "search_check": True, "judge": ""},
+}
+# The cause of a field that came back only on a copy where the route's own query gives another value
+# (score_search.hazards): read from the try's reading, not from the trace.
+SEARCH_HAZARD_CAUSE = "copy_gives_another_answer"
+# Who owns a field no search asked for when nothing that was served goes with it: whoever chose the
+# searches (boxes/chain.searched_workload). An answerer's own searches in a run mean the agent did not ask
+# (its skills); searches authored in the set mean the set is missing one (dataset).
 NEVER_ASKED_OWNER = {"run": "agent-skill", "set": "dataset"}
+# The owners whose findings an edit to the model's repository can close (propose_rules.ACTIONABLE_OWNERS
+# is the same list, kept there for Propose; a test holds the two equal).
+_MODEL_OWNERS = ("model", "package-skill")
+# How far down a target's candidates a field still counts as in its top ranks: the first ten of the
+# thirty the server keeps for a target. Chosen by judgement.
+SEARCH_TOP_RANKS = 10
+# The cuts of the server's last step, which writes the response: a field it cuts was picked first
+# (measure_rules.CUT_WORDS).
+RESPONSE_CUTS = ("later_source", "target_limit", "left_out")
+# Why a candidate was not served, in a few words (measure_rules.CUT_WORDS says each in full).
+SEARCH_CUT_SAID = {"top_hits": "below the top hits a server with no model serves",
+                   "not_picked": "not picked by the server's model",
+                   "source_not_kept": "its source was not kept",
+                   "not_offered": "its source did not offer it for this target",
+                   "later_source": "picked, then left out: a source after the first keeps two fields a target",
+                   "target_limit": "picked, then left out: a target returns eight fields at most",
+                   "left_out": "picked, and the response did not hold it"}
+# A response's `warnings` are text to quote beside a cause, never what decides one: their wording is not a
+# contract. The ones quoted are those that hold the words of a target of the field's kind.
+WARNING_QUOTED_CHARS = 300
+_WORD = re.compile(r"[a-z0-9]+")
+_SMALL_WORDS = frozenset("a an and at by for in is of on or per the to with".split())
 
 
-def never_asked_owner(searches_from: str | None) -> str:
-    """The owner of a search check's "never asked" need; a workload that does not say is the set's."""
-    return NEVER_ASKED_OWNER.get(searches_from or "set", "dataset")
+def never_asked_owner(searches_from: str | None, goes_with: str = "") -> str:
+    """The owner of a field no search asked for. The model's when a served field goes with it (`goes_with`):
+    a dimension that means the whole thing fixes it. Else whoever chose the searches: the agent's skills
+    for a run's, the set for its own; a workload that does not say is the set's."""
+    return "model" if goes_with else NEVER_ASKED_OWNER.get(searches_from or "set", "dataset")
 
 
-# The search check's causes an edit can be checked against by search
-# (boxes/diagnose_search.CAUSES): the field was asked for and did not come
-# back, came back only under a sibling source, or only on a copy of its
-# source that gives another answer. "Never asked" needs an answer run: the
-# agent or the set sent no such search.
-SEARCH_TESTABLE_CAUSES = ("not returned", "only under a sibling source", "only on a copy that gives another answer")
+def search_words(text: str | None) -> set[str]:
+    """The words of a search text or a field's name, as the cause rules compare them: lower case, small
+    words left out, and a plural or a past ending taken off ("birds counted" and `bird_count` share both
+    words)."""
+    out = set()
+    for w in _WORD.findall(str(text or "").lower().replace("_", " ")):
+        if w in _SMALL_WORDS:
+            continue
+        for end in ("ed", "es", "s"):
+            if len(w) > len(end) + 2 and w.endswith(end) and not w.endswith("ss"):
+                w = w[:-len(end)]
+                break
+        out.add(w)
+    return out
 
 
-def search_testable(cause: str | None) -> bool:
-    """Whether a search finding's cause is one an edit can be checked against by the search check."""
-    return cause in SEARCH_TESTABLE_CAUSES
+def _leaf(need: str) -> tuple[str, str, str]:
+    """(kind, source, the field's own name: the last part of its path) of an entity id."""
+    parts = str(need or "").split(":")
+    kind, src, path = (parts[0], parts[1], ":".join(parts[2:])) if len(parts) >= 3 else ("", "", parts[-1])
+    return kind, src, path.rsplit(".", 1)[-1]
 
 
-# Whether a search edit can act on one search finding (search_fixable): its
-# cause is one search can test, and some item sent a search of the needed
-# field's kind (diagnose_search.searches_for). With no such search, no edit
-# changes what the search check sees for that field. Paid run 4: customer_id
-# was "only named in a description", and no answerer sent a dimension search.
-# What would fix it is an answer-phase edit (a doc or guide that leads the
-# agent to ask for the field), checked by an answer run.
+def names_field(text: str | None, need: str) -> bool:
+    """Do a target's words name a field: every word of the field's own name is among them."""
+    name = search_words(_leaf(need)[2])
+    return bool(name) and name <= search_words(text)
+
+
+def sibling_field(need: str, other: str) -> bool:
+    """Is `other` the needed field on another source: the same kind and name there, or the field a joined
+    path names (`order_items:customers.customer_id` is `customers:customer_id`)."""
+    nk, ns, _ = _leaf(need)
+    ok, osrc, on = _leaf(other)
+    npath = ":".join(str(need).split(":")[2:])
+    opath = ":".join(str(other).split(":")[2:])
+    if other == need or osrc == ns or not (nk == ok or "field" in (nk, ok)):
+        return False
+    return npath == opath or npath == f"{osrc}.{opath}" or npath.rsplit(".", 1)[-1] == on and "." not in opath
+
+
+def absence_test(query: str | None, need: str) -> str:
+    """The test of a route's query that reads a joined field for no match (`sites.site_id is null`), when
+    `need` is that field; else "". A field read with no join in its path is not one."""
+    path = ":".join(str(need).split(":")[2:])
+    if "." not in path or not query:
+        return ""
+    m = re.search(rf"(?<![\w.]){re.escape(path)}\s+is\s+null\b|(?<![\w.]){re.escape(path)}\s*=\s*null\b", query, re.I)
+    return m.group(0) if m else ""
+
+
+def outside_data(route: dict[str, Any] | None) -> bool:
+    """Does a route say the data does not hold all that was asked: it only runs, and not on the judges'
+    word (golden_rules: a `runs` route with no value to reproduce, DATA_HOLDS)."""
+    return bool(route) and route.get("state") == "runs" and not route.get("attested_by")
+
+
+def quoted_warnings(warnings: Iterable[str] | None, texts: Iterable[str | None]) -> list[str]:
+    """The warnings of a response to quote in a finding's evidence: each that holds the words of one of
+    `texts` (the targets a field of this kind could have come back for), cut to WARNING_QUOTED_CHARS. No
+    cause is read from a warning's words."""
+    texts = [t for t in texts if t and len(t) >= 3]
+    return [" ".join(str(w).split())[:WARNING_QUOTED_CHARS] for w in warnings or [] if any(t in str(w) for t in texts)]
+
+
+def _row_said(row: dict[str, Any]) -> str:
+    ranks = ", ".join(f"{k} rank {row[c]}" for k, c in (("cosine", "cosine_rank"), ("keyword", "keyword_rank"))
+                      if row.get(c) is not None)
+    cut = SEARCH_CUT_SAID.get(row.get("cut_by") or "", "served" if row.get("served") else "not served")
+    return (f"ranked {row.get('rank')} for {row.get('target_type')} \"{row.get('target_text')}\""
+            + (f" ({ranks})" if ranks else "") + f": {cut}")
+
+
+def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidates: Iterable[dict[str, Any]] | None = None,
+                 route: dict[str, Any] | None = None, picking: str = "", rule_sentences: str = "",
+                 hazard: str = "", returned: Iterable[str] = (), searched: bool = True,
+                 warnings: Iterable[str] = (), index_reported: bool = False) -> dict[str, Any]:
+    """Why the first search of one try did not put `need` (an entity id on the route's source) there: one
+    of SEARCH_CAUSES, with the evidence. The first rule that holds decides.
+
+      targets         the first search's targets, each {"index", "type", "text", "kinds": the kinds of
+                      field it can return}; none when the try sent no search
+      candidates      the trace's rows for that search, each {"target_index", "rank", "id", "cosine_rank",
+                      "keyword_rank", "served", "picked_by_model", "cut_by"}; None when the call holds no trace
+      route           the route the try's reading names: its `source`, `needs`, `query`, `state`, `attested_by`
+      picking         how the fields of the answer were picked (judged by the model, unjudged)
+      rule_sentences  the sentences of the field's #(doc) the index does not hold: the server's own
+                      report when its trace gives one (`index_reported`), else the sentences a server
+                      with no model files as rules, by the skill's copy of its word list
+      hazard          the entity that came back on a copy that gives another answer (the reading's)
+      returned        the entity ids the response held (read only when there is no trace)
+      warnings        the response's warnings: one that holds the words of a target of the field's kind
+                      is quoted in the evidence. No cause is read from a warning
+
+    Returns {"cause", "rows": the trace rows about the field, in words, "with": the served field it goes
+    with, "siblings": the same field served on other sources, "target": the target of another kind,
+    "test": the absence test, "sentences": the sentences not indexed, "warnings": the response's
+    warnings quoted, "said": the evidence in one line}."""
+    kind, source, _ = _leaf(need)
+    targets = [dict(t) for t in targets]
+    by_index = {t.get("index"): t for t in targets}
+    out: dict[str, Any] = {"cause": "", "rows": [], "with": "", "siblings": [], "target": "", "test": "",
+                           "sentences": "", "warnings": [], "said": ""}
+    warned = quoted_warnings(warnings, [t.get("text") for t in targets
+                                        if kind in set(t.get("kinds") or [str(t.get("type") or "").lower()])
+                                        or kind == "field"])
+
+    def named(cause: str, said: str, **more: Any) -> dict[str, Any]:
+        # The response's own words are quoted where the response cut something: never for a route's cause.
+        quote = warned if cause not in (SEARCH_HAZARD_CAUSE, "outside_data", "needs_absence") else []
+        return {**out, **more, "cause": cause, "warnings": quote,
+                "said": said + (f"; the response says: \"{quote[0]}\"" if quote else "")}
+
+    def same(a: str, b: str) -> bool:
+        ka, kb = a.split(":")[0], b.split(":")[0]
+        return a.split(":")[1:] == b.split(":")[1:] and (ka == kb or "field" in (ka, kb))
+
+    def can_return(t: dict[str, Any]) -> bool:
+        kinds = set(t.get("kinds") or [str(t.get("type") or "").lower()])
+        return kind in kinds or kind == "field"
+
+    if hazard:
+        return named(SEARCH_HAZARD_CAUSE, f"it came back as {hazard}, where the route's query gives another value",
+                     siblings=[hazard])
+    if outside_data(route):
+        return named("outside_data", "the route only runs: the data does not hold all that was asked"
+                     + (f" ({route['note']})" if (route or {}).get("note") else "")
+                     + ", and the first search sent nothing that returned this field")
+    test = absence_test((route or {}).get("query"), need)
+    if test:
+        return named("needs_absence", f"the route tests `{test}`", test=test)
+    own = [t for t in targets if can_return(t)]
+    if candidates is None:
+        if not searched or not own:
+            return named("never_asked", "the first search sent no target of its kind" if searched
+                         else "the try sent no search")
+        sib = [r for r in returned if sibling_field(need, r)]
+        if sib:
+            return named("sibling_won", f"the same field came back as {', '.join(sib)}; the check holds no "
+                                        f"trace of where this one ranked", siblings=sib)
+        return named("no_trace", "a target of its kind was sent and it did not come back; the check holds no "
+                                 "trace of where it ranked")
+    rows = []
+    for c in candidates:
+        t = by_index.get(c.get("target_index")) or {}
+        rows.append({**c, "target_type": t.get("type"), "target_text": t.get("text")})
+    mine = sorted((r for r in rows if same(need, str(r.get("id")))),
+                  key=lambda r: (r.get("keyword_rank") is None, r.get("rank") or 0))
+    said = [_row_said(r) for r in mine]
+    picked = [r for r in mine if r.get("picked_by_model") is True or r.get("cut_by") in RESPONSE_CUTS]
+    if picked:
+        return named("server_cut", _row_said({**picked[0], "cut_by": picked[0].get("cut_by") if picked[0].get("cut_by")
+                                              in RESPONSE_CUTS else "left_out"}), rows=said)
+
+    def above(r: dict[str, Any]) -> list[dict[str, Any]]:
+        """The fields of the route's source served for r's target, ranked above r."""
+        return sorted((x for x in rows if x.get("target_index") == r.get("target_index") and x.get("served")
+                       and str(x.get("id")).split(":")[1:2] == [source] and (x.get("rank") or 0) < (r.get("rank") or 0)),
+                      key=lambda x: x.get("rank") or 0)
+
+    asked = [r for r in mine if names_field(r.get("target_text"), need)] \
+        or [r for r in mine if (r.get("rank") or 99) <= SEARCH_TOP_RANKS and not above(r)]
+    if asked:
+        r = asked[0]
+        sib = [str(x.get("id")) for x in rows if x.get("target_index") == r.get("target_index") and x.get("served")
+               and sibling_field(need, str(x.get("id")))]
+        # The server's own report of what it indexed stands whoever picks. The skill's copy of the word
+        # list holds only for a server with no model: with one, the model splits the doc and indexes it.
+        if rule_sentences and (index_reported or picking != "judged"):
+            how = "the server reports it is not in the index" if index_reported else "not in the index with no model"
+            return named("not_indexed", f"{_row_said(r)}; {how}: \"{rule_sentences}\"",
+                         rows=said, sentences=rule_sentences, siblings=sib)
+        if sib:
+            return named("sibling_won", f"{_row_said(r)}; served in its place: {', '.join(sib)}", rows=said,
+                         siblings=sib)
+        return named("ranked_below_cut", _row_said(r), rows=said)
+    # No target of its kind asked for it. A target of the other kind whose words share its name, and that
+    # returned nothing the route reads, asked for it as that kind.
+    needs = list((route or {}).get("needs") or [])
+    name = search_words(_leaf(need)[2])
+    for t in targets:
+        if can_return(t) or not (name & search_words(t.get("text"))):
+            continue
+        served = [str(x.get("id")) for x in rows if x.get("target_index") == t.get("index") and x.get("served")]
+        if not any(same(n, x) for n in needs for x in served):
+            words = f"{t.get('type')} \"{t.get('text')}\""
+            return named("asked_other_kind", f"{words} returned "
+                         + (f"{', '.join(served[:3])}, which the route does not read" if served else "nothing")
+                         + f"; the field is a {kind}"
+                         + (f"; as a {kind} it {said[0]}" if said else ""), rows=said, target=words)
+    best = mine[0] if mine else None
+    goes = above(best)[0] if best and above(best) else None
+    if goes:
+        return named("never_asked", f"{_row_said(best)}; the search returned {goes['id']} for that target",
+                     rows=said, **{"with": str(goes["id"])})
+    return named("never_asked", (said[0] + "; nothing of its source was served that it goes with") if said else
+                 ("no target of its kind had it among its candidates" if own else
+                  "the first search sent no target of its kind"), rows=said)
+
+
+def search_owner(cause: str | None, searches_from: str | None = None, goes_with: str = "") -> str:
+    """Who owns a search finding of this cause (OWNERS)."""
+    if cause == "never_asked":
+        return never_asked_owner(searches_from, goes_with)
+    return (SEARCH_CAUSES.get(cause or "") or {}).get("owner") or "model"
+
+
+# Why no search edit acts on a search finding (search_fixable).
 SEARCH_UNFIXABLE_WORDS = {
-    "cause": "{cause} is a cause only an answer run tests; what would: an answer-phase edit",
-    "unsearched": ("no answerer searched for it as its kind of field, so no search edit changes what search "
-                   "returns for it; what would: an answer-phase edit (a doc or guide that leads the agent to "
-                   "ask for it), checked by an answer run"),
+    "unknown": "{cause} is no cause of the list (diagnose_rules.SEARCH_CAUSES)",
+    "owner": "it is not the model's to fix ({owner}): {fix}",
+    "no_edit": "no edit to the model's files acts on it: {fix}",
+    "unseen": ("the search check cannot see its fix: it sends the searches the stored tries sent, and the fix "
+               "changes what an agent asks for, not what those searches return. What would: {fix}, held for "
+               "the answer phase, or measured with fresh searches (R measure --search --probe)"),
 }
 
 
-# What moves an open search finding, by its cause, in the order the next finding to aim an edit at is
-# chosen: one a description can move comes first. A field search returns only under another source is
-# not moved by any description: it needs a dimension declared on the source people query, which is a
-# structure edit (paid run 7, item 9: the finding named as next was one a description could not move).
-# These are the words for a field that has a description of its own, or whose fields were never stored;
-# a field with none is said by SEARCH_EDIT_UNDESCRIBED (search_edit_words).
-SEARCH_EDIT_WORDS = {
-    "not returned": "a description can move it: the words people search with in the field's #(doc), or "
-                    "#(index) when a value names it",
-    "only under a sibling source": "a description does not move it: search returns the field only under "
-                                   "another source. What would: a dimension declared for it on the source "
-                                   "people query (--edit-kind structure)",
-}
+def search_fixable(cause: str | None, owner: str | None = None) -> str:
+    """"" when a search edit can act on a search finding of this cause and the search check can see
+    it; else why not, and what would. `owner` is the finding's own (search_owner): a field no search asked
+    for, with nothing served that it goes with, is the agent's or the set's."""
+    c = SEARCH_CAUSES.get(cause or "")
+    if c is None:
+        return SEARCH_UNFIXABLE_WORDS["unknown"].format(cause=cause or "no cause")
+    owner = owner or c["owner"]
+    if owner not in _MODEL_OWNERS:
+        return SEARCH_UNFIXABLE_WORDS["owner"].format(owner=OWNER_WORDS.get(owner, owner), fix=c["fix"]
+                                                      if owner == c["owner"] else "the agent's skills or the "
+                                                      "set's searches, which an answer run tests")
+    if not c["edits"]:
+        return SEARCH_UNFIXABLE_WORDS["no_edit"].format(fix=c["fix"])
+    if not c["search_check"]:
+        return SEARCH_UNFIXABLE_WORDS["unseen"].format(fix=c["fix"])
+    return ""
 
 
 # A field with no #(doc) of its own has no description to edit (paid run 8, item 6: "a description can
@@ -145,6 +473,8 @@ SEARCH_EDIT_UNDESCRIBED = {
                "column the model reads and does not declare takes none: declare a dimension for it, with a "
                "#(doc) (--edit-kind structure). Read the model's file to tell which",
 }
+# The causes a description of the field itself can move: search found it, or would with better words.
+_DESCRIBED_CAUSES = ("ranked_below_cut", "not_indexed", "no_trace")
 
 
 def undescribed(described: bool | None, declared: bool | None) -> str:
@@ -156,22 +486,17 @@ def undescribed(described: bool | None, declared: bool | None) -> str:
     return "unknown" if declared is None else "declared" if declared else "column"
 
 
-# A field that came back only as another source's copy of it, not through a join: a source built on
-# this one carries every field of it, and search returned that copy. There is nothing to declare, so
-# the sibling-source words (a dimension declared for a joined field) do not apply. Seen once the search
-# check sent the scope the answerers sent (paid run 8, item 5): the report sources that extend the
-# fact source took the places of its own fields.
-SEARCH_EDIT_COPY = ("a description does not move it: search returned the same field only as another source's "
-                    "copy of it (a source built on this one, or one that declares the same name), and a "
-                    "description does not choose between copies. What would: taking that source out of what "
-                    "search returns (the package's discovery curation, --edit-kind curate), or a line in the "
-                    "package's search guide naming the source to query, which an answer run tests")
-
-
-# A field that came back only on a copy where the route's own query gives another value
-# (diagnose_search.HAZARD_CAUSE): the copy filters or redefines, so the same field gives another answer
-# there. A miss, and a hazard to the model's owner whether or not this question is fixed.
-SEARCH_HAZARD_CAUSE = "only on a copy that gives another answer"
+# The same field served on another source, by how the two are related. Through a join (`customers`, not
+# the source people query): a dimension declared for it there, a structure edit (paid run 7, item 9). Not
+# through a join: a source built on this one, or one that declares the same name, and a description does
+# not choose between copies (paid run 8, item 5).
+SEARCH_EDIT_JOINED = ("a description does not move it: search returns the field only under another source. What "
+                      "would: a dimension declared for it on the source people query (--edit-kind structure)")
+SEARCH_EDIT_COPY = ("search served the same field on another source (one built on this one, or one that "
+                    "declares the same name). What would: saying on each which rows it counts (--edit-kind "
+                    "describe); or taking that source out of what search returns (the package's discovery "
+                    "curation, --edit-kind curate); or a line in the package's search guide naming the source "
+                    "to query, which an answer run tests")
 SEARCH_EDIT_HAZARD = ("a description does not move it: the field came back only on a source built on this one, "
                       "where the same query ran and gave another answer (that source filters or redefines it). "
                       "That is a hazard to the model's owner: an answerer who queries the copy gets another "
@@ -182,47 +507,41 @@ SEARCH_EDIT_HAZARD = ("a description does not move it: the field came back only 
 
 def search_edit_words(cause: str | None, described: bool | None = None, declared: bool | None = None,
                       joined: bool = True) -> str:
-    """What moves an open search finding: SEARCH_EDIT_WORDS by its cause; for a field search could
-    return here that has no #(doc) of its own, SEARCH_EDIT_UNDESCRIBED; for a field returned only under
-    another source that is not reached through a join (`joined` False), SEARCH_EDIT_COPY; and for a
-    copy that gives another answer SEARCH_EDIT_HAZARD."""
+    """What moves an open search finding: the cause's own fix and kinds of edit (SEARCH_CAUSES). For a
+    field a description could move that has no #(doc) of its own, SEARCH_EDIT_UNDESCRIBED; for the same
+    field served on another source, SEARCH_EDIT_JOINED when it is reached through a join and
+    SEARCH_EDIT_COPY when not; for a copy that gives another answer, SEARCH_EDIT_HAZARD."""
     if cause == SEARCH_HAZARD_CAUSE:
         return SEARCH_EDIT_HAZARD
-    if cause == "only under a sibling source":
-        return SEARCH_EDIT_WORDS[cause] if joined else SEARCH_EDIT_COPY
-    key = undescribed(described, declared)
-    return SEARCH_EDIT_UNDESCRIBED[key] if key else SEARCH_EDIT_WORDS.get(cause or "", "an edit search can test")
+    if cause == "sibling_won":
+        return SEARCH_EDIT_JOINED if joined else SEARCH_EDIT_COPY
+    key = undescribed(described, declared) if cause in _DESCRIBED_CAUSES else ""
+    if key:
+        return SEARCH_EDIT_UNDESCRIBED[key]
+    c = SEARCH_CAUSES.get(cause or "")
+    if c is None:
+        return "an edit search can test"
+    kinds = " or ".join(c["edits"])
+    return c["fix"] + (f" (--edit-kind {kinds})" if kinds else "")
 
 
 def description_moves(cause: str | None, described: bool | None = None, declared: bool | None = None,
                       joined: bool = True) -> bool:
     """Can a description edit move a finding with this cause, on a field with these facts: its cause is
-    one a description moves, and the field has a #(doc), is declared, or nothing says it is not."""
-    return cause == "not returned" and undescribed(described, declared) != "column"
+    one a description of the field moves, and the field has a #(doc), is declared, or nothing says it is
+    not."""
+    return cause in _DESCRIBED_CAUSES and undescribed(described, declared) != "column"
 
 
 def search_edit_order(cause: str | None, described: bool | None = None, declared: bool | None = None,
                       joined: bool = True) -> int:
-    """Where a search finding stands in the order to aim an edit at: those a description can move, by
-    cause (SEARCH_EDIT_WORDS); then one whose field may or may not be declared; then those a description
-    does not move."""
-    order = list(SEARCH_EDIT_WORDS)
+    """Where a search finding stands in the order to aim an edit at: those a description of the field
+    can move; then one whose field may or may not be declared; then the other causes, in the list's order."""
+    order = list(SEARCH_CAUSES)
     at = order.index(cause) if cause in order else len(order)
     if not description_moves(cause, described, declared):
         return 2 * len(order) + 2 + at
     return at + (len(order) + 1 if undescribed(described, declared) == "unknown" else 0)
-
-
-def search_fixable(cause: str | None, items: Iterable[dict[str, Any]]) -> str:
-    """"" when a search edit can act on a search finding with this cause and
-    these items (each with the `searches` Diagnose names); else why it cannot,
-    and what would."""
-    items = list(items)
-    if not search_testable(cause):
-        return SEARCH_UNFIXABLE_WORDS["cause"].format(cause=cause or "no cause")
-    if not any(it.get("searches") for it in items):
-        return SEARCH_UNFIXABLE_WORDS["unsearched"]
-    return ""
 
 
 def answer_owner(cause: str | None) -> str:

@@ -696,6 +696,19 @@ class NearMatch(unittest.TestCase):
         self.assertEqual((d["verdict"], d["status"], d["outcome"], d["try_outcome"], d["wrong_tag"]),
                          ("no_match", "fail", "fail", "wrong", "outside_tolerance"))
 
+    def test_an_old_search_finding_s_cause_is_one_of_the_list(self):
+        import convert_record as cr
+        from boxes import diagnose_rules
+        for old, new in cr.OLD_SEARCH_CAUSES.items():
+            self.assertIn(new, diagnose_rules.SEARCH_CAUSES, old)
+            got = cr.convert_row("finding", {"instrument": "search", "cause": old}, {})
+            self.assertEqual(got["cause"], new)
+        # A cause of the list, and another instrument's finding, are left as they are.
+        self.assertEqual(cr.convert_row("finding", {"instrument": "search", "cause": "never_asked"}, {})["cause"],
+                         "never_asked")
+        self.assertEqual(cr.convert_row("finding", {"instrument": "answer", "cause": "not returned"}, {})["cause"],
+                         "not returned")
+
     def test_an_old_override_gets_its_try_outcome_and_an_old_candidate_no_kind(self):
         import convert_record as cr
         ctx = {"unsure": {}, "diffs": {}}

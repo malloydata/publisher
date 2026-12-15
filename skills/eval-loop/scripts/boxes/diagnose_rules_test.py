@@ -73,72 +73,64 @@ class Codes(unittest.TestCase):
         for owner in dr.NEVER_ASKED_OWNER.values():
             self.assertIn(owner, dr.OWNERS_BY_KIND["quality"])
 
-    def test_search_can_test_a_field_asked_for_and_not_found_well_and_nothing_else(self):
+    def test_the_search_check_s_causes_are_the_one_list(self):
         from boxes import diagnose_search
-        # The search check raises these causes; an older record may hold the two it no longer raises.
-        self.assertLessEqual(set(diagnose_search.CAUSES) - {"never asked"}, set(dr.SEARCH_TESTABLE_CAUSES))
-        self.assertEqual({c for c in diagnose_search.CAUSES if not dr.search_testable(c)},
-                         {"never asked"})
+        self.assertEqual(list(diagnose_search.CAUSES), list(dr.SEARCH_CAUSES))
+        self.assertEqual(diagnose_search.HAZARD_CAUSE, dr.SEARCH_HAZARD_CAUSE)
 
-    def test_a_search_edit_acts_only_on_a_field_some_answerer_searched_for(self):
-        searched = [{"qid": "q1", "searches": [{"target_type": "dimension", "search_text": "customer id",
-                                                "first_hits": ["dimension:s:name"]}]}]
-        unsearched = [{"qid": "q1", "searches": []}]
-        self.assertEqual(dr.search_fixable("not returned", searched), "")
-        self.assertEqual(dr.search_fixable("only under a sibling source", searched), "")
-        # Paid run 4: customer_id came back only elsewhere, and no dimension search was sent.
-        why = dr.search_fixable("only under a sibling source", unsearched)
-        self.assertIn("no answerer searched for it as its kind of field", why)
-        self.assertIn("what would: an answer-phase edit", why)
-        self.assertIn("never asked", dr.search_fixable("never asked", searched))
-        # Paid run 7, item 9: the finding named as next is one a description can move. A field search returns
+    def test_a_search_edit_acts_on_a_cause_the_model_owns_and_the_search_check_can_see(self):
+        self.assertEqual(dr.search_fixable("no_trace"), "")
+        self.assertEqual(dr.search_fixable("sibling_won"), "")
+        # A field no search asked for: the model's when a served field goes with it, else whoever chose
+        # the searches (paid run 4: customer_id, and no answerer sent a dimension search).
+        self.assertEqual(dr.search_owner("never_asked", "run", "dimension:s:name"), "model")
+        why = dr.search_fixable("never_asked", dr.search_owner("never_asked", "run"))
+        self.assertIn("not the model's to fix", why)
+        self.assertIn("an answer run tests", why)
+        self.assertEqual(dr.search_owner("never_asked", "set"), "dataset")
+        # Paid run 7, item 9: the finding named as next is one a description can move. A field served
         # only under another source is not, and the words say what would move it.
-        order = sorted(["only under a sibling source", "not returned"], key=dr.search_edit_order)
-        self.assertEqual(order, ["not returned", "only under a sibling source"])
-        # Low rank and the package's copies are no longer causes: the search outcome reads a field that came back at
-        # any rank as returned, and a copy that gives the golden's value is just another route.
-        self.assertEqual(dr.SEARCH_TESTABLE_CAUSES, ("not returned", "only under a sibling source",
-                                                     "only on a copy that gives another answer"))
-        self.assertIn("a description does not move it", dr.SEARCH_EDIT_WORDS["only under a sibling source"])
-        self.assertIn("--edit-kind structure", dr.SEARCH_EDIT_WORDS["only under a sibling source"])
-        self.assertTrue(set(dr.SEARCH_EDIT_WORDS) <= set(dr.SEARCH_TESTABLE_CAUSES))
+        order = sorted(["sibling_won", "no_trace"], key=dr.search_edit_order)
+        self.assertEqual(order, ["no_trace", "sibling_won"])
+        self.assertIn("a description does not move it", dr.SEARCH_EDIT_JOINED)
+        self.assertIn("--edit-kind structure", dr.SEARCH_EDIT_JOINED)
 
     def test_a_description_can_move_it_is_said_only_of_a_field_that_can_take_one(self):
         """Paid run 8, item 6: `created_at` is a column the model reads and does not declare. R show said
         "a description can move it" and named the finding as next after two kept edits."""
-        # A field with its own #(doc), or one whose fields were never stored: the cause's own words.
-        for described in (True, None):
-            self.assertEqual(dr.search_edit_words("not returned", described), dr.SEARCH_EDIT_WORDS["not returned"])
-        column = dr.search_edit_words("not returned", described=False, declared=False)
-        self.assertIn("a description does not move it as the model stands", column)
-        self.assertIn("a column the model reads and does not declare", column)
-        self.assertIn("a dimension declared for it", column)
-        self.assertIn("--edit-kind structure", column)
-        self.assertFalse(dr.description_moves("not returned", False, False))
-        # Declared with no #(doc) yet: it takes one.
-        self.assertIn("a description can move it: the model declares it", dr.search_edit_words(
-            "not returned", described=False, declared=True))
-        self.assertTrue(dr.description_moves("not returned", False, True))
+        # A field with its own #(doc), or one whose fields were never stored: the cause's own fix.
+        for cause in ("no_trace", "ranked_below_cut", "not_indexed"):
+            for described in (True, None):
+                self.assertIn(dr.SEARCH_CAUSES[cause]["fix"], dr.search_edit_words(cause, described))
+            column = dr.search_edit_words(cause, described=False, declared=False)
+            self.assertIn("a description does not move it as the model stands", column)
+            self.assertIn("a column the model reads and does not declare", column)
+            self.assertIn("a dimension declared for it", column)
+            self.assertIn("--edit-kind structure", column)
+            self.assertFalse(dr.description_moves(cause, False, False))
+            # Declared with no #(doc) yet: it takes one.
+            self.assertIn("a description can move it: the model declares it", dr.search_edit_words(
+                cause, described=False, declared=True))
+            self.assertTrue(dr.description_moves(cause, False, True))
         # The model's files were not read: both cases are said, and nothing is claimed.
-        unknown = dr.search_edit_words("not returned", described=False, declared=None)
+        unknown = dr.search_edit_words("no_trace", described=False, declared=None)
         self.assertIn("the record does not say whether the model declares it", unknown)
         self.assertNotIn("a description can move it", unknown)
         self.assertIn("declare a dimension for it", unknown)
-        # A field only under a sibling source keeps its own words, whatever its facts.
-        self.assertEqual(dr.search_edit_words("only under a sibling source", False, False),
-                         dr.SEARCH_EDIT_WORDS["only under a sibling source"])
-        # The same field as another source's copy, not through a join: nothing to declare, and it says so.
-        copy = dr.search_edit_words("only under a sibling source", True, True, joined=False)
-        self.assertIn("another source's copy of it", copy)
+        # The same field served on another source keeps its own words, whatever its facts.
+        self.assertEqual(dr.search_edit_words("sibling_won", False, False), dr.SEARCH_EDIT_JOINED)
+        # Not through a join: nothing to declare, and it says so.
+        copy = dr.search_edit_words("sibling_won", True, True, joined=False)
+        self.assertIn("one built on this one", copy)
         self.assertNotIn("a dimension declared for it", copy)
-        self.assertFalse(dr.description_moves("only under a sibling source", True, True, False))
+        self.assertFalse(dr.description_moves("sibling_won", True, True, False))
         # The next to aim at: one a description can move, then one that may or may not take one, then the rest.
-        order = sorted([("not returned", False, False),
-                        ("not returned", False, None), ("only under a sibling source", False, None),
-                        ("not returned", True, True)], key=lambda x: dr.search_edit_order(*x))
-        self.assertEqual(order, [("not returned", True, True),
-                                 ("not returned", False, None), ("not returned", False, False),
-                                 ("only under a sibling source", False, None)])
+        order = sorted([("no_trace", False, False),
+                        ("no_trace", False, None), ("sibling_won", False, None),
+                        ("no_trace", True, True)], key=lambda x: dr.search_edit_order(*x))
+        self.assertEqual(order, [("no_trace", True, True),
+                                 ("no_trace", False, None), ("sibling_won", False, None),
+                                 ("no_trace", False, False)])
 
 
 class Groups(unittest.TestCase):

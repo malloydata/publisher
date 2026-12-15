@@ -3109,7 +3109,7 @@ class SearchFirstTest(Base):
         self.assertEqual([found[q] for q in self.MISSING], ["true"] * 3)
         # The only finding is the city, which no source returned.
         self.assertEqual({(r["cause"], r["need"]) for r in self.rows("opt_finding__") if r["instrument"] == "search"},
-                         {("not returned", self.CITY)})
+                         {("no_trace", self.CITY)})
 
     def test_r_show_says_a_description_can_move_a_finding_only_when_one_can(self):
         """Paid run 8, items 6 and 7. A column the model reads and does not declare has no #(doc) and cannot
@@ -3146,8 +3146,8 @@ class SearchFirstTest(Base):
         self.baseline()
         self.R("measure", "--search")
         shown = self.R("show")[1]
-        (city,) = [x for x in shown.splitlines() if "not returned: dimension:s:city" in x]
-        (region,) = [x for x in shown.splitlines() if "not returned: dimension:s:region" in x]
+        (city,) = [x for x in shown.splitlines() if "no_trace: dimension:s:city" in x]
+        (region,) = [x for x in shown.splitlines() if "no_trace: dimension:s:region" in x]
         # q4's measure came back second to the field its search named word for word, on the same source: its
         # first search put everything on one source, so it is found and no finding is raised for it.
         self.assertNotIn(PER, "\n".join(x for x in shown.splitlines() if x.startswith("  fd-")))
@@ -3608,7 +3608,7 @@ class SearchFirstTest(Base):
         self.assertEqual(self.sent[0]["search_targets"], [{"target_type": "measure", "search_text": "total q0"},
                                                           {"target_type": "dimension", "search_text": "region q0"}])
         # The answerer asked for the region and the city, and search did not return them: two findings search can test.
-        self.assertEqual({(r["cause"], r["owner"]) for r in self.rows("opt_finding__")}, {("not returned", "model")})
+        self.assertEqual({(r["cause"], r["owner"]) for r in self.rows("opt_finding__")}, {("no_trace", "model")})
         self.assertIn("phase: search. Next: a search edit for an open search finding", self.err)
         # What the check cost is said with it, and again in R show (below): no answer run, and the model calls
         # the answers reported (this fake server reports none).
@@ -3676,10 +3676,11 @@ class SearchFirstTest(Base):
         # that finding is closed, and listed with the edit that closed it.
         self.assertIn("(1, 1 still open; ", shown)
         self.assertNotIn("not open: an edit kept at search aimed at it", shown)
-        self.assertIn(f"closed by {wf}_c2, kept at search: not returned: dimension:s:region: q0, q1, q2: the "
+        self.assertIn(f"closed by {wf}_c2, kept at search: no_trace: dimension:s:region: q0, q1, q2: the "
                       f"search check with that edit raises it for no question", shown)
         # The next to aim at is one a description can move, a field not returned before one ranked low.
-        self.assertIn("q3; still open, 1 question left; the next to aim an edit at: a description can move it", shown)
+        self.assertIn("q3; still open, 1 question left; the next to aim an edit at: the words people search with in the "
+                      "field's #(doc)", shown)
         cmd = re.search(r"(python3 \S+box\.py diagnose --record \S+ --scorecard \S+) prints the evidence", shown)
         self.assertTrue(cmd, shown)
         self.assertIn(f"--record {self.out} ", cmd[1])
@@ -3821,8 +3822,8 @@ class SearchFirstTest(Base):
         # The region's edit was kept. q3's finding is listed, with why search cannot fix it, and holds nothing open.
         shown = self.R("show")[1]
         # A field named only in a description is not found (SC2), and no answerer asked for its kind.
-        self.assertIn("never asked: dimension:s:home_city", shown)
-        self.assertIn("search cannot fix this: never asked is a cause only an answer run tests", shown)
+        self.assertIn("never_asked: dimension:s:home_city", shown)
+        self.assertIn("search cannot fix this: it is not the model's to fix (The agent’s guidance (a skill))", shown)
         # So it does not hold the search phase open, and nothing else does: the kept edit made the first
         # search return the region for its three questions, and a field found is no finding.
         ph = self.phase()
@@ -4290,7 +4291,7 @@ class SearchFirstTest(Base):
         said = self.refused("measure")
         self.assertIn(f"the answer check of the kept edits ({wf}_c1) ends the search phase, and 1 search "
                       f"finding(s) search can test are open", said)
-        self.assertIn("not returned", said)
+        self.assertIn("no_trace", said)
         self.assertIn('try them first: R candidate aimed at one, edit, R measure --search; or, with a strong reason to go '
                       'ahead, --why "<the reason>"', said)
         self.assertEqual(len(self.answer_runs()), paid)

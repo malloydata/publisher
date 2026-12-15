@@ -698,9 +698,9 @@ def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: lis
     (`leaks`). `rejected` are earlier attempts (attempts.read's rows, and any
     other rejected edit with its `patchSha`). `golden_read()` returns the strong
     reads of a sealed golden by the candidate's author. `search_findings`
-    are the open search findings (`cause`, `qids`) of a candidate the
-    search check will check: a question in one whose cause search can test
-    (diagnose_rules.search_testable) is a target too."""
+    are the open search findings (`cause`, `owner`, `qids`) of a candidate
+    the search check will check: a question in one a search edit can act
+    on (diagnose_rules.search_fixable) is a target too."""
     out = []
     outside = not_working(targets, splits)
     for t in outside:
@@ -708,7 +708,8 @@ def check_candidate(*, targets: list[str], splits: dict[str, Any], findings: lis
                            "name only working (dev) questions in --targets", passable=False, qid=t))
     if findings is not None:
         owned = {q for f in findings if f.get("owner") in ACTIONABLE_OWNERS for q in f.get("qids") or []}
-        owned |= {q for f in search_findings if diagnose_rules.search_testable(f.get("cause")) for q in f.get("qids") or []}
+        owned |= {q for f in search_findings if not diagnose_rules.search_fixable(f.get("cause"), f.get("owner"))
+                  for q in f.get("qids") or []}
         for t in targets:
             if t not in outside and t not in owned:
                 out.append(refusal("not_actionable", f"{t} is in no open finding owned by "

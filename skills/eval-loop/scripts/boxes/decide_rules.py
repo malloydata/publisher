@@ -718,8 +718,12 @@ def _search_rules() -> dict[str, Any]:
     search phase goes on while a search finding is open), its limits, which statuses count as found, and
     each status in words; the parts of a run the app names; and which reason codes the search check settles a
     candidate with, with the words for where a candidate was settled."""
-    from boxes import golden_rules, loop_rules, measure_rules, score_rules  # here: loop_rules imports this module
+    from boxes import diagnose_rules, golden_rules, loop_rules, measure_rules, score_rules  # here: loop_rules imports this module
     return {"bar": {k: loop_rules.SEARCH[k] for k in ("gain_points", "gain_items")},
+            # Why a first search fell short (diagnose_rules.SEARCH_CAUSES): each cause in words, who owns it,
+            # and its generic fix.
+            "causes": {k: {"words": v["words"], "owner": v["owner"], "fix": v["fix"]}
+                       for k, v in diagnose_rules.SEARCH_CAUSES.items()},
             "max_candidates": loop_rules.SEARCH["max_candidates"],
             "dropped_in_a_row": loop_rules.SEARCH["dropped_in_a_row"],
             "found": list(score_rules.SEARCH_FOUND), "statuses": dict(score_rules.SEARCH_STATUS_WORDS),
