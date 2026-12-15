@@ -1425,8 +1425,12 @@ the guarantee. Each generation dropped logs `Reclaimed a superseded extract gene
 generation table dropped counts once in
 `publisher_materialization_drop_tables_total{tier="extract",occasion="reclaim"}`, so an incremental
 chain whose generations share one table logs each generation and counts one drop. Its snapshots are
-expired; the files go at the next storage file cleanup, whose cut-off protects a
-read of a just-expired snapshot. Rolling back further than one generation, by deleting more runs,
+then expired, and the files go at the next storage file cleanup, whose cut-off protects a read of a
+just-expired snapshot. Expiry is attempted once, after the drop: if it fails, the server logs
+`Could not expire dropped extract generations' snapshots` (with the destination) and the snapshots
+stay, and no later reclaim retries them, since the table is gone. The file cleanup keeps tagged
+snapshots, so their files stay until those snapshots are expired in the catalog
+(`ducklake_expire_snapshots`). Rolling back further than one generation, by deleting more runs,
 names a generation that may be gone: a loaded copy then keeps serving the newer generation it served
 last, while that table exists, and logs that the named one is not in the destination; the next run
 builds a new one. A full rebuild of an incremental extract supersedes its whole chain, so the old
