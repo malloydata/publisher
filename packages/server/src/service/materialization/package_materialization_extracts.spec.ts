@@ -325,6 +325,20 @@ describe("an extract's recorded build failure", () => {
    const row = (m: PackageMaterialization) =>
       m.materializationSummary()?.items.find((i) => i.kind === "extract");
 
+   it("an entry whose host sent only extract.generation adds no package warning: it is log-only", async () => {
+      const m = facade();
+      await m.refreshExtractPlan(async () => [
+         { ...extract("orders"), destination },
+      ]);
+      const { extract: ext, ...rest } = generation(1);
+      bind(m, { ...rest, extract: ext });
+      expect(
+         m
+            .warnings([])
+            .filter((w) => w.code === "deprecated-extract-generation-entry"),
+      ).toEqual([]);
+   });
+
    it("is forgotten once a bind accepts a newer generation, and stands over the one bound when it failed", async () => {
       const m = facade();
       await m.refreshExtractPlan(async () => [
