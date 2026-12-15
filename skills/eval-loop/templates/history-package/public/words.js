@@ -3137,7 +3137,7 @@ export const attestedLabel = () => searchRules().attested
 /** Said on a question's page when the record holds no trace of what the server ranked for it. */
 export const NO_TRACE = 'This record holds no trace of what the server ranked for this question: its search check was made before traces were kept, or the model server sent none.'
 /** A candidate table's title: the target's type and its words, as the call sent them ("measure: number of sites"). */
-export const candidateTargetTitle = (t) => `${t.target_type}: ${t.target_text}`
+export const traceTargetTitle = (t) => `${t.target_type}: ${t.target_text}`
 /** Why a candidate was not served, in words (rules.json search.cut, measure_rules.CUT_WORDS). */
 export const cutWords = (code) => (code ? searchRules().cut?.[code] ?? String(code) : '')
 /**
@@ -3145,7 +3145,7 @@ export const cutWords = (code) => (code ? searchRules().cut?.[code] ?? String(co
  * draws: { check_run, picking, tries: [{ attempt, calls: [{ seq, targets: [{ target_index, target_type, target_text, rows }] }] }] }.
  * Null with no row.
  */
-export function candidateTables(rows) {
+export function traceTables(rows) {
   const all = Array.isArray(rows) ? rows : []
   if (!all.length) return null
   const latest = all.reduce((a, r) => (String(r.started_at) > String(a.started_at) ? r : a), all[0])
@@ -3166,12 +3166,12 @@ export function candidateTables(rows) {
   return { check_run: latest.check_run, picking: latest.picking, tries }
 }
 /** The rows of one target a page shows: the first `n` by rank, and every needed field ranked below them. */
-export const candidateRows = (rows, n = 15) => (Array.isArray(rows) ? rows : []).filter((r) => Number(r.fused_rank) <= n || isTrueish(r.needed))
+export const traceRows = (rows, n = 15) => (Array.isArray(rows) ? rows : []).filter((r) => Number(r.fused_rank) <= n || isTrueish(r.needed))
 /**
  * One plain sentence, or two, on what became of the needed field among one target's candidates: where it ranked on
  * each list, whether it was served, what cut it, and any sentence of its doc the index does not hold.
  */
-export function candidateWhy(target) {
+export function traceWhy(target) {
   const rows = target?.rows ?? []
   const needed = rows.filter((r) => isTrueish(r.needed))
   if (!needed.length) return `None of the fields this question needs is among the ${rows.length} fields search ranked for this target.`

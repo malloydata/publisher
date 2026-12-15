@@ -6,7 +6,7 @@ import { setRules, rule, testWords, flipWords, leftOutLines } from './words.js'
 // The rules the app shows, as the history model writes them (rules.json, from eval-loop/scripts/boxes/decide_rules.py).
 const RULES_FILE = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
 setRules(RULES_FILE)
-import { keptMarks, keptMarkLabel, searchOnLine, searchHeadline, searchSentence, candidateTables, candidateRows, candidateWhy, candidateTargetTitle, cutWords, NO_TRACE, replacedWords, answersRightWords, searchSplit, searchStatusOf, editCommitWords, restsOn as restsOnOf, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS } from './words.js'
+import { keptMarks, keptMarkLabel, searchOnLine, searchHeadline, searchSentence, traceTables, traceRows, traceWhy, traceTargetTitle, cutWords, NO_TRACE, replacedWords, answersRightWords, searchSplit, searchStatusOf, editCommitWords, restsOn as restsOnOf, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS } from './words.js'
 import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
   SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
   DETAIL_PAGES, crumbText, backText, backFromGlossary, workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
@@ -2567,23 +2567,23 @@ test('what the server ranked for a question: the needed field, where it ranked o
     row('s-new', '2026-12-14T00:00:00Z', 1, 'sites.site_description_count', 3, 1, true, null),
     row('s-new', '2026-12-14T00:00:00Z', 2, 'sites.described_site_count', 2, 2, true, null),
     { ...row('s-new', '2026-12-14T00:00:00Z', 1, 'sites.has_cats', 1, 1, true, null), target_index: 1, target_type: 'dimension', target_text: 'cats present' }]
-  const t = candidateTables(rows)
+  const t = traceTables(rows)
   // The latest check only, try by try, call by call, target by target, each in rank order.
   assert.equal(t.check_run, 's-new')
   assert.deepEqual(t.tries.map((x) => [x.attempt, x.calls.map((c) => [c.seq, c.targets.map((g) => g.rows.map((r) => r.fused_rank))])]), [[1, [[1, [[1, 2, 3], [1]]]]]])
   const target = t.tries[0].calls[0].targets[0]
-  assert.equal(candidateTargetTitle(target), 'measure: number of sites')
-  assert.equal(candidateWhy(target), 'observations.site_count ranked 3 of the measures for “number of sites” (1 by closeness of meaning, 5 by keywords) and was not served: with no model picking, the response serves only the top 2 measures and top 5 dimensions of a target, counted over every kept source, and this field ranked below them.')
+  assert.equal(traceTargetTitle(target), 'measure: number of sites')
+  assert.equal(traceWhy(target), 'observations.site_count ranked 3 of the measures for “number of sites” (1 by closeness of meaning, 5 by keywords) and was not served: with no model picking, the response serves only the top 2 measures and top 5 dimensions of a target, counted over every kept source, and this field ranked below them.')
   assert.equal(cutWords('not_picked'), 'the server’s model was shown it on its source and did not pick it'.replace('’', "'"))
-  assert.equal(candidateWhy(t.tries[0].calls[0].targets[1]), 'None of the fields this question needs is among the 1 fields search ranked for this target.')
+  assert.equal(traceWhy(t.tries[0].calls[0].targets[1]), 'None of the fields this question needs is among the 1 fields search ranked for this target.')
   // A sentence of its description the index does not hold is said, with the word that filed it as a rule.
   const ruled = { ...target, rows: target.rows.map((r) => (r.needed ? { ...r, rule_sentences: 'Number of distinct sites, valid rows only.', rule_words: 'only' } : r)) }
-  assert.match(candidateWhy(ruled), /The index does not hold this sentence of its description, because the word “only” files it as a rule: “Number of distinct sites, valid rows only\.”$/)
+  assert.match(traceWhy(ruled), /The index does not hold this sentence of its description, because the word “only” files it as a rule: “Number of distinct sites, valid rows only\.”$/)
   // Served: said as that.
-  assert.match(candidateWhy({ ...target, rows: target.rows.map((r) => ({ ...r, served: true })) }), /and was served\.$/)
+  assert.match(traceWhy({ ...target, rows: target.rows.map((r) => ({ ...r, served: true })) }), /and was served\.$/)
   // A long list shows its first 15 and every needed field below them.
   const long = Array.from({ length: 30 }, (_, i) => row('s', 'x', i + 1, `s.f${i}`, i + 1, i + 1, false, 'top_hits', { needed: i === 27 }))
-  assert.deepEqual(candidateRows(long).map((r) => r.fused_rank), [...Array.from({ length: 15 }, (_, i) => i + 1), 28])
-  assert.equal(candidateTables([]), null)
+  assert.deepEqual(traceRows(long).map((r) => r.fused_rank), [...Array.from({ length: 15 }, (_, i) => i + 1), 28])
+  assert.equal(traceTables([]), null)
   assert.match(NO_TRACE, /^This record holds no trace of what the server ranked for this question/)
 })

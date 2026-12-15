@@ -44,7 +44,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   groupTries, tryWords, wasCut, withoutMoney, searchHead, searchNotRightLine, notRightWords, groupsLine, SPLIT_LEAD, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, newestSimulation, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, unpairedLine, entityName, settledAt, settledWords, runSearchLine, timelinePhases, bySearchSide, STILL_LIVE,
-  LOOPS_LINE, NO_SEARCH_CHECK, NO_SEARCH_IN_RECORD, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS, searchHeadline, searchSentence, searchSentences, attestedLabel, candidateTables, candidateRows, candidateWhy, candidateTargetTitle, cutWords, NO_TRACE, searchTone, searchStatusOrder, rankedWords, replacedWords, editCommitWords, answersRightWords, searchSplit, searchStatusOf, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState, beforeAnswers, searchOnLine,
+  LOOPS_LINE, NO_SEARCH_CHECK, NO_SEARCH_IN_RECORD, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS, searchHeadline, searchSentence, searchSentences, attestedLabel, traceTables, traceRows, traceWhy, traceTargetTitle, cutWords, NO_TRACE, searchTone, searchStatusOrder, rankedWords, replacedWords, editCommitWords, answersRightWords, searchSplit, searchStatusOf, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState, beforeAnswers, searchOnLine,
   searchModeLine, lexicalWarning, auditWords, OWNER, noWorkingWords, fasterBy, timesShown, sameShown, notKeptSentence, BEFORE_LINE, recordingLine,
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
@@ -110,7 +110,7 @@ const Q = {
   keyHistory: (qid) => one('golden_history', 'revisions', 'qid', qid),
   questionSearch: (qid) => one('search_items', 'by_check', 'qid', qid),
   // What the server ranked for each target of each call of the question's search checks (the server's own trace).
-  questionCandidates: (qid) => one('search_candidates', 'of_target', 'qid', qid),
+  questionRanked: (qid) => one('search_candidates', 'of_target', 'qid', qid),
   questionFlips: (qid) => one('flips', 'by_question', 'qid', qid),
   questionIssues: (qid) => one('issues', 'by_question', 'qid', qid),
   questionCandidates: (qid) => one('candidate_evidence', 'by_candidate', 'qid', qid),
@@ -2845,12 +2845,12 @@ function questionPage(s) {
       },
     })),
     blocks(block({
-      kicker: 'What search ranked for it', period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.questionCandidates(qid), Q.questionSearch(qid)],
+      kicker: 'What search ranked for it', period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.questionRanked(qid), Q.questionSearch(qid)],
       what: 'For each search the agent sent at the latest search check, every field the model server ranked for each target, in the server’s own order: how close in meaning it was (cosine), its keyword score (BM25), its rank on each of those two lists, and whether the response served it. It is the server’s own trace, which the free search check asks for and keeps. A needed field is one a right way to answer the question reads.',
       draw: ([rows, checks], body) => {
         // A record with no search check has nothing to say; one with a check and no trace says so in one line.
         if (!arr(checks).length) return hide(body)
-        const t = candidateTables(arr(rows))
+        const t = traceTables(arr(rows))
         if (!t) return put(body, missing(NO_TRACE))
         const judged = t.picking === 'judged'
         const columns = [{ label: 'Rank', cell: (r) => String(r.fused_rank), num: true },
@@ -2864,8 +2864,8 @@ function questionPage(s) {
           ...(judged ? [{ label: 'Picked by the model', cell: (r) => (isTrue(r.picked_by_model) ? 'Yes' : 'No') }] : []),
           { label: 'Served', cell: (r) => (isTrue(r.served) ? tone('Yes', 'good') : h('span', { title: cutWords(r.cut_by), text: 'No' })) }]
         put(body, h('p', { class: 'lead2__say', text: judged ? 'The server’s model picked the fields of these answers.' : 'No model picked the fields of these answers: the server served each target’s top 2 measures and top 5 dimensions.' }),
-          ...t.tries.flatMap((tr) => tr.calls.flatMap((c) => c.targets.map((g) => part(`Try ${tr.attempt}, call ${c.seq}: ${candidateTargetTitle(g)}`, [
-            h('p', { class: 'lead2__say', text: candidateWhy(g) }), plainTable(candidateRows(g.rows), columns)])))))
+          ...t.tries.flatMap((tr) => tr.calls.flatMap((c) => c.targets.map((g) => part(`Try ${tr.attempt}, call ${c.seq}: ${traceTargetTitle(g)}`, [
+            h('p', { class: 'lead2__say', text: traceWhy(g) }), plainTable(traceRows(g.rows), columns)])))))
       },
     })),
     fold('Details: where it came from, the tries that disagreed, the diagnosis', blocks(
