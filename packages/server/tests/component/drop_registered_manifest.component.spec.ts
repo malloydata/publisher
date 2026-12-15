@@ -254,7 +254,10 @@ describe("a drop against the manifests registered on this server", () => {
       expect(err.message).toContain(
          `the manifest of version 1.0.0 of package '${PKG}' cannot be used`,
       );
-      expect(err.message).toContain("archive or delete it");
+      // A connection's table: archiving would not release it, so not offered.
+      expect(err.message).toContain(
+         "Bind that version to a manifest that can be read, or delete it, first.",
+      );
       expect(await tableExists()).toBe(true);
    });
 

@@ -4970,11 +4970,14 @@ paths:
             before its locks), or whose manifest cannot be read, or changed
             while the drop was checked; or the
             warehouse refused the drop because other objects depend on the
-            table (Postgres 2BP01). Delete or replace that run, archive,
-            delete or rebind that version, or remove those objects, first.
-            The body's `heldBy` names the holder when one package or version
-            holds it. Never retry it on another replica: the holder is on
-            this one.
+            table (Postgres 2BP01). Delete or replace that run, delete or
+            rebind that version (archiving does not release a connection's
+            table: an archived version's manifest still holds it), or remove
+            those objects, first. A manifest that could not be read (a
+            timeout or a server error) is retried on the same server. The
+            body's `heldBy` names the holder when one package or version
+            holds it; without it, the message says what to do. Never retry
+            it on another replica: the holder is on this one.
           * 409 `TABLE_OWNED_ELSEWHERE`: the table carries another package's
             ownership mark, or the name is held by a view Publisher did not
             create or another package's view; or the warehouse refused the
@@ -5098,8 +5101,10 @@ paths:
             bytes read at the drop (bytes rewritten at the same location
             during the drop are judged as read before its locks), or whose
             manifest cannot be read, or changed while the drop was checked. Delete or replace that run, or
-            archive, delete or rebind that version, first. The body's
-            `heldBy` names the holder when one package or version holds it.
+            archive, delete or rebind that version, first; a manifest that
+            could not be read (a timeout or a server error) is retried on the
+            same server. The body's `heldBy` names the holder when one package
+            or version holds it; without it, the message says what to do.
             Never retry it on another replica: the holder is on this one.
 
         A table that is already gone answers 204 when a run record of this
@@ -13628,9 +13633,12 @@ components:
             registered version, loaded or not, or an unversioned package
             binds a build manifest that names it (or that cannot be read); or
             the warehouse refused the drop because other objects depend on
-            the table. Delete or replace that run, archive, delete or rebind
-            that version or copy, or drop those objects first. `heldBy` names
-            the holder when one package or version holds it.
+            the table. Delete or replace that run, delete or rebind that
+            version or copy (archiving releases only a storage destination's
+            table), or drop those objects first; a manifest that could not be
+            read is retried on the same server. `heldBy` names the holder
+            when one package or version holds it; without it, the message
+            says what to do.
 
             CONTRACT_UNREADABLE, on a 400 from a placement (publish), a
             manifest bind or a reload that names a `contractLocation`, means

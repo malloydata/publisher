@@ -246,7 +246,13 @@ for (const site of SITES) {
             site.drop(environment([manifest("gs://b/m1.json")], naming)),
          );
          expect(err.message).toContain(
-            `version 1.0.0 of package '${PKG}' is registered on this server (not loaded) and its manifest names it. Archive or delete that version, or bind a manifest without it, first.`,
+            `version 1.0.0 of package '${PKG}' is registered on this server (not loaded) and its manifest names it. ${
+               // Archiving releases only a destination's table: an archived
+               // version's manifest still holds a connection's.
+               site.archivedHolds
+                  ? "Delete that version, or bind a manifest without it, first."
+                  : "Archive or delete that version, or bind a manifest without it, first."
+            }`,
          );
          expect(err.heldBy).toEqual({
             packageName: PKG,
@@ -365,7 +371,9 @@ for (const site of SITES) {
                `the manifest of version 1.0.0 of package '${PKG}' cannot be used`,
             );
             expect(err.message).toContain(
-               "Bind that version to a manifest that can be read, or archive or delete it, first.",
+               site.archivedHolds
+                  ? "Bind that version to a manifest that can be read, or delete it, first."
+                  : "Bind that version to a manifest that can be read, or archive or delete it, first.",
             );
             expect(err.message).not.toContain("Retry");
          });

@@ -3333,8 +3333,12 @@ paths:
         its newest run, the build manifest a registered version binds (loaded or not) names it as its bytes read at the
         drop (bytes rewritten at the same location during the drop are judged as read before its locks), that manifest
         cannot be read or changed while the drop was checked, or the warehouse refused because other objects depend on
-        it. Archive, delete or rebind that version before the drop; never retry it on another replica.
-        `details` is `TableInUseDetails`, naming the holder when one package or version holds it. 409 `TABLE_OWNED_ELSEWHERE` when the table carries
+        it. Delete or rebind that version before the drop (archiving releases only a storage destination's table: an
+        archived version's manifest still holds a connection's). A manifest that could not be read (a timeout or a server
+        error) is retried on the same server; one that is not there or not a manifest is rebound or its version removed.
+        Never retry it on another replica.
+        `details` is `TableInUseDetails`, naming the holder when one package or version holds it; without it, the message
+        says what to do. 409 `TABLE_OWNED_ELSEWHERE` when the table carries
         another package's ownership mark, or the warehouse refused because the connection may not drop it or the name
         holds something other than a table; the answer carries no `details` and does not name the holder, which the
         server logs. 409 `TABLE_OWNERSHIP_UNVERIFIED` when the table carries no ownership mark naming this package and
