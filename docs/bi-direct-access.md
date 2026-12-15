@@ -90,7 +90,7 @@ author exposes a materialized or extracted query or view over it.
 | A materialized query or view output (`#(materialize)` on a named query or view)          | **Phase 1**, when its table is in managed DuckLake                        |
 | A whole-built materialized query-shaped source (`source: x is y -> { … }`)               | **Phase 1**, when its table is in managed DuckLake                        |
 | An `#(extract)` of a plain source (no measures, joins or views): its copied columns only | **Phase 1**                                                               |
-| An `#(extract)` of a named query or view                                                 | **Phase 1** _(pending sign-off)_                                          |
+| An `#(extract)` of a named query or view                                                 | **Phase 1**                                                               |
 | A DuckLake dlt or dbt pipeline table                                                     | **Phase 1**, once the `#(pipeline)` route is live                         |
 | A materialized plain source                                                              | Later, with write-once stored generations                                 |
 | An incremental, in-place build of a query-shaped source, query or view                   | Later, with write-once stored generations                                 |
