@@ -12,8 +12,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 /**
  * The kind of work a statement does (docs/database-sessions.md §5): `query`,
- * a user's query; `metadata`, a schema, catalog or collation read or a
- * connection test; `build`, a materialization or extract build.
+ * a user's query or a connection test's `SELECT 1`; `metadata`, a schema,
+ * catalog or collation read; `build`, a materialization or extract build.
  */
 export type Lane = "query" | "metadata" | "build";
 

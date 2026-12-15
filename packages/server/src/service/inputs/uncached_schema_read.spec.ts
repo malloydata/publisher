@@ -9,6 +9,15 @@ describe("uncachedReader", () => {
    it("reads a Postgres connection past its schema cache, though its fetch batches a schema's tables", () => {
       // Postgres's fetchSchemaForTables reads a request's tables one catalog
       // query per schema, and resolves and caches each one as the base fetch.
+      // The fetch is the patch's own (malloydata/malloy#3357), not the base
+      // one: without the patch this test would pass without the guard's
+      // Postgres branch.
+      expect(
+         Object.prototype.hasOwnProperty.call(
+            PostgresConnection.prototype,
+            "fetchSchemaForTables",
+         ),
+      ).toBe(true);
       const connection = new PostgresConnection("pg_uncached");
       expect(uncachedReader(connection)).toBeDefined();
    });

@@ -1,3 +1,6 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
 /**
  * A Postgres connection reads a request's tables one catalog statement per
  * schema, in the `metadata` lane (the @malloydata/db-postgres 0.0.442 patch,

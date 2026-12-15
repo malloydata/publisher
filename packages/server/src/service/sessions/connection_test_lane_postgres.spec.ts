@@ -1,3 +1,6 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
 /**
  * A connection test runs in the `query` lane, so catalog reads holding the
  * `metadata` lane (at most two statements at a time per database) cannot make

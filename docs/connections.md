@@ -903,10 +903,12 @@ catalog's database), and each admin catalog read running at once (one session ea
   as a timed-out build does), and a
   connection's own `statementTimeoutMilliseconds` when lower; `lock_timeout` 5 s and read-only on
   the catalog-read lane only; `idle_in_transaction_session_timeout` 60 s on every lane; and an
-  `application_name` naming its lane and path. A session behind a transaction-mode pooler, or a
-  connection test's, is lent none of these: its catalog reads run in a read-only transaction of
-  their own with the catalog lane's statement and lock timeouts set for it. A pooler's sessions run
-  no setup of the connection's at all; a connection test's runs it.
+  `application_name` naming its lane and path. A session behind a transaction-mode pooler is lent
+  none of these: its catalog reads run in a read-only transaction of their own with the catalog
+  lane's statement and lock timeouts set for it, and it runs no setup of the connection's at all. A
+  connection test's session is lent none of them either: it runs the connection's setup, then its
+  `SELECT 1` in the `query` lane with no statement timeout, its login bounded by the 30 s connect
+  timeout.
   A SQL Server session's settings differ, as [SQL Server](#sql-server-type-sqlserver) says: its
   login gives up after 15 s, its lane's timeout is a wall-clock deadline Publisher keeps on the whole
   statement, its catalog reads get `SET LOCK_TIMEOUT 5000`, and its lane and path go in

@@ -450,14 +450,19 @@ field, is capped at Postgres's limit, 2147483647 ms.
   replaces it for that connection, higher or lower. A build statement past it is cancelled on the
   database, its session destroyed, and the build fails as a timed-out build does.
 
-**Sessions lent no lane settings.** A session behind a transaction-mode pooler, and a connection
-test's, is lent none of the settings above. Its catalog reads run in a read-only transaction of
-their own (`BEGIN READ ONLY`), with the `metadata` lane's statement and lock timeouts set by
-`SET LOCAL`, which a pooler keeps on one backend for the length of the transaction; the caller
-rolls it back. The statement timeout set there is the lower of the `metadata` lane's and the
-connection's own `statementTimeoutMilliseconds`, so a connection's lower timeout still bounds its
-catalog reads, behind a pooler too. A pooler's sessions run none of the connection's own setup either (§9); a connection
-test's does.
+**Sessions lent no lane settings.** A session behind a transaction-mode pooler is lent none of the
+settings above. Its catalog reads run in a read-only transaction of their own (`BEGIN READ ONLY`),
+with the `metadata` lane's statement and lock timeouts set by `SET LOCAL`, which a pooler keeps on
+one backend for the length of the transaction; the caller rolls it back. The statement timeout set
+there is the lower of the `metadata` lane's and the connection's own `statementTimeoutMilliseconds`,
+so a connection's lower timeout still bounds its catalog reads, behind a pooler too. A pooler's
+sessions run none of the connection's own setup either (§9).
+
+A Postgres connection test's session, a fresh login that is never reused, is lent none of them
+either. It runs the connection's setup, then its `SELECT 1` in the `query` lane as it is, with no
+statement timeout: the statement reads and writes nothing, and its login is bounded by the 30 s
+connect timeout. A SQL Server connection test's session is given the `query` lane's settings and
+deadline when it is lent, as [SQL Server](#sql-server) below says.
 
 **Real cancel.** When a deadline fires or the caller aborts (a query's timeout, a client
 disconnect, a load's deadline, §12, a materialization run's cancel or its package's retirement), the broker sends the database a cancel request for that
