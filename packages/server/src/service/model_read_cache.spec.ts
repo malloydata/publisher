@@ -15,6 +15,7 @@ import {
    heldModelReadCachesForTesting,
    MODEL_READ_IDLE_MS,
    ModelReadCache,
+   setModelReadKeepPolicy,
    setModelReadVerifyForTesting,
    sweepModelReadCachesForTesting,
 } from "./model_read_cache";
@@ -205,6 +206,36 @@ describe("the kept model reads give their memory back", () => {
       });
       expect(computed).toBe(1);
       dropModelReadCaches();
+   });
+
+   it("keeps nothing new while memory stays short, and still serves what it kept", () => {
+      let short = false;
+      setModelReadKeepPolicy(() => !short);
+      try {
+         const kept = new ModelReadCache<{ v: number }>();
+         const fresh = new ModelReadCache<{ v: number }>();
+         const value = kept.read("k", () => ({ v: 1 }));
+         short = true;
+         let computed = 0;
+         const build = () => {
+            computed++;
+            return { v: 2 };
+         };
+         expect(kept.read("k", build)).toBe(value);
+         expect(fresh.read("k", build)).toEqual({ v: 2 });
+         fresh.read("k", build);
+         expect(computed).toBe(2);
+         // A new key under pressure drops the old value and keeps neither.
+         kept.read("other", build);
+         expect(heldModelReadCachesForTesting()).toBe(0);
+         short = false;
+         fresh.read("k", build);
+         fresh.read("k", build);
+         expect(computed).toBe(4);
+      } finally {
+         setModelReadKeepPolicy(() => true);
+         dropModelReadCaches();
+      }
    });
 
    it("keeps one read per model: a new key replaces the old", () => {

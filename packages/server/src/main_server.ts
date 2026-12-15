@@ -104,7 +104,10 @@ import {
    openSqueezeTargets,
    releaseDuckDBMemory,
 } from "./service/duckdb_memory_release";
-import { dropModelReadCaches } from "./service/model_read_cache";
+import {
+   dropModelReadCaches,
+   setModelReadKeepPolicy,
+} from "./service/model_read_cache";
 import {
    backgroundWorkInFlight,
    trackBackgroundWork,
@@ -481,6 +484,9 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          { unload },
       ),
    );
+   // Under back-pressure a model read keeps nothing new, so the reads after
+   // the drop above do not take its memory back.
+   setModelReadKeepPolicy(() => !(memoryGovernor?.isBackpressured() ?? false));
    // The work the memory governor's stuck rule waits on: while any of it runs,
    // memory may still be in use or about to be freed. A query that begins
    // under back-pressure counts only once it has run a second: admission

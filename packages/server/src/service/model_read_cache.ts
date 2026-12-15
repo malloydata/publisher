@@ -16,8 +16,10 @@ import { assertTestSeam } from "../test_seam";
  * One entry per model, held by the model, so it goes when the model goes.
  * An entry no read has used for {@link MODEL_READ_IDLE_MS} is dropped, and
  * the memory governor drops every entry first when memory runs short
- * ({@link dropModelReadCaches}). Nothing here is shared between models, so
- * no environment's reads can evict another's.
+ * ({@link dropModelReadCaches}). While memory stays short, a read keeps
+ * nothing new ({@link setModelReadKeepPolicy}), so the reads that follow a
+ * drop do not take back what it gave. Nothing here is shared between models,
+ * so no environment's reads can evict another's.
  */
 export class ModelReadCache<T extends object> {
    private entry: { key: string; value: T; usedAt: number } | undefined;
@@ -25,7 +27,9 @@ export class ModelReadCache<T extends object> {
 
    /**
     * The value kept under `key`, or `compute()`'s, kept under `key` in place
-    * of any other. The value is frozen: every reader shares it.
+    * of any other. The value is frozen: every reader shares it. While the keep
+    * policy says no, a new value is returned and not kept, and any value kept
+    * under another key is dropped.
     */
    read(key: string, compute: () => T, now: number = Date.now()): T {
       const entry = this.entry;
@@ -42,6 +46,10 @@ export class ModelReadCache<T extends object> {
          return entry.value;
       }
       const value = Object.freeze(compute());
+      if (!mayKeep()) {
+         this.drop();
+         return value;
+      }
       this.entry = { key, value, usedAt: now };
       holding.add(this.self);
       startSweep();
@@ -116,6 +124,16 @@ export function dropModelReadCaches(): number {
       sweep = undefined;
    }
    return dropped;
+}
+
+let mayKeep: () => boolean = () => true;
+
+/**
+ * Whether a read may keep a new value: false while the memory governor holds
+ * back-pressure. A kept value is still served; only new ones are not kept.
+ */
+export function setModelReadKeepPolicy(policy: () => boolean): void {
+   mayKeep = policy;
 }
 
 let verifyOnHit = false;
