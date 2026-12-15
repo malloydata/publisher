@@ -112,7 +112,7 @@ def call_event(qid: str, args: dict[str, Any], payload: Any, error: str | None,
         extra.update(judge_model=payload.get("judge_model") or "off", ranking=payload.get("ranking"),
                      picked=measure_rules.picked(payload))
         # The server's own trace, when it sent one: each target's candidates, and what was served or cut.
-        trace = measure_rules.trace_of(payload)
+        trace = measure_rules.trace_of(payload, entity_ids(payload))
         if trace is not None:
             extra["trace"] = trace
     if isinstance(warnings, list):

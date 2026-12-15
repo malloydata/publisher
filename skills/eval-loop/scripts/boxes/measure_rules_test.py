@@ -220,7 +220,8 @@ class TheServersOwnTrace(unittest.TestCase):
     """The owner asked to see each failed search as the server ranked it: every candidate with its cosine,
     its keyword score, and what cut it. The server says all of it in its trace
     (`X-Publisher-Retrieval-Trace: full`). The fixture is two real answers to one call ("average number of
-    feeders"), the first six candidates of each target: one with no model configured, one with a model."""
+    feeders"), the first six candidates of each target: one with no model configured, one with a model.
+    Each holds the ids its response carried (`response_ids`): served is read from them, never from the picks."""
 
     def setUp(self):
         import json, pathlib
@@ -228,7 +229,7 @@ class TheServersOwnTrace(unittest.TestCase):
 
     def test_with_no_model_the_needed_field_is_a_candidate_cut_by_the_top_two(self):
         from boxes import measure_rules as mr
-        t = mr.trace_of(self.fx["no_model"])
+        t = mr.trace_of(self.fx["no_model"], self.fx["no_model"]["response_ids"])
         self.assertEqual((t["picking"], t["kept_sources"][:2]), ("unjudged", ["checklists", "sites"]))
         target = t["targets"][0]
         self.assertEqual((target["type"], target["text"], target["on_cosine_list"], target["on_keyword_list"]),
@@ -245,7 +246,7 @@ class TheServersOwnTrace(unittest.TestCase):
 
     def test_with_a_model_each_candidate_says_whether_the_model_picked_it(self):
         from boxes import measure_rules as mr
-        t = mr.trace_of(self.fx["model"])
+        t = mr.trace_of(self.fx["model"], self.fx["model"]["response_ids"])
         self.assertEqual((t["picking"], t["model_calls"], t["tokens_in"] > 0), ("judged", 5, True))
         rows = {c["id"]: c for c in t["targets"][0]["candidates"]}
         self.assertEqual((rows["measure:sites:avg_feeders"]["served"], rows["measure:sites:avg_feeders"]["picked_by_model"],
@@ -256,9 +257,79 @@ class TheServersOwnTrace(unittest.TestCase):
 
     def test_an_answer_with_no_trace_has_none(self):
         from boxes import measure_rules as mr
-        self.assertIsNone(mr.trace_of({"retrieval": "lexical", "sources": []}))
-        self.assertIsNone(mr.trace_of(None))
-        self.assertEqual(set(mr.CUT_WORDS), {"top_hits", "not_picked", "source_not_kept", "not_offered"})
+        self.assertIsNone(mr.trace_of({"retrieval": "lexical", "sources": []}, []))
+        self.assertIsNone(mr.trace_of(None, []))
+        self.assertEqual(set(mr.CUT_WORDS), {"top_hits", "not_picked", "source_not_kept", "not_offered",
+                                             "later_source", "target_limit", "left_out"})
+
+    def test_served_is_what_the_response_held_not_what_the_model_picked(self):
+        # A real answer (FeederWatch base, "season" beside two other targets). The model picked three season
+        # fields on `observations`. `sites` was ordered first, and a source after the first keeps its best
+        # pick for a target and one more, so the response held two of the three and left out
+        # `observations.season`, the one the answer reads. Served says what the response held.
+        from boxes import measure_rules as mr
+        fx = self.fx["model_cut"]
+        t = mr.trace_of(fx, fx["response_ids"])
+        season = next(x for x in t["targets"] if x["text"] == "season")
+        rows = {c["id"]: c for c in season["candidates"]}
+        lost = rows["dimension:observations:season"]
+        self.assertEqual((lost["picked_by_model"], lost["served"], lost["cut_by"]), (True, False, "later_source"))
+        for kept in ("dimension:observations:season_label", "dimension:observations:sites.season", "dimension:sites:season"):
+            self.assertEqual((rows[kept]["picked_by_model"], rows[kept]["served"], rows[kept]["cut_by"]), (True, True, ""), kept)
+        # Read without the response, the picks alone would have called it served: the reader has no such form.
+        with self.assertRaises(TypeError):
+            mr.trace_of(fx)
+
+    @staticmethod
+    def _answer(sources, n=12):
+        """A small judged answer: one dimension target, `sources` as [(source, [picked field names])]."""
+        ids = [f"dimension:{s}:{f}" for s, fs in sources for f in fs]
+        return {"retrieval_trace_full": {"fcj": {
+            "search": [{"target_index": 0, "target_type": "dimension", "text": "x",
+                        "candidates": [{"rank": i + 1, "id": x} for i, x in enumerate(ids)]}],
+            "group": {"kept": [{"source": s, "offers": {"0": [{"id": f"dimension:{s}:{f}"} for f in fs]}} for s, fs in sources]},
+            "rerank": {"mode": "judged", "sources": [{"source": s, "picks": [{"target_index": 0, "ids": [f"dimension:{s}:{f}" for f in fs]}]}
+                                                     for s, fs in sources]}}}}
+
+    def test_a_target_returns_eight_fields_at_most(self):
+        # The server's other cut (format.ts FIELDS_PER_TARGET): the first source keeps every pick, here seven,
+        # the second its best two, and the eighth place is the last a target has.
+        from boxes import measure_rules as mr
+        a = self._answer([("a", [f"f{i}" for i in range(7)]), ("b", ["g0", "g1", "g2"])])
+        held = [f"dimension:a:f{i}" for i in range(7)] + ["dimension:b:g0"]
+        rows = {c["id"]: c for c in mr.trace_of(a, held)["targets"][0]["candidates"]}
+        self.assertEqual((rows["dimension:b:g0"]["served"], rows["dimension:b:g0"]["cut_by"]), (True, ""))
+        self.assertEqual((rows["dimension:b:g1"]["served"], rows["dimension:b:g1"]["cut_by"]), (False, "target_limit"))
+        self.assertEqual((rows["dimension:b:g2"]["served"], rows["dimension:b:g2"]["cut_by"]), (False, "later_source"))
+
+    def test_a_pick_the_response_left_out_for_no_cut_this_reader_knows_says_only_that(self):
+        from boxes import measure_rules as mr
+        a = self._answer([("a", ["f0", "f1"])])
+        rows = {c["id"]: c for c in mr.trace_of(a, ["dimension:a:f0"])["targets"][0]["candidates"]}
+        self.assertEqual((rows["dimension:a:f1"]["picked_by_model"], rows["dimension:a:f1"]["served"], rows["dimension:a:f1"]["cut_by"]),
+                         (True, False, "left_out"))
+
+    def test_a_field_another_target_put_in_the_response_is_served(self):
+        # Served is of the call: a field this target's pick did not choose, and the response holds because
+        # another target's did, was in front of the answerer.
+        from boxes import measure_rules as mr
+        a = self._answer([("a", ["f0"])])
+        a["retrieval_trace_full"]["fcj"]["search"][0]["candidates"].append({"rank": 2, "id": "dimension:a:f9"})
+        a["retrieval_trace_full"]["fcj"]["group"]["kept"][0]["offers"]["0"].append({"id": "dimension:a:f9"})
+        rows = {c["id"]: c for c in mr.trace_of(a, ["dimension:a:f0", "dimension:a:f9"])["targets"][0]["candidates"]}
+        self.assertEqual((rows["dimension:a:f9"]["picked_by_model"], rows["dimension:a:f9"]["served"], rows["dimension:a:f9"]["cut_by"]),
+                         (False, True, ""))
+
+    def test_the_two_cuts_are_the_server_s_numbers(self):
+        # Copies of the server's constants. In this repository the server's file is beside the skills.
+        import pathlib, re
+        from boxes import measure_rules as mr
+        server = pathlib.Path(__file__).resolve().parents[4] / "packages/server/src/retrieval/search/format.ts"
+        if not server.exists():
+            self.skipTest("no server source beside the skills")
+        text = server.read_text()
+        self.assertEqual(mr.FIELDS_PER_PICK_AFTER_FIRST, int(re.search(r"FIELDS_PER_PICK_AFTER_FIRST = (\d+);", text).group(1)))
+        self.assertEqual(mr.FIELDS_PER_TARGET, int(re.search(r"FIELDS_PER_TARGET = (\d+);", text).group(1)))
 
 
 if __name__ == "__main__":

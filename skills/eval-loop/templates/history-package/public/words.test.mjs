@@ -6,7 +6,7 @@ import { setRules, rule, testWords, flipWords, leftOutLines } from './words.js'
 // The rules the app shows, as the history model writes them (rules.json, from eval-loop/scripts/boxes/decide_rules.py).
 const RULES_FILE = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url), 'utf8'))
 setRules(RULES_FILE)
-import { keptMarks, keptMarkLabel, searchOnLine, searchHeadline, searchSentence, traceTables, traceRows, traceWhy, traceTargetTitle, cutWords, NO_TRACE, replacedWords, answersRightWords, searchSplit, searchStatusOf, editCommitWords, restsOn as restsOnOf, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS } from './words.js'
+import { keptMarks, keptMarkLabel, searchOnLine, searchHeadline, searchSentence, traceTables, servedWords, traceRows, traceWhy, traceTargetTitle, cutWords, NO_TRACE, replacedWords, answersRightWords, searchSplit, searchStatusOf, editCommitWords, restsOn as restsOnOf, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS } from './words.js'
 import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, droppedWhy, keptWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, gateWords, listedOf, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, keptWhat, keptQualityWords, keptLatencyWords, measuredOnQuality, measuredOnLatency, whyNotTitle, missWords, qualityPointWhat, qualityPointCounts, pointTimes, RETIRED_WORDS, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords, hoursWords, bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, diffFiles, editCount, editCut, shortCommit, webUrl, undoneTitle, plantedTitle, aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, exampleTarget, beforeAfter, docChange, linesOnlyIn, freshnessWords,
   SERVED_FROM, servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, unchangedWords, UNCHANGED_LIVE, reasonCode, slowReasons, slowReasonLine, SLOW_REASON, firstSentence,
   DETAIL_PAGES, crumbText, backText, backFromGlossary, workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
@@ -2581,6 +2581,14 @@ test('what the server ranked for a question: the needed field, where it ranked o
   assert.match(traceWhy(ruled), /The index does not hold this sentence of its description, because the word “only” files it as a rule: “Number of distinct sites, valid rows only\.”$/)
   // Served: said as that.
   assert.match(traceWhy({ ...target, rows: target.rows.map((r) => ({ ...r, served: true })) }), /and was served\.$/)
+  // Picked, and the response left it out: the server's last step keeps two fields a target on a source after the
+  // first. Served is what the response held, so the page says both.
+  const cutRow = { ...target.rows.find((r) => r.needed), picking: 'judged', picked_by_model: true, served: false, cut_by: 'later_source' }
+  assert.match(traceWhy({ ...target, rows: [cutRow] }), /and was not served: it was picked for this target, and the response left it out: a source after the first one returned keeps its best 2 fields a target\.$/)
+  assert.equal(cutWords('target_limit'), 'it was picked for this target, and the response left it out: a target returns 8 fields at most, over every source')
+  assert.equal(servedWords(cutRow), 'No: the response left it out')
+  assert.equal(servedWords({ served: false, cut_by: 'not_picked' }), 'No')
+  assert.equal(servedWords({ served: true }), 'Yes')
   // A long list shows its first 15 and every needed field below them.
   const long = Array.from({ length: 30 }, (_, i) => row('s', 'x', i + 1, `s.f${i}`, i + 1, i + 1, false, 'top_hits', { needed: i === 27 }))
   assert.deepEqual(traceRows(long).map((r) => r.fused_rank), [...Array.from({ length: 15 }, (_, i) => i + 1), 28])

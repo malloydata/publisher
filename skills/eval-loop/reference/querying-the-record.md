@@ -164,6 +164,9 @@ got its fields: `first_search`, `later_search`, `listing`, `never`,
     target: every candidate with its cosine, its keyword score, whether it
     was served and what cut it, the needed field flagged, and each field's
     `#(doc)` beside it. It is the server's own trace, kept by the check.
+    `served` is read from the response of that call, not from the picks: a
+    field the model picked can be left out by the response's own limits
+    (`cut_by` is then `later_source` or `target_limit`).
 
         run: search_candidates -> of_target + {
           where: check_run = '<run>' and qid = '<qid>'

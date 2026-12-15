@@ -524,9 +524,12 @@
    "gain_points": 5.0
   },
   "cut": {
+   "later_source": "it was picked for this target, and the response left it out: a source after the first one returned keeps its best 2 fields a target",
+   "left_out": "it was picked for this target, and the response did not hold it",
    "not_offered": "its source was kept and did not offer it for this target (it is reached there through a join, and served on its own source instead)",
    "not_picked": "the server's model was shown it on its source and did not pick it",
    "source_not_kept": "grouping did not keep its source: at most 7 sources are kept for a request",
+   "target_limit": "it was picked for this target, and the response left it out: a target returns 8 fields at most, over every source",
    "top_hits": "with no model picking, the response serves only the top 2 measures and top 5 dimensions of a target, counted over every kept source, and this field ranked below them"
   },
   "dropped_in_a_row": 3,

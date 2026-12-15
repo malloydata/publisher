@@ -119,6 +119,12 @@ def picked(payload: Any) -> str:
 # its keyword score, the sources grouping kept and what each offers, and the fields served. A server that
 # sends none (an older one, a hosted one) is read as having none: the check stores no candidates.
 TRACE_HEADERS = {"X-Publisher-Retrieval-Trace": "full"}
+# The server's last step (retrieval/search/format.ts, limitPicks) cuts the picks before it writes the
+# response: the first source returned keeps every pick for a target, every other source its best
+# FIELDS_PER_PICK_AFTER_FIRST, and a target returns FIELDS_PER_TARGET fields at most over every source.
+# Copies of its two numbers; a test compares them with the server's file.
+FIELDS_PER_PICK_AFTER_FIRST = 2
+FIELDS_PER_TARGET = 8
 # Why a candidate was not served.
 CUT_WORDS = {
     "top_hits": "with no model picking, the response serves only the top 2 measures and top 5 dimensions of a "
@@ -127,16 +133,50 @@ CUT_WORDS = {
     "source_not_kept": "grouping did not keep its source: at most 7 sources are kept for a request",
     "not_offered": "its source was kept and did not offer it for this target (it is reached there through a "
                    "join, and served on its own source instead)",
+    "later_source": "it was picked for this target, and the response left it out: a source after the first one "
+                    f"returned keeps its best {FIELDS_PER_PICK_AFTER_FIRST} fields a target",
+    "target_limit": "it was picked for this target, and the response left it out: a target returns "
+                    f"{FIELDS_PER_TARGET} fields at most, over every source",
+    "left_out": "it was picked for this target, and the response did not hold it",
 }
 
 
-def trace_of(payload: Any) -> dict[str, Any] | None:
-    """One answer's trace as the record keeps it, or None when the answer carries none: how the fields
+def format_cuts(rerank: dict[str, Any]) -> dict[tuple[int, str], str]:
+    """Which picks the server's last step cuts, and by which of its two rules: {(target index, id): "later_source"
+    | "target_limit"}. limitPicks replayed over the trace's picks, which are in served order. It says why a pick
+    is missing from a response; whether it is missing is read from the response."""
+    sources = rerank.get("sources") or []
+    def own(s, p):
+        return [x for x in p.get("ids") or [] if str(x).split(":")[1:2] == [s.get("source")]]
+    def searched(s):  # the picks for a target the call sent; the period target (-1) is cut by a rule of its own
+        return sorted((p for p in s.get("picks") or [] if isinstance(p.get("target_index"), int) and p["target_index"] >= 0),
+                      key=lambda p: p["target_index"])
+    first = next((i for i, s in enumerate(sources) if any(own(s, p) for p in searched(s))), None)
+    used: dict[int, int] = {}
+    out: dict[tuple[int, str], str] = {}
+    for i, s in enumerate(sources):
+        for p in searched(s):
+            t = p["target_index"]
+            for j, x in enumerate(own(s, p)):
+                if i != first and j >= FIELDS_PER_PICK_AFTER_FIRST:
+                    out[(t, x)] = "later_source"
+                elif used.get(t, 0) >= FIELDS_PER_TARGET:
+                    out[(t, x)] = "target_limit"
+                else:
+                    used[t] = used.get(t, 0) + 1
+    return out
+
+
+def trace_of(payload: Any, in_response: Iterable[str]) -> dict[str, Any] | None:
+    """One answer's trace as the record keeps it, or None when the answer carries none. `in_response` is
+    the entity ids the answer's cards hold: a candidate is `served` when the response holds it, never because
+    it was picked, since the server's last step cuts picks (format_cuts). The trace says how the fields
     were picked (`picking`: judged by the model, unjudged, or degraded), the sources grouping kept, the
     model calls and tokens the answer cost, and per target its candidates in fused rank order, each
     {"rank", "id", "cosine", "facet" (the embedding row that gave the cosine), "cosine_rank", "bm25",
-    "keyword_rank", "kept" (its own source was kept and offers it), "served", "picked_by_model" (None with no
-    model), "cut_by" (CUT_WORDS, "" when served)}."""
+    "keyword_rank", "kept" (its own source was kept and offers it), "served" (the response holds it, for this
+    target or another), "picked_by_model" (for this target; None with no model), "cut_by" (CUT_WORDS, "" when
+    served)}."""
     full = payload.get("retrieval_trace_full") if isinstance(payload, dict) else None
     f = full.get("fcj") if isinstance(full, dict) else None
     if not isinstance(f, dict) or not isinstance(f.get("search"), list):
@@ -145,25 +185,28 @@ def trace_of(payload: Any) -> dict[str, Any] | None:
     rerank = f.get("rerank") or {}
     picking = str(rerank.get("mode") or "")
     judged = picking == "judged"
+    held = set(in_response)
+    cuts = format_cuts(rerank)
     targets = []
     for t in f["search"]:
         i = t.get("target_index")
         own = {c.get("id") for c in t.get("candidates") or []}
         offered = {o.get("id") for k in (f.get("group") or {}).get("kept") or [] for o in (k.get("offers") or {}).get(str(i)) or []
                    if o.get("id") in own and str(o.get("id")).split(":")[1:2] == [k.get("source")]}
-        served = {x for s in rerank.get("sources") or [] for p in s.get("picks") or [] if p.get("target_index") == i
+        picked = {x for s in rerank.get("sources") or [] for p in s.get("picks") or [] if p.get("target_index") == i
                   for x in p.get("ids") or []}
         rows = []
         for c in t.get("candidates") or []:
             cid = c.get("id")
             src = str(cid).split(":")[1] if str(cid).count(":") >= 2 else ""
-            cut = "" if cid in served else "source_not_kept" if src not in kept else "not_offered" if cid not in offered \
+            cut = "" if cid in held else cuts.get((i, cid), "left_out") if cid in picked \
+                else "source_not_kept" if src not in kept else "not_offered" if cid not in offered \
                 else "not_picked" if judged else "top_hits"
             ranks = c.get("ranks") or {}
             rows.append({"rank": c.get("rank"), "id": cid, "cosine": c.get("cosine"), "facet": c.get("facet"),
                          "cosine_rank": ranks.get("close"), "bm25": c.get("bm25"), "keyword_rank": ranks.get("keyword"),
-                         "kept": cid in offered, "served": cid in served,
-                         "picked_by_model": (cid in served) if judged else None, "cut_by": cut})
+                         "kept": cid in offered, "served": cid in held,
+                         "picked_by_model": (cid in picked) if judged else None, "cut_by": cut})
         lists = t.get("lists") or {}
         targets.append({"index": i, "type": t.get("target_type"), "text": t.get("text"),
                         "on_cosine_list": lists.get("close"), "on_keyword_list": lists.get("keyword"), "candidates": rows})

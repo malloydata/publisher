@@ -371,7 +371,18 @@
     }
    }
   },
-  "sources": []
+  "sources": [],
+  "response_ids": [
+   "source:checklists:checklists",
+   "measure:checklists:avg_birds_per_checklist",
+   "measure:checklists:avg_species_per_checklist",
+   "dimension:checklists:season",
+   "source:sites:sites",
+   "dimension:sites:season",
+   "source:observations:observations",
+   "dimension:observations:season_label",
+   "dimension:observations:sites.season"
+  ]
  },
  "model": {
   "retrieval": "semantic",
@@ -775,6 +786,719 @@
     }
    }
   },
-  "sources": []
+  "sources": [],
+  "response_ids": [
+   "source:sites:sites",
+   "measure:sites:avg_feeders",
+   "dimension:sites:season",
+   "source:observations:observations",
+   "measure:observations:sites.avg_feeders",
+   "dimension:observations:season_label",
+   "dimension:observations:season",
+   "dimension:observations:observation_date",
+   "source:checklists:checklists",
+   "dimension:checklists:season",
+   "dimension:checklists:observation_date"
+  ]
+ },
+ "model_cut": {
+  "retrieval": "semantic",
+  "ranking": "relevance",
+  "judge_model": "vertex/gemini-3.1-flash-lite",
+  "retrieval_trace": {
+   "engine": "fcj",
+   "stages": [
+    {
+     "name": "authorize",
+     "status": "ran",
+     "ms": 0,
+     "in": 3,
+     "out": 3,
+     "llm_calls": 0,
+     "tokens": {
+      "input": 0,
+      "output": 0
+     }
+    },
+    {
+     "name": "queries",
+     "status": "ran",
+     "ms": 193,
+     "in": 3,
+     "out": 3,
+     "llm_calls": 0,
+     "tokens": {
+      "input": 0,
+      "output": 0
+     }
+    },
+    {
+     "name": "search",
+     "status": "ran",
+     "ms": 5,
+     "in": 3,
+     "out": 78,
+     "llm_calls": 0,
+     "tokens": {
+      "input": 0,
+      "output": 0
+     }
+    },
+    {
+     "name": "group",
+     "status": "ran",
+     "ms": 0,
+     "in": 78,
+     "out": 4,
+     "llm_calls": 0,
+     "tokens": {
+      "input": 0,
+      "output": 0
+     }
+    },
+    {
+     "name": "rerank",
+     "status": "ran",
+     "ms": 1474,
+     "in": 4,
+     "out": 4,
+     "llm_calls": 5,
+     "tokens": {
+      "input": 7458,
+      "output": 400
+     }
+    },
+    {
+     "name": "format",
+     "status": "ran",
+     "ms": 1,
+     "in": 4,
+     "out": 3,
+     "llm_calls": 0,
+     "tokens": {
+      "input": 0,
+      "output": 0
+     }
+    }
+   ]
+  },
+  "retrieval_trace_full": {
+   "fcj": {
+    "search": [
+     {
+      "target_index": 0,
+      "target_type": "dimension",
+      "text": "housing density category",
+      "lists": {
+       "close": 50,
+       "keyword": 16,
+       "value": 0,
+       "valueMeaning": 0
+      },
+      "value_phrases": [],
+      "candidates": [
+       {
+        "rank": 1,
+        "id": "dimension:sites:housing_density_code",
+        "key": "dimension:sites@index.malloy:housing_density_code",
+        "score": 0.032787,
+        "ranks": {
+         "close": 1,
+         "keyword": 1
+        },
+        "cosine": 0.754,
+        "facet": "q1",
+        "bm25": 7.0805
+       },
+       {
+        "rank": 2,
+        "id": "dimension:observations:sites.housing_density_code",
+        "key": "dimension:observations@index.malloy:sites.housing_density_code",
+        "score": 0.032258,
+        "ranks": {
+         "close": 2,
+         "keyword": 2
+        },
+        "cosine": 0.7347,
+        "facet": "q1",
+        "bm25": 6.9672
+       },
+       {
+        "rank": 3,
+        "id": "dimension:observations:sites.housing_density_label",
+        "key": "dimension:observations@index.malloy:sites.housing_density_label",
+        "score": 0.031498,
+        "ranks": {
+         "close": 3,
+         "keyword": 4
+        },
+        "cosine": 0.6599,
+        "facet": "derived",
+        "bm25": 4.3916
+       },
+       {
+        "rank": 4,
+        "id": "dimension:sites:housing_density_label",
+        "key": "dimension:sites@index.malloy:housing_density_label",
+        "score": 0.031498,
+        "ranks": {
+         "close": 4,
+         "keyword": 3
+        },
+        "cosine": 0.627,
+        "facet": "q3",
+        "bm25": 4.6418
+       },
+       {
+        "rank": 5,
+        "id": "dimension:observations:sites.latitude",
+        "key": "dimension:observations@index.malloy:sites.latitude",
+        "score": 0.030536,
+        "ranks": {
+         "close": 6,
+         "keyword": 5
+        },
+        "cosine": 0.3371,
+        "facet": "derived",
+        "bm25": 2.8894
+       },
+       {
+        "rank": 6,
+        "id": "dimension:observations:sites.has_cats",
+        "key": "dimension:observations@index.malloy:sites.has_cats",
+        "score": 0.029199,
+        "ranks": {
+         "close": 8,
+         "keyword": 9
+        },
+        "cosine": 0.3346,
+        "facet": "derived",
+        "bm25": 2.7714
+       },
+       {
+        "rank": 12,
+        "id": "dimension:observations:sites.season",
+        "key": "dimension:observations@index.malloy:sites.season",
+        "score": 0.027444,
+        "ranks": {
+         "close": 16,
+         "keyword": 10
+        },
+        "cosine": 0.2942,
+        "facet": "derived",
+        "bm25": 2.716
+       }
+      ]
+     },
+     {
+      "target_index": 1,
+      "target_type": "measure",
+      "text": "number of birds counted",
+      "lists": {
+       "close": 18,
+       "keyword": 16,
+       "value": 0,
+       "valueMeaning": 0
+      },
+      "value_phrases": [],
+      "candidates": [
+       {
+        "rank": 1,
+        "id": "measure:observations:birds_counted",
+        "key": "measure:observations@index.malloy:birds_counted",
+        "score": 0.032787,
+        "ranks": {
+         "close": 1,
+         "keyword": 1
+        },
+        "cosine": 0.7111,
+        "facet": "q1",
+        "bm25": 0.6957
+       },
+       {
+        "rank": 2,
+        "id": "measure:observations:birds_per_checklist",
+        "key": "measure:observations@index.malloy:birds_per_checklist",
+        "score": 0.032258,
+        "ranks": {
+         "close": 2,
+         "keyword": 2
+        },
+        "cosine": 0.6978,
+        "facet": "derived",
+        "bm25": 0.649
+       },
+       {
+        "rank": 3,
+        "id": "measure:checklists:avg_birds_per_checklist",
+        "key": "measure:checklists@index.malloy:avg_birds_per_checklist",
+        "score": 0.031746,
+        "ranks": {
+         "close": 3,
+         "keyword": 3
+        },
+        "cosine": 0.6845,
+        "facet": "q3",
+        "bm25": 0.6451
+       },
+       {
+        "rank": 4,
+        "id": "measure:observations:species.species_code_count",
+        "key": "measure:observations@index.malloy:species.species_code_count",
+        "score": 0.03101,
+        "ranks": {
+         "close": 5,
+         "keyword": 4
+        },
+        "cosine": 0.6618,
+        "facet": "q3",
+        "bm25": 0.5525
+       },
+       {
+        "rank": 5,
+        "id": "measure:observations:observation_count",
+        "key": "measure:observations@index.malloy:observation_count",
+        "score": 0.03055,
+        "ranks": {
+         "close": 4,
+         "keyword": 7
+        },
+        "cosine": 0.6729,
+        "facet": "q1",
+        "bm25": 0.4761
+       },
+       {
+        "rank": 6,
+        "id": "measure:observations:species_richness",
+        "key": "measure:observations@index.malloy:species_richness",
+        "score": 0.029644,
+        "ranks": {
+         "close": 6,
+         "keyword": 9
+        },
+        "cosine": 0.6469,
+        "facet": "q3",
+        "bm25": 0.4366
+       }
+      ]
+     },
+     {
+      "target_index": 2,
+      "target_type": "dimension",
+      "text": "season",
+      "lists": {
+       "close": 50,
+       "keyword": 14,
+       "value": 0,
+       "valueMeaning": 0
+      },
+      "value_phrases": [],
+      "candidates": [
+       {
+        "rank": 1,
+        "id": "dimension:observations:season_label",
+        "key": "dimension:observations@index.malloy:season_label",
+        "score": 0.032266,
+        "ranks": {
+         "close": 3,
+         "keyword": 1
+        },
+        "cosine": 0.4931,
+        "facet": "derived",
+        "bm25": 2.4852
+       },
+       {
+        "rank": 2,
+        "id": "dimension:sites:season",
+        "key": "dimension:sites@index.malloy:season",
+        "score": 0.031778,
+        "ranks": {
+         "close": 1,
+         "keyword": 5
+        },
+        "cosine": 0.5407,
+        "facet": "derived",
+        "bm25": 2.1379
+       },
+       {
+        "rank": 3,
+        "id": "dimension:observations:season",
+        "key": "dimension:observations@index.malloy:season",
+        "score": 0.031754,
+        "ranks": {
+         "close": 4,
+         "keyword": 2
+        },
+        "cosine": 0.4333,
+        "facet": "derived",
+        "bm25": 2.4754
+       },
+       {
+        "rank": 4,
+        "id": "dimension:observations:sites.season",
+        "key": "dimension:observations@index.malloy:sites.season",
+        "score": 0.031754,
+        "ranks": {
+         "close": 2,
+         "keyword": 4
+        },
+        "cosine": 0.4962,
+        "facet": "derived",
+        "bm25": 2.1739
+       },
+       {
+        "rank": 5,
+        "id": "dimension:checklists:season",
+        "key": "dimension:checklists@index.malloy:season",
+        "score": 0.031258,
+        "ranks": {
+         "close": 5,
+         "keyword": 3
+        },
+        "cosine": 0.4315,
+        "facet": "derived",
+        "bm25": 2.4016
+       },
+       {
+        "rank": 6,
+        "id": "dimension:observations:sites.site_id",
+        "key": "dimension:observations@index.malloy:sites.site_id",
+        "score": 0.029199,
+        "ranks": {
+         "close": 8,
+         "keyword": 9
+        },
+        "cosine": 0.3011,
+        "facet": "derived",
+        "bm25": 1.2585
+       },
+       {
+        "rank": 13,
+        "id": "dimension:observations:sites.housing_density_label",
+        "key": "dimension:observations@index.malloy:sites.housing_density_label",
+        "score": 0.024758,
+        "ranks": {
+         "close": 32,
+         "keyword": 12
+        },
+        "cosine": 0.2289,
+        "facet": "derived",
+        "bm25": 1.1617
+       },
+       {
+        "rank": 14,
+        "id": "dimension:observations:sites.housing_density_code",
+        "key": "dimension:observations@index.malloy:sites.housing_density_code",
+        "score": 0.023718,
+        "ranks": {
+         "close": 38,
+         "keyword": 14
+        },
+        "cosine": 0.2122,
+        "facet": "derived",
+        "bm25": 1.0983
+       },
+       {
+        "rank": 23,
+        "id": "dimension:observations:observation_date",
+        "key": "dimension:observations@index.malloy:observation_date",
+        "score": 0.012821,
+        "ranks": {
+         "close": 18
+        },
+        "cosine": 0.2679,
+        "facet": "derived"
+       },
+       {
+        "rank": 25,
+        "id": "dimension:checklists:observation_date",
+        "key": "dimension:checklists@index.malloy:observation_date",
+        "score": 0.0125,
+        "ranks": {
+         "close": 20
+        },
+        "cosine": 0.2582,
+        "facet": "derived"
+       }
+      ]
+     }
+    ],
+    "group": {
+     "kept": [
+      {
+       "source": "observations",
+       "score": 2.5,
+       "offers": {
+        "0": [
+         {
+          "rank": 2,
+          "id": "dimension:observations:sites.housing_density_code"
+         },
+         {
+          "rank": 3,
+          "id": "dimension:observations:sites.housing_density_label"
+         },
+         {
+          "rank": 5,
+          "id": "dimension:observations:sites.latitude"
+         },
+         {
+          "rank": 6,
+          "id": "dimension:observations:sites.has_cats"
+         },
+         {
+          "rank": 12,
+          "id": "dimension:observations:sites.season"
+         }
+        ],
+        "1": [
+         {
+          "rank": 1,
+          "id": "measure:observations:birds_counted"
+         },
+         {
+          "rank": 2,
+          "id": "measure:observations:birds_per_checklist"
+         },
+         {
+          "rank": 4,
+          "id": "measure:observations:species.species_code_count"
+         },
+         {
+          "rank": 5,
+          "id": "measure:observations:observation_count"
+         },
+         {
+          "rank": 6,
+          "id": "measure:observations:species_richness"
+         }
+        ],
+        "2": [
+         {
+          "rank": 1,
+          "id": "dimension:observations:season_label"
+         },
+         {
+          "rank": 3,
+          "id": "dimension:observations:season"
+         },
+         {
+          "rank": 4,
+          "id": "dimension:observations:sites.season"
+         },
+         {
+          "rank": 6,
+          "id": "dimension:observations:sites.site_id"
+         },
+         {
+          "rank": 13,
+          "id": "dimension:observations:sites.housing_density_label"
+         },
+         {
+          "rank": 14,
+          "id": "dimension:observations:sites.housing_density_code"
+         },
+         {
+          "rank": 23,
+          "id": "dimension:observations:observation_date"
+         }
+        ]
+       }
+      },
+      {
+       "source": "sites",
+       "score": 1.5625,
+       "offers": {
+        "0": [
+         {
+          "rank": 1,
+          "id": "dimension:sites:housing_density_code"
+         },
+         {
+          "rank": 4,
+          "id": "dimension:sites:housing_density_label"
+         }
+        ],
+        "1": [],
+        "2": [
+         {
+          "rank": 2,
+          "id": "dimension:sites:season"
+         }
+        ]
+       }
+      },
+      {
+       "source": "checklists",
+       "score": 0.610256,
+       "offers": {
+        "0": [],
+        "1": [
+         {
+          "rank": 3,
+          "id": "measure:checklists:avg_birds_per_checklist"
+         }
+        ],
+        "2": [
+         {
+          "rank": 5,
+          "id": "dimension:checklists:season"
+         },
+         {
+          "rank": 25,
+          "id": "dimension:checklists:observation_date"
+         }
+        ]
+       }
+      },
+      {
+       "source": "species",
+       "score": 0.190909,
+       "offers": {
+        "0": [],
+        "1": []
+       }
+      }
+     ]
+    },
+    "rerank": {
+     "mode": "judged",
+     "order": "partial",
+     "calls": [
+      {
+       "source": "observations",
+       "outcome": "answered",
+       "attempts": 1
+      },
+      {
+       "source": "sites",
+       "outcome": "answered",
+       "attempts": 1
+      },
+      {
+       "source": "checklists",
+       "outcome": "answered",
+       "attempts": 1
+      },
+      {
+       "source": "species",
+       "outcome": "answered",
+       "attempts": 1
+      }
+     ],
+     "sources": [
+      {
+       "source": "sites",
+       "picks": [
+        {
+         "target_index": 0,
+         "ids": [
+          "dimension:sites:housing_density_label",
+          "dimension:sites:housing_density_code"
+         ]
+        },
+        {
+         "target_index": 1,
+         "ids": []
+        },
+        {
+         "target_index": 2,
+         "ids": [
+          "dimension:sites:season"
+         ]
+        }
+       ]
+      },
+      {
+       "source": "observations",
+       "picks": [
+        {
+         "target_index": 0,
+         "ids": [
+          "dimension:observations:sites.housing_density_label",
+          "dimension:observations:sites.housing_density_code"
+         ]
+        },
+        {
+         "target_index": 1,
+         "ids": [
+          "measure:observations:birds_counted"
+         ]
+        },
+        {
+         "target_index": 2,
+         "ids": [
+          "dimension:observations:season_label",
+          "dimension:observations:sites.season",
+          "dimension:observations:season"
+         ]
+        },
+        {
+         "target_index": -1,
+         "ids": [
+          "dimension:observations:observation_date"
+         ]
+        }
+       ]
+      },
+      {
+       "source": "checklists",
+       "picks": [
+        {
+         "target_index": 0,
+         "ids": []
+        },
+        {
+         "target_index": 1,
+         "ids": []
+        },
+        {
+         "target_index": 2,
+         "ids": [
+          "dimension:checklists:season"
+         ]
+        },
+        {
+         "target_index": -1,
+         "ids": [
+          "dimension:checklists:observation_date"
+         ]
+        }
+       ]
+      },
+      {
+       "source": "species",
+       "picks": [
+        {
+         "target_index": 0,
+         "ids": []
+        },
+        {
+         "target_index": 1,
+         "ids": []
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "sources": [],
+  "response_ids": [
+   "source:sites:sites",
+   "dimension:sites:housing_density_label",
+   "dimension:sites:housing_density_code",
+   "dimension:sites:season",
+   "source:observations:observations",
+   "dimension:observations:sites.housing_density_label",
+   "dimension:observations:sites.housing_density_code",
+   "measure:observations:birds_counted",
+   "dimension:observations:season_label",
+   "dimension:observations:sites.season",
+   "dimension:observations:observation_date",
+   "source:checklists:checklists",
+   "dimension:checklists:season",
+   "dimension:checklists:observation_date"
+  ]
  }
 }
