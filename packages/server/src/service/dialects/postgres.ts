@@ -253,6 +253,7 @@ async function federatePostgres(
          connectionName: config.name,
          target: pg,
          kind: "build",
+         ...(config.poolSizes ? { poolSizes: config.poolSizes } : {}),
       });
       let attachString: string;
       if (config.proxy) {

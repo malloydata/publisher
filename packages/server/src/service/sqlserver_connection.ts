@@ -14,6 +14,7 @@ import {
    type SQLServerConfiguration,
 } from "@malloydata/db-sqlserver";
 import type { components } from "../api";
+import { connectionPoolSizes } from "./connection_config";
 import {
    BrokeredSqlServerPool,
    laneSettingsBatch,
@@ -28,6 +29,8 @@ type ApiConnection = components["schemas"]["Connection"];
 
 /** What the broker needs of a SQL Server connection beyond its config. */
 export interface SqlServerSessionOptions {
+   /** Its own pool sizes (`queryPoolSize`, `buildPoolSize`), over the settings'. */
+   poolSizes?: { query?: number; build?: number };
    pooler?: "none" | "transaction";
    /** A connection test's: a group of its own, every session a fresh login, closed after use. */
    probe?: boolean;
@@ -189,7 +192,9 @@ export function sqlserverSessionOptions(
       environment,
    }: { probe?: boolean; environment?: string } = {},
 ): SqlServerSessionOptions {
+   const poolSizes = connectionPoolSizes(api);
    return {
+      ...(poolSizes ? { poolSizes } : {}),
       ...(probe ? { probe: true } : {}),
       ...(environment !== undefined ? { environment } : {}),
       ...(api.pooler ? { pooler: api.pooler } : {}),

@@ -445,6 +445,22 @@ function validateProxyShape(
    }
 }
 
+/** A connection's own pool sizes (`queryPoolSize`, `buildPoolSize`), the ones it sets. */
+export function connectionPoolSizes(api: {
+   queryPoolSize?: number | null;
+   buildPoolSize?: number | null;
+}): { query?: number; build?: number } | undefined {
+   const query =
+      typeof api.queryPoolSize === "number" ? api.queryPoolSize : undefined;
+   const build =
+      typeof api.buildPoolSize === "number" ? api.buildPoolSize : undefined;
+   if (query === undefined && build === undefined) return undefined;
+   return {
+      ...(query !== undefined ? { query } : {}),
+      ...(build !== undefined ? { build } : {}),
+   };
+}
+
 /** Connections already warned that their `sessionLimit` is ignored, by name and value. */
 const warnedSessionLimit = new Set<string>();
 
@@ -454,11 +470,24 @@ export function sessionLimitIgnoredMessage(name: string | undefined): string {
 }
 
 /**
- * A connection's session fields (docs/database-sessions.md): `sessionLimit`,
- * retired (accepted, ignored, with a warning), and `pooler`, `none` or
- * `transaction`.
+ * A connection's session fields (docs/database-sessions.md): `queryPoolSize`
+ * and `buildPoolSize`, whole numbers of sessions of at least 1;
+ * `sessionLimit`, retired (accepted, ignored, with a warning); and
+ * `pooler`, `none` or `transaction`.
  */
 function validateSessionFields(connection: ApiConnection): void {
+   for (const field of ["queryPoolSize", "buildPoolSize"] as const) {
+      const size: unknown = connection[field];
+      if (
+         size !== undefined &&
+         size !== null &&
+         !(typeof size === "number" && Number.isInteger(size) && size >= 1)
+      ) {
+         throw new BadRequestError(
+            `Connection '${connection.name}' has ${field} ${JSON.stringify(size)}: expected a whole number of sessions, at least 1.`,
+         );
+      }
+   }
    const limit: unknown = connection.sessionLimit;
    if (limit !== undefined && limit !== null) {
       const key = `${connection.name}\u0000${JSON.stringify(limit)}`;

@@ -5521,6 +5521,64 @@ describe("a closed Postgres connection", () => {
    });
 });
 
+describe("a connection's own pool sizes (phase 4)", () => {
+   it("size its own pools and its catalog connection's, the settings' defaults applying where it sets none", async () => {
+      const pg = { host: "127.0.0.1", port: 1, databaseName: "sized_db" };
+      const mssql = {
+         server: "sized.example.com",
+         database: "d",
+         user: "u",
+         password: "p",
+      };
+      const config = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "pg_sized",
+               type: "postgres",
+               postgresConnection: pg,
+               queryPoolSize: 7,
+               buildPoolSize: 3,
+            },
+            { name: "pg_default", type: "postgres", postgresConnection: pg },
+            {
+               name: "mssql_sized",
+               type: "sqlserver",
+               sqlserverConnection: mssql,
+               queryPoolSize: 6,
+            } as never,
+         ],
+         "/tmp",
+         false,
+         { environmentName: "env_sized" },
+      );
+      try {
+         // Registration is lazy only as far as the client config is read.
+         await new Promise((r) => setTimeout(r, 20));
+         const entry = (name: string) =>
+            sessionBroker()
+               .connectionStatus()
+               .find((c) => c.connection === name)?.sessions;
+         expect(entry("pg_sized")).toMatchObject({
+            query: { size: 7 },
+            build: { size: 3 },
+            catalog: { query: { size: 7 } },
+         });
+         expect(entry("pg_default")).toMatchObject({
+            query: { size: 4 },
+            build: { size: 2 },
+            catalog: { query: { size: 4 } },
+         });
+         expect(entry("mssql_sized")).toMatchObject({
+            query: { size: 6 },
+            build: { size: 2 },
+            catalog: { query: { size: 6 } },
+         });
+      } finally {
+         await config.releaseConnections();
+      }
+   });
+});
+
 describe("a configured Postgres connection before its first use", () => {
    it("lists each connection in /status, its retired sessionLimit sizing nothing, with no session opened (j)", async () => {
       const pg = { host: "127.0.0.1", port: 1, databaseName: "declared_db" };

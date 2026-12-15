@@ -192,6 +192,8 @@ const PUBLIC_CONNECTION: PublicShape = {
    // divergence on every poll.
    configEtag: "scalar",
    sessionLimit: "scalar",
+   queryPoolSize: "scalar",
+   buildPoolSize: "scalar",
    pooler: "scalar",
    buildStatementTimeoutMs: "scalar",
    // Free-form property bags the contract documents as non-secret and

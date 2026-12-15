@@ -93,6 +93,7 @@ import {
 } from "../../duckdb_session_setup";
 import { NO_TRANSACTION } from "./incremental_apply";
 import {
+   connectionPoolSizes,
    storageDestinationFile,
    storageDestinationRoot,
 } from "../../connection_config";
@@ -1380,9 +1381,14 @@ function sourceFederationConfig(sourceConnection: ApiConnection): {
    postgresConnection?: components["schemas"]["PostgresConnection"];
    mysqlConnection?: components["schemas"]["MysqlConnection"];
    proxy?: components["schemas"]["ConnectionProxy"];
+   poolSizes?: { query?: number; build?: number };
 } {
+   const poolSizes = connectionPoolSizes(sourceConnection);
    return {
       name: sourceConnection.name ?? "src",
+      // The source's own build pool holds its build's attach, whether or
+      // not the connection itself has opened a session yet.
+      ...(poolSizes ? { poolSizes } : {}),
       bigqueryConnection: sourceConnection.bigqueryConnection,
       snowflakeConnection: sourceConnection.snowflakeConnection,
       postgresConnection: sourceConnection.postgresConnection,

@@ -577,10 +577,22 @@ paths:
                 sessionLimit:
                   type: integer
                   minimum: 1
+                  deprecated: true
                   description: >
-                    The `sessionLimit` of `Connection`: the most sessions this
-                    server opens on the connection's database, lowering
-                    `sessions.perDatabase` there and never raising it.
+                    The `sessionLimit` of `Connection`: retired, accepted and
+                    ignored with a warning; refused in a later release.
+                queryPoolSize:
+                  type: integer
+                  minimum: 1
+                  description: >
+                    The `queryPoolSize` of `Connection`: this connection's
+                    `query` pool, and its catalog connection's.
+                buildPoolSize:
+                  type: integer
+                  minimum: 1
+                  description: >
+                    The `buildPoolSize` of `Connection`: this connection's
+                    `build` pool.
                 buildStatementTimeoutMs:
                   type: integer
                   minimum: 0
@@ -12186,15 +12198,33 @@ components:
         sessionLimit:
           type: integer
           minimum: 1
+          deprecated: true
           description: >
-            Optional. The most sessions this server opens on this connection's
-            database. It can only lower `sessions.perDatabase` there, never
-            raise it. The cap is per
-            database (host, port and database name; behind an SSH tunnel, the
-            database at the far end), shared by every connection, in any
-            environment, that names it: when several set one, the lowest wins.
-            Applies to Postgres and SQL Server connections; other types ignore it
-            for now.
+            Retired in 0.27.0: accepted and ignored, with a warning at load
+            naming the connection; refused in a later release. Pools are per
+            connection now: size this connection with `queryPoolSize` and
+            `buildPoolSize`. Nothing is translated from it.
+        queryPoolSize:
+          type: integer
+          minimum: 1
+          description: >
+            Optional. The size of this connection's `query` pool: the most of
+            its queries that hold a database session at once in this server,
+            replacing `sessions.queryPoolSize` (4 by default) for this
+            connection. Its catalog connection, which carries its schema,
+            catalog and collation reads and its connection tests on the same
+            login, takes the same size, so catalog reads never wait behind
+            queries or builds. Applies to Postgres and SQL Server connections.
+        buildPoolSize:
+          type: integer
+          minimum: 1
+          description: >
+            Optional. The size of this connection's `build` pool: the most
+            sessions its materialization and extract builds hold at once in
+            this server, replacing `sessions.buildPoolSize` (2 by default) for
+            this connection. A federated build holds two (its DuckDB attach
+            and its own statement), so at 1 one is refused. Applies to
+            Postgres and SQL Server connections.
         buildStatementTimeoutMs:
           type: integer
           minimum: 0

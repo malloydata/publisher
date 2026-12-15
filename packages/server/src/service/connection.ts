@@ -81,6 +81,7 @@ import {
    assembleEnvironmentConnections,
    type CoreConnectionsPojo,
    attachesUnderItsName,
+   connectionPoolSizes,
    EnvironmentConnectionMetadata,
    removeUndefined,
 } from "./connection_config";
@@ -1317,6 +1318,8 @@ export function buildProxiedPostgresConnection(
  * when lower.
  */
 export interface PostgresSessionOptions {
+   /** Its own pool sizes (`queryPoolSize`, `buildPoolSize`), over the settings'. */
+   poolSizes?: { query?: number; build?: number };
    pooler?: "none" | "transaction";
    statementTimeoutMs?: number;
    buildStatementTimeoutMs?: number;
@@ -1615,7 +1618,9 @@ function postgresSessionOptions(
    const timeout = api.postgresConnection
       ? postgresStatementTimeoutMs(api.name ?? "", api.postgresConnection)
       : undefined;
+   const poolSizes = connectionPoolSizes(api);
    return {
+      ...(poolSizes ? { poolSizes } : {}),
       ...(api.pooler ? { pooler: api.pooler } : {}),
       ...(api.buildStatementTimeoutMs !== undefined &&
       api.buildStatementTimeoutMs !== null

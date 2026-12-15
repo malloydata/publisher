@@ -124,6 +124,8 @@ export interface FederationConfig {
     * bastion exists to keep unreachable.
     */
    proxy?: components["schemas"]["ConnectionProxy"];
+   /** The connection's own pool sizes: its build's attach reserves from its `build` pool. */
+   poolSizes?: { query?: number; build?: number };
 }
 
 /** Injection seam for tests: how a proxied federation opens its tunnel. */
