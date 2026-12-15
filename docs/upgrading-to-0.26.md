@@ -30,7 +30,7 @@ Nothing that loads on 0.25.x fails the load on 0.26.0.
 
 | Field | 0.25.x | 0.26.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
-| **[breaking]** `detail.legacyReason` on a `409 SOURCE_REFUSED` body for an extract's reader (v1 `details.legacyReason`; over MCP, `details.detail.legacyReason`) | The reason 0.24.x answered (`EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`), kept for one minor | Removed: the body has no `detail` | Branch on `finding.code` and the `extract` object: `load-table-unbuilt` with an `extract` is one not built here (worth one retry on another replica), the extract's own `extract-*` code is one refused when the package loaded, and `load-table-expired` is one past its freshness bound ([extracts.md](extracts.md#the-extract_-errors)) | #2597 |
+| **[breaking]** `detail.legacyReason` on a `409 SOURCE_REFUSED` body for an extract's reader (v1 `details.legacyReason`; over MCP, `details.detail.legacyReason`) | The reason 0.24.x answered (`EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`), kept for one minor | Removed: the body has no `detail` | Branch on `finding.code` and the `extract` object: `load-table-unbuilt` with an `extract` is one not built here (worth one retry on another replica), the extract's own `extract-*` code is one refused when the package loaded, and `load-table-expired` is one past its freshness bound; every one of these carries the `extract` object, which an expired stored table's does not ([extracts.md](extracts.md#the-extract_-errors)) | #2597 |
 
 ### Kept for hosts that still send them
 

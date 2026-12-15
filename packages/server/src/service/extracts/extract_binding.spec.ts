@@ -1057,9 +1057,19 @@ query: defaulted_extract is pg.table('main.src_orders') -> { select: id }
       expect(errorReason(error)).toBe("SOURCE_REFUSED");
       const body = internalErrorToHttpError(error as Error, {
          log: false,
-      }).json as { finding?: { code?: string; cause?: string } };
+      }).json as {
+         finding?: { code?: string; cause?: string };
+         extract?: Record<string, unknown>;
+      };
       expect(body.finding?.code).toBe("load-table-expired");
       expect(body.finding?.cause).toBe("origin");
+      // With no legacy reason left, `extract` is what tells an expired
+      // extract from an expired stored table.
+      expect(body.extract).toEqual({
+         target: "credible.fresh",
+         queryName: "fresh_extract",
+         modelPath: "f.malloy",
+      });
       // The default bound is twice the window.
       expect(
          errorReason(
@@ -2344,8 +2354,9 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          ),
          "EXTRACT_AWAITING_BUILD",
       );
-      // Past its freshness.max: SOURCE_REFUSED, load-table-expired, no
-      // extract object (EXTRACT_EXPIRED is retired).
+      // Past its freshness.max: SOURCE_REFUSED, load-table-expired, and the
+      // extract object, which alone tells it from an expired stored table
+      // since 0.26.0 removed detail.legacyReason. No reason's own fields.
       const expired = await setUp("body_expired");
       expired.manifest.push(
          entryOf(
@@ -2367,7 +2378,12 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          409,
          "SOURCE_REFUSED",
       ]);
-      expect(expiredBody.json.extract).toBeUndefined();
+      expect(expiredBody.json.finding?.code).toBe("load-table-expired");
+      expect(expiredBody.json.extract).toEqual({
+         target: "credible.body_expired",
+         queryName: expect.any(String),
+         modelPath: expect.any(String),
+      });
       // Refused at load by a finding of its origin's state.
       await origin.runSQL(
          "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, MAP {'a': 'b'} AS tags",

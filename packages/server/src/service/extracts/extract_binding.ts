@@ -106,6 +106,7 @@ import {
    ExtractCatalogUnreadableError,
    ExtractDeclarationsRefusedError,
    ConnectionNotFoundError,
+   extractExpired,
    extractUnavailable,
    SourceRefusedError,
    type ExtractTargetForm,
@@ -2302,8 +2303,9 @@ export class ExtractBoundConnection implements Connection {
                at,
             ) === "expired"
          ) {
-            throw new SourceRefusedError(
+            throw extractExpired(
                target.declared,
+               extractTargetForm(target.declaration),
                tableExpiredFinding(
                   target.declared,
                   {

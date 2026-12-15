@@ -2729,6 +2729,26 @@ export function extractUnavailable(
 }
 
 /**
+ * A reader of an extract whose bound generation is past its freshness bound:
+ * `SOURCE_REFUSED` with `finding` (`load-table-expired`), and the body's
+ * `extract` naming the extract, as every other extract refusal does, so a
+ * client tells it from an expired stored table. Never retried elsewhere.
+ */
+export function extractExpired(
+   /** `<connection>.<name>`, as `into=` names it. */
+   target: string,
+   /** The target's declaration, in its form, and the file that declares it. */
+   declaredBy: ExtractTargetForm,
+   /** The `SOURCE_REFUSED` body's `finding` (`load-table-expired`). */
+   finding: LoadFinding,
+): SourceRefusedError {
+   return new SourceRefusedError(target, finding, {
+      details: detailsOf({ ...declaredBy, target }),
+      message: `Source ${target} is refused: ${finding.message} ${finding.why}`,
+   });
+}
+
+/**
  * A query that reaches a source refused because an input it reads fails its
  * binding check, or past its freshness bound (docs/inputs.md, §5): 409
  * `SOURCE_REFUSED`, with the finding. Thrown after the access boundary and
