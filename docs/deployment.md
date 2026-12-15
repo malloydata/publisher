@@ -242,9 +242,10 @@ Some work is not cancelled, and is only no longer waited on, or still waited on:
 
 None of these commits anything (the recorded `manifestLocation` and the stored input contract above
 are the two exceptions). Every
-load commits just before its copy serves, after its manifest bind: a publish or a reload from a
-location whose bind is cancelled, or runs past the deadline, puts the previous tree back and the
-previous copy serves on. A bind that simply fails (a manifest that cannot be fetched or read) is not
+load commits just before its copy serves, after its manifest bind: a reload from the location an
+unversioned package was installed from whose bind is cancelled, or runs past the deadline, puts the
+previous tree back and the previous copy serves on. A published version's same-version publish with
+a new manifest location is the exception named above: it records the location before it binds. A bind that simply fails (a manifest that cannot be fetched or read) is not
 a cancel: the new copy installs and serves live. A request answers `504` with `reason: PACKAGE_LOAD_TIMEOUT`, and its message names the phase
 the load was in (`fetching the package`, `waiting for the package lock`, `waiting for a package-load
 worker`, `compiling`, and so on) and the setting. A boot or watch load reports the same message in
