@@ -306,6 +306,23 @@ interface Waiter<S> {
    detach: () => void;
 }
 
+/**
+ * A session held now, for the exhaustion log: its lane, the path that sent
+ * it (a fixed label such as `schema` or `build`, never SQL), the connection,
+ * when it was taken, and how many sessions (a reservation's `k`).
+ */
+interface Holder {
+   lane: Lane;
+   path: string;
+   connection: string;
+   since: number;
+   sessions: number;
+   reservation: boolean;
+}
+
+/** The most holders one "Database sessions exhausted" line lists, oldest first. */
+const HOLDERS_LOGGED = 10;
+
 interface InternalLease<S> extends Lease<S> {
    entry?: Entry<S>;
 }
@@ -325,6 +342,8 @@ interface Database<S> {
    metadataStatements: number;
    /** Connection tests' probe statements in flight, outside `metadataStatements`. */
    probeStatements: number;
+   /** Every session lent now, statements and reservations, by its waiter: the exhaustion log's `holders`. */
+   holders: Map<object, Holder>;
    queues: Record<Lane, Waiter<S>[]>;
    tokens: number;
    tokensAt: number;
@@ -464,6 +483,7 @@ export class SessionBroker {
             statements: 0,
             metadataStatements: 0,
             probeStatements: 0,
+            holders: new Map(),
             queues: { query: [], metadata: [], build: [] },
             tokens: limits.loginBurst,
             tokensAt: this.now(),
@@ -955,7 +975,27 @@ export class SessionBroker {
          waitedMs,
          cause,
       };
-      logger.warn("Database sessions exhausted", detail);
+      // Who holds the database's sessions, oldest first, for the log only:
+      // never in the 503's `pool`, which goes to the caller.
+      const now = this.now();
+      const holders = [...db.holders.values()]
+         .sort((a, b) => a.since - b.since)
+         .slice(0, HOLDERS_LOGGED)
+         .map((h) => ({
+            lane: h.lane,
+            path: h.path,
+            connection: h.connection,
+            ageMs: Math.round(now - h.since),
+            ...(h.sessions !== 1 ? { sessions: h.sessions } : {}),
+            ...(h.reservation ? { reservation: true } : {}),
+         }));
+      logger.warn("Database sessions exhausted", {
+         ...detail,
+         holders,
+         ...(db.holders.size > holders.length
+            ? { holdersNotListed: db.holders.size - holders.length }
+            : {}),
+      });
       return ConnectionPoolExhaustedError.forSessions(
          detail,
          options.retryAfterSeconds,
@@ -1189,6 +1229,7 @@ export class SessionBroker {
          }
          this.totalOpen += k;
          db.inUse[lane] += k;
+         this.hold(waiter);
          this.served(waiter);
          const lease = this.reservationLease(waiter);
          if (!waiter.settle({ lease })) lease.release();
@@ -1316,9 +1357,22 @@ export class SessionBroker {
       return true;
    }
 
+   /** Record `waiter` as holding its sessions from now, for the exhaustion log. */
+   private hold<S>(waiter: Waiter<S>): void {
+      waiter.db.holders.set(waiter, {
+         lane: waiter.lane,
+         path: waiter.path,
+         connection: waiter.member.connectionName,
+         since: this.now(),
+         sessions: waiter.k,
+         reservation: waiter.reservation,
+      });
+   }
+
    /** Count a statement waiter's slot as taken. */
    private take<S>(waiter: Waiter<S>): void {
       const db = waiter.db;
+      this.hold(waiter);
       db.inUse[waiter.lane]++;
       db.statements++;
       if (waiter.probe) db.probeStatements++;
@@ -1332,6 +1386,7 @@ export class SessionBroker {
    /** Give back a statement's slot. */
    private untake<S>(waiter: Waiter<S>): void {
       const db = waiter.db;
+      db.holders.delete(waiter);
       db.inUse[waiter.lane]--;
       db.statements--;
       if (waiter.probe) db.probeStatements--;
@@ -1548,6 +1603,7 @@ export class SessionBroker {
             if (released) return;
             released = true;
             db.inUse[waiter.lane] -= waiter.k;
+            db.holders.delete(waiter);
             db.open -= waiter.k;
             db.reserved -= waiter.k;
             if (waiter.member.spec.longLivedAttach) db.longLived -= waiter.k;

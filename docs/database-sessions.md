@@ -380,7 +380,12 @@ the login rate and the breaker.
 
 **The queue.** A caller that cannot be admitted waits in a bounded queue, per database and lane,
 with a deadline (`sessions.waitMs`, 10 s). When the queue is full (`sessions.queueMax`, 100), or the
-deadline passes, the request fails with `503 CONNECTION_POOL_EXHAUSTED` and a `Retry-After`. A
+deadline passes, the request fails with `503 CONNECTION_POOL_EXHAUSTED` and a `Retry-After`. The
+server logs each refusal as `Database sessions exhausted`, with the 503's `pool` fields and
+`holders`: up to 10 of the sessions the database's lanes hold then, oldest first, each with its
+`lane`, `path` (what sent it: `schema`, `load`, `collation`, `build`, `attach`, `query` and the
+like), `connection` and `ageMs`, and `reservation` for a DuckDB attach's (`holdersNotListed`
+counts the rest). No SQL text and no credential is logged, and `holders` is never in the response. A
 package load's schema read that waits out `sessions.waitMs` answers the same
 `503 CONNECTION_POOL_EXHAUSTED`. `503 DATABASE_BUSY` is only for the database's own refusals.
 

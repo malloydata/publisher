@@ -3,6 +3,7 @@
 
 import { describe, expect, it, spyOn } from "bun:test";
 import * as metrics from "./metrics";
+import { logger } from "../../logger";
 import {
    ConnectionPoolExhaustedError,
    SessionLoginTimeoutError,
@@ -2133,5 +2134,75 @@ describe("connection test probes", () => {
       for (const r of allowance.reads) r.release();
       allowance.live.close();
       allowance.probe.close();
+   });
+});
+
+describe("the exhaustion log", () => {
+   type Line = {
+      holders: Record<string, unknown>[];
+      holdersNotListed?: number;
+   };
+   /** The holders the next refusal on `m` logs, and the refusal. */
+   async function refusedLine(m: ReturnType<typeof member>) {
+      const warn = spyOn(logger, "warn");
+      try {
+         const err = (await m
+            .acquire("query", "query")
+            .catch((e) => e)) as ConnectionPoolExhaustedError;
+         const calls = warn.mock.calls as unknown as [string, Line][];
+         const line = calls.find(
+            ([message]) => message === "Database sessions exhausted",
+         )![1];
+         return { err, line };
+      } finally {
+         warn.mockRestore();
+      }
+   }
+
+   it("names who holds the database's sessions, oldest first, never in the 503's pool", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits({ perDatabase: 2, waitMs: 40 }));
+      const m = member(broker, f.driver);
+      const duck = member(broker, f.driver, { group: "g2", name: "duck" });
+      const read = await m.acquire("metadata", "schema");
+      await tick();
+      const release = await duck.reserve("query", 1, "attach");
+      const { err, line } = await refusedLine(m);
+      expect(err).toBeInstanceOf(ConnectionPoolExhaustedError);
+      expect(err.pool).not.toHaveProperty("holders");
+      expect(JSON.stringify(err.pool)).not.toContain("schema");
+      expect(line.holders).toEqual([
+         {
+            lane: "metadata",
+            path: "schema",
+            connection: "pg",
+            ageMs: expect.any(Number),
+         },
+         {
+            lane: "query",
+            path: "attach",
+            connection: "duck",
+            ageMs: expect.any(Number),
+            reservation: true,
+         },
+      ]);
+      expect(line.holders[0].ageMs as number).toBeGreaterThan(
+         line.holders[1].ageMs as number,
+      );
+      expect(line.holdersNotListed).toBeUndefined();
+
+      // Given back, a session leaves the list.
+      read.release();
+      release();
+      await tick();
+      const held = [
+         await m.acquire("query", "query"),
+         await m.acquire("query", "query"),
+      ];
+      const again = await refusedLine(m);
+      expect(again.line.holders.map((h) => h.path)).toEqual(["query", "query"]);
+      for (const l of held) l.release();
+      m.close();
+      duck.close();
    });
 });
