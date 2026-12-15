@@ -5,11 +5,11 @@ SPDX-License-Identifier: MIT
 
 # BI tools over Publisher's built tables (design suggestion)
 
-> **A design suggestion for Nathan, not a settled plan.** Nathan owns this work from here: review
-> it fully and revise the architecture wherever it needs it. Any major change that affects the
-> product's shape (what an author can expose, how a BI user logs in, which gates apply, what the
-> open-source and managed halves each own) is discussed with the product owner first. Smaller
-> changes are Nathan's call.
+> **Status: proposed. A design suggestion for Nathan, not a settled plan.** Nathan owns this work
+> from here: review it fully and revise the architecture wherever it needs it. Any major change that
+> affects the product's shape (what an author can expose, how a BI user logs in, which gates apply,
+> what the open-source and managed halves each own) is discussed with the product owner first.
+> Smaller changes are Nathan's call.
 >
 > **Nothing in it ships.** Every annotation, key, reason code, setting, route and metric below is a
 > sketch until it is built, unless the text says it exists today. File paths name code that exists
@@ -212,9 +212,11 @@ store (`admin_server.ts`), so only a process that serves environments can answer
    exposure is still served.
 4. Turn the governed runnable into SQL with `preparedSQL` (`service/query_execution.ts`) and the
    pinned snapshot's manifest.
-5. Admit it only if `CompileFacts.readsTable` (`service/compile_facts.ts`) shows it reads nothing
-   but the exposure's pinned DuckLake tables. A live leg, or any other table, means absent: the
-   sidecar cannot reach an origin.
+5. Admit it only if every table it reads is one of the exposure's pinned DuckLake tables. The check
+   enumerates the reads, by DuckDB's own parse, as `boundCatalogReads`
+   (`service/managed_catalog_scope.ts`) does, and compares the whole list; a membership test such as
+   `CompileFacts.readsTable` cannot show that nothing else is read. A live leg, or any other table,
+   means absent: the sidecar cannot reach an origin.
 
 **Never the compile route or `QueryGovernor.check()`.** It checks a query without grafting the row
 filter onto it, so its SQL is not the governed SQL. The type system is the first guard: `check()`
@@ -417,8 +419,11 @@ plainly.
 - **Columns are a contract.** Adding a column changes the table in place. Removing, renaming or
   retyping one makes the exposure absent (`contract_changed`) until the author restores it or picks
   a new `name=`. It is checked at load and at bind.
-- **Withdrawal is prompt; addition is not.** A withdrawn exposure is refused from the next
-  statement. A new exposure or column appears at the next catalog sync.
+- **Expiry is prompt; listing changes are not.** An exposure past `freshness.max` is refused from
+  the next statement. An exposure removed from the listing (unexposed, or absent for a new reason)
+  is refused once the sidecar hears that listing, within the listing bound
+  ([section 4](#publisher-resolves-exposures)). A new exposure or column appears at the next catalog
+  sync.
 
 ## 8. Cleanup and retention
 
@@ -438,8 +443,9 @@ the retention rule; other sections link here.
   precondition, checked at startup. Standalone, `service/materialization/run/reclaimer.ts` already
   keeps any table a committed run references; the same inequality holds against its grace.
 - **Snapshot expiry stays age-based** (about a week is typical), and pin age, at most one statement
-  timeout, stays far below it, asserted at startup. Age-based expiry is the one retention rule
-  across pipelines, extracts and BI; there is no per-snapshot pin store and no pin report.
+  timeout, stays far below it, asserted at startup. Age-based expiry, never of a snapshot a bound
+  version names, is the one retention rule across pipelines, extracts and BI; there is no
+  per-snapshot pin store and no pin report.
 - **The served-version report is a lease.** The host counts a sidecar's report only while it is fresh:
   one not renewed within the listing bound plus the BI statement timeout no longer holds a version.
   A sidecar whose report has not been acknowledged within the listing bound refuses every statement,
@@ -452,17 +458,23 @@ the retention rule; other sections link here.
   cleanup (`cleanupStorageFiles` in `service/materialization/run/storage_admin.ts`, behind the admin
   API's `DELETE /api/v0/catalogs/{catalogName}/snapshots`). It keeps the catalog's head and every
   extract generation's snapshot but takes age cutoffs, so with a sidecar configured those cutoffs
-  stay above 2 × the BI statement timeout, checked by the cleanup route. "Never by age alone" holds
-  inside Publisher too.
+  stay above 2 × the BI statement timeout, checked by the cleanup route. A statement timeout bounds a
+  statement's age, not its snapshot's: a pipeline table's bound snapshot can be older than any
+  cutoff once a later commit makes it non-head, and today's cleanup does not keep it. So before
+  pipeline exposures ship, the cleanup's keep set also takes every snapshot a bound manifest names,
+  as `expireGenerationSnapshots` already takes a `keep` set. "Never by age alone" holds inside
+  Publisher too.
 
 ## 9. Operations
 
 - **Audit: one access record per statement** ([access-record.md](access-record.md)), reusing its
   fields: `caller` carries the credential id (never the token), `source`, `fieldsRead` and `path`
   say what was read, `decision` is `open`, `admitted` or `filtered`, with `secureGivens`, `rowCount`
-  and `outcome`. Catalog queries are counted per session, not recorded one by one. A session open
-  and a session close event bracket each session's per-statement records. A host that keeps its
-  own audit trail records each login per package and joins the per-statement records to it
+  and `outcome`. A statement can join exposures with different gates, so the record carries one
+  entry per exposure read (its `source`, `fieldsRead`, `decision` and `secureGivens`) where today's
+  record has one of each. Catalog queries are counted per session, not recorded one by one. A
+  session open and a session close event bracket each session's per-statement records. A host that
+  keeps its own audit trail records each login per package and joins the per-statement records to it
   ([open question 4](#14-open-questions)).
 - **Cost limits.** Statement time (at most half the reclaim grace); bytes read and bytes returned,
   per statement and per credential-hour (new: Publisher has no byte limit today); memory and threads
