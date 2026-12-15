@@ -39,6 +39,10 @@ export function useModelData(
             modelPath,
             versionId,
             includeHiddenFilesAndSources ? true : undefined,
+            undefined,
+            // Every part but the server's full `modelDef`, which nothing here
+            // reads and which is most of a large model's read.
+            ["content", "modelInfo", "sourceInfos"],
          );
          return response.data;
       },
