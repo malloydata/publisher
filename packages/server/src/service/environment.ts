@@ -3863,9 +3863,15 @@ export class Environment {
                      }
                   },
                   sameContract: (loaded) => {
+                     // Only a contract read whole: one that left an input
+                     // out (or a later format) loads, so the copy's own
+                     // check never stands in for what it could not read.
                      const own = loaded.getInputContract();
                      return (
-                        own !== undefined && sameContractInputs(own, contract)
+                        own !== undefined &&
+                        contract.contract !== undefined &&
+                        contract.skipped.length === 0 &&
+                        sameContractInputs(own, contract.contract)
                      );
                   },
                };
