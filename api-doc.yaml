@@ -3028,13 +3028,59 @@ paths:
             400.
           schema:
             type: string
+        - name: include
+          in: query
+          required: false
+          description: |
+            The larger parts of the model to build and return: `content` (the
+            file's text, as `sourceText`), `modelInfo` and `sourceInfos`.
+            Absent, the response is the one servers have always returned:
+            every part, and the model's full `modelDef` besides (a large
+            serialized field outside this schema that only the server's own
+            older SDK reads). Given, only the parts it names are built and
+            returned, `modelDef` never is, and the rest (`sources`, `queries`,
+            `givens`, `imports`) is returned as always. Empty (`include=`)
+            builds none of them. On a large model most of a read's time and
+            memory is `modelDef`, so a client that does not read it should send
+            `include`. A value that is not one of the listed parts is a 400; so
+            is a repeated parameter.
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [content, modelInfo, sourceInfos]
       responses:
         "200":
           description: Compiled Malloy model
+          headers:
+            ETag:
+              description: >-
+                A weak tag of this response's body. It changes whenever the
+                body would: another version, another `include`, another
+                caller's givens, a reload. Send it back as the
+                `If-None-Match` request header (a browser's HTTP cache does)
+                to be answered 304 when nothing changed.
+              schema:
+                type: string
+            Cache-Control:
+              description: >-
+                `private, no-cache`: a client or cache may keep the response,
+                and asks again (with `If-None-Match`) before using it, since
+                the model under one version can change with a reload.
+              schema:
+                type: string
           content:
             "application/json":
               schema:
                 $ref: "#/components/schemas/CompiledModel"
+        "304":
+          description: >-
+            Not modified: the response would be the one whose `ETag` the
+            request's `If-None-Match` names. No body. The server still builds
+            the response to compare it, so a 304 saves the transfer, not the
+            build.
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -10141,15 +10187,26 @@ components:
         malloyVersion:
           type: string
           description: Version of the Malloy compiler used to generate the model data
+        imports:
+          type: array
+          description: >-
+            The version-relative paths of the files this model imports,
+            directly; empty when it imports none. Returned whatever `include`
+            asks for.
+          items:
+            type: string
         modelInfo:
           type: string
-          description: JSON string containing model metadata and structure information
+          description: >-
+            JSON string containing model metadata and structure information.
+            With `include`, returned only when it names `modelInfo`.
         sourceInfos:
           type: array
           description:
             Array of JSON strings, one Malloy `SourceInfo` for each source the
             model can resolve. A named query is not a source and is listed in
-            `queries` only.
+            `queries` only. With `include`, returned only when it names
+            `sourceInfos`.
           items:
             type: string
         queries:
@@ -10181,7 +10238,8 @@ components:
             model is never withheld for want of its text; and omitted when the
             file text names a source it does not publish, on a package with a
             surface, unless `includeHiddenFilesAndSources` is true. A
-            dashboard's text is always returned.
+            dashboard's text is always returned. With `include`, returned only
+            when it names `content`.
 
     View:
       type: object
