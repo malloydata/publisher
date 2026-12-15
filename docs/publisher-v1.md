@@ -1873,7 +1873,7 @@ Under one precedence the flag replaces the variable, as it does for every other 
 | `PUBLISHER_QUERY_TIMEOUT_MS` | `query.timeoutMs` | unchanged |
 | `PUBLISHER_MAX_CONCURRENT_QUERIES` | `query.maxConcurrent` | `PUBLISHER_QUERY_MAX_CONCURRENT` |
 | `PUBLISHER_QUERY_METADATA` | `query.metadataEnabled` (default `false`) | `PUBLISHER_QUERY_METADATA_ENABLED` |
-| `PUBLISHER_POSTGRES_POOL_MAX` | `postgres.poolMax` | unchanged |
+| `PUBLISHER_POSTGRES_POOL_MAX` | `postgres.poolMax` (read as `sessions.perDatabase`; both retired in 0.27.0, warned and ignored) | unchanged |
 | (new) | `snowflake.applicationName` (a variable only: `fileForbidden`, `noFlag`) | `PUBLISHER_SNOWFLAKE_APPLICATION_NAME` |
 | `PUBLISHER_MAX_MEMORY_BYTES` | `memory.maxBytes` | `PUBLISHER_MEMORY_MAX_BYTES` |
 | `PUBLISHER_MEMORY_HIGH_WATER_FRACTION` | `memory.highWaterFraction` | unchanged |

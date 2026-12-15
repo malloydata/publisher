@@ -469,11 +469,13 @@ describe("a build's container precheck", () => {
    const refused = ConnectionPoolExhaustedError.forSessions({
       connection: "pg",
       lane: "metadata",
+      class: "query",
+      catalogConnection: true,
       cap: 5,
       inUse: 5,
       waiting: 1,
       waitedMs: 10_000,
-      cause: "lane",
+      cause: "cap",
    });
    const failing = async () =>
       ({

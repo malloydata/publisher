@@ -60,7 +60,7 @@ export class CustomSettingLeftError extends Error {
 
 /**
  * How long a catalog read waits for a lock before it fails, so it never
- * queues behind a long DDL lock (docs/database-sessions.md §6). Fixed.
+ * queues behind a long DDL lock (docs/database-sessions.md §4, §7). Fixed.
  */
 export const METADATA_LOCK_TIMEOUT_MS = 5_000;
 

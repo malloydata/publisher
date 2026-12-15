@@ -934,31 +934,41 @@ export class SessionBroker {
       }
    }
 
-   /** The gauges' reading at a scrape: one per connection, its catalog connection's pool as `metadata`. */
+   /**
+    * The gauges' reading at a scrape: one per connection and one per
+    * catalog connection, each with its pools.
+    */
    gauges(): DatabaseGaugeReading[] {
       const out: DatabaseGaugeReading[] = [];
       for (const conn of this.sortedConns()) {
-         if (conn.role === "catalog") continue;
-         const catalog = this.catalogOf(conn);
-         const q = this.poolStatus(conn, "query");
-         const b = this.poolStatus(conn, "build");
-         const c = catalog ? this.poolStatus(catalog, "query") : undefined;
+         if (conn.role === "catalog" && !this.isListedCatalog(conn)) continue;
+         const catalog = conn.role === "catalog";
+         const classes: PoolClass[] = catalog ? ["query"] : [...POOL_CLASSES];
          out.push({
             connection: conn.connectionName,
-            open: q.open + (c?.open ?? 0),
-            capEffective:
-               conn.role === "attach"
-                  ? q.open
-                  : q.sizeEffective + b.sizeEffective + (c?.sizeEffective ?? 0),
-            inUse: { query: q.inUse, metadata: c?.inUse ?? 0, build: b.inUse },
-            waiting: {
-               query: q.waiting,
-               metadata: c?.waiting ?? 0,
-               build: b.waiting,
-            },
+            catalog,
+            open: this.openOf(conn),
+            pools: classes.map((cls) => {
+               const p = this.poolStatus(conn, cls);
+               return {
+                  class: cls,
+                  lane: catalog ? "metadata" : cls,
+                  inUse: p.inUse,
+                  waiting: p.waiting,
+                  capEffective: p.sizeEffective,
+               };
+            }),
          });
       }
       return out;
+   }
+
+   /** Whether `conn` is a connection's catalog connection, not a draft test's throwaway one. */
+   private isListedCatalog<S>(conn: Conn<S>): boolean {
+      return (
+         conn.key ===
+         connectionKey(conn.environment, conn.connectionName, "catalog")
+      );
    }
 
    // -- the breaker --------------------------------------------------------
@@ -1166,13 +1176,23 @@ export class SessionBroker {
          ? 0
          : Math.round(this.now() - waiter.enqueuedAt);
       this.recordWait(waiter, waitedMs);
-      recordSessionExhausted(conn.connectionName, waiter.lane, cause);
+      recordSessionExhausted(
+         conn.connectionName,
+         waiter.lane,
+         cause,
+         waiter.cls,
+         conn.role === "catalog",
+      );
       const queue = waiter.probe
          ? conn.probeQueue
          : waiter.gen.queues[waiter.cls];
       const detail = {
          connection: waiter.member.connectionName,
          lane: waiter.lane,
+         class: waiter.cls,
+         ...(conn.role === "catalog"
+            ? { catalogConnection: true as const }
+            : {}),
          cap: waiter.probe
             ? this.limits().loginBurst
             : this.effectiveSize(waiter.gen, waiter.cls),
@@ -1532,7 +1552,13 @@ export class SessionBroker {
    private recordWait<S>(waiter: Waiter<S>, waitedMs: number): void {
       if (waiter.waitRecorded) return;
       waiter.waitRecorded = true;
-      recordSessionWait(waiter.conn.connectionName, waiter.lane, waitedMs);
+      recordSessionWait(
+         waiter.conn.connectionName,
+         waiter.lane,
+         waitedMs,
+         waiter.cls,
+         waiter.conn.role === "catalog",
+      );
    }
 
    private takeToken<S>(conn: Conn<S>): boolean {

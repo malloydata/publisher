@@ -61,6 +61,7 @@ describe("internalErrorToHttpError", () => {
             const message = noFreeDatabaseSessionMessage({
                connection: "pg",
                lane: "query",
+               class: "query",
                cap: 5,
                inUse: 5,
                waiting: 1,
@@ -80,6 +81,8 @@ describe("internalErrorToHttpError", () => {
       const pool = {
          connection: "pg",
          lane: "metadata" as const,
+         class: "query" as const,
+         catalogConnection: true as const,
          cap: 5,
          inUse: 5,
          waiting: 3,
@@ -1271,7 +1274,7 @@ describe("databaseBusyMarker", () => {
          // (the GRANT … WITH MAX_USER_CONNECTIONS form).
          "User 'reader' has exceeded the 'max_user_connections' resource (current value: 10)",
          // This server's session cap, built by the code the connection uses.
-         `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage({ connection: "pg", lane: "metadata", cap: 10, inUse: 10, waiting: 1, waitedMs: 10000, cause: "cap" })}`,
+         `Error fetching schema for etl.persons: ${noFreeDatabaseSessionMessage({ connection: "pg", lane: "metadata", class: "query", catalogConnection: true, cap: 10, inUse: 10, waiting: 1, waitedMs: 10000, cause: "cap" })}`,
          // An error's string form, as a driver that keeps only the text gives it.
          "Error: Too many connections",
          "Error fetching schema for etl.persons: Error: out of shared memory",
@@ -1318,6 +1321,8 @@ describe("databaseRefusedRead", () => {
          noFreeDatabaseSessionMessage({
             connection: "pg",
             lane: "metadata",
+            class: "query",
+            catalogConnection: true,
             cap: 10,
             inUse: 10,
             waiting: 1,

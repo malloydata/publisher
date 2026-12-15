@@ -174,7 +174,9 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
             heldAtOnce = Math.max(
                ...sessionBroker()
                   .gauges()
-                  .map((g) => g.inUse.build),
+                  .flatMap((g) => g.pools)
+                  .filter((p) => p.class === "build")
+                  .map((p) => p.inUse),
             );
             release();
          }
@@ -218,8 +220,10 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
       }
       expect(result).toEqual({ copied: 2 * ROWS, own: ROWS, pool: "1/wait" });
       // Everything given back.
-      for (const g of sessionBroker().gauges()) {
-         expect(g.inUse.build).toBe(0);
+      for (const p of sessionBroker()
+         .gauges()
+         .flatMap((g) => g.pools)) {
+         if (p.class === "build") expect(p.inUse).toBe(0);
       }
    });
 
@@ -229,7 +233,9 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
             0,
             ...sessionBroker()
                .gauges()
-               .map((g) => g.inUse.query),
+               .flatMap((g) => g.pools)
+               .filter((p) => p.class === "query")
+               .map((p) => p.inUse),
          );
       for (const detachFails of [false, true]) {
          const { session, dispose } = createIsolatedBuildSession(

@@ -1627,7 +1627,12 @@ export function sessionBrokerRefusal(
  */
 export interface SessionPoolExhaustion {
    connection: string;
+   /** Kept for the deprecation window beside `class`: `metadata` for a catalog read. */
    lane: "query" | "metadata" | "build";
+   /** The pool the statement asked: `query` or `build`; a catalog read's is `query`. */
+   class: "query" | "build";
+   /** Present, true, for a catalog read: refused by the connection's catalog connection. */
+   catalogConnection?: true;
    cap: number;
    inUse: number;
    waiting: number;
