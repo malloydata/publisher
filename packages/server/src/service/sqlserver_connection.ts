@@ -18,11 +18,7 @@ import {
    BrokeredSqlServerPool,
    laneSettingsBatch,
 } from "./sessions/sqlserver_sessions";
-import {
-   currentSessionScope,
-   type SessionScope,
-   withSessionScope,
-} from "./sessions/scope";
+import { currentSessionScope, inMetadataLane } from "./sessions/scope";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -34,15 +30,6 @@ export interface SqlServerSessionOptions {
    probe?: boolean;
    /** The environment that names the connection, for /status and its warnings. */
    environment?: string;
-}
-
-/** The `metadata` lane, keeping the caller's path when it already reads in that lane. */
-function metadataScope(path: string): SessionScope {
-   const scope = currentSessionScope();
-   return {
-      lane: "metadata",
-      path: scope?.lane === "metadata" && scope.path ? scope.path : path,
-   };
 }
 
 export class EnvironmentSQLServerConnection extends SQLServerConnection {
@@ -105,22 +92,15 @@ export class EnvironmentSQLServerConnection extends SQLServerConnection {
    async fetchTableSchema(
       ...args: Parameters<SQLServerConnection["fetchTableSchema"]>
    ): ReturnType<SQLServerConnection["fetchTableSchema"]> {
-      return withSessionScope(metadataScope("schema"), () =>
-         super.fetchTableSchema(...args),
-      );
+      return inMetadataLane("schema", () => super.fetchTableSchema(...args));
    }
 
    async fetchSelectSchema(
       ...args: Parameters<SQLServerConnection["fetchSelectSchema"]>
    ): ReturnType<SQLServerConnection["fetchSelectSchema"]> {
-      return withSessionScope(metadataScope("sql-schema"), () =>
+      return inMetadataLane("sql-schema", () =>
          super.fetchSelectSchema(...args),
       );
-   }
-
-   /** A connection test is a catalog read: the `metadata` lane. */
-   async test(): Promise<void> {
-      return withSessionScope(metadataScope("test"), () => super.test());
    }
 
    /** Leave the broker; resolves once every statement this connection runs has given its session back. */

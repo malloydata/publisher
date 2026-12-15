@@ -7,7 +7,7 @@ import {
    FINGERPRINT_FAMILY,
    recordDigestConnections,
 } from "./connection_digest_peers";
-import { externalEnv } from "../settings";
+import { externalEnv, settings } from "../settings";
 import "@malloydata/db-bigquery";
 import type { BigQueryConnection } from "@malloydata/db-bigquery";
 import "@malloydata/db-databricks";
@@ -64,6 +64,7 @@ import { components } from "../api";
 import { ConnectionOrigin } from "../config";
 import {
    BadRequestError,
+   ConnectionPoolExhaustedError,
    DuckDBInstanceReplacingError,
    isLoadRefusal,
    TableNotFoundError,
@@ -125,11 +126,7 @@ import {
    postgresDatabaseKey,
    reapplyLaneSettings,
 } from "./sessions/postgres_sessions";
-import {
-   currentSessionScope,
-   type SessionScope,
-   withSessionScope,
-} from "./sessions/scope";
+import { inMetadataLane, withSessionScope } from "./sessions/scope";
 import { buildSnowflakeConnection } from "./snowflake_connection";
 import { extendBigQueryRequestTimeout } from "./bigquery_request_timeout";
 import { guardBigQueryTruncation } from "./bigquery_truncation";
@@ -1514,22 +1511,15 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
    async fetchTableSchema(
       ...args: Parameters<PooledPostgresConnection["fetchTableSchema"]>
    ): ReturnType<PooledPostgresConnection["fetchTableSchema"]> {
-      return withSessionScope(metadataScope("schema"), () =>
-         super.fetchTableSchema(...args),
-      );
+      return inMetadataLane("schema", () => super.fetchTableSchema(...args));
    }
 
    async fetchSelectSchema(
       ...args: Parameters<PooledPostgresConnection["fetchSelectSchema"]>
    ): ReturnType<PooledPostgresConnection["fetchSelectSchema"]> {
-      return withSessionScope(metadataScope("sql-schema"), () =>
+      return inMetadataLane("sql-schema", () =>
          super.fetchSelectSchema(...args),
       );
-   }
-
-   /** A connection test is a catalog read: the `metadata` lane. */
-   async test(): Promise<void> {
-      return withSessionScope(metadataScope("test"), () => super.test());
    }
 
    /** Leave the broker; resolves once every statement this connection runs has given its session back (an SSH tunnel then closes behind none). */
@@ -1555,15 +1545,6 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
          throw withAggregateReason(err);
       }
    }
-}
-
-/** The `metadata` lane, keeping the caller's path when it already reads in that lane. */
-function metadataScope(path: string): SessionScope {
-   const scope = currentSessionScope();
-   return {
-      lane: "metadata",
-      path: scope?.lane === "metadata" && scope.path ? scope.path : path,
-   };
 }
 
 /**
@@ -3480,15 +3461,26 @@ export async function testConnectionConfig(
             `DuckLake connection test passed: ${connectionConfig.name}`,
          );
       } else {
-         await (
-            connection as
-               | PostgresConnection
-               | BigQueryConnection
-               | SnowflakeConnection
-               | TrinoConnection
-               | MySQLConnection
-               | SQLServerConnection
-         ).test();
+         // The query lane, so a test never queues behind catalog reads; SQL Server keeps the catalog-read deadline.
+         await withSessionScope(
+            {
+               lane: "query",
+               path: "test",
+               statementTimeoutMs: settings.get(
+                  "sessions.metadataStatementTimeoutMs",
+               ),
+            },
+            () =>
+               (
+                  connection as
+                     | PostgresConnection
+                     | BigQueryConnection
+                     | SnowflakeConnection
+                     | TrinoConnection
+                     | MySQLConnection
+                     | SQLServerConnection
+               ).test(),
+         );
       }
 
       return {
@@ -3513,6 +3505,9 @@ export async function testConnectionConfig(
 
       return {
          status: "failed",
+         ...(error instanceof ConnectionPoolExhaustedError
+            ? { reason: "CONNECTION_POOL_EXHAUSTED" as const }
+            : {}),
          // Drivers echo their config (DuckDB DSNs, SSH private keys and
          // passphrases, warehouse tokens or key JSON), and this message goes to
          // the REST response, which clients log. This is the connection test's

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import type { PooledPostgresConnection } from "@malloydata/db-postgres";
+import { PooledPostgresConnection } from "@malloydata/db-postgres";
 import {
    afterAll,
    afterEach,
@@ -71,6 +71,7 @@ import { EnvironmentStore } from "./environment_store";
 import { parseEnvironmentName, parsePackageName } from "./identity";
 import { startedStore } from "../test_helpers/started_store";
 import { sessionBroker } from "./sessions/instance";
+import { currentSessionScope } from "./sessions/scope";
 
 /**
  * {@link createEnvironmentConnections}, released after each case: a DuckDB
@@ -2934,6 +2935,33 @@ describe("connection integration tests", () => {
 
          expect(result.status).toBe("failed");
          expect(result.errorMessage).toContain("name is required");
+      });
+
+      it("runs a driver's test in the query lane, path test, with the catalog-read timeout", async () => {
+         let seen: ReturnType<typeof currentSessionScope>;
+         sinon
+            .stub(PooledPostgresConnection.prototype, "test")
+            .callsFake(async () => {
+               seen = currentSessionScope();
+            });
+         const { restore } = installSettings({
+            env: { PUBLISHER_SESSIONS_METADATA_STATEMENT_TIMEOUT_MS: "12345" },
+         });
+         try {
+            const result = await testConnectionConfig({
+               name: "pg_lane_probe",
+               type: "postgres",
+               postgresConnection: { host: "127.0.0.1", port: 1 },
+            });
+            expect(result.status).toBe("ok");
+         } finally {
+            restore();
+         }
+         expect(seen).toMatchObject({
+            lane: "query",
+            path: "test",
+            statementTimeoutMs: 12345,
+         });
       });
 
       // The connection test is unauthenticated and stores nothing, so it is

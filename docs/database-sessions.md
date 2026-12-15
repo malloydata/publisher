@@ -53,7 +53,7 @@ in a bounded queue, never by logging in again.
 | **Session** | one open server connection to the database (one Postgres backend) |
 | **Login** | opening a session: a TCP and TLS handshake, authentication, and the connection's setup SQL |
 | **Statement** | one SQL statement in flight on a session |
-| **Lane** | the kind of work a statement does: `query` (a user's query), `metadata` (schema, catalog and collation reads, connection tests) or `build` (materialization and extract builds) |
+| **Lane** | the kind of work a statement does: `query` (a user's query, or a connection test), `metadata` (schema, catalog and collation reads) or `build` (materialization and extract builds) |
 | **Cap** | the most sessions this server may hold open on one database, across every lane and path |
 | **Broker** | the process-wide component that owns every pool, the caps, the lanes and the login rate |
 
@@ -371,6 +371,11 @@ process-wide `query.maxConcurrent` (32), not 5; that comes with those drivers ([
 The `metadata` lane is held tighter: at most 2 catalog statements in flight per database, however
 many loads are running. That is what limits many loads reading the catalog at once, and it is the
 answer to `out of shared memory` (`53200`), which the breaker does not handle.
+A connection test is not a catalog read: someone is waiting on its answer and it takes none of the
+locks or shared memory that limit protects, so it runs in the `query` lane and never queues behind
+catalog reads. It has no idle session of its own to reuse, so it always logs in; at the head of the
+`query` queue it holds the queries behind it through that login, about 200 ms at the default login
+rate.
 
 **The queue.** A caller that cannot be admitted waits in a bounded queue, per database and lane,
 with a deadline (`sessions.waitMs`, 10 s). When the queue is full (`sessions.queueMax`, 100), or the
@@ -398,6 +403,17 @@ carries `pool`: `{connection, lane, cap, inUse, waiting, waitedMs, cause}`. `poo
 | `breaker` | the breaker is cooling down, and only a new login could serve it |
 | `login_rate` | the login token bucket is empty |
 | `queue_full` | the queue was full when it arrived |
+
+A connection test the broker refuses this way answers `200` with `status: "failed"`, the same
+message, and `reason: "CONNECTION_POOL_EXHAUSTED"`, so a client can tell a busy database from
+refused credentials. A failed test without a `reason` is not thereby a credentials failure.
+
+**The log record.** Each refusal also logs `Database sessions exhausted` with the pool's fields
+and three the body never carries: `path`, what the refused caller was sending; `ahead`, the
+waiters ahead of it in its lane, counted by path (the queue is first in, first out, so a chain of
+short reads shows up here rather than as one long hold); and `holders`, the 10 longest-held slots
+as `{lane, path, connection, heldMs}`, with `holdersOmitted` counting the rest. A reservation is one
+holder, with its `path` (`attach`) and `sessions`. `heldMs` includes the login.
 
 A build or extract the broker refused records the same on its `SourceFailure`: `code:
 "connection_pool_exhausted"`, `retryAfterSeconds` and `pool`, with `retryable: true`. The v1 API's
@@ -451,13 +467,15 @@ field, is capped at Postgres's limit, 2147483647 ms.
   database, its session destroyed, and the build fails as a timed-out build does.
 
 **Sessions lent no lane settings.** A session behind a transaction-mode pooler, and a connection
-test's, is lent none of the settings above. Its catalog reads run in a read-only transaction of
+test's, is lent none of the settings above. A pooler's catalog reads run in a read-only transaction of
 their own (`BEGIN READ ONLY`), with the `metadata` lane's statement and lock timeouts set by
 `SET LOCAL`, which a pooler keeps on one backend for the length of the transaction; the caller
 rolls it back. The statement timeout set there is the lower of the `metadata` lane's and the
 connection's own `statementTimeoutMilliseconds`, so a connection's lower timeout still bounds its
 catalog reads, behind a pooler too. A pooler's sessions run none of the connection's own setup either (§9); a connection
-test's does.
+test's does. A Postgres connection test runs one `SELECT 1` in the `query` lane under the connection's
+own timeout alone, its login bounded by the connect timeout; a SQL Server test's pool gives it the
+`query` lane's settings with `sessions.metadataStatementTimeoutMs` as its wall-clock deadline.
 
 **Real cancel.** When a deadline fires or the caller aborts (a query's timeout, a client
 disconnect, a load's deadline, §12, a materialization run's cancel or its package's retirement), the broker sends the database a cancel request for that
@@ -635,7 +653,7 @@ Server connection gets the brokered connection too.
 - **The statement timeout** is the client's, since SQL Server has none on the server, and
   tedious's own `requestTimeout` stops at the first packet of the answer. A lent session's timeout
   is its lane's: `sessions.queryStatementTimeoutMs` for queries (or a query request's own),
-  `sessions.metadataStatementTimeoutMs` for catalog reads, or the connector's own (10 min) when
+  `sessions.metadataStatementTimeoutMs` for catalog reads and connection tests, or the connector's own (10 min) when
   that is lower. Publisher keeps it on the wall clock for the whole statement, checked on a timer
   and as each row arrives, while rows stream or the reader is paused. At the deadline the statement
   fails `ETIMEOUT`, an attention stops it on the server, and the session is destroyed.

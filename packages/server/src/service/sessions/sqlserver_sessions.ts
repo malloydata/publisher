@@ -836,8 +836,8 @@ export class BrokeredSqlServerPool extends MssqlPool {
             .acquire("query", "query")
             .then(async (lease) => {
                // A connection test's session is lent without settings (it is
-               // never reused): it gets its lane's here, its deadline with
-               // them, as every other catalog read does.
+               // never reused): it gets its scope's lane's here, its deadline
+               // with them.
                if (probe) {
                   const scope = currentSessionScope();
                   // Bounded as the broker bounds a lend, whatever the lane's

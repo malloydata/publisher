@@ -848,8 +848,8 @@ catalog's database), and each admin catalog read running at once (one session ea
   (`sessions.loginsPerSecond`, `sessions.loginBurst`). A failed login spends its token. A
   connection with `pooler: "transaction"` logs in to its pooler once per statement and skips the
   bucket; the cap and the breaker still apply to it.
-- **Lanes.** Statements are admitted by what they do: `query`, `metadata` (schema, catalog and
-  collation reads, connection tests) and `build`. At a cap of 3 or more, `query` keeps half the cap
+- **Lanes.** Statements are admitted by what they do: `query` (queries and connection tests),
+  `metadata` (schema, catalog and collation reads) and `build`. At a cap of 3 or more, `query` keeps half the cap
   for itself and `metadata` one session, and at most 2 catalog statements run at once per database,
   so loads reading the catalog cannot take every session from queries. A DuckDB connection's
   attached Postgres database holds one `query` session for as long as it is attached, from those
@@ -904,9 +904,10 @@ catalog's database), and each admin catalog read running at once (one session ea
   connection's own `statementTimeoutMilliseconds` when lower; `lock_timeout` 5 s and read-only on
   the catalog-read lane only; `idle_in_transaction_session_timeout` 60 s on every lane; and an
   `application_name` naming its lane and path. A session behind a transaction-mode pooler, or a
-  connection test's, is lent none of these: its catalog reads run in a read-only transaction of
-  their own with the catalog lane's statement and lock timeouts set for it. A pooler's sessions run
-  no setup of the connection's at all; a connection test's runs it.
+  connection test's, is lent none of these: a pooler's catalog reads run in a read-only transaction
+  of their own with the catalog lane's statement and lock timeouts set for it, and a Postgres
+  connection test runs one `SELECT 1` under the connection's own timeout alone. A pooler's sessions
+  run no setup of the connection's at all; a connection test's runs it.
   A SQL Server session's settings differ, as [SQL Server](#sql-server-type-sqlserver) says: its
   login gives up after 15 s, its lane's timeout is a wall-clock deadline Publisher keeps on the whole
   statement, its catalog reads get `SET LOCK_TIMEOUT 5000`, and its lane and path go in

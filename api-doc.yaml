@@ -13906,6 +13906,16 @@ components:
         errorMessage:
           type: string
           description: Error message if the connection test failed, null if successful
+        reason:
+          type: string
+          enum: [CONNECTION_POOL_EXHAUSTED]
+          description: >-
+            Present when the failure is classified. `CONNECTION_POOL_EXHAUSTED`:
+            the database had no free session for the test within
+            `sessions.waitMs`, so it never tried the credentials. Retry once
+            fewer statements are running on that database. Its absence does not
+            mean the credentials are wrong: only a failure with a `reason` is
+            classified.
 
     CompileRequest:
       type: object

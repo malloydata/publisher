@@ -62,6 +62,9 @@ import {
    withSessionScope,
 } from "./scope";
 
+/** How many holders one exhaustion record lists: the cap has no upper bound, and every refused caller logs one. */
+const MAX_LOGGED_HOLDERS = 10;
+
 /** How one driver opens, resets, configures, cancels and closes a session. */
 export interface SessionDriver<S> {
    /** Log in and run the connection's setup. */
@@ -328,6 +331,8 @@ interface Database<S> {
    breakerTimer?: ReturnType<typeof setTimeout>;
    /** Of `inUse.build`, builds' own statements under their reservations. */
    grantedBuild: number;
+   /** Who holds the slots `inUse` counts, to the time each took it: for the exhaustion log, never a limit. */
+   holders: Map<Waiter<S>, number>;
    /** Sessions long-lived attaches hold, within `reserved`. */
    longLived: number;
    /** Connections whose long-lived attach found no room, to the attaches then declared. */
@@ -449,6 +454,7 @@ export class SessionBroker {
             refusedAttaches: new Map(),
             inUse: { query: 0, metadata: 0, build: 0 },
             grantedBuild: 0,
+            holders: new Map(),
             statements: 0,
             metadataStatements: 0,
             queues: { query: [], metadata: [], build: [] },
@@ -936,7 +942,28 @@ export class SessionBroker {
          waitedMs,
          cause,
       };
-      logger.warn("Database sessions exhausted", detail);
+      // Log only: the 503's pool (a pinned shape) must not carry who holds the slots.
+      const holders = [...db.holders]
+         .sort(([, a], [, b]) => a - b)
+         .map(([w, at]) => ({
+            lane: w.lane,
+            path: w.path,
+            connection: w.member.connectionName,
+            heldMs: Math.round(this.now() - at),
+            ...(w.reservation ? { sessions: w.k } : {}),
+         }));
+      const queue = db.queues[waiter.lane];
+      const ahead: Record<string, number> = {};
+      for (const w of queue.slice(0, Math.max(queue.indexOf(waiter), 0))) {
+         ahead[w.path] = (ahead[w.path] ?? 0) + 1;
+      }
+      logger.warn("Database sessions exhausted", {
+         ...detail,
+         path: waiter.path,
+         ahead,
+         holders: holders.slice(0, MAX_LOGGED_HOLDERS),
+         holdersOmitted: Math.max(holders.length - MAX_LOGGED_HOLDERS, 0),
+      });
       return ConnectionPoolExhaustedError.forSessions(
          detail,
          options.retryAfterSeconds,
@@ -1148,6 +1175,7 @@ export class SessionBroker {
          }
          this.totalOpen += k;
          db.inUse[lane] += k;
+         db.holders.set(waiter, this.now());
          this.served(waiter);
          const lease = this.reservationLease(waiter);
          if (!waiter.settle({ lease })) lease.release();
@@ -1279,6 +1307,7 @@ export class SessionBroker {
    private take<S>(waiter: Waiter<S>): void {
       const db = waiter.db;
       db.inUse[waiter.lane]++;
+      db.holders.set(waiter, this.now());
       db.statements++;
       if (waiter.lane === "metadata") db.metadataStatements++;
       if (waiter.grant) {
@@ -1291,6 +1320,7 @@ export class SessionBroker {
    private untake<S>(waiter: Waiter<S>): void {
       const db = waiter.db;
       db.inUse[waiter.lane]--;
+      db.holders.delete(waiter);
       db.statements--;
       if (waiter.lane === "metadata") db.metadataStatements--;
       if (waiter.grant) {
@@ -1505,6 +1535,7 @@ export class SessionBroker {
             if (released) return;
             released = true;
             db.inUse[waiter.lane] -= waiter.k;
+            db.holders.delete(waiter);
             db.open -= waiter.k;
             db.reserved -= waiter.k;
             if (waiter.member.spec.longLivedAttach) db.longLived -= waiter.k;

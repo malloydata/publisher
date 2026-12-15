@@ -20,6 +20,7 @@ import {
    testConnectionConfig,
 } from "../connection";
 import { EnvironmentSQLServerConnection } from "../sqlserver_connection";
+import { installSettings } from "../../test_helpers/settings_env";
 import { type BrokerLimits, SessionBroker } from "./broker";
 import { sessionBroker } from "./instance";
 import { METADATA_LOCK_TIMEOUT_MS } from "./postgres_sessions";
@@ -817,14 +818,16 @@ describe("Malloy's SQL Server connection over the broker", () => {
       });
       try {
          await connection.runRawSQL("SELECT 1 AS one");
-         await connection.test();
+         await withSessionScope({ lane: "query", path: "test" }, () =>
+            connection.test(),
+         );
          await tick();
          expect(FakeTds.made.length).toBe(1);
          const fake = FakeTds.made[0];
          const sent = fake.batches;
          expect(sent[0]).toBe(laneSettingsBatch("query", "query"));
          expect(sent[1]).toContain("SELECT 1 AS one");
-         expect(sent[2]).toBe(laneSettingsBatch("metadata", "test"));
+         expect(sent[2]).toBe(laneSettingsBatch("query", "test"));
          expect(fake.resets).toBe(2);
          const status = sessionBroker()
             .status()
@@ -956,7 +959,7 @@ describe("Malloy's SQL Server connection over the broker", () => {
       ).acquire.bind(pool);
       try {
          const err = await withSessionScope(
-            { lane: "metadata", path: "test" },
+            { lane: "query", path: "test" },
             () => acquire(undefined),
          ).catch((e: Error) => e);
          expect((err as Error).message).toContain(
@@ -966,10 +969,10 @@ describe("Malloy's SQL Server connection over the broker", () => {
          expect(made[0].closed).toBe(true);
          // The slot is free: the next test logs in and is lent its settings.
          const lent = await withSessionScope(
-            { lane: "metadata", path: "test" },
+            { lane: "query", path: "test" },
             () => acquire(undefined),
          );
-         expect(made[1].batches[0]).toBe(laneSettingsBatch("metadata", "test"));
+         expect(made[1].batches[0]).toBe(laneSettingsBatch("query", "test"));
          pool.release(lent);
       } finally {
          await pool.retire();
@@ -1135,17 +1138,105 @@ describe("Malloy's SQL Server connection over the broker", () => {
          expect(FakeTds.made[1].closed).toBe(true);
          expect(FakeTds.made[0].closed).toBe(false);
          // Never reused, so the broker lends it no settings: its pool gives
-         // it the catalog lane's, its deadline with them, as any catalog read.
+         // it the query lane's, with the catalog-read deadline in place of
+         // the query lane's own.
          expect(FakeTds.made[1].batches[0]).toBe(
-            laneSettingsBatch("metadata", "test"),
+            laneSettingsBatch("query", "test"),
          );
          expect(FakeTds.made[1].timeouts[0]).toBe(
-            laneRequestTimeoutMs("metadata", 0),
+            laneRequestTimeoutMs(
+               "query",
+               0,
+               settings.get("sessions.metadataStatementTimeoutMs"),
+            ),
+         );
+         expect(FakeTds.made[1].timeouts[0]).toBe(
+            settings.get("sessions.metadataStatementTimeoutMs"),
          );
       } finally {
          await live.releaseConnections();
          original._poolCreate = saved;
       }
+   });
+
+   describe("a connection test that cannot get a session", () => {
+      const sqlserverConnection = {
+         server: "busy.example.com",
+         database: "d",
+         user: "u",
+         password: "p",
+      };
+      const original = BrokeredSqlServerPool.prototype as unknown as {
+         _poolCreate: () => Promise<TdsConnection>;
+      };
+      const saved = original._poolCreate;
+      afterEach(() => {
+         original._poolCreate = saved;
+      });
+
+      it("answers failed with reason CONNECTION_POOL_EXHAUSTED when the database has no free session", async () => {
+         const held = new FakeTds();
+         held.hangBatches = true;
+         original._poolCreate = async () => held;
+         const { restore } = installSettings({
+            env: {
+               PUBLISHER_SESSIONS_PER_DATABASE: "1",
+               PUBLISHER_SESSIONS_WAIT_MS: "100",
+            },
+         });
+         const live = buildEnvironmentMalloyConfig(
+            [
+               {
+                  name: "mssql_busy_live",
+                  type: "sqlserver",
+                  sqlserverConnection,
+               } as never,
+            ],
+            "/tmp",
+         );
+         const stop = new AbortController();
+         try {
+            const connection =
+               (await live.malloyConfig.connections.lookupConnection(
+                  "mssql_busy_live",
+               )) as EnvironmentSQLServerConnection;
+            // The database's one session, held by a statement that never answers.
+            const running = withSessionScope({ signal: stop.signal }, () =>
+               connection.runRawSQL("SELECT 1"),
+            ).catch((e: Error) => e);
+            await tick(50);
+            const result = await testConnectionConfig({
+               name: "mssql_busy_probe",
+               type: "sqlserver",
+               sqlserverConnection,
+            } as never);
+            expect(result.status).toBe("failed");
+            expect(result.reason).toBe("CONNECTION_POOL_EXHAUSTED");
+            expect(result.errorMessage).toContain(
+               "has no free database session",
+            );
+            stop.abort();
+            await running;
+         } finally {
+            stop.abort();
+            await live.releaseConnections();
+            restore();
+         }
+      });
+
+      it("carries no reason when the database refuses the credentials", async () => {
+         original._poolCreate = async () => {
+            throw new Error("Login failed for user 'u'.");
+         };
+         const result = await testConnectionConfig({
+            name: "mssql_bad_credentials",
+            type: "sqlserver",
+            sqlserverConnection,
+         } as never);
+         expect(result.status).toBe("failed");
+         expect(result.errorMessage).toContain("Login failed");
+         expect(result.reason).toBeUndefined();
+      });
    });
 
    it("uses the one mssql the connector does, so its types are the pool's", () => {

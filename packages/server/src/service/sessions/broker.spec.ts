@@ -22,6 +22,7 @@ import {
    SessionsCapTooSmallError,
    type SessionDriver,
 } from "./broker";
+import { logger } from "../../logger";
 import { laneAdmits, laneLimits } from "./lanes";
 import { type Lane, withSessionScope } from "./scope";
 import { withCancelRecord } from "../statement_cancel";
@@ -215,6 +216,226 @@ describe("SessionBroker", () => {
       expect(err.message).toContain("has no free database session");
       held.release();
       m.close();
+   });
+
+   /** The sessions each database's holders account for, and the ones its lanes count in use. */
+   function holderBooks(broker: SessionBroker) {
+      const databases = (
+         broker as unknown as {
+            databases: Map<
+               string,
+               {
+                  holders: Map<{ reservation: boolean; k: number }, number>;
+                  inUse: Record<Lane, number>;
+               }
+            >;
+         }
+      ).databases;
+      return [...databases.values()].map((db) => ({
+         held: [...db.holders.keys()].reduce(
+            (sum, w) => sum + (w.reservation ? w.k : 1),
+            0,
+         ),
+         inUse: db.inUse.query + db.inUse.metadata + db.inUse.build,
+      }));
+   }
+
+   const exhaustedFields = (warn: { mock: { calls: unknown[][] } }) =>
+      warn.mock.calls
+         .filter(([message]) => message === "Database sessions exhausted")
+         .map(([, fields]) => fields as Record<string, unknown>);
+
+   it("names the holders, longest first, and what a timed-out waiter queued behind", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const f = fakeDriver();
+         const l = { ...limits()(), waitMs: 5_000 };
+         const broker = new SessionBroker(() => l);
+         const m = member(broker, f.driver);
+         const other = member(broker, f.driver, { name: "warehouse" });
+         // The catalog lane's two slots, held by a load and an upstream read.
+         const load = await m.acquire("metadata", "load");
+         await tick();
+         const upstream = await other.acquire("metadata", "upstream");
+         const bind = m.acquire("metadata", "bind");
+         await tick();
+         l.waitMs = 50;
+         const err = (await m
+            .acquire("metadata", "catalog")
+            .catch((e) => e)) as ConnectionPoolExhaustedError;
+         expect(err).toBeInstanceOf(ConnectionPoolExhaustedError);
+
+         const [fields] = exhaustedFields(warn);
+         expect(fields).toMatchObject({
+            connection: "pg",
+            lane: "metadata",
+            path: "catalog",
+            ahead: { bind: 1 },
+            holdersOmitted: 0,
+         });
+         expect(fields.holders).toEqual([
+            {
+               lane: "metadata",
+               path: "load",
+               connection: "pg",
+               heldMs: expect.any(Number),
+            },
+            {
+               lane: "metadata",
+               path: "upstream",
+               connection: "warehouse",
+               heldMs: expect.any(Number),
+            },
+         ]);
+         const heldMs = (fields.holders as { heldMs: number }[]).map(
+            (h) => h.heldMs,
+         );
+         expect(heldMs[0]).toBeGreaterThanOrEqual(heldMs[1]);
+
+         // The 503's pool stays the pinned shape: no holder or path leaks to a caller.
+         expect(Object.keys(err.pool!).sort()).toEqual([
+            "cap",
+            "cause",
+            "connection",
+            "inUse",
+            "lane",
+            "waitedMs",
+            "waiting",
+         ]);
+
+         load.release();
+         (await bind).release();
+         upstream.release();
+         m.close();
+         other.close();
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
+   it("lists the ten longest holders and counts the rest, a reservation once with its sessions", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const f = fakeDriver();
+         const l = {
+            ...limits({ perDatabase: 20, statementsPerDatabase: 11 })(),
+            waitMs: 50,
+         };
+         const broker = new SessionBroker(() => l);
+         const m = member(broker, f.driver);
+         const release = await m.reserve("query", 3, "attach");
+         const leases = [];
+         for (let i = 0; i < 11; i++)
+            leases.push(await m.acquire("query", "q"));
+         await m.acquire("query", "q").catch(() => undefined);
+
+         const [fields] = exhaustedFields(warn);
+         const holders = fields.holders as Record<string, unknown>[];
+         expect(holders).toHaveLength(10);
+         expect(fields.holdersOmitted).toBe(2);
+         expect(holders[0]).toMatchObject({ path: "attach", sessions: 3 });
+         expect(holders[1]).not.toHaveProperty("sessions");
+
+         release();
+         for (const lease of leases) lease.release();
+         m.close();
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
+   it("forgets a holder on every release path", async () => {
+      const f = fakeDriver();
+      let failReset = false;
+      let slowLogin = false;
+      const driver: SessionDriver<FakeSession> = {
+         ...f.driver,
+         async open() {
+            if (slowLogin) await new Promise((r) => setTimeout(r, 80));
+            return f.driver.open();
+         },
+         async reset(s) {
+            if (failReset) throw new Error("reset failed");
+            return f.driver.reset(s);
+         },
+      };
+      const l = { ...limits({ perDatabase: 5 })(), waitMs: 2_000 };
+      const broker = new SessionBroker(() => l);
+      const m = member(broker, driver);
+      const balanced = () => {
+         for (const { held, inUse } of holderBooks(broker)) {
+            expect(held).toBe(inUse);
+         }
+      };
+      const heldNow = () => holderBooks(broker)[0].held;
+
+      // A normal release, and a destroyed one.
+      const a = await m.acquire("query", "q");
+      const b = await m.acquire("metadata", "c");
+      expect(heldNow()).toBe(2);
+      balanced();
+      a.release();
+      b.release(true);
+      await tick();
+      expect(heldNow()).toBe(0);
+      balanced();
+
+      // One cancelled by its scope's abort.
+      const stop = new AbortController();
+      const cancelled = await withSessionScope({ signal: stop.signal }, () =>
+         m.acquire("query", "q"),
+      );
+      stop.abort();
+      await tick();
+      cancelled.release();
+      await tick();
+      expect(heldNow()).toBe(0);
+      balanced();
+
+      // A waiter that claims a session whose reset fails asks again.
+      failReset = true;
+      const first = await m.acquire("query", "q");
+      first.release();
+      const claimer = m.acquire("query", "q");
+      failReset = false;
+      const second = await claimer;
+      expect(heldNow()).toBe(1);
+      balanced();
+      second.release();
+      await tick();
+      expect(heldNow()).toBe(0);
+
+      // A lease that comes back after its caller's deadline was answered.
+      slowLogin = true;
+      l.waitMs = 20;
+      // Its own group, which holds no idle session to lend at once.
+      const other = member(broker, driver, { group: "g2", name: "late" });
+      const late = await other.acquire("query", "q").catch((e) => e);
+      expect(late).toBeInstanceOf(Error);
+      expect(heldNow()).toBe(1);
+      balanced();
+      await new Promise((r) => setTimeout(r, 150));
+      slowLogin = false;
+      expect(heldNow()).toBe(0);
+      balanced();
+
+      // A reservation of three sessions, beside two statements.
+      l.waitMs = 2_000;
+      const release = await m.reserve("query", 3, "attach");
+      const s1 = await m.acquire("query", "q");
+      const s2 = await m.acquire("metadata", "c");
+      expect(heldNow()).toBe(5);
+      balanced();
+      release();
+      expect(heldNow()).toBe(2);
+      balanced();
+      s1.release();
+      s2.release();
+      await tick();
+      expect(heldNow()).toBe(0);
+      balanced();
+      m.close();
+      other.close();
    });
 
    it("refuses at once past the queue's bound", async () => {

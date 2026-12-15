@@ -12,8 +12,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 /**
  * The kind of work a statement does (docs/database-sessions.md §5): `query`,
- * a user's query; `metadata`, a schema, catalog or collation read or a
- * connection test; `build`, a materialization or extract build.
+ * a user's query or a connection test; `metadata`, a schema, catalog or
+ * collation read; `build`, a materialization or extract build.
  */
 export type Lane = "query" | "metadata" | "build";
 
@@ -48,7 +48,7 @@ export interface SessionScope {
    /**
     * The query lane's `statement_timeout` for this scope's statements, in
     * place of `sessions.queryStatementTimeoutMs`: a request that asked for
-    * its own timeout.
+    * its own timeout, or a connection test, which takes the catalog reads'.
     */
    statementTimeoutMs?: number;
    /** Set by the broker while a statement of this scope waits for a session. */

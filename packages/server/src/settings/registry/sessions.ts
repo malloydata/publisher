@@ -128,7 +128,7 @@ export const sessions = [
       default: DEFAULT_METADATA_STATEMENT_TIMEOUT_MS,
       description:
          "statement_timeout of a database session lent to a catalog read, in ms; 0 sets none.",
-      notes: "The `statement_timeout` a session gets while it runs a schema, catalog or collation read, or a connection test. Shorter than a query's, so a catalog read stuck on a busy database ends instead of holding its session. A connection's own `statementTimeoutMilliseconds` wins when it is lower. On SQL Server it is a wall-clock deadline on the whole statement, as for a query. `0` sets none, leaving the connection's.",
+      notes: "The `statement_timeout` a session gets while it runs a schema, catalog or collation read. Shorter than a query's, so a catalog read stuck on a busy database ends instead of holding its session. A connection's own `statementTimeoutMilliseconds` wins when it is lower. On SQL Server it is a wall-clock deadline on the whole statement, as for a query, and it also bounds a connection test; a Postgres connection test runs under the connection's own timeout only. `0` sets none, leaving the connection's.",
       defaultText: "`30000` (30 s)",
    }),
 ];
