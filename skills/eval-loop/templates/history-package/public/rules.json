@@ -122,14 +122,14 @@
   },
   "series": {
    "changing_routes": "Right every time by changing routes",
+   "no_try": "Right on no try",
    "some_tries": "Right on some tries",
    "steady_other_route": "Steady right by another route",
-   "steady_right": "Steady right",
-   "steady_wrong": "Steady wrong"
+   "steady_right": "Steady right"
   },
   "series_failures": [
    "some_tries",
-   "steady_wrong"
+   "no_try"
   ],
   "series_of": {
    "followed_policy": "steady_right",
@@ -160,8 +160,8 @@
    "right_other_route+unsure": "some_tries",
    "right_other_route+unsure+wrong": "some_tries",
    "right_other_route+wrong": "some_tries",
-   "unsure+wrong": "steady_wrong",
-   "wrong": "steady_wrong"
+   "unsure+wrong": "no_try",
+   "wrong": "no_try"
   },
   "signers": {
    "person": "A person",

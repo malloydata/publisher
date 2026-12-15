@@ -3319,8 +3319,8 @@ export function replacedWords(r) {
   return isTrueish(r.is_base) ? 'Measured again later in this run (a session that takes a run over measures the base again). The later check stands in every comparison.'
     : 'An earlier check of this change. The change was edited and checked again; the later check stands.'
 }
-/** How a question's answers came out on the model version a search check read (search_answers answers_right), in words. "Right on some tries" is rules.json's own label (framework.series). Empty when that model version was never answered. */
-export const answersRightWords = (v) => ({ every: 'Right on every try', some: framework().series?.some_tries, none: 'Right on no try' }[v] ?? '')
+/** How a question's answers came out on the model version a search check read (search_answers answers_right), in words. "Right on some tries" and "Right on no try" are rules.json's own labels (framework.series). Empty when that model version was never answered. */
+export const answersRightWords = (v) => ({ every: 'Right on every try', some: framework().series?.some_tries, none: framework().series?.no_try }[v] ?? '')
 /**
  * One search check's working questions by status, beside how their answers came out on the same model version
  * (search_answers -> by_status rows of one check): rows in the order a person reads the statuses, each

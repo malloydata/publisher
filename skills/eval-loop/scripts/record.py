@@ -2409,8 +2409,8 @@ def cmd_show(a) -> int:
                           f"judge is not the flaky half and no repair is asked for again"
                           if u.get("repair_found") else "") + f"; fix: {u['fix']}")
         for q, x in sd["questions"].items():
-            if x["reading"] == "steady_wrong":
-                out.append(f"  steady wrong: {q}: right on 0 of {x['tries']} tries")
+            if x["reading"] == "no_try":
+                out.append(f"  right on no try: {q}: 0 of {x['tries']} tries right")
             elif x["reading"] in ("steady_other_route", "changing_routes"):
                 out.append(f"  {compare_rules.SERIES_READINGS[x['reading']]['words'].lower()}: {q}: right on "
                            f"{x['right']} of {x['tries']} tries")
@@ -9292,7 +9292,7 @@ def tries_line(sides: list[list[dict]]) -> str | None:
     series reading (compare_rules.series_line), then the answers left out of
     the rate in whole answers over the tries (score_rules.score_line with
     `tries`): '8 of 10 right on every try (8 steady right); 1 right on some
-    tries; 1 steady wrong; over its two tries, 2 unsure were left out of the
+    tries; 1 right on no try; over its two tries, 2 unsure were left out of the
     rate'. None with fewer than two tries."""
     sides = [s for s in sides if s]
     if len(sides) < 2:

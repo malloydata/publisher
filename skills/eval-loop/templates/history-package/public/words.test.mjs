@@ -2535,6 +2535,9 @@ test('each search status reads beside how its answers came out', () => {
   assert.equal(split.answered, 47)
   assert.equal(searchSplit([{ status: 'never', questions: 3, answered: 0 }]).answered, 0)
   assert.equal(answersRightWords('every'), 'Right on every try')
+  // The other two labels are the rules file's own (compare_rules.SERIES_READINGS), read, never typed on the page.
+  assert.equal(answersRightWords('some'), 'Right on some tries')
+  assert.equal(answersRightWords('none'), 'Right on no try')
   assert.equal(answersRightWords(null), '')
   // The answer run's own sentence is the same measure as the search check's, and says so.
   assert.match(ANSWER_SEARCH_COUNTS, /^This is the same measure the search check reads, in questions/)

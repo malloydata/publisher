@@ -15,13 +15,13 @@ class SeriesReading(unittest.TestCase):
         self.assertEqual(cr.series_reading(["right_other_route"] * 3), "steady_other_route")
         self.assertEqual(cr.series_reading(["right", "right_other_route", "right"]), "changing_routes")
         self.assertEqual(cr.series_reading(["right_other_route", "right_other_route", "wrong"]), "some_tries")
-        self.assertEqual(cr.series_reading(["wrong", "wrong"]), "steady_wrong")
+        self.assertEqual(cr.series_reading(["wrong", "wrong"]), "no_try")
         self.assertIsNone(cr.series_reading([None, None]))
         # A try with no outcome is not a try.
         self.assertEqual(cr.series_reading(["right", None]), "steady_right")
 
-    def test_only_right_on_some_tries_and_steady_wrong_are_failures(self):
-        self.assertEqual([k for k, v in cr.SERIES_READINGS.items() if v["failure"]], ["some_tries", "steady_wrong"])
+    def test_only_right_on_some_tries_and_right_on_no_try_are_failures(self):
+        self.assertEqual([k for k, v in cr.SERIES_READINGS.items() if v["failure"]], ["some_tries", "no_try"])
 
     def test_the_readings_read_score_s_outcomes(self):
         names = {o["name"] for o in score_rules.TRY_OUTCOMES.values()}
@@ -54,13 +54,13 @@ class ATryTheJudgesLeftForAPerson(unittest.TestCase):
                       ["wrong", cr.UNSURE_TRY], ["wrong", "wrong"], [cr.UNSURE_TRY], ["right", "right_other_route"]):
             reading = cr.series_reading(tries)
             self.assertNotEqual(cr.unstable_series(tries), cr.right_every_try(reading) or reading in (
-                "steady_wrong", None), tries)
+                "no_try", None), tries)
         line = cr.series_line({"a": cr.series_reading(["right", "right", cr.UNSURE_TRY]),
                                "b": cr.series_reading(["right", "right"])})
         self.assertEqual(line, "1 of 2 right on every try (1 steady right); 1 right on some tries")
 
     def test_with_no_right_try_it_is_never_called_wrong_by_itself(self):
-        self.assertEqual(cr.series_reading(["wrong", cr.UNSURE_TRY]), "steady_wrong")
+        self.assertEqual(cr.series_reading(["wrong", cr.UNSURE_TRY]), "no_try")
         # Every try left for a person: nothing was right or wrong, so there is no reading.
         self.assertIsNone(cr.series_reading([cr.UNSURE_TRY, cr.UNSURE_TRY]))
         self.assertFalse(cr.unstable_series([cr.UNSURE_TRY, None]))
@@ -72,9 +72,9 @@ class SeriesLine(unittest.TestCase):
     """"All right" means right on every try of the newest check, counted by series reading (CO1)."""
 
     def test_the_line_counts_whole_questions_never_a_half(self):
-        r = {"a": "steady_right", "b": "steady_other_route", "c": "some_tries", "d": "steady_wrong", "e": None}
+        r = {"a": "steady_right", "b": "steady_other_route", "c": "some_tries", "d": "no_try", "e": None}
         self.assertEqual(cr.series_line(r), "2 of 5 right on every try (1 steady right, 1 steady right by another "
-                                            "route); 1 right on some tries; 1 steady wrong; 1 with no verdict")
+                                            "route); 1 right on some tries; 1 right on no try; 1 with no verdict")
         self.assertEqual(cr.series_line({"a": "steady_right"}), "1 of 1 right on every try (1 steady right)")
 
     def test_right_every_try(self):

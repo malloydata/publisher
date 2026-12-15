@@ -291,7 +291,7 @@ name it for a person to confirm.
 
 ## What is scored
 
-Right and repeatable are measured separately. A steady wrong answer and a flaky right one are different
+Right and repeatable are measured separately. An answer right on no try and a flaky right one are different
 failures.
 
 ### One try
@@ -384,7 +384,7 @@ then right are not the same as three that came out right by another route twice 
 | Steady right by another route | Every try right by the same other route | No |
 | Right every time by changing routes | Every try right, by more than one route. A warning. | No |
 | Right on some tries | Some tries right and some not: wrong, or left for a person by judges that were not sure | Yes |
-| Steady wrong | No try right | Yes |
+| Right on no try | No try right | Yes |
 <!-- end table -->
 
 ### Whether a fix holds beyond its question

@@ -777,7 +777,7 @@ class ImproveQualityTest(Base):
         # After run a alone: the one try it has.
         shown = self.R("show")[1]
         self.assertIn(head, shown)
-        self.assertIn("    q1: steady wrong. try 1: wrong (route ", shown)
+        self.assertIn("    q1: right on no try. try 1: wrong (route ", shown)
         self.R("measure")
         self.R("check")
         shown = self.R("show")[1]
@@ -818,7 +818,7 @@ class ImproveQualityTest(Base):
         self.R("measure"), self.R("measure"), self.R("check")
         got = {x["qid"]: (x["route_check"], x["route_note"]) for x in record.stored_answers(self.out, f"q-{wf}-1a")}
         self.assertEqual(got["q1"], ("no_route", "no route to check: the model lacks summer"))
-        self.assertIn("q1: steady wrong. every try (2): wrong (no route to check: the model lacks summer, search: "
+        self.assertIn("q1: right on no try. every try (2): wrong (no route to check: the model lacks summer, search: "
                       "no field to search for)", self.R("show")[1])
 
     def test_rejected_stores_rule_names_only(self):
@@ -8998,10 +8998,10 @@ class UnstableQuestionTest(ModelRepoBase):
         # The answers agree and only the judging differs: the golden's rubric, with sign-off. No model edit.
         self.assertEqual((f["qids"], f["code"], f["owner"]), ("q1", "UNSTABLE-JUDGE", "dataset"))
         self.assertIn("# check 1, its two tries: 8 of 10 right on every try (8 steady right); 1 right on some "
-                      "tries; 1 steady wrong", self.err)
+                      "tries; 1 right on no try", self.err)
         shown = self.R("show")[1]
         self.assertIn("where the base model stands, check 1 (2 tries): 8 of 10 right on every try (8 steady right); "
-                      "1 right on some tries; 1 steady wrong", shown)
+                      "1 right on some tries; 1 right on no try", shown)
         self.assertIn(f"  unstable, a failure to fix: q1: right on 1 of 2 tries, 1 left for a person by judges that "
                       f"were not sure; the judge is flaky: the tries gave the same answer and the judging differs "
                       f"(finding {f['finding_id']}, UNSTABLE-JUDGE, owner dataset); fix: a golden repair whose rubric "
@@ -9020,7 +9020,7 @@ class UnstableQuestionTest(ModelRepoBase):
         self.assertIn("a person signs the repair off", shown)
         self.R("end")
         self.assertIn(f"Where the model stands, check 1 (2 tries): 8 of 10 right on every try (8 steady right); 1 "
-                      f"right on some tries; 1 steady wrong. Unstable, each a failure with a finding: q1 (finding "
+                      f"right on some tries; 1 right on no try. Unstable, each a failure with a finding: q1 (finding "
                       f"{f['finding_id']}, UNSTABLE-JUDGE, owner dataset).", self.err)
 
     def test_judges_shown_another_query_s_rows_is_mismatched_evidence_and_no_rubric_repair(self):
@@ -9053,7 +9053,7 @@ class UnstableQuestionTest(ModelRepoBase):
     def test_the_check_counts_a_question_right_only_on_every_try(self):
         self.check(text_b="It is 9,100 for q1.")
         self.assertIn("# check 1, its two tries: 8 of 10 right on every try (8 steady right); 1 right on some tries; "
-                      "1 steady wrong",
+                      "1 right on no try",
                       self.err)
         self.assertNotIn("on average", self.err)
 
@@ -9061,11 +9061,11 @@ class UnstableQuestionTest(ModelRepoBase):
         self.check(text_b="It is 9,100 for q1.")
         shown = self.R("show")[1]
         self.assertIn("where the base model stands, check 1 (2 tries): 8 of 10 right on every try (8 steady right); "
-                      "1 right on some tries; 1 steady wrong", shown)
+                      "1 right on some tries; 1 right on no try", shown)
         fid = self.unstable()[0]["finding_id"]
         self.assertIn(f"  unstable, a failure to fix: q1: right on 1 of 2 tries; the answer is flaky: the tries "
                       f"gave different answers (finding {fid}, UNSTABLE-ANSWER, owner model)", shown)
-        self.assertIn("  steady wrong: q3: right on 0 of 2 tries", shown)
+        self.assertIn("  right on no try: q3: 0 of 2 tries right", shown)
         # Paid run 8, item 9: eval-improve says the searches the failing answers sent are in R show. Each
         # try that was not right, with the run it was in; a right try's searches are not listed.
         wf = self.state()["workflow"]
@@ -9083,7 +9083,7 @@ class UnstableQuestionTest(ModelRepoBase):
         fid = self.unstable()[0]["finding_id"]
         self.R("end")
         self.assertIn(f"Where the model stands, check 1 (2 tries): 8 of 10 right on every try (8 steady right); 1 right "
-                      f"on some tries; 1 steady wrong. Unstable, each a failure with a finding: q1 (finding {fid}, "
+                      f"on some tries; 1 right on no try. Unstable, each a failure with a finding: q1 (finding {fid}, "
                       f"UNSTABLE-ANSWER, owner model).", self.err)
 
     def test_r_end_stores_an_unstable_finding_no_check_stored(self):
@@ -9215,8 +9215,8 @@ class OutcomeTest(Base):
         # The check's own number counts a question right only when every try was; the rest is whole
         # answers over the tries.
         line = next(x for x in self.err.splitlines() if x.startswith("# check 1, its two tries: "))
-        self.assertEqual(line, "# check 1, its two tries: 8 of 10 right on every try (8 steady right); 1 steady "
-                               "wrong; 1 with no verdict; over its two tries, 2 unsure were left out of the rate")
+        self.assertEqual(line, "# check 1, its two tries: 8 of 10 right on every try (8 steady right); 1 right on "
+                               "no try; 1 with no verdict; over its two tries, 2 unsure were left out of the rate")
 
 
 class DecisionTest(Base):

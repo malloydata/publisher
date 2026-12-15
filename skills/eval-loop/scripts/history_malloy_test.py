@@ -1501,7 +1501,7 @@ class PageMore(Served):
         from boxes import compare_rules
         for record_name in ("void_run", "unsure", "rerun"):
             checks = SERVER.rows(record_name, "run: quality_history -> { where: target = 't'; select: check_n, try_run_ids, "
-                                              "answers, right_every, right_some, right_never, no_reading; order_by: check_n }")
+                                              "answers, right_every, right_some, right_no_try, no_reading; order_by: check_n }")
             self.assertTrue(checks, record_name)
             for c in checks:
                 runs = c["try_run_ids"].split(",")
@@ -1516,8 +1516,8 @@ class PageMore(Served):
                         r.get("try_outcome") or as_try.get(r.get("outcome_code")), r.get("outcome_code")))
                 readings = [compare_rules.series_reading(v) for v in by.values()]
                 want = (len(by), sum(1 for x in readings if compare_rules.right_every_try(x)), readings.count("some_tries"),
-                        readings.count("steady_wrong"), readings.count(None))
-                self.assertEqual((c["answers"], c["right_every"], c["right_some"], c["right_never"], c["no_reading"]), want,
+                        readings.count("no_try"), readings.count(None))
+                self.assertEqual((c["answers"], c["right_every"], c["right_some"], c["right_no_try"], c["no_reading"]), want,
                                  (record_name, c["check_n"]))
 
     def test_the_findings_made_without_a_score_of_the_target_and_of_one_run(self):
@@ -2038,7 +2038,7 @@ class BeforeAndAfter(Served):
     def test_quality_first_and_latest_count_whole_questions_and_add_up(self):
         got = SERVER.rows("rerun", "run: quality_history -> { where: target = 't'; select: check_n, in_use, is_first, "
                                    "is_latest, right_every, right_some, right_tries, "
-                                   "total is right_every + right_some + right_never + no_reading, "
+                                   "total is right_every + right_some + right_no_try + no_reading, "
                                    "working_right_every, holdout_right_every, holdout_right_some, state_label, open_run_id; "
                                    "order_by: check_n }")
         # Check 2: the held-out question was right on try a and not on try b. It is not right; it is right on

@@ -625,14 +625,14 @@ source: check_question_tries is measurement_labelled extend {
     else 'some'
 }
 
-#(doc) Each full quality measurement's questions by the reading of their tries (check_question_tries): `right_every` are right on every try, which is the one count of "answers right"; `right_some` are right on some tries and not all, `right_never` on none, and `no_reading` had no try right or wrong. The four add up to its questions. The same counts over the working questions and the held-out ones.
+#(doc) Each full quality measurement's questions by the reading of their tries (check_question_tries): `right_every` are right on every try, which is the one count of "answers right"; `right_some` are right on some tries and not all, `right_no_try` on none, and `no_reading` had no try right or wrong. The four add up to its questions. The same counts over the working questions and the held-out ones.
 source: check_right_counts is check_question_tries -> {
   group_by: check_key
   aggregate:
     questions is count()
     right_every is count() { where: reading = 'every' }
     right_some is count() { where: reading = 'some' }
-    right_never is count() { where: reading = 'no_try' }
+    right_no_try is count() { where: reading = 'no_try' }
     no_reading is count() { where: reading = 'none' }
     working_right_every is count() { where: reading = 'every' and split = 'dev' }
     working_right_some is count() { where: reading = 'some' and split = 'dev' }
@@ -672,7 +672,7 @@ source: quality_check_rows is quality_try_rows extend {
     answers is max(answers)
     right_every is max(rc.right_every)
     right_some is max(rc.right_some)
-    right_never is max(rc.right_never)
+    right_no_try is max(rc.right_no_try)
     no_reading is max(rc.no_reading)
     // whole answers added up over its tries, for the one score line (rules.json score_line)
     right_total is sum(right_answers)
@@ -699,7 +699,7 @@ source: quality_state_rows is quality_check_rows extend {
     and (km.model_sha = model_sha or km.content_hash = content_hash)
 } -> {
   group_by: check_key, open_run_id, target, workflow_run_id, check_n, started_at, ended_at, role, candidate_id, tries,
-    answers, right_every, right_some, right_never, no_reading, right_total, decided_total, unsure_total,
+    answers, right_every, right_some, right_no_try, no_reading, right_total, decided_total, unsure_total,
     right_tries, working_answers, working_right_every, working_right_some, working_tries, holdout_answers,
     holdout_right_every, holdout_right_some, holdout_tries, try_run_ids
     candidate_name is pick s.title when s.candidate_id is not null else null
@@ -724,7 +724,7 @@ source: quality_states is quality_state_rows extend {
     else null
 } -> {
   group_by: check_key, open_run_id, target, workflow_run_id, check_n, started_at, ended_at, role, candidate_id, tries,
-    answers, right_every, right_some, right_never, no_reading, right_total, decided_total, unsure_total,
+    answers, right_every, right_some, right_no_try, no_reading, right_total, decided_total, unsure_total,
     right_tries, working_answers, working_right_every, working_right_some, working_tries, holdout_answers,
     holdout_right_every, holdout_right_some, holdout_tries, try_run_ids, candidate_name, in_use, state_n
   calculate:
@@ -755,11 +755,11 @@ source: quality_history is quality_states extend {
       (state_n is null and state_before is null) or state_n = state_before) ?? false
     #(doc) The target's latest measurement of the model people use: "after".
     is_latest is in_use and nth_desc = 1
-  #(doc) Before and after: the first and the latest full measurement of the model people use, one row each (one row with both flags when there is only one). right_every of answers are right on every try, and right_some, right_never and no_reading make up the rest; right_tries is each try's own count; right_total, decided_total and unsure_total add the tries up in whole answers (decided is right and wrong: the rate's whole); working_ and holdout_ the same split by question group.
+  #(doc) Before and after: the first and the latest full measurement of the model people use, one row each (one row with both flags when there is only one). right_every of answers are right on every try, and right_some, right_no_try and no_reading make up the rest; right_tries is each try's own count; right_total, decided_total and unsure_total add the tries up in whole answers (decided is right and wrong: the rate's whole); working_ and holdout_ the same split by question group.
   view: first_and_latest is {
     where: is_first or is_latest
     select: check_key, is_first, is_latest, started_at, ended_at, workflow_run_id, check_n, role, candidate_id,
-      state_n, state_label, state_change_title, tries, answers, right_every, right_some, right_never, no_reading,
+      state_n, state_label, state_change_title, tries, answers, right_every, right_some, right_no_try, no_reading,
       right_tries, right_share, right_total, decided_total, unsure_total,
       working_answers, working_right_every, working_right_some, working_tries, holdout_answers,
       holdout_right_every, holdout_right_some, holdout_tries, open_run_id, try_run_ids
@@ -769,7 +769,7 @@ source: quality_history is quality_states extend {
   view: over_time is {
     where: in_use
     select: check_key, started_at, workflow_run_id, check_n, role, candidate_id, state_n, state_label,
-      state_change_title, measured_again, tries, answers, right_every, right_some, right_never, no_reading,
+      state_change_title, measured_again, tries, answers, right_every, right_some, right_no_try, no_reading,
       right_tries, right_share, right_total, decided_total, unsure_total,
       working_answers, working_right_every, working_right_some, working_tries, holdout_answers,
       holdout_right_every, holdout_right_some, holdout_tries, is_first, is_latest, open_run_id, try_run_ids

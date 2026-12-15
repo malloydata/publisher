@@ -198,7 +198,7 @@ def changed_since_first_pin(first: dict[str, str], now: dict[str, str]) -> dict[
 # beside a right try it reads "right on some tries", a failure to fix like any
 # other question the tries disagree on (paid run 8: one line said "steady
 # right" and the next "unstable, a failure to fix"). With no right try and a
-# wrong one it is steady wrong. With no try right or wrong it has no reading.
+# wrong one it is right on no try. With no try right or wrong it has no reading.
 # This is the one reading of a question: `unstable_series` asks it, and so does every
 # count of questions right on every try.
 UNSURE_TRY = "unsure"
@@ -222,7 +222,7 @@ SERIES_READINGS = {
     "some_tries": {"words": "Right on some tries", "failure": True,
                    "when": "Some tries right and some not: wrong, or left for a person by judges that were "
                            "not sure"},
-    "steady_wrong": {"words": "Steady wrong", "failure": True, "when": "No try right"},
+    "no_try": {"words": "Right on no try", "failure": True, "when": "No try right"},
 }
 # The overfit note on a kept edit (O6): a report line, never a rule.
 #   overfit      a sibling question failed at the final check
@@ -374,7 +374,7 @@ def series_reading(outcomes: Iterable[str | None]) -> str | None:
         return None
     right = [o for o in xs if o in RIGHT_OUTCOMES]
     if not right:
-        return "steady_wrong"
+        return "no_try"
     if len(right) < len(xs):
         return "some_tries"
     other = {o == "right_other_route" for o in right}
@@ -392,7 +392,7 @@ NO_READING_WORDS = "with no verdict"
 
 def series_line(readings: dict[str, str | None]) -> str:
     """"9 of 15 right on every try (8 steady right, 1 steady right by another
-    route); 3 right on some tries; 3 steady wrong": every question counted
+    route); 3 right on some tries; 3 right on no try": every question counted
     whole, a reading no question holds left out (right always said)."""
     n = list(readings.values())
     right = [r for r in n if r is not None and not SERIES_READINGS[r]["failure"]]
