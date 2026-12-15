@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { MySQLConnection } from "@malloydata/db-mysql";
 import { PooledPostgresConnection } from "@malloydata/db-postgres";
 import {
    afterAll,
@@ -2960,7 +2961,7 @@ describe("connection integration tests", () => {
             expect(seen).toMatchObject({ lane: "query", path: "test" });
          });
 
-         it("is held to the catalog-read timeout whatever the driver: one that never answers fails at the deadline and is cancelled", async () => {
+         it("is held to the catalog-read timeout on Postgres: one that never answers fails at the deadline and is cancelled", async () => {
             let seen: ReturnType<typeof currentSessionScope>;
             sinon
                .stub(PooledPostgresConnection.prototype, "test")
@@ -2979,6 +2980,29 @@ describe("connection integration tests", () => {
             }
             expect(seen).toMatchObject({ lane: "query", path: "test" });
             expect(seen?.signal?.aborted).toBe(true);
+         });
+
+         it("has no deadline on a driver whose sessions the broker does not hold", async () => {
+            let seen: ReturnType<typeof currentSessionScope>;
+            sinon
+               .stub(MySQLConnection.prototype, "test")
+               .callsFake(async () => {
+                  seen = currentSessionScope();
+                  await new Promise((r) => setTimeout(r, 200));
+               });
+            const { restore } = withTimeout("50");
+            try {
+               const result = await testConnectionConfig({
+                  name: "mysql_unbounded_probe",
+                  type: "mysql",
+                  mysqlConnection: { host: "127.0.0.1", port: 1 },
+               });
+               expect(result.status).toBe("ok");
+            } finally {
+               restore();
+            }
+            expect(seen).toMatchObject({ lane: "query", path: "test" });
+            expect(seen?.signal).toBeUndefined();
          });
 
          it("has no deadline when the timeout is 0", async () => {

@@ -3476,8 +3476,12 @@ export async function testConnectionConfig(
                   | MySQLConnection
                   | SQLServerConnection
             ).test();
-         // One deadline for every driver, as a probe's session is lent no lane timeout.
-         const deadlineMs = settings.get("sessions.metadataStatementTimeoutMs");
+         // The catalog-read deadline a Postgres or SQL Server test had in the metadata lane; other drivers never had one.
+         const deadlineMs =
+            connectionConfig.type === "postgres" ||
+            connectionConfig.type === "sqlserver"
+               ? settings.get("sessions.metadataStatementTimeoutMs")
+               : 0;
          await withSessionScope({ lane: "query", path: "test" }, () =>
             deadlineMs > 0
                ? withStatementDeadline(

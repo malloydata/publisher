@@ -127,8 +127,8 @@ export const sessions = [
       type: integer({ min: 0, max: MAX_STATEMENT_TIMEOUT_MS }),
       default: DEFAULT_METADATA_STATEMENT_TIMEOUT_MS,
       description:
-         "statement_timeout of a database session lent to a catalog read, and the deadline of a connection test, in ms; 0 sets none.",
-      notes: "The `statement_timeout` a session gets while it runs a schema, catalog or collation read. Shorter than a query's, so a catalog read stuck on a busy database ends instead of holding its session. A connection's own `statementTimeoutMilliseconds` wins when it is lower. On SQL Server it is a wall-clock deadline on the whole statement, as for a query. It also bounds a connection test, whatever the driver: a test that has not answered by then fails, and its statement is cancelled where the driver allows. `0` sets none, leaving the connection's.",
+         "statement_timeout of a database session lent to a catalog read, and the deadline of a Postgres or SQL Server connection test, in ms; 0 sets none.",
+      notes: "The `statement_timeout` a session gets while it runs a schema, catalog or collation read. Shorter than a query's, so a catalog read stuck on a busy database ends instead of holding its session. A connection's own `statementTimeoutMilliseconds` wins when it is lower. On SQL Server it is a wall-clock deadline on the whole statement, as for a query. It also bounds a Postgres or SQL Server connection test: one that has not answered by then fails, and its statement is cancelled on the database. `0` sets none, leaving the connection's.",
       defaultText: "`30000` (30 s)",
    }),
 ];

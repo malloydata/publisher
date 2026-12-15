@@ -475,9 +475,9 @@ their own (`BEGIN READ ONLY`), with the `metadata` lane's statement and lock tim
 rolls it back. The statement timeout set there is the lower of the `metadata` lane's and the
 connection's own `statementTimeoutMilliseconds`, so a connection's lower timeout still bounds its
 catalog reads, behind a pooler too. A pooler's sessions run none of the connection's own setup either (§9); a connection
-test's does. A connection test runs in the `query` lane and, whatever the driver, is bounded by
-`sessions.metadataStatementTimeoutMs`: one that has not answered by then fails, and its statement is
-cancelled on the database where the driver allows.
+test's does. A connection test runs in the `query` lane, and a Postgres or SQL Server test is bounded
+by `sessions.metadataStatementTimeoutMs`: one that has not answered by then fails, and its statement
+is cancelled on the database. Other drivers' tests have no Publisher deadline.
 
 **Real cancel.** When a deadline fires or the caller aborts (a query's timeout, a client
 disconnect, a load's deadline, §12, a materialization run's cancel or its package's retirement), the broker sends the database a cancel request for that
