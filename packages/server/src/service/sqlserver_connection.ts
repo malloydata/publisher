@@ -118,9 +118,15 @@ export class EnvironmentSQLServerConnection extends SQLServerConnection {
       );
    }
 
-   /** A connection test is a catalog read: the `metadata` lane. */
+   /**
+    * A connection test is not a catalog read: the `query` lane, so catalog
+    * reads, at most two at a time on a database, cannot make it wait out
+    * `sessions.waitMs`. As in `EnvironmentPooledPostgresConnection.test`.
+    */
    async test(): Promise<void> {
-      return withSessionScope(metadataScope("test"), () => super.test());
+      return withSessionScope({ lane: "query", path: "test" }, () =>
+         super.test(),
+      );
    }
 
    /** Leave the broker; resolves once every statement this connection runs has given its session back. */

@@ -848,8 +848,8 @@ catalog's database), and each admin catalog read running at once (one session ea
   (`sessions.loginsPerSecond`, `sessions.loginBurst`). A failed login spends its token. A
   connection with `pooler: "transaction"` logs in to its pooler once per statement and skips the
   bucket; the cap and the breaker still apply to it.
-- **Lanes.** Statements are admitted by what they do: `query`, `metadata` (schema, catalog and
-  collation reads, connection tests) and `build`. At a cap of 3 or more, `query` keeps half the cap
+- **Lanes.** Statements are admitted by what they do: `query` (queries and connection tests), `metadata`
+  (schema, catalog and collation reads) and `build`. At a cap of 3 or more, `query` keeps half the cap
   for itself and `metadata` one session, and at most 2 catalog statements run at once per database,
   so loads reading the catalog cannot take every session from queries. A DuckDB connection's
   attached Postgres database holds one `query` session for as long as it is attached, from those

@@ -53,7 +53,7 @@ in a bounded queue, never by logging in again.
 | **Session** | one open server connection to the database (one Postgres backend) |
 | **Login** | opening a session: a TCP and TLS handshake, authentication, and the connection's setup SQL |
 | **Statement** | one SQL statement in flight on a session |
-| **Lane** | the kind of work a statement does: `query` (a user's query), `metadata` (schema, catalog and collation reads, connection tests) or `build` (materialization and extract builds) |
+| **Lane** | the kind of work a statement does: `query` (a user's query, and a connection test), `metadata` (schema, catalog and collation reads) or `build` (materialization and extract builds) |
 | **Cap** | the most sessions this server may hold open on one database, across every lane and path |
 | **Broker** | the process-wide component that owns every pool, the caps, the lanes and the login rate |
 

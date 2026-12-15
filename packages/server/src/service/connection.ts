@@ -1527,9 +1527,17 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
       );
    }
 
-   /** A connection test is a catalog read: the `metadata` lane. */
+   /**
+    * A connection test runs `SELECT 1`, not a catalog read: the `query` lane.
+    * In the `metadata` lane it queued behind catalog reads, which run at most
+    * two at a time on a database, and failed at `sessions.waitMs` as if its
+    * credentials were wrong. It still counts against the database's cap and
+    * logs in fresh.
+    */
    async test(): Promise<void> {
-      return withSessionScope(metadataScope("test"), () => super.test());
+      return withSessionScope({ lane: "query", path: "test" }, () =>
+         super.test(),
+      );
    }
 
    /** Leave the broker; resolves once every statement this connection runs has given its session back (an SSH tunnel then closes behind none). */

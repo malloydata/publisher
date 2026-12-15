@@ -824,7 +824,7 @@ describe("Malloy's SQL Server connection over the broker", () => {
          const sent = fake.batches;
          expect(sent[0]).toBe(laneSettingsBatch("query", "query"));
          expect(sent[1]).toContain("SELECT 1 AS one");
-         expect(sent[2]).toBe(laneSettingsBatch("metadata", "test"));
+         expect(sent[2]).toBe(laneSettingsBatch("query", "test"));
          expect(fake.resets).toBe(2);
          const status = sessionBroker()
             .status()
@@ -956,7 +956,7 @@ describe("Malloy's SQL Server connection over the broker", () => {
       ).acquire.bind(pool);
       try {
          const err = await withSessionScope(
-            { lane: "metadata", path: "test" },
+            { lane: "query", path: "test" },
             () => acquire(undefined),
          ).catch((e: Error) => e);
          expect((err as Error).message).toContain(
@@ -966,10 +966,10 @@ describe("Malloy's SQL Server connection over the broker", () => {
          expect(made[0].closed).toBe(true);
          // The slot is free: the next test logs in and is lent its settings.
          const lent = await withSessionScope(
-            { lane: "metadata", path: "test" },
+            { lane: "query", path: "test" },
             () => acquire(undefined),
          );
-         expect(made[1].batches[0]).toBe(laneSettingsBatch("metadata", "test"));
+         expect(made[1].batches[0]).toBe(laneSettingsBatch("query", "test"));
          pool.release(lent);
       } finally {
          await pool.retire();
@@ -1135,12 +1135,12 @@ describe("Malloy's SQL Server connection over the broker", () => {
          expect(FakeTds.made[1].closed).toBe(true);
          expect(FakeTds.made[0].closed).toBe(false);
          // Never reused, so the broker lends it no settings: its pool gives
-         // it the catalog lane's, its deadline with them, as any catalog read.
+         // it the query lane's, its deadline with them, as any query.
          expect(FakeTds.made[1].batches[0]).toBe(
-            laneSettingsBatch("metadata", "test"),
+            laneSettingsBatch("query", "test"),
          );
          expect(FakeTds.made[1].timeouts[0]).toBe(
-            laneRequestTimeoutMs("metadata", 0),
+            laneRequestTimeoutMs("query", 0),
          );
       } finally {
          await live.releaseConnections();
