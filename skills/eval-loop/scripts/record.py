@@ -2912,12 +2912,7 @@ def begin(a) -> int:
     if TASK_KIND.get(a.task) in QUALITY_TASK_KINDS:
         set_behind_check(a)
     wf = workflow_id(utcnow())
-    known = {**st.get("known", {}), **{c["id"]: {"baseline": c.get("baseline"), "target": st.get("target"),
-                                               "last": c.get("last"), "kind": c.get("kind"),
-                                               "noise_runs": c.get("noise_runs"), "workload": c.get("workload"),
-                                               # The queries it aimed at: its confirm in a later run is
-                                               # kept only for a gain on them (decide_rules.measured_gain).
-                                               "targets": list(c.get("targets") or [])}
+    known = {**st.get("known", {}), **{c["id"]: candidate_pin(c, st.get("target"))
                                        for c in st.get("candidates", {}).values()}}
     st = State()
     st.path = a.out / "state.json"
@@ -3515,6 +3510,48 @@ def print_resume_queries(wf: str) -> int:
     return 0
 
 
+def rebuild_opened(st: State, R: dict[str, list[dict]]) -> dict[str, dict[str, dict]]:
+    """Rebuild each candidate of one workflow run from its rows: what `R candidate` stored when it opened
+    (its targets, its option, where its edit starts and its own files, its kind of edit) and its last event.
+    Returns each candidate's events (candidate id -> event -> its newest row). A resume calls this, and so
+    does the reader of a candidate no state knows (stored_pin): one function, so both read the same."""
+    for r in R["candidate"]:
+        n = cand_n(r["candidate_id"])
+        if n is None:
+            continue
+        targets = [t["qid"] for t in R["candidate_target"] if t.get("candidate_id") == r["candidate_id"]]
+        gates = [g for g in str(r.get("gates") or "").split(",") if g]
+        st.cands()[str(n)] = {"id": r["candidate_id"], "last": "open", "kind": r.get("kind") or "",
+                              **({"targets": sorted(targets)} if targets else {}),
+                              # A latency candidate's option and its simulation; where the edit starts and
+                              # its own files, as R recorded them (cmd_candidate, record_tree).
+                              **({"option": r["option_id"], "simulation": r.get("simulation_id") or ""}
+                                 if r.get("option_id") else {}),
+                              **{k: r[col] for k, col in (("base_commit", "base_commit"), ("base_tree", "base_tree"),
+                                                          ("cand_tree", "tree"), ("base_candidate", "base_candidate_id"))
+                                 if r.get(col)},
+                              # The edit's kind and source, and the checks of its kind it went past: R show
+                              # and R end name them, and a check passed with a reason is not asked again.
+                              **({"edit_kind": r["edit_kind"], "attested_source": r.get("attested_source") or ""}
+                                 if r.get("edit_kind") else {}),
+                              **({"kind_gates": sorted(g for g in gates if g in propose_rules.KIND_CHECKS)}
+                                 if any(g in propose_rules.KIND_CHECKS for g in gates) else {}),
+                              **({"unattested_why": r.get("why") or ""}
+                                 if propose_rules.unattested(r.get("edit_kind"), r.get("attested_source")) else {})}
+    events: dict[str, dict[str, dict]] = {}  # candidate id -> event -> its newest row
+    for r in sorted(R["candidate_event"], key=lambda r: r.get("at") or ""):
+        n = cand_n(r["candidate_id"])
+        events.setdefault(r["candidate_id"], {})[r["event"]] = r
+        c = st.cands().setdefault(str(n), {"id": r["candidate_id"], "last": "open", "kind": ""})
+        if r["event"] == "reopened":
+            c["last"] = "open"
+        elif r["event"] in OUTCOMES or (
+                r["event"] in EVENTS and EVENTS.index(r["event"]) >= EVENTS.index(c.get("last", "open"))):
+            # An outcome is read by time: the latest one is the candidate's.
+            c["last"] = r["event"]
+    return events
+
+
 def resume(a) -> int:
     """Rebuild a workflow run's state from its stored rows: the next step,
     the open step, the checks and their runs, the baseline, the candidates
@@ -3579,40 +3616,7 @@ def resume(a) -> int:
     if open_steps:
         st["step"] = {"seq": max(open_steps), "task": started[max(open_steps)]}
     # Candidates, their targets and their last event.
-    for r in R["candidate"]:
-        n = cand_n(r["candidate_id"])
-        if n is None:
-            continue
-        targets = [t["qid"] for t in R["candidate_target"] if t.get("candidate_id") == r["candidate_id"]]
-        gates = [g for g in str(r.get("gates") or "").split(",") if g]
-        st.cands()[str(n)] = {"id": r["candidate_id"], "last": "open", "kind": r.get("kind") or "",
-                              **({"targets": sorted(targets)} if targets else {}),
-                              # A latency candidate's option and its simulation; where the edit starts and
-                              # its own files, as R recorded them (cmd_candidate, record_tree).
-                              **({"option": r["option_id"], "simulation": r.get("simulation_id") or ""}
-                                 if r.get("option_id") else {}),
-                              **{k: r[col] for k, col in (("base_commit", "base_commit"), ("base_tree", "base_tree"),
-                                                          ("cand_tree", "tree"), ("base_candidate", "base_candidate_id"))
-                                 if r.get(col)},
-                              # The edit's kind and source, and the checks of its kind it went past: R show
-                              # and R end name them, and a check passed with a reason is not asked again.
-                              **({"edit_kind": r["edit_kind"], "attested_source": r.get("attested_source") or ""}
-                                 if r.get("edit_kind") else {}),
-                              **({"kind_gates": sorted(g for g in gates if g in propose_rules.KIND_CHECKS)}
-                                 if any(g in propose_rules.KIND_CHECKS for g in gates) else {}),
-                              **({"unattested_why": r.get("why") or ""}
-                                 if propose_rules.unattested(r.get("edit_kind"), r.get("attested_source")) else {})}
-    events: dict[str, dict[str, dict]] = {}  # candidate id -> event -> its newest row
-    for r in sorted(R["candidate_event"], key=lambda r: r.get("at") or ""):
-        n = cand_n(r["candidate_id"])
-        events.setdefault(r["candidate_id"], {})[r["event"]] = r
-        c = st.cands().setdefault(str(n), {"id": r["candidate_id"], "last": "open", "kind": ""})
-        if r["event"] == "reopened":
-            c["last"] = "open"
-        elif r["event"] in OUTCOMES or (
-                r["event"] in EVENTS and EVENTS.index(r["event"]) >= EVENTS.index(c.get("last", "open"))):
-            # An outcome is read by time: the latest one is the candidate's.
-            c["last"] = r["event"]
+    events = rebuild_opened(st, R)
     kind = "latency" if any("latency" in TASK_KIND.get(t, "") for t in [*started.values(), st.get("last_task") or ""]) \
         else "quality"
     for c in st.cands().values():
@@ -8223,18 +8227,61 @@ def proxy_guard(a, role: str) -> None:
                       "--confirm <candidate> --candidate-package <test package> --baseline-package <target>)")
 
 
+# What a latency decision reads of a candidate that is not open in this state: its base replay, the other
+# replays of the unchanged model its noise is measured over, the workload file its base replayed, and the
+# queries it aimed at. `target`, `last` and `kind` are read by R candidate-status and R show.
+PIN_FIELDS = ("baseline", "target", "last", "kind", "noise_runs", "workload", "targets")
+# The tables that hold them (rebuild_opened, rebuild_candidates, rebuild_replays).
+PIN_TABLES = ("candidate", "candidate_target", "candidate_event", "candidate_run", "measurement", "decision",
+              "option")
+
+
+def candidate_pin(c: dict, target: str | None) -> dict:
+    """PIN_FIELDS of candidate `c` as a state holds it. The one projection: the next run's `known` (R begin),
+    the record's reading (stored_pin) and a test of a resume all make it here."""
+    return {"baseline": c.get("baseline"), "target": target, "last": c.get("last"), "kind": c.get("kind"),
+            "noise_runs": c.get("noise_runs"), "workload": c.get("workload"),
+            # The queries it aimed at: its confirm in a later run is kept only for a gain on them
+            # (decide_rules.measured_gain).
+            "targets": list(c.get("targets") or [])}
+
+
+def record_rows(a, table: str, wf: str) -> list[dict]:
+    """One workflow run's rows of `table` as R can read them here, one row a key as a resume reads them
+    (read_rows): the local store's, then this out folder's, which holds the newer copy of a row."""
+    dirs = [a.out]
+    try:
+        where = storage(a)
+        if where["kind"] == "local":
+            dirs.insert(0, where["dir"])
+    except Refused:
+        pass
+    keys, out = SCHEMA[table][0], {}
+    for d in dirs:
+        if pathlib.Path(d).is_dir():
+            for r in read_rows(pathlib.Path(d), table, workflow_run_id=wf):
+                out[tuple(r.get(k) for k in keys)] = r
+    return list(out.values())
+
+
 def stored_pin(a, cid: str) -> dict:
-    """What the record holds of a candidate this state does not know (one an earlier workflow run opened,
-    confirmed after a resume): its baseline replay, from its `candidate_run` rows, and the workload file
-    that replay ran, from its measurement row. The replays that measured its noise were kept in the state
-    alone: its noise is measured from that base."""
-    base = [r["run_id"] for r in stored_rows(a, "candidate_run")
-            if r.get("candidate_id") == cid and r.get("role") == "baseline"]
-    if not base:
+    """What the record holds of a candidate this state does not know (its state.json was lost, or another
+    run was resumed since it was opened): PIN_FIELDS, rebuilt from the rows of the workflow run that opened
+    it by the functions a resume of that run calls (rebuild_opened, rebuild_candidates, rebuild_replays).
+    So a decision made from the record reads the aims, the base and the noise replays a decision made from
+    the state reads. {} when the record holds no base replay of it."""
+    wf = cid.rsplit("_c", 1)[0]
+    R = {t: record_rows(a, t, wf) for t in PIN_TABLES}
+    st = State()
+    st.update(workflow=wf, candidates={}, checks={})
+    events = rebuild_opened(st, R)
+    rebuild_candidates(st, R, events)
+    rebuild_replays(st, R, events, {r["run_id"] for r in record_rows(a, "measurement_void", wf)})
+    c = next((c for c in st.cands().values() if c["id"] == cid), None)
+    if c is None or not c.get("baseline"):
         return {}
-    ran = next((r.get("workload_path") for r in stored_rows(a, "measurement")
-                if r.get("run_id") == base[0] and r.get("workload_path")), None)
-    return {"baseline": base[0], **({"workload": ran} if ran else {})}
+    target = next((r.get("target") for r in R["candidate"] if r.get("candidate_id") == cid and r.get("target")), None)
+    return candidate_pin(c, target)
 
 
 def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: list[str]) -> int:
@@ -12206,7 +12253,10 @@ def cmd_candidate_status(a) -> int:
     if not re.fullmatch(r".+_c\d+", a.candidate):
         raise Refused(f"{a.candidate!r} is not a candidate id.", "--candidate <workflow>_c<n>")
     known = next((c for c in st.get("candidates", {}).values() if c["id"] == a.candidate), None)
-    target = a.target or (st.get("target") if known else (st.get("known", {}).get(a.candidate) or {}).get("target"))
+    # A candidate this state does not hold is read as its confirm reads it: the state's carried copy, else
+    # the record (stored_pin).
+    target = a.target or (st.get("target") if known else
+                          (st.get("known", {}).get(a.candidate) or stored_pin(a, a.candidate)).get("target"))
     if not target:
         raise Refused("this candidate is not in the state here, so its target is not known.", "--target <target>")
     ev = "merged" if a.merged else "published"

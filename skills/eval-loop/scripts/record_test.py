@@ -6280,16 +6280,20 @@ class LatencyTest(Base):
         self.assertEqual(got[last(conf, "--label")[0]], ("host.example:443", "stg", "true"))
         self.assertEqual(got[last(base, "--label")[0]], ("host.example:443", "stg", "false"))
 
-    def confirm(self, patch=None, status="complete", served=None, summary=None, simulated=False, base=None):
+    def confirm(self, patch=None, status="complete", served=None, summary=None, simulated=False, base=None,
+                lose_state=False, workload=None):
         """A candidate published, then its confirm replay, whose rows are the
         baseline's with `patch` (qid -> fields) laid over them and whose
         summary.json is `summary`; `base` is the baseline's summary.json.
+        `lose_state`: state.json is gone before the run that confirms begins.
+        `workload`: the file the base replays ran (--workload).
         Returns the candidate's events."""
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         wf = self.state()["workflow"]
         self.fake.replay_summary = base
-        self.R("measure")
-        self.R("measure")  # two replays of the unchanged model: the noise, then the base
+        wl = ["--workload", str(workload)] if workload else []
+        self.R("measure", *wl)
+        self.R("measure", *wl)  # two replays of the unchanged model: the noise, then the base
         self.fake.replay_summary = None
         self.options("fastest")
         self.R("candidate", "--option", "fastest", "--title", "store the source")
@@ -6298,6 +6302,8 @@ class LatencyTest(Base):
         self.R("end")
         later = record.utcnow() + datetime.timedelta(days=1)
         record.utcnow = lambda: later
+        if lose_state:
+            (self.out / "state.json").unlink()
         self.R("begin", "--task", "measure-latency", "--target", TARGET)
 
         def with_compare(words, *args, **kw):
@@ -6327,6 +6333,65 @@ class LatencyTest(Base):
         record.call = with_compare
         self.R("measure", "--confirm", f"{wf}_c1")
         return {r["event"] for r in self.rows("opt_candidate_event__")}
+
+    # The reviewer's case for a lost state: the table answers the aimed query (w0) no faster, and two
+    # queries the candidate did not aim at got faster, so the workload's typical query did too.
+    ONLY_OTHERS_FASTER = dict(patch={"w0": {"median_ms": 100.0, "min_ms": 100.0, "max_ms": 100.0},
+                                     "w1": {"median_ms": 10.0, "min_ms": 10.0, "max_ms": 10.0},
+                                     "w2": {"median_ms": 10.0, "min_ms": 10.0, "max_ms": 10.0}},
+                              served={"w0": "materialized"})
+
+    def decided(self) -> dict:
+        (d,) = [r for r in self.rows("opt_decision__") if r["instrument"] == "replay"]
+        (c,) = [r for r in self.rows("opt_comparison__") if r["instrument"] == "replay"]
+        noise = json.loads(c["base_totals_json"])["noise"]
+        return {"result": d["result"], "reason": d["reason"], "aims": json.loads(d["aims_json"]),
+                "conditions": json.loads(d["conditions_json"]), "detail": d["detail"],
+                "noise_runs": [r.rsplit("-", 1)[1] for r in noise["runs"]], "allowed": noise["allowed"]}
+
+    def test_a_candidate_decided_after_the_state_is_lost_is_decided_as_with_the_state(self):
+        # The same candidate and the same evidence, decided twice. With the state, its recorded aim is w0,
+        # which got no faster: undecided. With state.json lost, the aims were not read from the record, so
+        # the typical query decided and the change was kept for queries it never aimed at.
+        self.confirm(**self.ONLY_OTHERS_FASTER)
+        with_state = self.decided()
+        self.assertEqual((with_state["result"], with_state["reason"], with_state["aims"]),
+                         ("undecided", "no_measured_gain", ["w0"]))
+        self.tearDown(), self.setUp()
+        self.confirm(**self.ONLY_OTHERS_FASTER, lose_state=True)
+        self.assertEqual(self.state().get("known"), {})
+        self.assertEqual(self.decided(), with_state)
+        # The other reader of a candidate the state does not hold: its target comes from the record too.
+        (cid,) = {r["candidate_id"] for r in self.rows("opt_candidate__")}
+        self.R("candidate-status", "--candidate", cid, "--merged", "--version", "3")
+        self.assertEqual([r["target"] for r in self.rows("opt_candidate_event__") if r["event"] == "merged"], [TARGET])
+
+    def test_a_candidate_s_state_for_a_decision_is_the_same_from_the_state_the_record_and_a_resume(self):
+        # What a latency decision reads of a candidate (record.PIN_FIELDS) has three readers: the state the
+        # next run carries (`known`), the record when no state knows the candidate (stored_pin), and a
+        # resume of the run that opened it. One function builds the last two; all three agree on every field.
+        team = self.tmp / "team.jsonl"
+        team.write_text((self.set / "workload.jsonl").read_text())
+        self.confirm(served={"w0": "materialized"}, workload=team)
+        st = self.state()
+        (cid,) = st["known"]
+        wf = cid.rsplit("_c", 1)[0]
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work, env_file=None)
+        carried = st["known"][cid]
+        self.assertEqual(sorted(carried), sorted(record.PIN_FIELDS))
+        self.assertEqual((carried["targets"], carried["baseline"], carried["noise_runs"], carried["workload"],
+                          carried["kind"], carried["target"]),
+                         (["w0"], f"l-{wf}-2", [f"l-{wf}-1"], str(team), "latency", TARGET))
+        # The record alone. `last` is the one field that moves on after the next run began: the state's
+        # copy was taken then, and the record holds every event since (here its confirm kept it).
+        stored = record.stored_pin(a, cid)
+        self.assertEqual({**stored, "last": carried["last"]}, carried)
+        self.assertEqual(stored["last"], "kept")
+        # A resume of the run that opened it.
+        (self.out / "state.json").unlink()
+        self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
+        (c,) = self.state()["candidates"].values()
+        self.assertEqual(record.candidate_pin(c, TARGET), stored)
 
     def test_a_confirm_replay_that_changed_an_answer_refuses_the_candidate(self):
         ev = self.confirm({"w1": {"rows_sha": "other"}}, served={"w0": "materialized"})
