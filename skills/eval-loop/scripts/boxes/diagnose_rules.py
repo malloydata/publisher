@@ -414,9 +414,12 @@ def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidate
                       key=lambda x: x.get("rank") or 0)
 
     # A target that names the field asked for it, where the server kept it among that target's candidates
-    # or not: a field it did not keep ranked below every one it did.
+    # or not: a field it did not keep ranked below every one it did. That is said only of a target the
+    # trace has rows for: with none, nothing says what the server kept for it.
+    traced = {r.get("target_index") for r in rows}
     unkept = [{"target_index": t.get("index"), "target_type": t.get("type"), "target_text": t.get("text"),
-               "rank": None} for t in naming if not any(r.get("target_index") == t.get("index") for r in mine)]
+               "rank": None} for t in naming
+              if t.get("index") in traced and not any(r.get("target_index") == t.get("index") for r in mine)]
     asked = [r for r in mine if names_field(r.get("target_text"), need)] or unkept \
         or [r for r in mine if (r.get("rank") or 99) <= SEARCH_TOP_RANKS and not above(r)]
     if asked:

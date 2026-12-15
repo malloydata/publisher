@@ -307,6 +307,11 @@ class Boundaries(unittest.TestCase):
         got = self.cause(self.BIRDS, t, absent, picking="unjudged")
         self.assertEqual(got["cause"], "ranked_below_cut")
         self.assertEqual(d.search_owner(got["cause"], "set"), "model")
+        # A target the trace holds no row for says nothing of what the server kept for it.
+        untraced = [target(0, "measure", "birds per checklist"), target(1, "measure", "total birds counted")]
+        got = self.cause(self.BIRDS, untraced, absent, picking="unjudged", rule_sentences=said)
+        self.assertEqual(got["cause"], "never_asked")
+        self.assertNotIn("not among the candidates", got["said"])
         # The same field on another source was served too: the index comes first, and the other is named.
         both = [row(0, 1, "measure:checklists:birds_counted"), row(0, 3, self.BIRDS, "top_hits")]
         got = self.cause(self.BIRDS, t, both, picking="unjudged", rule_sentences=said)
