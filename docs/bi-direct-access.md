@@ -112,14 +112,15 @@ they record a snapshot per generation, so a pin still holds them.
 **Load behaviour.** Following the load-versus-refused policy, an authoring mistake fails the load
 and anything environmental leaves the exposure absent with a reason:
 
-| Fails the load (the author's text is wrong)                                       | Absent with a reason, package loads (sketch: warning `expose-not-served`)                |
-| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `#(expose)` on an ineligible backing (the "Never" rows; the "Later" rows for now) | Not built or not bound yet, including while stored tables rebuild under new addresses    |
-| An unknown key, a missing or invalid `name=`, two exposures taking one name       | Past `freshness.max` (`expired`)                                                         |
-| A `columns=` entry that is not a published column                                 | Data inlining above 0 in its schema (`inlining_on`, reusing `ducklake-data-inlining-on`) |
-| Off the published surface                                                         | A column contract broken at bind (`contract_changed`); an upstream not read              |
-| An unclassified field (only where `#(expose)` is declared)                        | Its table is not in a managed DuckLake catalog (`not_managed_storage`)                   |
-| An exposed column name longer than 63 bytes                                       | Phase 1 only: its governed SQL reads a given (`reads_givens`; per session)               |
+| Fails the load (the author's text is wrong)                                                            | Absent with a reason, package loads (sketch: warning `expose-not-served`)                |
+| ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `#(expose)` on an ineligible backing (the "Never" rows; the "Later" rows for now)                      | Not built or not bound yet, including while stored tables rebuild under new addresses    |
+| An unknown key, a missing or invalid `name=`, two exposures taking one name                            | Past `freshness.max` (`expired`)                                                         |
+| A `columns=` entry that is not a published column                                                      | Data inlining above 0 in its schema (`inlining_on`, reusing `ducklake-data-inlining-on`) |
+| Off the published surface                                                                              | A column contract broken at bind (`contract_changed`); an upstream not read              |
+| An unclassified field (only where `#(expose)` is declared)                                             | Its table is not in a managed DuckLake catalog (`not_managed_storage`)                   |
+| An exposed column name longer than 63 bytes                                                            | Phase 1 only: its governed SQL reads a given (`reads_givens`; per session)               |
+| Phase 2: a row filter that reads a column not in the built table, or does not compile against it alone |                                                                                          |
 
 **Columns.** Only published columns are exposed: the published surface (#2558, open) plus Malloy's
 access modifiers, so a private or internal field never appears. `columns=` narrows that list and
@@ -206,10 +207,11 @@ store (`admin_server.ts`), so only a process that serves environments can answer
    `govern()` grafted a row filter (`decision: "filtered"`), or the compiled query reads a given
    itself, such as a source's own given-reading `where:`. The second comes from Malloy's
    `givenUsage` on the runnable before any graft, through the same walk as
-   `QueryGovernor.givenNamesReadByQuery`. A `where:` given is not a gate, so G4 does not forbid it
-   a default, and BI has no channel to supply it: its default would apply silently. An
-   `#(authorize)` lock is decided at login and leaves no given in the SQL, so an authorize-gated
-   exposure is still served.
+   `QueryGovernor.givenNamesReadByQuery`, but checking every given rather than only gate-only names,
+   and counting an unreadable `givenUsage` as reading one (absent, failing closed) where that walk
+   forwards every candidate. A `where:` given is not a gate, so G4 does not forbid it a default, and
+   BI has no channel to supply it: its default would apply silently. An `#(authorize)` lock is
+   decided at login and leaves no given in the SQL, so an authorize-gated exposure is still served.
 4. Turn the governed runnable into SQL with `preparedSQL` (`service/query_execution.ts`) and the
    pinned snapshot's manifest.
 5. Admit it only if every table it reads is one of the exposure's pinned DuckLake tables. The check
@@ -481,9 +483,9 @@ the retention rule; other sections link here.
   per instance under the existing DuckDB caps; sessions per credential and in total; a maximum
   session lifetime. Every refusal is counted by reason. No row cap by default, since Import reads
   tables whole.
-- **Metering.** `statement_usage` with `surface: "bi"` and `bytes_out` from day one, so egress is
-  measured even before it is billed. A host admits the sidecar as a usage source and decides
-  whether `bi` is billed.
+- **Metering.** `statement_usage` with a new `surface: "bi"` value (today's are `serve`, `sql`,
+  `build` and `load`) and `bytes_out` from day one, so egress is measured even before it is billed.
+  A host admits the sidecar as a usage source and decides whether `bi` is billed.
 - **Connection sessions.** Each instance's attach and running statements hold backends on the
   DuckLake metadata database. Following the connection-sessions design (the connection is the unit
   of isolation; a separate process has its own session broker, as
@@ -562,8 +564,13 @@ load balancers and the cleanup integration.
 
 - Admit exposures whose governed SQL carries a row filter, when every given it reads is one the
   gateway supplies. Any other given read stays absent.
+- At load, prove each exposure's row filters (`#(access_filter)` and secure-given `where:`) compile
+  against the exposure's built table alone. A filter that reads a column the table lacks, or needs a
+  join or a live leg, is an authoring mistake and fails the load
+  ([section 3](#3-what-can-be-exposed)), rather than surfacing as a per-session absence.
 - **Gate:** the phase-1 differential, extended to row-filtered exposures across the same identities;
-  a spec fails if the sidecar takes the ungrafted `check()` path.
+  a spec fails if the sidecar takes the ungrafted `check()` path; a fail-on-revert spec for the
+  load-time filter check.
 
 **Later: stored tables, with write-once stored generations.** Materialized plain sources and
 incremental in-place builds, once stored tables have their own generations and recorded snapshots.
