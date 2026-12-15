@@ -13645,8 +13645,10 @@ components:
             the warehouse refused the drop because other objects depend on
             the table. Delete or replace that run, delete or rebind that
             version or copy (archiving releases only a storage destination's
-            table), or drop those objects first; a manifest that could not be
-            read is retried on the same server. `heldBy` names the holder
+            table), or drop those objects first; a manifest read that timed
+            out or met a server error is retried on the same server, while one
+            that is not there or not a manifest needs a readable binding or
+            the version removed. `heldBy` names the holder
             when one package or version holds it; without it, the message
             says what to do.
 
