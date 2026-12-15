@@ -341,7 +341,7 @@ describe("incremental refresh fallback reasons", () => {
             true,
          ]);
          expect((failed as MergeKeyNullError).code).toBe(
-            "incremental-merge-key-null",
+            "incremental_merge_key_null",
          );
          expect((failed as Error).message).toBe(
             'daily\'s merge_key="id" is null in its delta: a merge needs a key that is non-null and unique within each delta, so the delta was not written. Filter the rows with a NULL key out of the source, or merge on a key that is never null',
@@ -396,7 +396,7 @@ describe("incremental refresh fallback reasons", () => {
          .find(
             (c) =>
                (c.args[1] as { code?: string })?.code ===
-               "persist-incremental-merge-key-not-unique",
+               "incremental-merge-key-not-unique",
          );
       expect(logged?.args[1]).toMatchObject({
          sourceName: "daily",
@@ -527,6 +527,66 @@ describe("incremental refresh fallback reasons", () => {
          },
       });
       expect(noted).toEqual(["merge_key:not_unique", "merge_key:failed"]);
+      expect(mergeKeyNotUniqueFields(ctx, merge)).toEqual({});
+   });
+
+   it("carries a bound repeated key onto the entry of a refresh that does not check the key, and clears it once one passes", async () => {
+      const merge = {
+         ...LINEAGE,
+         mergeKeys: ["id"],
+         strategy: "merge",
+      } as unknown as typeof LINEAGE;
+      const prior = new Map([
+         ["sid", { finding: { mergeKeys: ["id"] }, advancedBy: "run-1" }],
+      ]);
+      // Its refresh starts from the build the bound entry describes.
+      const ctx = {
+         ...context(),
+         priorMergeKeysNotUnique: prior,
+         boundIsPriorBuild: new Set(["sid"]),
+      };
+      // A skip checks nothing: the bound finding stands.
+      const skipped = await applyIncrementalStep({
+         context: ctx,
+         lineage: merge,
+         step: {
+            mode: "skip",
+            reasonCode: "no_new_rows",
+            reason: "nothing new",
+            coveredThrough: { malloyType: "date", value: "2024-07-01" },
+         } as never,
+         target: target(merge),
+         sourceName: "daily",
+      });
+      expect(skipped.refresh).toBe("none");
+      expect(mergeKeyNotUniqueFields(ctx, merge)).toEqual({
+         mergeKeyNotUnique: { mergeKeys: ["id"] },
+      });
+      // A source with no merge key carries none, whatever is bound.
+      expect(mergeKeyNotUniqueFields(ctx, LINEAGE)).toEqual({});
+      // Nor does a refresh from another build (a newer one a caller's
+      // ledger names, whose check may have passed).
+      expect(
+         mergeKeyNotUniqueFields(
+            { ...ctx, boundIsPriorBuild: new Set<string>() },
+            merge,
+         ),
+      ).toEqual({});
+
+      // A delta that commits passes the check, which clears it.
+      await applyIncrementalStep({
+         context: ctx,
+         lineage: merge,
+         step: {
+            mode: "delta",
+            start: { malloyType: "date", value: "2024-06-01" },
+            end: { malloyType: "date", value: "2024-07-01" },
+            coveredThrough: { malloyType: "date", value: "2024-07-01" },
+            statements: ["MERGE INTO t USING s ON true"],
+         } as never,
+         target: { ...target(merge), runner: async () => ({ rows: [] }) },
+         sourceName: "daily",
+      });
       expect(mergeKeyNotUniqueFields(ctx, merge)).toEqual({});
    });
 

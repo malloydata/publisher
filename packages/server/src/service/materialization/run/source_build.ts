@@ -12,6 +12,7 @@
  * strict miss by the author's source.
  */
 
+import { parseSourceID } from "../../source_identity";
 import { errorCodeOf } from "../../../error_code";
 import { plannedModelDefOf } from "../../governance/ir/compiled_model";
 import type {
@@ -31,7 +32,6 @@ import { authorModelLiftContext } from "../text/author_model";
 import { reachPersisted } from "../text/source_map";
 import {
    BuildInstruction,
-   isLegacyFailedEntry,
    ManifestEntry,
    entryDestination,
 } from "../domain/types";
@@ -66,7 +66,6 @@ import {
 } from "./build_query_tag";
 import { compiledTextReader } from "../../../utils";
 import { movedSinceBuild, type UpstreamMove } from "./database_column_read";
-import { splitSourceID } from "../domain/table_plans";
 
 /**
  * The persisted sources `persistSource` reads, from the author's model
@@ -337,6 +336,14 @@ function renderBuildSQL(
    const refuseHostSupplied = (
       stale: ReturnType<typeof staleMisses>,
    ): never => {
+      // An entry that does not prove its connection is refused as such,
+      // typed (`upstream_connection_unproven`), before the wrong-tier reason.
+      refuseUnprovenAt(
+         persistSource.name,
+         stale.map((st) => ({ name: st.name, address: st.address })),
+         builtEntries,
+         planFacts,
+      );
       throw new HostSuppliedWrongTierError(
          persistSource.name,
          stale.map((s) => ({
@@ -394,7 +401,7 @@ function renderBuildSQL(
    // declare by the author's source it stands for, read from the
    // companion's own name for it or its declared name.
    const presentedMiss = (sourceID: string, name?: string) => {
-      for (const n of [name, splitSourceID(sourceID)?.name ?? sourceID]) {
+      for (const n of [name, parseSourceID(sourceID)?.name ?? sourceID]) {
          if (n === undefined) continue;
          const presented = presentedSourceName(n, planFacts);
          if (presented !== n) return presented;
@@ -649,6 +656,36 @@ function classifyStoredUpstreams(
       }
    }
    return { reuse };
+}
+
+/**
+ * {@link refuseUnprovenUpstreams} for upstreams named by their address: an
+ * entry the host supplied that names no connection, where another shares its
+ * digest, is refused as such (`upstream_connection_unproven`), before any
+ * wrong-tier reason.
+ */
+function refuseUnprovenAt(
+   sourceName: string,
+   upstreams: readonly { name: string; address: string }[],
+   builtEntries: Readonly<Record<string, ManifestEntry>>,
+   planFacts: Parameters<typeof refuseUnprovenUpstreams>[3],
+): void {
+   // Only an entry that names no connection: one built on another
+   // connection is the host's wrong-tier entry, refused as such.
+   const unnamed = upstreams.filter(
+      ({ address }) => builtEntries[address]?.connectionName === undefined,
+   );
+   refuseUnprovenUpstreams(
+      sourceName,
+      unnamed.map(({ name, address }) => ({ name, sourceID: address })),
+      builtEntries,
+      {
+         ...planFacts,
+         addressBySourceId: Object.fromEntries(
+            unnamed.map(({ address }) => [address, address]),
+         ),
+      },
+   );
 }
 
 /** The database tier's adapter: a delta, else a full rebuild. */
@@ -974,9 +1011,8 @@ function reportingDrift<T>(environment: BuildEnvironment, render: () => T): T {
  * Whether `entry`, at `address`, is a warehouse table supplied for its
  * upstream that is not current ({@link upstreamEntryIsCurrent}): in the build
  * manifest, labeled a warehouse table, and not current. A failed or refused
- * upstream's mirror
- * (`ManifestEntry.error`) is no table at any tier, so its downstream fails
- * as that upstream having failed in this run (strictMissReason).
+ * upstream has no entry, so its downstream fails as that upstream having
+ * failed in this run (strictMissReason).
  */
 function suppliedAtWrongTier(
    address: string,
@@ -985,7 +1021,6 @@ function suppliedAtWrongTier(
    planFacts: ChainedPlanFacts,
 ): boolean {
    return (
-      !isLegacyFailedEntry(entry) &&
       !entryDestination(entry) &&
       address in manifest.buildManifest.entries &&
       !upstreamEntryIsCurrent(address, entry, planFacts)

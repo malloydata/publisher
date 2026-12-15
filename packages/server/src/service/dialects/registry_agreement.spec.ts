@@ -6,6 +6,7 @@ import type { components } from "../../api";
 import { isSameCatalog } from "../materialization/domain/same_catalog_build";
 import { PASSTHROUGH_SOURCE_TYPES } from "../materialization/domain/source_connection_type";
 import { READ_ONLY_DIALECTS } from "../materialization/plan/materialization_eligibility";
+import { ORIGIN_BUILDS } from "../materialization/run/extract_origin_read";
 import { passthroughBuildOf } from "../materialization/run/passthrough_build";
 import { CONNECTION_DIALECTS, connectionDialectOf } from ".";
 
@@ -34,7 +35,8 @@ const isCatalog = (t: string) =>
    connectionDialectOf(t)?.destination !== undefined;
 
 describe("materialization's connection-type data agrees with the registry", () => {
-   it("PASSTHROUGH_SOURCE_TYPES are the types with a passthrough, and each has a passthrough build", () => {
+   it("the extract origins are the types with a passthrough, each with a passthrough build", () => {
+      expect([...ORIGIN_BUILDS].sort()).toEqual(passthroughTypes().sort());
       expect([...PASSTHROUGH_SOURCE_TYPES].sort() as string[]).toEqual(
          passthroughTypes().sort(),
       );

@@ -6,9 +6,11 @@ import Box from "@mui/material/Box";
 import Breadcrumbs from "@mui/material/Breadcrumbs";
 import Chip from "@mui/material/Chip";
 import { MouseEvent } from "react";
-import { useParams } from "react-router-dom";
+import { useLocation, useParams } from "react-router-dom";
+import { isCodeSearch } from "../../common/codeView";
 import { packagePath } from "../../common/packageRoute";
 import { usePackageRoute } from "../../common/usePackageRoute";
+import { useReportFile } from "../../common/useReportFile";
 
 interface BreadcrumbChipProps {
    label: string;
@@ -82,6 +84,11 @@ export default function BreadcrumbNav() {
    // in either mode, and a report may be named `edit`.
    const modelPath = route.path ? route.path.replace(/\/$/, "") : undefined;
    const navigate = useRouterClickHandler();
+   // A report's file in the Code view ("View code" on the report) names the
+   // report and leads back to it: its Model view is not the report.
+   const { search } = useLocation();
+   const reportFile = useReportFile();
+   const reportCrumb = isCodeSearch(search) ? reportFile.report : undefined;
 
    if (!params.environmentName && !params.packageName && !modelPath) {
       return null;
@@ -119,7 +126,15 @@ export default function BreadcrumbNav() {
                />
             )}
 
-            {modelPath && (
+            {modelPath && reportCrumb && (
+               <BreadcrumbChip
+                  label={reportCrumb.label}
+                  current
+                  onClick={(event) => navigate(reportCrumb.href, event)}
+               />
+            )}
+
+            {modelPath && !reportCrumb && (
                <BreadcrumbChip
                   label={modelPath}
                   current

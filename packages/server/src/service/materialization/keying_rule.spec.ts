@@ -44,6 +44,12 @@ const NAME_KEY = new RegExp(
  * or a caller's request that names sources (a scoped run's `sourceNames`).
  */
 const ALLOWED: Record<string, Record<string, string>> = {
+   "plan/materialize_compile.ts": {
+      "const plan = byName.get(source.name);":
+         "generated #(materialize) build sources by name within one generated companion, where each name is unique; migrate with the rollup plans",
+      "if (listed.has(plan.sourceName)) {":
+         "a file's export { … } list names its sources, so whether one is exported is read by name, within that one file",
+   },
    "plan/build_plan.ts": {
       "const plan = planByName.get(source.name);":
          "generated #(materialize) build sources by name within one generated companion, where each name is unique; migrate with the rollup plans",
@@ -59,10 +65,6 @@ const ALLOWED: Record<string, Record<string, string>> = {
          "planSourceIds resolves a manifest entry's name to plan sourceIDs (name → id index)",
       "else if (!group.includes(source.name)) group.push(source.name);":
          "aliases grouped per address for rebinding by name in Malloy text",
-   },
-   "serve_verdicts.ts": {
-      ": [...ids].some((id) => id.startsWith(`${sourceName}@`));":
-         "a verdict fact with no sourceID, matched by the name its sourceIDs start with; migrate with the verdict facts to sourceID",
    },
 };
 

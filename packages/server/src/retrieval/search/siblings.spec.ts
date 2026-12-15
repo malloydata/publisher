@@ -8,7 +8,8 @@ import { buildCatalog, catalogInputOf } from "../model/catalog";
 
 /**
  * Sources marked `#(agent-hidden)`, on the source or on its file, among
- * extensions that inherit the same fields.
+ * extensions that inherit the same fields. The mark has no effect: each is
+ * served like an unmarked source.
  */
 const FILES: Record<string, string> = {
    "deliveries.malloy": `
@@ -77,60 +78,41 @@ const node = (kind: string, source: string, name: string) =>
 
 beforeAll(async () => {
    const { pkgIndex } = await compileFcjFixture(FILES, {});
-   catalog = buildCatalog({
-      ...(await catalogInputOf(pkgIndex)),
-      // The shipping setting: joined copies of fields whose source is not
-      // served (here: hidden) on the served sources that join to them.
-      unservedCopies: 3,
-   });
+   catalog = buildCatalog(await catalogInputOf(pkgIndex));
 });
 
-describe("hidden sources", () => {
-   it("leaves out #(agent-hidden) sources, and sources served only through ##(agent-hidden) files", () => {
+describe("#(agent-hidden) and ##(agent-hidden)", () => {
+   it("have no effect: every marked source, and every source in a marked file, is served", () => {
       const names = [...catalog.sources.values()].map((s) => s.name).sort();
-      // impressions and panel are marked on the source; status_codes is
-      // served only through its hidden file.
       expect(names).toEqual([
          "deliveries",
          "deliveries_again",
          "hub",
+         "impressions",
          "impressions_plain",
          "impressions_total",
          "labelled_deliveries",
          "labelled_web",
          "lookups",
+         "panel",
+         "status_codes",
          "web_deliveries",
       ]);
-      expect(catalog.report.hiddenSources).toBe(3);
    });
 
-   it("serves a source from a ##(agent-hidden) file that another file imports", () => {
-      // Hidden from search only: the defining file still answers queries.
-      const lookups = [...catalog.sources.values()].find(
-         (s) => s.name === "lookups",
-      )!;
-      expect(lookups.modelPaths).toEqual(["lookups.malloy"]);
-   });
-
-   it("keeps a #(agent-hidden) source hidden in a file that imports it", () => {
-      expect(
-         [...catalog.sources.values()].some((s) => s.name === "panel"),
-      ).toBe(false);
-   });
-
-   it("a hidden base's mark does not carry to the sources that extend it", () => {
-      // Each keeps the field it inherits from the hidden base as its own.
-      for (const source of ["impressions_total", "impressions_plain"]) {
+   it("a marked source keeps its own fields, and its extensions keep theirs", () => {
+      for (const source of [
+         "impressions",
+         "impressions_total",
+         "impressions_plain",
+      ]) {
          expect(node("measure", source, "impression_count")).toBeDefined();
       }
-   });
-
-   it("a hidden source's fields are reached through a served source's join", () => {
-      expect(node("dimension", "hub", "panel.weight")).toBeDefined();
+      expect(node("dimension", "panel", "weight")).toBeDefined();
    });
 });
 
-describe("a hidden table source and its extensions", () => {
+describe("a marked table source and its extensions", () => {
    let c: Catalog;
    beforeAll(async () => {
       const { pkgIndex } = await compileFcjFixture(
@@ -144,24 +126,17 @@ source: base is duckdb.table('information_schema.tables') extend {
 source: plain is base extend { dimension: d is 1 }
 #(doc) Tables in the main schema only.
 source: mains is base extend { where: table_schema = 'main' }
-#(doc) Every table, served.
-source: vbase is duckdb.table('information_schema.tables') extend { measure: m is count() }
-source: vplain is vbase extend { dimension: d is 1 }
-source: vwhere is vbase extend { where: table_schema = 'main' }
 `,
          },
          {},
       );
       c = buildCatalog(await catalogInputOf(pkgIndex));
    });
-   it("reads a hidden mark only from the notes above the source itself", () => {
-      // `plain` has no notes of its own; the compiler hands it base's.
+   it("are all served", () => {
       expect([...c.sources.values()].map((s) => s.name)).toEqual([
+         "base",
          "plain",
          "mains",
-         "vbase",
-         "vplain",
-         "vwhere",
       ]);
    });
 });

@@ -199,7 +199,7 @@ describe("DuckDB conformance", () => {
                `SELECT * FROM (VALUES (3, 'd'), (NULL, 'm')) AS d(k, v)`,
             ),
          ),
-      ).rejects.toThrow("incremental-merge-key-null");
+      ).rejects.toThrow("__merge_key_null");
       expect(await rows(`SELECT k, v FROM m ORDER BY k`)).toEqual(merged);
       expect(CAN.merge).toBe(true);
    });

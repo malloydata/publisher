@@ -11,13 +11,13 @@ import {
    buildJoinBaseMap,
    buildSourceAliasMap,
    collectIdentifierNames,
+   namesOnlyAsPathHeads,
    definitionTextAt,
    extractRunTargetSourceName,
    extractRunTargetSourceNames,
    lastRunStatementText,
    locateProblemsInCallerText,
    malloyPaths,
-   scanIdentifiers,
    stripMalloyCommentsAndLiterals,
    UNREADABLE_BASE,
 } from "./query_text";
@@ -956,18 +956,54 @@ describe("service/query_text", () => {
    });
 
    describe("collectIdentifierNames", () => {
-      it("unions raw and stripped text, so a name the stripper blanks is still collected", () => {
-         const text = "run: open -> { where: s = 'locked' }";
-         expect(collectIdentifierNames(text).has("locked")).toBe(true);
-         expect(
-            scanIdentifiers(stripMalloyCommentsAndLiterals(text)).has("locked"),
-         ).toBe(false);
+      it("reads names from code only, not from a comment or a string literal", () => {
+         const names = collectIdentifierNames(
+            `run: open -> { where: s = 'n1' and t = "n2" } // n3\n-- n4\n/* n5 */`,
+         );
+         expect(names.has("open")).toBe(true);
+         for (const n of ["n1", "n2", "n3", "n4", "n5"])
+            expect(names.has(n)).toBe(false);
+      });
+
+      it("still collects a name inside %{ } in a SQL block", () => {
+         const names = collectIdentifierNames(
+            'source: s is duckdb.sql("""select * from %{ locked -> { select: x } } where note = \'hidden\'""")',
+         );
+         expect(names.has("locked")).toBe(true);
+         expect(names.has("x")).toBe(true);
+         expect(names.has("note")).toBe(false);
       });
 
       it("decodes an escaped backtick name", () => {
          expect(collectIdentifierNames("run: `\\locked`").has("locked")).toBe(
             true,
          );
+      });
+   });
+
+   describe("namesOnlyAsPathHeads", () => {
+      const heads = (text: string) => [...namesOnlyAsPathHeads(text)].sort();
+
+      it("returns a name used only to start a path", () => {
+         expect(heads("run: obs -> { group_by: sp.name, sp.`kind` }")).toEqual([
+            "sp",
+         ]);
+         expect(heads("run: obs -> { select: sp.* }")).toEqual(["sp"]);
+      });
+
+      it("leaves out a name used anywhere else in code", () => {
+         // Bare in code.
+         expect(
+            heads("run: obs -> { group_by: sp.name; where: sp is not null }"),
+         ).toEqual([]);
+         // A comment or a string is not code.
+         expect(
+            heads("run: obs -> { group_by: sp.name; where: x = 'sp' } // sp"),
+         ).toEqual(["sp"]);
+         // After a dot: the path starts at another join.
+         expect(heads("run: obs -> { group_by: a.sp.name }")).toEqual(["a"]);
+         // Bare as the run target.
+         expect(heads("run: sp -> { group_by: sp.name }")).toEqual([]);
       });
    });
 

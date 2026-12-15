@@ -308,7 +308,7 @@ describe.skipIf(!url)(
             null,
          ]);
          const archived = await call("PATCH", `${api()}/versions/0.0.1`, {
-            archiveStatus: "archive",
+            archived: true,
          });
          expect([archived.status, archived.body.message ?? null]).toEqual([
             200,

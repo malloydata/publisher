@@ -21,7 +21,6 @@ FROM (
 -- ==== source order_facts
 -- sourceID: order_facts@<pkg>/m.malloy
 -- connection: duckdb
--- reads: cust@<pkg>/m.malloy
 -- sourceEntityId: f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee
 -- compiler key: f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee (the sourceEntityId)
 -- build SQL:
@@ -42,8 +41,7 @@ FROM (
 
 -- generated files
 
--- ==== <pkg>/m.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <pkg>/m.malloy
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -61,30 +59,13 @@ source: order_facts is orders_raw -> {
   join_one: c is cust with customer_id
 }
 
-#@ persist name="cust"
-source: cust__persist is cust
-
-#@ persist name="order_facts"
-source: order_facts__persist is order_facts
-
--- ==== <pkg>/m.malloy (text 2 of 2)
+-- ==== <pkg>/m.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental { persistence }
-import "raw.malloy"
+import { cust__mat__base is cust } from 'm.malloy'
+import { order_facts__mat__base is order_facts } from 'm.malloy'
 
 #@ persist name="cust"
-source: cust is customers_raw -> {
-  select: id, segment, home_region
-} extend {
-  primary_key: id
-}
-
-                             
-source: order_facts is orders_raw -> {
-  select: id, customer_id, region, amount
-} extend {
-  join_one: c is cust with customer_id
-}
+source: cust__mat is cust__mat__base
 
 #@ persist name="order_facts"
-source: order_facts__persist is order_facts
+source: order_facts__mat is order_facts__mat__base

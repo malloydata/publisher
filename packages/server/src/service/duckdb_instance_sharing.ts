@@ -46,13 +46,18 @@ import { AsyncLocalStorage } from "async_hooks";
 import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import { getDuckDBThreads } from "../config";
+import {
+   getDuckDBBulkDeallocationFlushThreshold,
+   getDuckDBMemoryLimit,
+   getDuckDBThreads,
+} from "../config";
 import {
    ConnectionSetupCrashedError,
    DUCKDB_DRAIN_OVERDUE_MESSAGE,
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
 } from "../errors";
+import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 import { fatalErrorType } from "./duckdb_fatal";
 import {
@@ -82,8 +87,89 @@ import {
    recordInstancePin,
    relativeReadEntries,
    removeInstanceSecretDirectory,
+   runAsInternalStatement,
    runAsOperatorSetup,
 } from "./duckdb_lockdown";
+import { recordRenderedDuckDBInstanceMemoryLimit } from "./duckdb_instance_caps";
+import {
+   refuseSetupLeftTransactionOpen,
+   rollBackFailedSetup,
+} from "./duckdb_open_transaction";
+import { sqlString } from "./quoting";
+import { assertTestSeam } from "../test_seam";
+
+/** A connection's setupSQL must end every transaction it begins (duckdb_open_transaction.ts). */
+async function refuseOpenSetupTransaction(
+   connection: DuckDBConnectionInternals,
+): Promise<void> {
+   if (!hasSetupSQL(connection)) return;
+   await refuseSetupLeftTransactionOpen(connection.name, (sql) =>
+      connection.runDuckDBQuery(sql),
+   );
+}
+
+const hasSetupSQL = (connection: DuckDBConnectionInternals): boolean =>
+   (connection.normalized.setupSQL ?? "").trim() !== "";
+
+/** Run `setup`, which runs the connection's setupSQL; when it fails, roll back whatever transaction the setupSQL began before rethrowing. */
+async function rollingBackFailedSetup(
+   connection: DuckDBConnectionInternals,
+   setup: () => Promise<void>,
+): Promise<void> {
+   try {
+      await setup();
+   } catch (error) {
+      if (hasSetupSQL(connection) && connection.connection !== null) {
+         await rollBackFailedSetup(connection.name, (sql) =>
+            connection.runDuckDBQuery(sql),
+         );
+      }
+      throw error;
+   }
+}
+
+let setupCapReadFailureLogged = false;
+
+const SETUP_MEMORY_LIMIT_SQL =
+   "SELECT current_setting('memory_limit') AS memory_limit";
+
+/**
+ * When a connection's setupSQL may have set the instance's `memory_limit`,
+ * record the limit in effect after it (duckdb_instance_caps.ts), so the
+ * memory sum counts the operator's cap rather than the one the instance
+ * opened with. Run in the setup, before any lock refuses a read of it.
+ * Best effort: a read that fails records nothing.
+ */
+async function recordSetupMemoryLimit(
+   connection: DuckDBConnectionInternals,
+): Promise<void> {
+   if (!/memory_limit|max_memory/i.test(connection.normalized.setupSQL ?? "")) {
+      return;
+   }
+   try {
+      const result = await runAsInternalStatement(SETUP_MEMORY_LIMIT_SQL, () =>
+         connection.runDuckDBQuery(SETUP_MEMORY_LIMIT_SQL),
+      );
+      const rows = (result as { rows?: { memory_limit?: unknown }[] }).rows;
+      const limit = rows?.[0]?.memory_limit;
+      if (typeof limit === "string") {
+         recordRenderedDuckDBInstanceMemoryLimit(
+            activeDBOf(connection)?.instance,
+            limit,
+         );
+      }
+   } catch (error) {
+      // The sum keeps the instance's own default. Said once a process: every
+      // setup that reads it fails the same way.
+      if (!setupCapReadFailureLogged) {
+         setupCapReadFailureLogged = true;
+         logger.warn(
+            "Could not read the memory_limit a connection's setupSQL set; the memory sum counts its instance at the default, and this is not logged again",
+            { connection: connection.name, errorCode: errorCodeOf(error) },
+         );
+      }
+   }
+}
 
 /** A connection's settings, as `@malloydata/db-duckdb` normalized them. */
 interface NormalizedDuckDBConfig {
@@ -108,6 +194,8 @@ interface DuckDBConnectionInternals {
    setupOnce(): Promise<void>;
    applyFinalBaseline(): Promise<void>;
    runDuckDBQuery(sql: string): Promise<unknown>;
+   // MALLOY-GAP(unfiled): a public DuckDBConnection read of whether its setup has run (and a way to have it run again), in place of this private field
+   /** `@malloydata/db-duckdb`'s private flag: its setupSQL has run on this connection, so a shareable connection's idle re-attach skips it. */
    connectionSetupRan?: boolean;
 }
 
@@ -477,7 +565,9 @@ export function installDuckDBInstanceSharing(): void {
          openedSecretDirectory.set(this, lockdown.secret_directory);
       }
       return {
-         ...withThreadCap(buildInstanceOptions.call(this, opts)),
+         ...withInstanceMemoryBounds(
+            withThreadCap(buildInstanceOptions.call(this, opts)),
+         ),
          ...lockdown,
       };
    };
@@ -515,7 +605,7 @@ export function installDuckDBInstanceSharing(): void {
             if (typeof workingDirectory === "string") {
                await raw
                   .run(
-                     `SET GLOBAL file_search_path='${workingDirectory.replace(/'/g, "''")}'`,
+                     `SET GLOBAL file_search_path=${sqlString(workingDirectory, "duckdb")}`,
                   )
                   .catch(() => {});
             }
@@ -530,7 +620,7 @@ export function installDuckDBInstanceSharing(): void {
                await raw
                   .run(
                      `SET allowed_paths=[${files
-                        .map((file) => `'${file.replace(/'/g, "''")}'`)
+                        .map((file) => sqlString(file, "duckdb"))
                         .join(",")}]`,
                   )
                   .catch(() => {});
@@ -573,20 +663,41 @@ export function installDuckDBInstanceSharing(): void {
          // Malloy's own split (duckdb_connection.ts, splitSetupSQL).
          const setupSQL = this.normalized.setupSQL ?? "";
          await runAsOperatorSetup(async () => {
-            for (const statement of setupSQL
-               .split(";\n")
-               .map((part) => part.trim())
-               .filter((part) => part !== "")) {
-               await this.runDuckDBQuery(statement);
-            }
+            await rollingBackFailedSetup(this, async () => {
+               for (const statement of setupSQL
+                  .split(";\n")
+                  .map((part) => part.trim())
+                  .filter((part) => part !== "")) {
+                  await this.runDuckDBQuery(statement);
+               }
+            });
+            await refuseOpenSetupTransaction(this);
+            await recordSetupMemoryLimit(this);
          });
          this.connectionSetupRan = true;
          return;
       }
       // Malloy's baseline and the operator's setupSQL, before any caller
       // statement: not held to the one-statement rule (duckdb_lockdown.ts).
-      await runAsOperatorSetup(() => setupOnce.call(this));
-      if (this.normalized.lockConfiguration === true) markInstanceLocked(this);
+      // Malloy's own rule: a shareable connection's idle re-attach runs no setupSQL, so there is nothing to check, and a transaction open then is the caller's.
+      // MALLOY-GAP(unfiled): a public DuckDBConnection read of whether its setup has run, in place of the private connectionSetupRan
+      const reattachOnly =
+         this.normalized.effectiveShareable === true &&
+         this.connectionSetupRan === true;
+      await runAsOperatorSetup(async () => {
+         if (reattachOnly) return setupOnce.call(this);
+         await rollingBackFailedSetup(this, () => setupOnce.call(this));
+         // Before the check, which can refuse: the native instance is locked either way, and a joiner must know it.
+         if (this.normalized.lockConfiguration === true)
+            markInstanceLocked(this);
+         await refuseOpenSetupTransaction(this).catch((error: unknown) => {
+            // Malloy marked the setup as run; a refused one has not, so the setup after an idle() runs it, and refuses it, again.
+            // MALLOY-GAP(unfiled): a public DuckDBConnection way to have its setup run again, in place of writing the private connectionSetupRan
+            this.connectionSetupRan = false;
+            throw error;
+         });
+         await recordSetupMemoryLimit(this);
+      });
    };
 
    // A confined connection's allowlist also takes its root's cwd-anchored
@@ -962,7 +1073,34 @@ function recordScope(
    if (!activeDB || connection.setupError) return;
    // A fresh open under another key or file brings the connection back, whatever an old key still refuses; a retired generation's does not.
    if (isCurrentConnection(connection)) heldDownScopes.delete(scope);
-   if (!instanceScopes.has(activeDB)) instanceScopes.set(activeDB, scope);
+   if (!instanceScopes.has(activeDB)) {
+      instanceScopes.set(activeDB, scope);
+      for (const listener of [...instanceOpenedListeners]) {
+         try {
+            listener(connection);
+         } catch {
+            // Telemetry: a listener never fails the open.
+         }
+      }
+   }
+}
+
+/** Who hears of each instance opened, by the connection that opened it. */
+const instanceOpenedListeners: Array<(connection: object) => void> = [];
+
+/**
+ * Call `listener` with the connection that opened each new instance, once per
+ * instance: a connection that joins an open instance is not heard of. Returns
+ * the unsubscribe.
+ */
+export function onDuckDBInstanceOpened(
+   listener: (connection: object) => void,
+): () => void {
+   instanceOpenedListeners.push(listener);
+   return () => {
+      const at = instanceOpenedListeners.indexOf(listener);
+      if (at >= 0) instanceOpenedListeners.splice(at, 1);
+   };
 }
 
 /**
@@ -1049,10 +1187,12 @@ const INSTANCE_OWNERS: readonly (
  * The open DuckDB instances of this thread, each counted once whatever
  * aliases it is cached under, by the owner of the isolation scope it was
  * opened for (`unscoped` for one opened outside any). Every owner is in the
- * map, at 0 when it has none. Package loads run in worker threads, each with
- * its own instance cache, so their sandboxes are not counted; a storage
- * destination's instances live in the main thread and all are. Publisher's
- * own metadata store is not a db-duckdb instance and is not counted.
+ * map, at 0 when it has none. Every package sandbox is counted: package loads
+ * run in worker threads, but those own no DuckDB instance and look every
+ * connection up through the main thread (package_load_worker.ts), so a
+ * package's sandbox is opened here. A storage destination's instances live in
+ * the main thread too. Publisher's own metadata store is not a db-duckdb
+ * instance and is not counted.
  *
  * Read at every metrics scrape, so it never throws: when db-duckdb's
  * instance cache is not where this module expects it, every owner reads 0.
@@ -1061,20 +1201,62 @@ export function openDuckDBInstancesByOwner(): Map<string, number> {
    const counts = new Map<string, number>(
       INSTANCE_OWNERS.map((owner) => [owner, 0]),
    );
-   if (!hasActiveDBs()) return counts;
-   try {
-      for (const activeDB of new Set(
-         Object.values(DuckDBConnection.activeDBs),
-      )) {
-         const scope = instanceScopes.get(activeDB);
-         const owner =
-            scope === undefined ? UNSCOPED : describeScope(scope).owner;
-         counts.set(owner, (counts.get(owner) ?? 0) + 1);
-      }
-   } catch {
-      return new Map(INSTANCE_OWNERS.map((owner) => [owner, 0]));
+   for (const { owner } of openDuckDBInstances()) {
+      counts.set(owner, (counts.get(owner) ?? 0) + 1);
    }
    return counts;
+}
+
+/**
+ * The open DuckDB instances of this thread, each once whatever aliases it is
+ * cached under, with the owner of the isolation scope it was opened for, as
+ * {@link openDuckDBInstancesByOwner} counts them. Empty when db-duckdb's
+ * instance cache is not where this module expects it. Never throws.
+ */
+export function openDuckDBInstances(): {
+   activeDB: DuckDBActiveInstance;
+   owner: HeldDownConnection["owner"];
+}[] {
+   if (!hasActiveDBs()) return [];
+   try {
+      return [...new Set(Object.values(DuckDBConnection.activeDBs))].map(
+         (activeDB) => {
+            const scope = instanceScopes.get(activeDB);
+            return {
+               activeDB,
+               owner:
+                  scope === undefined ? UNSCOPED : describeScope(scope).owner,
+            };
+         },
+      );
+   } catch {
+      return [];
+   }
+}
+
+/** The owner of the isolation scope `activeDB` was opened for, out of the cache or not (`unscoped` for none). */
+export function duckDBInstanceOwner(activeDB: DuckDBActiveInstance): string {
+   const scope = instanceScopes.get(activeDB);
+   return scope === undefined ? UNSCOPED : describeScope(scope).owner;
+}
+
+/**
+ * Hold `activeDB` open for a reader's own native connection, as a joining
+ * open is held ({@link pinInstance}): a connect or statement racing the last
+ * detach's close would use a freed database. Undefined, and nothing held, when
+ * the instance is already closing (no connection left on it). The release
+ * closes the instance if nothing else holds it, as the last detach would
+ * have.
+ */
+export function holdDuckDBInstanceOpen(
+   activeDB: DuckDBActiveInstance,
+   owner: object,
+): (() => void) | undefined {
+   if (activeDB.connections.length === 0) return undefined;
+   const unpin = pinInstance(activeDB, owner);
+   return () => {
+      unpin();
+   };
 }
 
 /** The connections no lookup reopens for now, each once: the record `EnvironmentStore.getUnrecoverable` maps to the list `/status` and strict liveness read. */
@@ -1084,6 +1266,7 @@ export function heldDownConnections(): HeldDownConnection[] {
 
 /** Test seam: forget every listed connection (the refused keys and files stay refused). */
 export function resetHeldDownConnectionsForTests(): void {
+   assertTestSeam("resetHeldDownConnectionsForTests");
    heldDownScopes.clear();
    setupCrashes.clear();
 }
@@ -1108,7 +1291,7 @@ function holdDown(
          ? "A DuckDB connection is refused until the instance draining on its file closes"
          : "A DuckDB connection is down until the server restarts; an edit that opens it under a new file or share key frees it, a refused one stays refused",
       {
-         code: "duckdb_connection_unrecoverable",
+         code: "duckdb_instance_unrecoverable",
          source,
          ...describeScope(scope),
          instance: duckDBInstanceId(undefined, dead.instance),
@@ -1231,6 +1414,29 @@ export function withThreadCap(
    const threads = getDuckDBThreads();
    if (options["threads"] === undefined && threads !== undefined) {
       options["threads"] = threads;
+   }
+   return options;
+}
+
+/**
+ * `options` with the memory bounds every instance opens with, each only when
+ * the connection set none: `memory_limit` ({@link getDuckDBMemoryLimit}, unset
+ * under `off`) and the allocator's bulk-deallocation flush threshold. Set at
+ * open because an instance Malloy locks as it opens (a package sandbox, an
+ * environment connection with setupSQL) takes no `SET` afterwards, so the
+ * session funnel cannot reach it.
+ */
+// MALLOY-GAP(unfiled): DuckDBConnectionOptions passthrough for DuckDB instance options (allocator_bulk_deallocation_flush_threshold); set through the patched private buildInstanceOptions until then
+export function withInstanceMemoryBounds(
+   options: Record<string, string>,
+): Record<string, string> {
+   const memoryLimit = getDuckDBMemoryLimit();
+   if (options["memory_limit"] === undefined && memoryLimit !== undefined) {
+      options["memory_limit"] = memoryLimit;
+   }
+   if (options["allocator_bulk_deallocation_flush_threshold"] === undefined) {
+      options["allocator_bulk_deallocation_flush_threshold"] =
+         getDuckDBBulkDeallocationFlushThreshold();
    }
    return options;
 }
@@ -1375,16 +1581,19 @@ export function serializeAttachRun<T>(
 export function duckDBIsolationScopeKeyForTesting(
    connection: unknown,
 ): string | undefined {
+   assertTestSeam("duckDBIsolationScopeKeyForTesting");
    return connectionScopes.get(connection as object);
 }
 
 /** Test seam: how many connections hold attachment records on open instances. */
 export function attachmentOwnerCountForTesting(): number {
+   assertTestSeam("attachmentOwnerCountForTesting");
    return ownersWithAttachments.size;
 }
 
 /** Test seam: the files this process holds open through shared instances. */
 export function openDuckDBFilesForTesting(): string[] {
+   assertTestSeam("openDuckDBFilesForTesting");
    for (const [file, open] of openFiles) {
       if (!isLive(open)) openFiles.delete(file);
    }
@@ -1393,11 +1602,13 @@ export function openDuckDBFilesForTesting(): string[] {
 
 /** Test seam: the files whose dead instance has not closed yet. */
 export function deadDuckDBFilesForTesting(): string[] {
+   assertTestSeam("deadDuckDBFilesForTesting");
    return [...deadFiles.keys()];
 }
 
 /** Test seam: shorten how long a close waits for an open; undefined resets. */
 export function setDuckDBCloseWaitMsForTesting(ms: number | undefined): void {
+   assertTestSeam("setDuckDBCloseWaitMsForTesting");
    closeWaitMs = ms ?? CLOSE_WAIT_MS;
 }
 
@@ -1405,6 +1616,7 @@ export function setDuckDBCloseWaitMsForTesting(ms: number | undefined): void {
 export function setDuckDBLockedReopenWaitMsForTesting(
    ms: number | undefined,
 ): void {
+   assertTestSeam("setDuckDBLockedReopenWaitMsForTesting");
    lockedReopenWaitMs = ms ?? LOCKED_REOPEN_WAIT_MS;
 }
 

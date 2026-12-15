@@ -3,7 +3,7 @@
 
 /**
  * A package's materialization summary: one row per materialized source,
- * persisted view or query, and rollup, joining the build plan's refusals, the
+ * persisted view or query, rollup, and `#(extract)`, joining the build plan's refusals, the
  * last build's failures, the bound tables and the serve verdicts. The digest
  * `GET /status` carries is cut from the same rows.
  *
@@ -11,6 +11,10 @@
  */
 
 import type { components } from "../../api";
+import {
+   extractFindingOf,
+   type PlannedExtract,
+} from "./domain/extract_generation";
 import type { PersistedViewName, RefusedRollup } from "./domain/package_plan";
 import {
    isPersistedQuerySourceID,
@@ -59,18 +63,30 @@ export interface MaterializationSummaryInput {
     * `table` and `builtAt` facts are `predicted`, since no table exists.
     */
    simulatedFacts?: ReadonlyMap<string, MaterializationItem["facts"]>;
+   /**
+    * The package's `#(extract)`s as planned, and which have a generation
+    * bound now (by {@link extractBoundKey}). Absent: none are summarized (a
+    * compile's draft plans none).
+    */
+   extracts?: {
+      planned: readonly PlannedExtract[];
+      bound: ReadonlySet<string>;
+   };
+}
+
+/** The key an extract's bound generation is found by: its target and address. */
+export function extractBoundKey(target: string, address: string): string {
+   return `${target.toLowerCase()}\u0000${address}`;
 }
 
 /**
  * The `live` verdicts no build changes, judged on an item with no table: a
- * connection that cannot hold it, the served copy switched off, an upstream
- * that cannot be read. A run skips such an item, so it is `not_buildable`,
- * never `awaiting_build`.
+ * connection that cannot hold it, or the served copy switched off. A run
+ * skips such an item, so it is `not_buildable`, never `awaiting_build`.
  */
 const UNBUILDABLE_REASONS: ReadonlySet<string> = new Set([
    "connection_cannot_hold_table",
    "materialization_off",
-   "upstream_unread",
 ]);
 
 const FAILED_FIX =
@@ -78,7 +94,7 @@ const FAILED_FIX =
 
 /**
  * One summary row per item: the planned ones in the plan's order, then the
- * refused ones in the order the plan lists its refusals.
+ * refused ones in the order the plan lists its refusals, then the extracts.
  */
 export function materializationSummary(
    input: MaterializationSummaryInput,
@@ -98,13 +114,16 @@ export function materializationSummary(
       if (sourceID in sources) continue;
       items.push(refusedItem(sourceID, refusal, verdicts.get(sourceID), input));
    }
+   for (const planned of input.extracts?.planned ?? []) {
+      items.push(extractItem(planned, verdicts.get(planned.sourceID), input));
+   }
    if (items.length === 0) return undefined;
    return { mode: input.mode, counts: countsOf(items), items };
 }
 
 /**
  * The digest a `/status` poll carries: counts of every item, and the items
- * not answered from a table right now (any not `built`, or built and
+ * not answered from a table right now (any not `bound`, or bound and
  * answered live). `visible` says whether an item may be named to an
  * unauthenticated poll (it is on the package's published surface); one that
  * may not is counted in `hiddenNotServed` instead.
@@ -114,7 +133,7 @@ export function materializationDigest(
    visible: (item: MaterializationItem) => boolean = () => true,
 ): MaterializationDigest {
    const notServed = summary.items.filter(
-      (item) => item.state !== "built" || item.serves !== "serves",
+      (item) => item.state !== "bound" || item.serves !== "serves",
    );
    const named = notServed.filter(visible);
    return {
@@ -138,7 +157,7 @@ function countsOf(
    items: readonly MaterializationItem[],
 ): MaterializationSummary["counts"] {
    const counts = {
-      built: 0,
+      bound: 0,
       awaiting_build: 0,
       not_buildable: 0,
       refused: 0,
@@ -254,7 +273,7 @@ function stateOf(facts: {
 }): MaterializationItem["state"] {
    if (facts.refusedAtBind) return "refused";
    if (facts.failed) return "failed";
-   if (facts.bound) return "built";
+   if (facts.bound) return "bound";
    const { verdict } = facts;
    if (
       verdict?.verdict === "live" &&
@@ -315,9 +334,7 @@ function refusedItem(
    const identity = identityOf(
       sourceID,
       refusal.name,
-      isRollupOrigin(refusal.origin) || refusal.tier === "preaggregate"
-         ? "rollup"
-         : refusal.origin,
+      isRollupOrigin(refusal.origin) ? "rollup" : refusal.origin,
       input,
       rollup,
    );
@@ -336,5 +353,68 @@ function refusedItem(
       ...(verdict?.fixes &&
          verdict.fixes.length > 0 && { fixes: verdict.fixes }),
       ...(verdict?.readsThrough && { readsThrough: verdict.readsThrough }),
+   };
+}
+
+/**
+ * An `#(extract)`'s row: `refused` with its load refusal, `failed` with
+ * this server's last build failure, `bound` while a generation of it is
+ * bound, else `awaiting_build`. Its queries read its copy and are never
+ * answered live: until a generation is bound they fail 409
+ * `EXTRACT_AWAITING_BUILD`, and a refused one's fail `EXTRACT_REFUSED`.
+ */
+function extractItem(
+   planned: PlannedExtract,
+   verdict: ServeVerdict | undefined,
+   input: MaterializationSummaryInput,
+): MaterializationItem {
+   const name = planned.queryName;
+   const queries =
+      planned.targetKind === "view" && planned.sourceName && planned.viewName
+         ? [`${planned.sourceName} -> ${planned.viewName}`]
+         : [
+              planned.targetKind === "source"
+                 ? (planned.sourceName ?? name)
+                 : name,
+           ];
+   const base = {
+      name,
+      kind: "extract" as const,
+      ...(planned.targetKind === "view" && planned.sourceName
+         ? { source: planned.sourceName }
+         : {}),
+      queries,
+      sourceID: planned.sourceID,
+      modelPath: planned.modelPath,
+      tier: "extract" as const,
+      destination: planned.destination?.name ?? planned.connection,
+      mode: input.mode,
+   };
+   const finding = extractFindingOf(planned);
+   if (finding) {
+      return {
+         ...base,
+         state: "refused",
+         serves: "not_judged",
+         reason: "extract_finding",
+         message: `${finding.code}: ${finding.message}`,
+      };
+   }
+   const failure = input.failures?.[planned.sourceEntityId];
+   const bound = !!input.extracts?.bound.has(
+      extractBoundKey(planned.target, planned.address),
+   );
+   const state: MaterializationItem["state"] = failure
+      ? "failed"
+      : bound
+        ? "bound"
+        : "awaiting_build";
+   return {
+      ...base,
+      sourceEntityId: planned.sourceEntityId,
+      state,
+      // Never `live`: until a generation is bound, its queries fail.
+      serves: !verdict ? "not_judged" : bound ? "serves" : "after_build",
+      ...whyOf(state, verdict, failure),
    };
 }

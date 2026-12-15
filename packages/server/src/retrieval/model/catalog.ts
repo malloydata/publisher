@@ -20,25 +20,19 @@
  * themselves; here it is one source with three model paths.
  */
 
+import { mkSourceID, parseSourceID } from "../../service/source_identity";
 import { isSourceDef, type ModelDef } from "@malloydata/malloy";
 import { createHash } from "crypto";
-import {
-   isIndexNote,
-   marksAgentHidden,
-   marksSecure,
-} from "../../service/annotation_reader";
+import { isIndexNote, marksSecure } from "../../service/annotation_reader";
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import { compareText as comparePaths } from "../../compare_text";
-import { splitSourceId } from "../../service/source_id";
 import { forEachFieldPath } from "../../service/governance/ir/array_query";
-import { directlyDeclaredNotes } from "../../service/entities/field_helpers";
-import { modelCodeOf, type ModelCode } from "../../service/entities/model_text";
 import {
    collectRecordMembers,
    entityDocs,
    enterJoin,
+   fieldPathOf,
    type FieldType,
-   makeSourceTextReader,
    MAX_RECORD_MEMBERS_PER_SOURCE,
    memberSegment,
    modelPathOfUrl,
@@ -52,7 +46,10 @@ import {
    type SourceContextEntry,
    type SourceContextGiven,
 } from "./types";
-import { accessFilterTerms } from "../../service/entities/access_gates";
+import {
+   accessFilterTerms,
+   isUnconditionalDenyAuthorize,
+} from "../../service/entities/access_gates";
 
 type NodeKind = Entity["kind"];
 
@@ -98,8 +95,24 @@ export interface CatalogNode {
    dependsOn: string[];
    /** For a view: keys of the fields its output names. */
    uses: string[];
-   /** A dimension tagged `#(index)`: its values may be indexed. */
+   /**
+    * A dimension tagged `#(index)`: its values may be indexed. On a joined
+    * copy, set by the join walk (unservedCopies) when the joined field
+    * carries the tag.
+    */
    indexed: boolean;
+   /**
+    * On a joined copy the join walk reached: the field's reference, one
+    * unquoted segment per join and per field name (`["species",
+    * "species_name"]`). A join name that holds a dot stays one segment.
+    */
+   fieldPath?: string[];
+   /**
+    * On a joined copy: its join path passes a source whose gate denies every
+    * caller. Its doc is blanked, and its values are never read
+    * (values_index.ts).
+    */
+   passesDenyAll?: true;
    /** One entity per model path, in `modelPaths` order. */
    entities: Entity[];
 }
@@ -195,12 +208,6 @@ export interface CatalogReport {
    gatedSources: number;
    /** Field references an expression makes that resolve to no catalog node. */
    unresolvedReferences: number;
-   /**
-    * Sources left out because they are marked `#(agent-hidden)` on the
-    * source itself, or served only through files marked `##(agent-hidden)`.
-    * Their fields are reached only through a served source's joins.
-    */
-   hiddenSources: number;
    /** Join paths the walk recorded, over every source. */
    joinPaths: number;
    /** Joins in the longest recorded path. */
@@ -244,9 +251,6 @@ export interface CatalogModel {
    sourceInfos: readonly unknown[];
 }
 
-/** A model file's compiled text, lexed, by the file URL its IR reports. */
-type ModelCodeReader = (url: string) => ModelCode | undefined;
-
 /** The gate columns a source's values are split by, and the given naming each. */
 /**
  * The columns a gate splits a source's rows by, with the given each is
@@ -270,11 +274,13 @@ interface CatalogInput {
    partitionKeyByContext?: ReadonlyMap<string, PartitionKey>;
    /** Sources carrying an `#(authorize)` lock, by (model path, source). */
    authorizedByContext?: ReadonlySet<string>;
-   /** Deny-all sources, by (model path, source): nothing they document is copied. */
-   droppedSources?: ReadonlySet<string>;
+   /**
+    * Sources whose gate denies every caller, by (model path, source),
+    * exported or not: a copy whose join path passes one gets no doc and no
+    * values (passesDenyAll).
+    */
+   denyAllSources?: ReadonlySet<string>;
    models: readonly CatalogModel[];
-   /** Each model file's text as it compiled, lexed; absent: read by line contiguity. */
-   modelCode?: ModelCodeReader;
    /**
     * PROVISIONAL (`retrieval.fcj.unservedCopies`, 3 by default there), 0
     * when absent from this input. Above 0, a
@@ -513,125 +519,6 @@ function ownNotesOf(
       .filter(Boolean);
 }
 
-/** A compiled source anywhere in the package, by its `sourceID` (`name@url`). */
-function compiledById(
-   models: readonly CatalogModel[],
-   id: string | undefined,
-): CompiledSource | undefined {
-   if (!id) return undefined;
-   for (const model of models) {
-      const contents = (
-         model.modelDef as { contents?: Record<string, unknown> }
-      )?.contents;
-      for (const c of Object.values(contents ?? {})) {
-         if ((c as CompiledSource).sourceID === id) return c as CompiledSource;
-      }
-   }
-   return undefined;
-}
-
-/** The source a source was made from: the one it extends or plainly names. */
-function parentIdOf(compiled: CompiledSource | undefined): string | undefined {
-   return compiled?.extends ?? compiled?.referenceID;
-}
-
-/**
- * The notes a source writes itself. The compiler hands an extension (or a
- * plain reference) with no notes of its own its parent's notes as its own
- * `blockNotes`. When the parent is known (`extends`, `referenceID`), a note
- * is the source's own when the parent, or anything the parent inherits,
- * does not hold the same note at the same place. A table source's
- * extension does not record its parent; then its own notes are read from
- * its file's text by discovery's rule, so the two never disagree.
- */
-function ownNoteTexts(
-   models: readonly CatalogModel[],
-   compiled: CompiledSource,
-   codeOf: ModelCodeReader,
-): string[] {
-   const notes = compiled.annotations?.blockNotes ?? [];
-   const parent = compiledById(models, parentIdOf(compiled));
-   let own: typeof notes;
-   if (parent) {
-      const inherited = new Set(allNotes(parent.annotations).map(noteKey));
-      own = notes.filter((n) => !inherited.has(noteKey(n)));
-   } else {
-      own = directlyDeclaredNotes(notes, compiled.location, codeOf);
-   }
-   return own.map((n) => n.text ?? "").filter(Boolean);
-}
-
-/**
- * Whether a source is marked `#(agent-hidden)` on its own notes. A parent's
- * mark never carries through `extend`, and the mark goes with the source into
- * every file that imports it. Deprecated, but models still use it to keep
- * internal bases out of retrieval, and hosted get_context honours it the
- * same way.
- */
-function isAgentHidden(
-   models: readonly CatalogModel[],
-   compiled: CompiledSource | undefined,
-   codeOf: ModelCodeReader,
-): boolean {
-   if (!compiled) return false;
-   return ownNoteTexts(models, compiled, codeOf).some((t) =>
-      marksAgentHidden(t, "source"),
-   );
-}
-
-/**
- * The model paths whose own file carries `##(agent-hidden)`, and the sources
- * those files define that a file without the mark imports. The mark hides
- * the sources served through that file, and only there: a source it defines
- * stays served when a file without the mark imports it, as hosted
- * get_context reads it. A `##` mark never carries through `import`.
- */
-function agentHiddenFiles(
-   models: readonly CatalogModel[],
-   modelPaths: readonly string[],
-): { files: Set<string>; importedOpenly: Set<string> } {
-   const files = new Set<string>();
-   for (const model of models) {
-      const entries =
-         (
-            model.modelDef as {
-               modelAnnotations?: Record<
-                  string,
-                  { ownNotes?: { notes?: Array<{ text?: string }> } }
-               >;
-            }
-         )?.modelAnnotations ?? {};
-      for (const [url, entry] of Object.entries(entries)) {
-         if (modelPathOfUrl(url, modelPaths) !== model.modelPath) continue;
-         if (
-            (entry.ownNotes?.notes ?? []).some((n) =>
-               marksAgentHidden(n.text ?? "", "file"),
-            )
-         ) {
-            files.add(model.modelPath);
-         }
-      }
-   }
-   // `name@modelPath` of each source a hidden file defines that a file
-   // without the mark has in its namespace.
-   const importedOpenly = new Set<string>();
-   for (const model of models) {
-      if (files.has(model.modelPath)) continue;
-      const contents =
-         (model.modelDef as { contents?: Record<string, unknown> })?.contents ??
-         {};
-      for (const c of Object.values(contents)) {
-         const id = splitSourceId((c as CompiledSource).sourceID);
-         if (!id) continue;
-         const at = modelPathOfUrl(id.url, modelPaths);
-         if (at && at !== model.modelPath && files.has(at)) {
-            importedOpenly.add(`${id.source}@${at}`);
-         }
-      }
-   }
-   return { files, importedOpenly };
-}
-
 /**
  * By join path (`a`, `a.b`): the id of the source each compiled join is made
  * from, `name@url`. A join on a named source carries it as `sourceID`; a join
@@ -658,7 +545,7 @@ function joinSourceIds(
 
 /** The catalog key of a source: its name and the file that defines it. */
 function sourceKeyOf(name: string, definedIn: string): string {
-   return `${name}@${definedIn}`;
+   return mkSourceID(name, definedIn);
 }
 
 /** The catalog key of a node. */
@@ -714,6 +601,11 @@ interface InfoField {
  * path first (then source key, then path). The copies the catalog already
  * holds (the entity index's, two joins deep) are kept and count first. The
  * walk records at most JOIN_WALK_MAX_PATHS join paths per served source.
+ *
+ * `reached` lists every copy the walk found, added or already held, with
+ * its path, whether the joined field is `#(index)`, and whether the path
+ * passes a deny-all source (`locked`), so buildCatalog marks a copy from
+ * the same walk that made it.
  */
 function unservedCopies(args: {
    models: readonly CatalogModel[];
@@ -722,28 +614,36 @@ function unservedCopies(args: {
    sources: ReadonlyMap<string, CatalogSource>;
    hasNode: (kind: string, sourceKey: string, name: string) => boolean;
    cap: number;
-   droppedSources?: ReadonlySet<string>;
+   denyAllSources?: ReadonlySet<string>;
 }): {
    added: Array<{ entity: Entity; sourceKey: string }>;
    capped: number;
    walkCapped: number;
+   /** Every copy the walk reached, added or already held, for the caller to mark. */
+   reached: Array<{
+      kind: string;
+      sourceKey: string;
+      field: string;
+      indexed: boolean;
+      locked: boolean;
+      fieldPath: string[];
+   }>;
 } {
    const { modelPaths, sources, hasNode, cap } = args;
    const keyOfId = (id: string | undefined) => {
-      const parsed = splitSourceId(id);
+      const parsed = parseSourceID(id);
       const at = parsed ? modelPathOfUrl(parsed.url, modelPaths) : undefined;
       return parsed && at !== undefined
-         ? sourceKeyOf(parsed.source, at)
+         ? sourceKeyOf(parsed.name, at)
          : undefined;
    };
    const isDropped = (id: string | undefined) => {
-      const parsed = splitSourceId(id);
+      const parsed = parseSourceID(id);
       const at = parsed ? modelPathOfUrl(parsed.url, modelPaths) : undefined;
       return (
          parsed !== undefined &&
          at !== undefined &&
-         (args.droppedSources?.has(sourceContextKey(at, parsed.source)) ??
-            false)
+         (args.denyAllSources?.has(sourceContextKey(at, parsed.name)) ?? false)
       );
    };
    interface Found {
@@ -753,6 +653,11 @@ function unservedCopies(args: {
       entity: Entity;
       exists: boolean;
       depth: number;
+      /** The joined field carries `#(index)`. */
+      indexed: boolean;
+      /** The path passes a deny-all source. */
+      locked: boolean;
+      fieldPath: string[];
    }
    const found: Found[] = [];
    let walkCapped = 0;
@@ -838,6 +743,9 @@ function unservedCopies(args: {
                   sourceKey,
                   exists: hasNode(f.kind, sourceKey, name),
                   depth: path.length,
+                  indexed: f.kind === "dimension" && hasIndexTag(f),
+                  locked,
+                  fieldPath: [...path, f.name],
                   entity: {
                      id: `unserved:${sourceKey}:${name}`,
                      kind: f.kind,
@@ -883,6 +791,15 @@ function unservedCopies(args: {
                      sourceKey,
                      exists: hasNode(m.kind, sourceKey, m.name),
                      depth: path.length,
+                     indexed: false,
+                     locked,
+                     fieldPath: [
+                        ...path,
+                        ...fieldPathOf({
+                           name: field,
+                           recordPath: m.recordPath,
+                        }),
+                     ],
                      entity: m,
                   });
                }
@@ -907,7 +824,9 @@ function unservedCopies(args: {
    }
    const added: Array<{ entity: Entity; sourceKey: string }> = [];
    let capped = 0;
-   for (const list of byIdentity.values()) {
+   // A cap of 0 adds nothing: the walk then only marks the copies the
+   // entity index already holds.
+   for (const list of cap > 0 ? byIdentity.values() : []) {
       list.sort(
          (a, b) =>
             a.depth - b.depth ||
@@ -925,7 +844,15 @@ function unservedCopies(args: {
          added.push({ entity: x.entity, sourceKey: x.sourceKey });
       }
    }
-   return { added, capped, walkCapped };
+   const reached = found.map((x) => ({
+      kind: x.entity.kind,
+      sourceKey: x.sourceKey,
+      field: x.field,
+      indexed: x.indexed,
+      locked: x.locked,
+      fieldPath: x.fieldPath,
+   }));
+   return { added, capped, walkCapped: cap > 0 ? walkCapped : 0, reached };
 }
 
 /**
@@ -934,7 +861,6 @@ function unservedCopies(args: {
  */
 export function buildCatalog(input: CatalogInput): Catalog {
    const modelPaths = input.models.map((m) => m.modelPath);
-   const codeOf: ModelCodeReader = input.modelCode ?? (() => undefined);
    const modelByPath = new Map(input.models.map((m) => [m.modelPath, m]));
    const sourceKeyByContext = new Map<string, string>();
    const sources = new Map<string, CatalogSource>();
@@ -947,51 +873,30 @@ export function buildCatalog(input: CatalogInput): Catalog {
          modelByPath.get(modelPath)?.modelDef,
          name,
       );
-      const id = splitSourceId(compiled?.sourceID);
+      const id = parseSourceID(compiled?.sourceID);
       const definedIn =
-         (id && id.source === name
+         (id && id.name === name
             ? modelPathOfUrl(id.url, modelPaths)
             : undefined) ?? modelPath;
       // The parent is keyed the way the source is: by the file that defines
       // it, or, when that file is not published (an index.malloy package),
       // by the file serving it here. A key no source has records no edge.
-      const parent = splitSourceId(compiled?.extends);
+      const parent = parseSourceID(compiled?.extends);
       return {
          definedIn,
          extendsKey: parent
             ? sourceKeyOf(
-                 parent.source,
+                 parent.name,
                  modelPathOfUrl(parent.url, modelPaths) ?? modelPath,
               )
             : undefined,
       };
    };
    const extendsOf = new Map<string, string>();
-   // An `#(agent-hidden)` source is left out like an unserved one: no node
-   // of its own, so none of its fields is ever a home card; a served
-   // source's joins still reach it (joined copies, unservedCopies). A
-   // `##(agent-hidden)` file leaves out only what is served through it, so a
-   // source it defines that another file imports stays.
-   const hiddenFiles = agentHiddenFiles(input.models, modelPaths);
-   const hidden = new Set<string>();
-   const served = new Set<string>();
    /** Sources whose `gated` came from the file that defines them. */
    const gatedByDefinition = new Set<string>();
    for (const e of input.entities) {
       if (e.kind !== "source") continue;
-      if (
-         (hiddenFiles.files.has(e.modelPath) &&
-            !hiddenFiles.importedOpenly.has(`${e.name}@${e.modelPath}`)) ||
-         isAgentHidden(
-            input.models,
-            compiledSource(modelByPath.get(e.modelPath)?.modelDef, e.name),
-            codeOf,
-         )
-      ) {
-         hidden.add(e.name);
-         continue;
-      }
-      served.add(e.name);
       const { definedIn, extendsKey } = definitionOf(e.modelPath, e.name);
       const key = sourceKeyOf(e.name, definedIn);
       sourceKeyByContext.set(sourceContextKey(e.modelPath, e.name), key);
@@ -1132,22 +1037,43 @@ export function buildCatalog(input: CatalogInput): Catalog {
 
    // 2b. With `unservedCopies` above 0: joined copies of fields whose own
    // source is not served, at any depth the join walk allows. The entity
-   // index stops at two joins.
-   const unserved =
-      (input.unservedCopies ?? 0) > 0
-         ? unservedCopies({
-              models: input.models,
-              modelPaths,
-              sourceKeyByContext,
-              sources,
-              hasNode: (kind, sourceKey, name) =>
-                 nodes.has(nodeKeyOf(kind, sourceKey, name)),
-              cap: input.unservedCopies!,
-              droppedSources: input.droppedSources,
-           })
-         : { added: [], capped: 0, walkCapped: 0 };
+   // index stops at two joins. The walk runs at any cap: it also marks each
+   // copy, added here or held by the entity index, with its path, whether the
+   // joined field is `#(index)`, and whether the path passes a deny-all
+   // source.
+   const unserved = unservedCopies({
+      models: input.models,
+      modelPaths,
+      sourceKeyByContext,
+      sources,
+      hasNode: (kind, sourceKey, name) =>
+         nodes.has(nodeKeyOf(kind, sourceKey, name)),
+      cap: input.unservedCopies ?? 0,
+      denyAllSources: input.denyAllSources,
+   });
    for (const { entity, sourceKey } of unserved.added) {
       addEntityNode(entity, sourceKey);
+   }
+   for (const copy of unserved.reached) {
+      const node = nodes.get(nodeKeyOf(copy.kind, copy.sourceKey, copy.field));
+      if (!node) continue;
+      node.fieldPath = copy.fieldPath;
+      if (copy.indexed) node.indexed = true;
+      if (!copy.locked) continue;
+      // A copy the entity index already holds carries the field's doc: blank
+      // it as the walk blanks the copies it adds, so no doc text through a
+      // deny-all source reaches the judge or the embedding provider.
+      node.passesDenyAll = true;
+      node.doc = "";
+      node.displayDoc = "";
+      delete node.docSource;
+      delete node.docInheritedFrom;
+      node.entities = node.entities.map((e) => {
+         const blank: Entity = { ...e, doc: "", embedDoc: "" };
+         delete blank.docSource;
+         delete blank.docInheritedFrom;
+         return blank;
+      });
    }
    for (const node of nodes.values()) {
       node.modelPaths.sort(comparePaths);
@@ -1211,6 +1137,8 @@ export function buildCatalog(input: CatalogInput): Catalog {
          if (!sourceKey || seenSource.has(sourceKey)) continue;
          seenSource.add(sourceKey);
          for (const field of info.schema?.fields ?? []) {
+            // A source's own fields only: a joined copy is marked by the
+            // join walk (2b).
             if (field.kind === "dimension" && hasIndexTag(field)) {
                const node = nodes.get(
                   nodeKeyOf("dimension", sourceKey, field.name),
@@ -1233,12 +1161,12 @@ export function buildCatalog(input: CatalogInput): Catalog {
          const joinIds = joinSourceIds(compiled?.fields);
          for (const key of sources.get(sourceKey)?.fields ?? []) {
             const node = nodes.get(key)!;
-            const id = splitSourceId(
+            const id = parseSourceID(
                node.joinPath ? joinIds.get(node.joinPath) : undefined,
             );
             const at = id ? modelPathOfUrl(id.url, modelPaths) : undefined;
             const joined =
-               id && at !== undefined ? sourceKeyOf(id.source, at) : undefined;
+               id && at !== undefined ? sourceKeyOf(id.name, at) : undefined;
             if (joined && sources.has(joined) && joined !== sourceKey) {
                node.joinedSourceKey = joined;
             }
@@ -1300,7 +1228,6 @@ export function buildCatalog(input: CatalogInput): Catalog {
          indexedDimensions: [...nodes.values()].filter((n) => n.indexed).length,
          gatedSources: [...sources.values()].filter((s) => s.gated).length,
          unresolvedReferences: unresolved,
-         hiddenSources: [...hidden].filter((n) => !served.has(n)).length,
          joinPaths: allPaths.length,
          deepestJoinPath: allPaths.reduce(
             (n, h) => Math.max(n, h.path.length),
@@ -1328,11 +1255,25 @@ export async function catalogInputOf(
          | {
               getModelDef?: () => ModelDef | undefined;
               getSourceInfos?: () => unknown[] | undefined;
+              getSources?: (includeHidden?: boolean) =>
+                 | Array<{
+                      name?: string;
+                      authorize?: string[];
+                      accessFilter?: string[];
+                   }>
+                 | undefined;
            }
          | undefined;
    };
    const listed = await pkg.listModels();
    const models: CatalogModel[] = [];
+   // Every deny-all source, exported or not. `pkgIndex.droppedSources` lists
+   // only the exported ones, because discovery reads it; a source the file
+   // does not export is still joined and read through the source that joins
+   // it. A source's gates here are its effective ones: an extension that
+   // declares its own gate is judged by that gate, one that declares none by
+   // its base's.
+   const denyAllSources = new Set<string>();
    for (const m of [...listed].sort((a, b) =>
       comparePaths(a.path ?? "", b.path ?? ""),
    )) {
@@ -1344,6 +1285,11 @@ export async function catalogInputOf(
          modelDef: model.getModelDef?.(),
          sourceInfos: model.getSourceInfos?.() ?? [],
       });
+      for (const source of model.getSources?.(true) ?? []) {
+         if (source.name && isUnconditionalDenyAuthorize(source)) {
+            denyAllSources.add(sourceContextKey(m.path, source.name));
+         }
+      }
    }
    const gatedByContext = new Map<string, boolean>();
    const partitionKeyByContext = new Map<string, PartitionKey>();
@@ -1382,22 +1328,8 @@ export async function catalogInputOf(
       gatedByContext,
       partitionKeyByContext,
       authorizedByContext,
-      droppedSources: pkgIndex.droppedSources,
+      denyAllSources,
       models,
-      modelCode: modelCodeReader(pkgIndex.pkg),
-   };
-}
-
-/** Each file's compile snapshot (never disk), lexed once per catalog input. */
-function modelCodeReader(pkg: PackageIndex["pkg"]): ModelCodeReader {
-   const textOf = makeSourceTextReader(pkg);
-   const codes = new Map<string, ModelCode | undefined>();
-   return (url) => {
-      if (!codes.has(url)) {
-         const text = textOf(url);
-         codes.set(url, text === undefined ? undefined : modelCodeOf(text));
-      }
-      return codes.get(url);
    };
 }
 

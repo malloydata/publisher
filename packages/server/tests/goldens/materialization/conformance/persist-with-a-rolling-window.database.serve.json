@@ -18,17 +18,17 @@
     "warnings": [
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"recent_body\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"recent_body\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "message": "#@ persist source \"recent_body\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"recent_body\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "subject": "recent_body"
       },
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"recent_read\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"recent_read\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "message": "#@ persist source \"recent_read\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"recent_read\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "subject": "recent_read"
       },
       {
-        "code": "persist-reads-current-time",
-        "message": "#@ persist on source \"recent_body\" stores a relation that reads the current time (`where: created_at >= now - 3650 days`), so its answers are as of its last build rather than of each query, and it is rebuilt on every run. To answer as of each query instead, move the window into the persisted source's own extend block (a `where:`, dimension or measure there is applied at every read), read a given there, or persist a finer source that keeps the time column and filter it at query time.",
+        "code": "materialize-reads-current-time",
+        "message": "#(materialize) on source \"recent_body\" stores a relation that reads the current time (`where: created_at >= now - 3650 days`), so its answers are as of its last build rather than of each query, and it is rebuilt on every run. To answer as of each query instead, move the window out of the query into the source's own extend block as a rolling window (`where: ts >= now - 7 days`), which is applied again at every read, or materialize a finer source that keeps the time column and filter it at query time.",
         "subject": "recent_body"
       }
     ]
@@ -77,7 +77,7 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "recent_body",
             "tableId": "107d1dd8522aeeba7588cf8afc6b8843d802c6e5edde9a26b5176861e3394e7e"
@@ -87,7 +87,7 @@
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "recent_read",
             "tableId": "b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3"
@@ -108,7 +108,7 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
+          "origin": "materialize",
           "tableId": "107d1dd8522aeeba7588cf8afc6b8843d802c6e5edde9a26b5176861e3394e7e",
           "tableSql": "sha256:da221af799c20898",
           "tier": "database",
@@ -164,7 +164,7 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "recent_read",
             "tableId": "b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3"
@@ -174,7 +174,7 @@
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "recent_body",
             "tableId": "107d1dd8522aeeba7588cf8afc6b8843d802c6e5edde9a26b5176861e3394e7e"
@@ -195,9 +195,9 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
+          "origin": "materialize",
           "tableId": "b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3",
-          "tableSql": "sha256:0855969c89bb67c7",
+          "tableSql": "sha256:e6848648bc7e950c",
           "tier": "database",
           "via": "served_copy"
         },

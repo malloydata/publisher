@@ -32,14 +32,14 @@ undone.
 
 ## Where the rest of this lives
 
-This file is the procedure. The things it used to carry inline are files beside
-it now, because each is needed at one moment rather than every run, and loading
-all of them for every run is how a skill stops being read.
+This file is the procedure. What it used to carry inline is in the files below,
+each read at the moment it is needed, not on every run.
 
 | When | Read |
 |---|---|
 | deciding what to run next: an experiment on a slice, or a record of the whole set | `reference/team-workflow.md` |
 | the set does not exist yet, or has never run | `reference/setting-up-a-set.md` |
+| sizing, splitting or growing a set | `reference/sizing-a-set.md` |
 | about to run one | `reference/running-a-run.md` |
 | choosing where the answerer's tools come from, or running against a hosted platform | `reference/targets.md` |
 | scraping cases out of production traffic | `reference/log-scrape.md` |
@@ -48,7 +48,7 @@ all of them for every run is how a skill stops being read.
 | auditing a key you doubt, or a set you did not author | `reference/auditing-an-answer-key.md` |
 | you are the repair agent an optimize workflow started | `reference/repair-agent.md` |
 | deciding whether an edit stays | `reference/acceptance-check.md` |
-| about to quote a number, set the band, or read a set's flips | `reference/measurement.md` |
+| quoting a number, setting the band, or an unstable question | `reference/measurement.md` |
 | measuring whether `get_context` returns the right fields, with no answerer | `reference/retrieval-replay.md` |
 | keeping runs, sharing them with a team through a store, or comparing package versions | `reference/sharing-runs.md` |
 | the user asks to optimize the model: the objective, what to measure, the options, and going back a step | `reference/optimization-loop.md` |
@@ -82,14 +82,13 @@ a scrolled-away console summary has not been delivered.
 cases. Run writes attempts. Do not invent questions and score
 them in one breath.
 
-**Step d is `skill:eval-improve`, not a hand edit plus another arm.** The
-failure mode is specific and it has happened: the edits were made by hand,
-published, and validated by re-running the whole arm -- with the answer key
-repaired in the same window. No `candidate`, `acceptance_check` or `checkpoint`
-event exists in that run's ledger, and the resulting move cannot be attributed
-to the model, the key, or the answerer. Re-running a whole arm after changing
-two things is the one thing the acceptance check exists to replace: it scores
-the edit against dev AND holdout, and it is cheaper than the arm.
+**Step d is `skill:eval-improve`, not a hand edit plus another arm.** This has
+happened: edits made by hand and published, then checked by re-running the
+whole arm, with the answer key repaired at the same time. The ledger had no
+`candidate`, `acceptance_check` or `checkpoint` event, so the change could not
+be traced to the model, the key or the answerer. The acceptance check replaces
+that re-run: it answers every question and scores the edit on the working
+ones, for less than the arm.
 
 ### Scrape, minimally
 
@@ -119,7 +118,7 @@ a time. Checkpoint only after the acceptance check **accepts**.
 |---|---|
 | **Answerer** | The question and the Malloy tools. Never the golden, `evals/`, the model file, or any hint it is being evaluated. |
 | **Judge** | The golden and the prediction. Never conducts, never answers, never edits. One fresh subagent per verdict (`skill:eval-judge`). |
-| **You (conductor / improver)** | In this five-step loop, everything, including goldens and traces. In an optimize workflow (`workflows/`), the dev questions' keys, rubrics and truth, and never a holdout or test key: those are sealed in the set's `held-out/` folder, because holdout is the honest check that an edit generalizes (`workflows/concepts.md`, "Who reads which key"). |
+| **You (conductor / improver)** | In this five-step loop, everything. In an optimize workflow (`workflows/`), the dev questions' keys, rubrics and truth, never a holdout or test key: those are sealed in the set's `held-out/` folder (`workflows/concepts.md`, "Who reads which key"). |
 | **Acceptance check** | The edit and the evidence. Never the improver's self-assessment alone. |
 
 The answerer stays blind. That is not optional. A grader-visible answerer
@@ -178,108 +177,12 @@ that includes **improve** needs a local target.
 
 ## Before you start
 
-1. The model package under evaluation must live in a git repository, and the
-   set beside it in the SAME repository: `<repo>/<package>/` and
-   `<repo>/evals/<set>/` (`skill:eval-import`, "Where the set goes";
-   `examples/storefront-evals/` is a worked one). Git is the checkpoint
-   mechanism; without it there is no rollback and no run can include improve.
-
-   One repository is what stops a model edit and its answer key drifting
-   apart: they move in one commit, so fixing a measure and forgetting the
-   golden that depended on it stops being possible. Beside the package rather
-   than inside it, for three reasons:
-   - a package version's `contentHash` covers every file in it, so a set
-     inside would make every golden fix a new package version;
-   - a published version's files are readable by anyone who can read the
-     package, goldens included;
-   - nothing in Publisher can leave a folder out of what it serves.
-
-   Version tracking does not depend on where the set lives: every run records
-   the package version that answered (`packageVersion`) and, separately, the
-   set it was scored on (`datasetVersion`, `datasetSha`), and each score the
-   `goldenRevision` it was judged against.
-
-   The default workdir is named by a hash of the set's PATH, so moving a set
-   leaves its earlier runs in the old workdir. Set `[paths] workdir` in
-   `eval.toml` before a move to keep them together.
-
-   **Look for a set and for prior runs before you author either.** A minute of
-   `find . -name cases.jsonl`, a glance at the set's workdir (`<workdir>/runs/`,
-   `~/.malloy-eval/<set>-<hash>/runs/` unless `eval.toml` moves it) and at your host's
-   own transcripts for this repo. A rebuilt answer key costs a working day,
-   and two keys built from the same questions differ by about ten points
-   (`reference/setting-up-a-set.md`, "Reuse a set before you author one").
-
-   **Audit the set's entity ids before the first arm.** `verify_goldens.py`
-   checks that each id names something in the model; `check_findable.py` checks
-   that a search of its own kind actually returns it. Both are free of model
-   calls. An id that fails either scores a retrieval miss on every run, and the
-   miss reads as the model's fault.
-
-   **Commit the set before you spend money on an arm.** A findings document in
-   `~/Downloads` is gone the first time somebody tidies up; the set and the
-   short write-up (`RESULTS.md`, `skill:eval-report`) belong in git beside the
-   model. Runs do not.
-
-   **Runs go in the set's workdir, never inside the model package.** A run
-   directory holds a `model.malloy` snapshot, and a built report is a Malloy
-   package; inside the package under test, either puts that package into
-   `loadErrors`. **Runs never go in git.** A run is 100 to 300 KB per case,
-   mostly transcripts, and a repository that keeps them grows with every arm
-   while nothing in it reads them. The default workdir,
-   `~/.malloy-eval/<set>-<hash>/`, is outside git. To share runs with a team,
-   export them (`eval.py export`, `reference/sharing-runs.md`) to storage
-   built for it, not to the repository.
-
-2. The server must be up. Where your host offers retrieval tracing, turn it on
-   and confirm a trace lookup answers, so a call's ranked results can be
-   recovered afterwards.
-
-   Open-source Publisher has no trace lookup, and a local run needs none:
-   `reference/running-a-run.md`, "Tracing on open-source Publisher".
-
-3. Health-check: your host's status check until it reports serving, and inspect
-   `loadErrors`. A dead database that still answers HTTP is an environment
-   failure, not a model failure. Stop and fix it. Four consecutive
-   environment or no-result attempts means stop the run.
-
-4. Load the set: scrape/import as above, or reuse an existing `evals/<set>/`.
-   `eval.py check --set <set>` names every gap in it before anything starts.
-   Never keep two live copies of one set; the set directory in the model repo
-   is the single source of truth, versioned by `datasetVersion` in
-   `set.json`.
-
-5. Review goldens before you score. **Check how many cases can take a verdict
-   at all**, not just how many cases there are: a golden the set stamps
-   `provisional`, `invalid` or `ambiguous`, or a case with no golden, scores
-   `verdict: null` and stays out of the pass rate. An imported set is
-   `provisional` throughout by design (`skill:eval-import`), and the only thing
-   that changes that is `verify_goldens.py --promote` after a re-derivation
-   through the truth package. A run whose every key is underived goes ahead
-   with a warning and decides nothing (its transcripts may still be useful); a set of bare questions runs, because its answers are
-   what keys get derived from. A verified golden that holds a value but
-   no local artifact stays verified by provenance and is not scorable until you
-   have rows or a scalar to compare (the judge needs both sides). A `criteria`
-   golden is the exception: it holds no value, so its clauses are both sides. If diagnosis later marks
-   `BAD-REFERENCE` or `AMBIGUOUS-REFERENCE`, follow
-   `reference/golden-side-door.md`. Both are expected in the wild; both
-   are the golden side door below, not improve, and not a sixth step.
-
-6. `eval.py run` creates `<workdir>/runs/<runId>/run.json` with the attribution pins
-   (`reference/ledger-schema.md`): mode, dataset version, **the target and the
-   version it served** (a local target pins a commit, so commit or stash first;
-   answering from a dirty tree pins nothing), server version, judge version and
-   rubric sha, answerer model, call budget, trace mode. Freeze those for the
-   whole run. Raising a call budget mid-run moved mean outcomes on an unchanged
-   model.
-
-   Size the call budget (`--max-turns`) from a pilot, and never move the
-   model and the measuring instrument (key, judge, answerer model, skills) in
-   one step: `reference/pinning-a-run.md` has both rules in full.
-
-7. Generate every answerer prompt from the stored case in `cases.jsonl`.
-   Never retype the question. A truncated retype is indistinguishable from a
-   real question downstream.
+Read `reference/before-you-start.md` before the first question of a run:
+before the first run on a set, and again when the set, the server or the
+repository changes. Its seven steps cover where the model and the set live
+in git and where runs go, the server and its health check, loading the set
+and counting the cases that can take a verdict, the pins `eval.py run`
+freezes, and making each answerer prompt from the stored case.
 
 ## Per question
 

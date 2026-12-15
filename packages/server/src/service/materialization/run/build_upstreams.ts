@@ -218,8 +218,7 @@ export function manifestForCompiler(
  * a stored stop itself (`daily` with `join_one: c is daily_counts`, the latter
  * excluded) that only the compiler reaches.
  *
- * `upstreamReuse` is `reused` whenever the build reads a stored upstream;
- * nothing writes `recomputed` (retained in the schema for older entries).
+ * `upstreamReuse` is `reused` whenever the build reads a stored upstream.
  */
 export function upstreamReuseFromManifest(params: {
    reached: readonly { name: string; sourceID: string }[];
@@ -846,10 +845,7 @@ export function packageRelativeRun(
    ): Record<string, T> =>
       Object.fromEntries(Object.entries(record).map(([k, v]) => [k, map(v)]));
    return {
-      entries: each(run.entries, (e) => ({
-         ...e,
-         ...(typeof e.error === "string" ? { error: rel(e.error) } : {}),
-      })),
+      entries: run.entries,
       failures: each(run.failures, (f) => ({ ...f, reason: rel(f.reason) })),
       refused: each(run.refused, (r) =>
          typeof r.message === "string" ? { ...r, message: rel(r.message) } : r,

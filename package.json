@@ -64,6 +64,7 @@
     "prettier:check": "bunx prettier './packages/**/*.{ts,tsx}' --check",
     "prettier:write": "bunx prettier './packages/**/*.{ts,tsx}' --write",
     "upgrade-malloy": "./scripts/upgrade-malloy.sh",
+    "malloy-gaps": "node scripts/malloy-gaps.mjs",
     "validate-duckdb-sync": "bun scripts/sync-duckdb-version.js",
     "validate-pg-sync": "bun scripts/sync-pg-version.js",
     "validate-ducklake-catalog-range": "bun scripts/validate-ducklake-catalog-range.ts",

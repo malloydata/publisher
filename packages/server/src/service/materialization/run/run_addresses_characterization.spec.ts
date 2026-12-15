@@ -11,7 +11,7 @@
  * plan's address, a table the plan could not address throws the plan's
  * reason, and the chained plan facts address each table the same way, so
  * the run can read the address from its plan. The shapes cover each fold:
- * a `name=` collision, a `storage=` twin, a `storage=` `except:`, the
+ * a `name=` collision, an `except:` twin, the
  * upstream readings, and gated and given-reading sources.
  */
 
@@ -26,7 +26,13 @@ source: raw is duckdb.sql("""SELECT 1 AS id, DATE '2024-01-01' AS d, 'A' AS c, 2
 source: raw2 is duckdb.sql("""SELECT 1 AS id, 'B' AS e""") extend { primary_key: id }
 `;
 
-const SHAPES: { name: string; model: string; folded?: true }[] = [
+const SHAPES: {
+   name: string;
+   model: string;
+   folded?: true;
+   /** Sources the run plan must hold, so their addresses are checked. */
+   planned?: string[];
+}[] = [
    {
       name: "a chain of persisted queries joining persisted sources",
       model: `${RAW}#(materialize) name="pa"
@@ -68,15 +74,13 @@ source: two is raw -> { group_by: id, c }
       folded: true,
    },
    {
-      name: "a database table and its storage= twin, and an except: projection",
+      name: "a database table and its twin's except: projection",
       model: `${RAW}#(materialize) name="db_t"
 source: db_t is raw -> { group_by: id, c, d }
-#@ persist storage="lake" name="lake_t"
-source: lake_t is raw -> { group_by: id, c, d }
-#@ persist storage="lake" name="lake_x"
-source: lake_x is raw -> { group_by: id, c, d } extend { except: d }
+#@ persist name="db_x"
+source: db_x is raw -> { group_by: id, c, d } extend { except: d }
 `,
-      folded: true,
+      planned: ["db_t", "db_x"],
    },
    {
       name: "gated and given-reading sources",
@@ -117,6 +121,10 @@ describe("every address a run computes is its plan's", () => {
          );
          const ids = Object.keys(runPlan.tables);
          expect(ids.length).toBeGreaterThan(0);
+         if (shape.planned) {
+            const names = ids.map((id) => runPlan.tables[id].source.name);
+            expect(names).toEqual(expect.arrayContaining(shape.planned));
+         }
          if (shape.folded) {
             expect(
                Object.keys(runPlan.tableFolds ?? {}).length,

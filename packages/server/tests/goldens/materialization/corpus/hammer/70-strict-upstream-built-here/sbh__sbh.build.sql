@@ -40,8 +40,7 @@ FROM built.daily as base
 
 -- generated files
 
--- ==== <hammer>/sbh/sbh.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/sbh/sbh.malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.sbh_orders')
@@ -57,28 +56,35 @@ source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="sbh_daily"
-source: daily__persist is daily
-
-#@ persist name="sbh_rollup"
-source: rollup__persist is rollup
-
--- ==== <hammer>/sbh/sbh.malloy (text 2 of 2)
-##! experimental.persistence
+-- ==== <hammer>/sbh/sbh.malloy.0.materialize-build.malloy
 ##! experimental.persistence
 
+import { daily__mat } from 'sbh.malloy.0.materialize-level.malloy'
 source: orders is orders_pg.table('public.sbh_orders')
 
-#@ persist name="sbh_daily"
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
+                           
+source: daily is daily__mat
 
                             
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
 
+-- ==== <hammer>/sbh/sbh.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'sbh.malloy'
+
+#@ persist name="sbh_daily"
+source: daily__mat is daily__mat__base
+
+-- ==== <hammer>/sbh/sbh.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { rollup__mat__base is rollup } from 'sbh.malloy.0.materialize-build.malloy'
+
 #@ persist name="sbh_rollup"
-source: rollup__persist is rollup
+source: rollup__mat is rollup__mat__base
+
+-- ==== <hammer>/sbh/sbh.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat } from 'sbh.malloy.0.materialize-level.malloy'
+import { rollup__mat } from 'sbh.malloy.1.materialize-level.malloy'

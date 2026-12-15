@@ -304,17 +304,16 @@ source: orders is ${ROWS} -> { select: * ; where: region = $REGION }
 `,
       });
       const warnings = loaded.pkg.getPackageMetadata().warnings ?? [];
-      const refused = warnings.filter((w) => w.code === "persist-not-built");
+      // `#@ persist` on a source is `#(materialize)`'s synonym.
+      const refused = warnings.filter(
+         (w) => w.code === "materialize-not-built",
+      );
       expect(refused).toHaveLength(1);
       expect(refused[0]).toMatchObject({
          subject: "orders",
          severity: "warn",
          reason: "reads_given",
       });
-      // 0.14's one-release alias is gone.
-      expect(
-         warnings.filter((w) => w.code === "persist-source-refused"),
-      ).toEqual([]);
    });
 
    // GET …/status reads the verdicts on every poll: the entry-point walk is

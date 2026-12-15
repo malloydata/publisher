@@ -43,14 +43,33 @@ Keep it compact, with these sections:
 
 ```markdown
 # Modeling notes - <package>
-## Scope           what was confirmed, what the model is FOR, skip list with reasons
-## Grain and keys  proven by query, not by column name
-## Coverage        coverage cliffs; columns excluded for nullity
-## Decisions       each with its evidence
-## Open decisions  ASSUMPTIONS, NOT CONFIRMED: every threshold or definition the user
-                   has not settled, one entry each, mirrored by a hedge in its #(doc)
-## Validation      reconciliation checks performed, and their results
+## Worth your eyes   at most five bullets, typed (below): what a person should look at first
+## Scope             what was confirmed, what the model is FOR, skip list with reasons
+## Findings          what the data showed during discovery, each with its evidence
+## Grain and keys    proven by query, not by column name
+## Coverage          coverage cliffs; columns excluded for nullity
+## Decisions         each with its evidence
+## Open decisions    ASSUMPTIONS, NOT CONFIRMED: every threshold or definition the user
+                     has not settled, one entry each, mirrored by a hedge in its #(doc)
+## Added             views and measures added later to answer a question, and the question
+## Validation        reconciliation checks performed, and their results
 ```
+
+**Worth your eyes** is what a reader sees first, so keep it current as the work goes on. Each bullet
+starts with one of five types in bold, then one sentence, then where it lives and the evidence:
+
+```markdown
+- **Finding:** 41 orders total over $1M, all test accounts. Evidence: max(total) by account type.
+- **Decision:** revenue excludes cancelled and returned items. Where: order_items.malloy, revenue.
+- **Assumption:** "active customer" means an order in the last 90 days. Where: one query only.
+- **Added:** a view of revenue by month and channel. Where: orders.malloy, by_month_channel.
+- **Open question:** does a refunded order count toward order_count? Where: its #(doc).
+```
+
+A note earns a place there when it changes a headline number, is a business call a person should
+confirm, is a data problem the model guards against, or adds something the next question will
+reuse. Everything else stays in its section below. Move a bullet out once a person has confirmed
+or settled it.
 
 ## 8-Step Modeling Workflow
 
@@ -108,7 +127,7 @@ Publishing is out of scope for open-source v1. Self-hosters move a finished mode
 
 **Describe what you're doing, not which step you're on.** The user doesn't have the skill files open. Say "I'll propose which tables to include and how they relate" not "Steps 3 and 4." Say "Now I'll write the source files" not "Moving to Step 5." Explain the purpose of each phase in plain language before doing it.
 
-**Present choices as A/B/C.** When asking the user to choose, use lettered options with one-line descriptions. Mark your recommendation.
+**Ask with the host's question tool.** When asking the user to choose, use the host's structured question tool when it has one (Claude Code's AskUserQuestion, for example): one question per decision, your recommendation first and marked. Without one, use lettered options with one-line descriptions, the recommendation marked.
 
 **Complete all workflow steps.** Once modeling begins, complete through Review and propose Curate. A field without documentation is not finished. If you lose track, re-read the model and your notes. **Every source you write gets a source-level `#(doc)` description and a stated grain (`primary_key:` or "one row per ..."), including intermediate steps such as a de-duplication or clean-up source. Or fold the clean-up into the one source it feeds, so there is nothing undescribed left in the package.** Build a report (a dashboard or a notebook) only when the user asks for one.
 

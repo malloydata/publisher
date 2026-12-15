@@ -60,10 +60,9 @@ source: orders is duckdb.sql("select 'CA' as state, 1 as amt")`;
 const isFilterTag = (text: string) => text.startsWith("##(filters)");
 
 /**
- * Every `##` in the folded lineage, ancestral-first. Note this is NOT how
- * `source_extraction.ts`'s file-level `##(authorize)` detection reads the
- * fold: that takes `.notes`, the top link only. This is the complete set,
- * used here only to prove an import's tag really is reachable.
+ * Every `##` in the folded lineage, ancestral-first: the set
+ * `source_extraction.ts`'s file-level `##(authorize)` detection reads, used
+ * here to prove an import's tag really is reachable.
  */
 const foldedTexts = (def: ModelDef): string[] =>
    annotationTexts(modelAnnotations(def)) ?? [];

@@ -24,6 +24,7 @@ import { simulationActive } from "./simulation";
 import { DUCKLAKE } from "./dialects/ducklake";
 import { PUBLISHER } from "./dialects/publisher";
 import { reservedCatalogNameRefusal } from "./reserved_catalog_names";
+import { MAX_STATEMENT_TIMEOUT_MS } from "./sessions/timeouts";
 import {
    ALLOW_UNVERIFIED_SSH_HOST_KEY_ENV,
    allowUnverifiedHostKey,
@@ -50,6 +51,14 @@ export type EnvironmentConnectionMetadata = {
    databasePath?: string;
    workingDirectory: string;
    proxy?: ApiConnection["proxy"];
+   /**
+    * A connection test's probe: its sessions log in fresh and are never
+    * lent from, or kept in, the connection's pool, so a test proves the
+    * credentials it was given.
+    */
+   probe?: boolean;
+   /** The environment the connection belongs to, as /status names it. */
+   environmentName?: string;
 };
 
 export type AssembledEnvironmentConnections = {
@@ -436,12 +445,65 @@ function validateProxyShape(
    }
 }
 
+/**
+ * A connection's session fields (docs/database-sessions.md): `sessionLimit`,
+ * a whole number of sessions of at least 1, and `pooler`, `none` or
+ * `transaction`.
+ */
+function validateSessionFields(connection: ApiConnection): void {
+   const limit: unknown = connection.sessionLimit;
+   if (
+      limit !== undefined &&
+      limit !== null &&
+      !(typeof limit === "number" && Number.isInteger(limit) && limit >= 1)
+   ) {
+      throw new BadRequestError(
+         `Connection '${connection.name}' has sessionLimit ${JSON.stringify(limit)}: expected a whole number of sessions, at least 1.`,
+      );
+   }
+   const build: unknown = connection.buildStatementTimeoutMs;
+   if (
+      build !== undefined &&
+      build !== null &&
+      !(
+         typeof build === "number" &&
+         Number.isInteger(build) &&
+         build >= 0 &&
+         build <= MAX_STATEMENT_TIMEOUT_MS
+      )
+   ) {
+      throw new BadRequestError(
+         `Connection '${connection.name}' has buildStatementTimeoutMs ${JSON.stringify(build)}: expected a whole number of milliseconds from 0 (none) to ${MAX_STATEMENT_TIMEOUT_MS}.`,
+      );
+   }
+   const pooler: unknown = connection.pooler;
+   if (
+      pooler !== undefined &&
+      pooler !== null &&
+      pooler !== "none" &&
+      pooler !== "transaction"
+   ) {
+      throw new BadRequestError(
+         `Connection '${connection.name}' has pooler ${JSON.stringify(pooler)}: expected "none" or "transaction".`,
+      );
+   }
+}
+
 function validateConnectionShape(
    connection: ApiConnection,
    origin: ConnectionOrigin = "connection",
 ): void {
    if (connection.proxy) {
       validateProxyShape(connection, connection.proxy);
+   }
+
+   // `managed` serves a DuckLake catalog of its own tables. On another type,
+   // raw SQL would be gated as managed while builds treated it as unmanaged.
+   if (connection.managed === true && connection.type !== DUCKLAKE.type) {
+      throw new BadRequestError(
+         `Connection '${connection.name}' sets managed: true, which only a DuckLake connection takes; ` +
+            `it is type '${connection.type}'. Remove managed, or set it to false.`,
+      );
    }
 
    // A direct connection's sslmode, when set, replaces the deployment
@@ -465,6 +527,7 @@ function validateConnectionShape(
          connection.postgresConnection,
       );
    }
+   validateSessionFields(connection);
 
    // Type-specific shape checks; postgres and mysql have none of their own.
    connectionDialectOf(connection.type)?.validateShape?.(connection, origin);
@@ -885,6 +948,18 @@ function buildCoreEntry(
    return dialect.coreEntry(connection, environmentPath);
 }
 
+/**
+ * DuckDB files the server itself writes (the logs store), by absolute path.
+ * An environment `duckdb` connection on one of them is exempt from the rule
+ * that a DuckDB connection declares attachedDatabases or setupSQL.
+ */
+const publisherOwnedDuckDBFiles = new Set<string>();
+
+/** Mark `databasePath` as a DuckDB file the server owns; see {@link publisherOwnedDuckDBFiles}. */
+export function registerPublisherOwnedDuckDBFile(databasePath: string): void {
+   publisherOwnedDuckDBFiles.add(databasePath);
+}
+
 export function assembleEnvironmentConnections(
    connections: ApiConnection[] = [],
    environmentPath = "",
@@ -917,18 +992,22 @@ export function assembleEnvironmentConnections(
             `${refusal} Publisher will not attach a database under it.`,
          );
       }
-      validateConnectionShape(connection, origin);
+      const isDuckLake = connection.type === "ducklake";
+      const isDuckdb = connection.type === "duckdb";
+      const databasePath = isDuckdb
+         ? path.join(environmentPath, `${connection.name}.duckdb`)
+         : undefined;
+      // A file Publisher owns (the logs store) needs no setup to be useful:
+      // the server writes it. Every other DuckDB connection must declare one.
+      if (!(databasePath && publisherOwnedDuckDBFiles.has(databasePath))) {
+         validateConnectionShape(connection, origin);
+      }
       warnOnConnectionQueryMetadata(connection);
 
       const apiConnection = cloneApiConnection(connection);
       apiConnection.attributes = getStaticConnectionAttributes(connection.type);
       const attachedDatabases =
          connection.duckdbConnection?.attachedDatabases ?? [];
-      const isDuckLake = connection.type === "ducklake";
-      const isDuckdb = connection.type === "duckdb";
-      const databasePath = isDuckdb
-         ? path.join(environmentPath, `${connection.name}.duckdb`)
-         : undefined;
 
       metadata.set(connection.name, {
          apiConnection,

@@ -19,6 +19,8 @@
  * resolves the plan, once per file it serves.
  */
 
+import { compileFactsNow } from "../compile_facts";
+import { pathToFileURL } from "node:url";
 import {
    type InfoConnection,
    type LookupConnection,
@@ -32,13 +34,13 @@ import {
    collectDimIndexCandidates,
    DimIndexRejectionError,
    type DimIndexCandidate,
+   type DimIndexRejectionReason,
    type Refuse,
    givenTypeMap,
    makeDimIndexLookupKey,
 } from "./dim_index_discovery";
 import {
    buildFingerprintQuery,
-   computeSqlFingerprint,
    type DimIndexFingerprintInputs,
 } from "./dim_index_entity_id";
 import type { RecordedBuildIds } from "../materialization/domain/index_upstreams";
@@ -49,7 +51,6 @@ import {
    recordBuildIds,
 } from "./index_reach_record";
 import { errMessage, packageURLReader } from "../../utils";
-import { marksAgentHidden } from "../annotation_reader";
 import {
    BoundaryDescents,
    type QueryabilityGuard,
@@ -197,13 +198,8 @@ async function plan(
    const compiledModel = file.model;
    const explores = compiledModel.explores;
    const source = file.text;
-   const modelUrl = new URL("file://" + file.absolutePath);
+   const modelUrl = pathToFileURL(file.absolutePath);
    const boundary = new BoundaryDescents(options.provisional);
-   // `##(agent-hidden)` on the model file, in every bracket pair Malloy
-   // routes: `#[agent-hidden]` routes exactly as `#(agent-hidden)` does.
-   const isAgentHiddenTagPresentOnModelFile = compiledModel
-      .getTaglines()
-      .some((t) => marksAgentHidden(t, "file"));
 
    // Every annotation the index refuses, so the load names them all.
    const findings: Guarded<EntitiesFinding>[] = [];
@@ -223,7 +219,6 @@ async function plan(
    const metadata = sourceExtraction.planMetadataFromExplores(
       explores,
       file.relativePath,
-      isAgentHiddenTagPresentOnModelFile,
       modelUrl.href,
       modelGivens,
       modelAuthorize,
@@ -272,9 +267,7 @@ async function plan(
       provisional: boundary.provisional,
       untaken: boundary.untaken,
       givens: modelGivens,
-      sourceInfos: explores.map((explore) =>
-         serializeExploreToSourceInfo(explore, source),
-      ),
+      sourceInfos: explores.map(serializeExploreToSourceInfo),
       metadata,
       entities,
       findings,
@@ -284,8 +277,19 @@ async function plan(
    };
 }
 
+/**
+ * Why an index cannot honor an annotation: the reason a finding's
+ * `entities-…` code is made from. `unknown` is an index finding of a kind
+ * this server does not classify.
+ */
+export type EntitiesFindingReason =
+   | DimIndexRejectionReason
+   | "required_filter_missing_dimension"
+   | "required_filter_non_public_dimension"
+   | "unknown";
+
 /** The reason code of an annotation an index cannot honor. */
-function findingReason(error: Error): string {
+function findingReason(error: Error): EntitiesFindingReason {
    if (error instanceof DimIndexRejectionError) return error.reason;
    if (error instanceof RequiredFilterMissingDimensionError)
       return "required_filter_missing_dimension";
@@ -376,7 +380,7 @@ async function buildDimIndexFingerprintLookup(args: {
          ),
          candidate.gateDimensions,
       );
-      let sql: string;
+      let sqlFingerprint: string;
       let prepared: PreparedQuery;
       try {
          const queryModel = await Malloy.compile({
@@ -388,7 +392,9 @@ async function buildDimIndexFingerprintLookup(args: {
          prepared = queryModel.preparedQuery;
          // Extraction runs before any manifest is bound, so this SQL names the
          // source's own tables, never materialized ones that churn.
-         sql = prepared.preparedResult.sql;
+         // The fingerprint is the SQL's digest; an inspection never holds the
+         // SQL itself.
+         sqlFingerprint = compileFactsNow(prepared).sqlDigest;
       } catch (err) {
          const value: FingerprintFailure = {
             sourceName: candidate.sourceName,
@@ -413,7 +419,7 @@ async function buildDimIndexFingerprintLookup(args: {
       fingerprints.set(
          makeDimIndexLookupKey(candidate.sourceName, candidate.fieldName),
          {
-            sqlFingerprint: computeSqlFingerprint(sql),
+            sqlFingerprint,
             requiredFilterDimensions: candidate.requiredFilterDimensions,
             recordedBuildIds: reach,
          },

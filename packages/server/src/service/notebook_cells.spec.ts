@@ -264,13 +264,13 @@ describe("served linear report cells", () => {
             expect.objectContaining({
                model: REFUSED,
                severity: "error",
-               code: "notebook-cells-unreadable",
+               code: "report-cells-unreadable",
             }),
          );
          expect(
             await harness.collectCounter(
                "publisher_report_lint_findings_total",
-               { code: "notebook-cells-unreadable", severity: "error" },
+               { code: "report-cells-unreadable", severity: "error" },
             ),
          ).toBe(1);
       });

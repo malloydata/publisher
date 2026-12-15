@@ -16,6 +16,7 @@
  * Pure: a reader that cannot place a declaration returns undefined.
  */
 
+import { ParseUtil } from "@malloydata/malloy-tag";
 import { identifier, stringLiteral } from "../../malloy_text";
 import type { GivenReadTerm, TermUse } from "../domain/read_time_terms";
 import {
@@ -766,8 +767,9 @@ export function termSpans(
 /**
  * The edits that point each top-level `import` of `text` at another path:
  * the path string of every `import` statement whose path `importOf` answers
- * for. Undefined when the text does not lex, or an import's path is written
- * with an escape, which is never guessed at.
+ * for, its path read with Malloy's string escapes. Undefined when the text
+ * does not lex, a path's escapes do not read, or an import that needs a
+ * rewrite is written with an escape, which is never guessed at.
  */
 export function importRewrites(
    text: string,
@@ -795,10 +797,19 @@ export function importRewrites(
       if (!literal || literal.depth !== 0 || !/^["']/.test(literal.text)) {
          continue;
       }
-      const body = literal.text.slice(1, -1);
-      if (body.includes("\\")) return undefined;
+      // The path as the compiler reads it, escapes and all
+      // (`"other\u002emalloy"` is `other.malloy`), so an import that needs
+      // no rewrite is left as written whatever it spells. One that does is
+      // refused when written with an escape: its rewrite is never guessed at.
+      let body: string;
+      try {
+         body = ParseUtil.parseString(literal.text, literal.text[0]);
+      } catch {
+         return undefined;
+      }
       const to = importOf(body);
       if (to === undefined) continue;
+      if (literal.text.includes("\\")) return undefined;
       edits.push({
          start: literal.start,
          end: literal.end,

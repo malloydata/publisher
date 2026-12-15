@@ -268,6 +268,16 @@ query: g_extract is pg.table('t') -> { select: * }
       expect(scan.findings.at(-1)?.message).toBe(
          "#(extract) on g_extract: freshness.max= is shorter than its freshness window (1d): an extract would fail before it is ever stale",
       );
+      // A finding made once into= has parsed carries its target; the
+      // into-invalid one, and the key checks before it parses, carry none.
+      expect(scan.findings.map((f) => f.into)).toEqual([
+         undefined,
+         undefined,
+         undefined,
+         undefined,
+         undefined,
+         { connection: "credible", table: "g" },
+      ]);
    });
 
    it("reads an incremental extract's keys, and refuses each that is wrong", async () => {
@@ -381,6 +391,10 @@ query: again is pg.table('public.orders') -> { select: id }`,
       expect(scan.findings.map((f) => f.message)).toEqual([
          "orders_extract extracts into credible.orders, as again (n.malloy) does: give each extract its own into= target",
          "again extracts into credible.ORDERS, as orders_extract (m.malloy) does: give each extract its own into= target",
+      ]);
+      expect(scan.findings.map((f) => f.into)).toEqual([
+         { connection: "credible", table: "orders" },
+         { connection: "credible", table: "ORDERS" },
       ]);
    });
 
@@ -663,7 +677,7 @@ query: b_extract is deep -> { select: * }
       expect(byName.b_extract).toEqual([]);
    });
 
-   it('reads #(column) compare="exact" on the extract query\'s outputs, and leaves every unreadable note to the #(column) check', async () => {
+   it('reads #(column) compare="exact" on the extract query\'s outputs, and reports every unreadable note on them as the #(column) check would', async () => {
       const scan = await scanExtracts({
          packagePath: pkg({
             "m.malloy": `#(column) compare="nocase"
@@ -685,10 +699,20 @@ query: a_extract is pg.table('public.t') -> {
 `,
          }),
       });
-      // One owner: the package's #(column) check reports each of these, so
-      // the scan reports none, and only a note that reads cleanly counts.
-      expect(scan.findings).toEqual([]);
-      expect(scan.declarations.map((d) => d.exactCompare)).toEqual([["name"]]);
+      // The package's #(column) check reads the rewritten model, which no
+      // longer holds the extract query's body, so the scan reports each
+      // unreadable note on an output (M-13), with that check's code and
+      // wording; the note on `elsewhere` and the misspelled route are the
+      // package checks' own. Only a note that reads cleanly counts.
+      expect(scan.findings.map((f) => [f.code, f.line])).toEqual([
+         ["column-invalid", 7],
+         ["column-unknown-key", 9],
+         ["column-unparseable", 11],
+      ]);
+      expect(scan.findings[0].message).toBe(
+         '#(extract) on a_extract: `#(column) compare="nocase"`: compare="nocase" is not read; write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note',
+      );
+      expect(scan.declarations.map((d) => d.exactCompare)).toEqual([]);
    });
 
    it('reads a #(column) compare="exact" written before a field statement as the field it names', async () => {
@@ -1153,6 +1177,36 @@ source: x is pg.table('public.t') -> { select: id, name } extend {
       expect(dv.compileText).toContain("credible.table('va')");
    });
 
+   it("refuses a stored table that calls a view target at its head as one over the target, and nothing that only queries it", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `##! experimental.persistence
+source: s is pg.table('public.t') extend {
+  #(extract) into="credible.vt"
+  view: v is { group_by: name }
+}
+#(materialize)
+query: mq is s -> v
+#@ persist
+query: pq is s -> v
+#(materialize) name="ms_t"
+source: ms is s -> v
+query: plain is s -> v
+`,
+         }),
+      });
+      expect(scan.findings).toEqual([]);
+      const message = (name: string) =>
+         `${name} stores a table over s -> v, which reads the extract into credible.vt: an extract's refresh would not rebuild it. Query s -> v itself, which is answered from the extract, or store over the extract query's own source`;
+      expect(
+         (scan.readerStored ?? []).map((f) => [f.sourceName, f.message]),
+      ).toEqual([
+         ["mq", message("mq")],
+         ["pq", message("pq")],
+         ["ms", message("ms")],
+      ]);
+   });
+
    it("wording (extract_reader_stored says live): refuses each stored table over an extract's reader alone, by its model names, and nothing else stored", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({
@@ -1184,6 +1238,10 @@ source: rolled is st_reader extend {
 }
 source: viewed is st_reader extend {
   #@ persist storage="credible"
+  view: v is { group_by: name }
+}
+source: m_viewed is st_reader extend {
+  #(materialize) name="m_viewed_v"
   view: v is { group_by: name }
 }
 source: plain_inner is credible.table('customers') extend {
@@ -1233,6 +1291,8 @@ source: joined_many is credible.table('customers') extend {
          ["b.malloy", message("joins", "st_reader")],
          ["b.malloy", message("rolled", "st_reader")],
          ["b.malloy", message("viewed", "st_reader")],
+         // #(materialize) on a view inside it, as #@ persist is.
+         ["b.malloy", message("m_viewed", "st_reader")],
          // A dimension or a join alias named like a target or a reader is no
          // read of it; a join's source is, second in its list included.
          ["b.malloy", message("parens_join", "st_reader")],

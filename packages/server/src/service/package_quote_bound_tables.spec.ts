@@ -16,7 +16,7 @@ import { Package } from "./package";
 // quoted contract per dialect and exercise every branch (dialect selection,
 // no-connection passthrough, already-quoted passthrough, and the
 // unresolvable-connection fallback) without needing a live warehouse. The
-// quoting itself runs through the real `quoteTablePath`, so this is not a
+// quoting itself runs through the real `quoteManifestTablePath`, so this is not a
 // re-implementation of the oracle — it drives the shipping code.
 describe("service/package quoteBoundTableNames", () => {
    afterEach(() => sinon.restore());

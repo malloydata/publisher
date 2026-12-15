@@ -31,16 +31,15 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
-import {
-   describeExtractColumns,
-   extractQueryOf,
-} from "../../extracts/describe_extract";
+import { describeExtractColumns } from "../../extracts/describe_extract";
+import { extractQueryOf } from "../../../test_helpers/extract_query";
 import { buildSnowflakeConnection } from "../../snowflake_connection";
 import type { OriginDescribe } from "../host";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import type { ManifestEntry } from "../domain/types";
-import { buildExtracts, type ExtractBuildContext } from "./extract_build";
+import { type ExtractBuildContext } from "./extract_build";
+import { buildExtracts } from "../../../test_helpers/extract_builds";
 import {
    issuePassthroughRead,
    type BuildSessionDeps,
@@ -302,6 +301,7 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
             sourceID: `${query}@live.malloy`,
             target: `lake.${query}`,
             connection: "lake",
+            table: `${query}`,
             address,
             queryName: query,
             modelPath: "live.malloy",
@@ -413,7 +413,7 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
                         ? {
                              mode: "incremental" as const,
                              base: {
-                                generation: base.extract!.generation,
+                                generation: base.generation!,
                                 entry: base,
                              },
                           }
@@ -611,7 +611,8 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
                1,
             );
             expect(failed.failure).toMatchObject({
-               code: "extract-precision-lost",
+               code: "extract_finding",
+               extractFinding: { code: "extract-precision-lost" },
                retryable: false,
                reason:
                   "sub_us.NTZ holds 2026-01-01 00:00:00.000000001 on sf, a TIMESTAMP_NTZ(9) with a digit past the microsecond; the extract stores timestamps to the microsecond",
@@ -640,7 +641,8 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
             ]);
             const failed = await build(p, 1);
             expect(failed.failure).toMatchObject({
-               code: "extract-precision-lost",
+               code: "extract_finding",
+               extractFinding: { code: "extract-precision-lost" },
                retryable: false,
                reason:
                   "big_over.BIG holds 9223372036854775808 on sf, a NUMBER(38,0) past the signed 64-bit range; the extract stores it as a BIGINT",

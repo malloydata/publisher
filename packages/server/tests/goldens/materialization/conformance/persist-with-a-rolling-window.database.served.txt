@@ -28,7 +28,7 @@ source: recent_body is duckdb.virtual('107d1dd8522aeeba7588cf8afc6b8843d802c6e5e
 }
 
 #@ persist name="recent_read"
-source: recent_read is duckdb.virtual('b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3')::recent_read__served extend {
+source: recent_read is duckdb.virtual('b8e1660417d152c47e6402d43cac5b3445a682feaa4410edbedb9791919eaee3')::recent_read__served extend { where: created_at >= now - 3650 days } extend {
   private rename:
     id__stored is id
   dimension:

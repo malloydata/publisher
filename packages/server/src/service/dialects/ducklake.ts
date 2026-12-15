@@ -21,7 +21,8 @@ import {
 } from "../../ducklake_version";
 import { BadRequestError, UnsupportedCatalogFormatError } from "../../errors";
 import { logger } from "../../logger";
-import { redactPgSecrets } from "../../pg_helpers";
+import { redactSecrets } from "../../redaction";
+import { errorCodeOf } from "../../error_code";
 import { errMessage } from "../../utils";
 import { duckDBErrorLogFields } from "../duckdb_fatal";
 import { attachCloudStorage } from "../cloud_storage_secret";
@@ -49,16 +50,30 @@ import {
 } from "../gcs_s3_utils";
 import {
    buildPgConnectionString,
+   capPostgresAttachPool,
    createPgAttachSecret,
    validatePostgresSslmode,
 } from "../postgres_conninfo";
+
+/**
+ * The sessions DuckDB may open to a DuckLake catalog kept in Postgres
+ * (docs/database-sessions.md §3): 2, not 1, since DuckLake holds a catalog
+ * session through a transaction while it reads the catalog again
+ * (`postgres_query` on its metadata catalog), which waits on itself at 1.
+ */
+export const DUCKLAKE_CATALOG_SESSIONS = 2;
+
+/** The Postgres catalog DuckLake attaches its metadata under, for `dbName`. */
+export function ducklakeMetadataCatalog(dbName: string): string {
+   return `__ducklake_metadata_${dbName}`;
+}
 import {
    managedReadableSchemas,
    managedReadSchemas,
    type HeldConnection,
 } from "../connection_type";
 import { managedCatalogMessage } from "../managed_catalog_scope";
-import { quoteIdentifier } from "../quoting";
+import { quoteIdentifier, sqlString } from "../quoting";
 import { assertAttachableCatalogName } from "../reserved_catalog_names";
 import {
    METADATA_CATALOG_PREFIX,
@@ -71,7 +86,7 @@ import {
 import { catalogKey, reconcileDataInlining } from "./ducklake_inlining";
 import type { Connection } from "@malloydata/malloy";
 import { standardizeRunSQLResult } from "../gcs_s3_utils";
-import { runIntrospectionSQL, sqlLiteral } from "../introspection_sql";
+import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";
 import {
    groupColumnRowsIntoTables,
    sqlInFilter,
@@ -105,6 +120,9 @@ export const DUCKLAKE: ConnectionDialect = Object.freeze({
    introspector: Object.freeze({
       schemas: getSchemasForDuckLake,
       tables: listTablesForDuckLake,
+      // A bare schema is listed under the catalog, the connection's name.
+      listedPathHasCatalog: (_connection: ApiConnection, schemaName: string) =>
+         !schemaName.includes("."),
    }),
    destination: Object.freeze({
       attach: (
@@ -203,7 +221,7 @@ function validateDuckLakeShape(
       }
    }
    // destinationSchema becomes part of every stored table's path, quoted as an
-   // identifier by quoteTablePath; a plain identifier keeps that one grammar.
+   // identifier by quoteManifestTablePath; a plain identifier keeps that one grammar.
    const destinationSchema = connection.ducklakeConnection.destinationSchema;
    if (destinationSchema !== undefined && destinationSchema !== null) {
       if (
@@ -328,7 +346,7 @@ export async function applyDuckLakeRowGroupBound(
    } catch (error) {
       logger.warn(
          `Could not set the DuckLake row group bound on ${dbName}; the lake keeps its existing value`,
-         duckDBErrorLogFields(error, redactPgSecrets),
+         duckDBErrorLogFields(error, (s) => redactSecrets(s, "operator")),
       );
    }
 }
@@ -361,7 +379,7 @@ export async function applyDuckLakeTargetFileSize(
    } catch (error) {
       logger.warn(
          `Could not set the DuckLake target file size on ${dbName}; the lake keeps its existing value`,
-         duckDBErrorLogFields(error, redactPgSecrets),
+         duckDBErrorLogFields(error, (s) => redactSecrets(s, "operator")),
       );
    }
 }
@@ -414,6 +432,18 @@ async function preflightDuckLakeCatalogFormat(
       await connection.runSQL(
          `ATTACH '${escapeSQL(catalog.path)}' AS ${tempDbRef} (TYPE postgres, READ_ONLY${catalog.secret ? `, SECRET ${catalog.secret}` : ""});`,
       );
+      // As on the real attach: a cap that cannot be set leaves DuckDB's own
+      // pool, and the preflight still reads the catalog.
+      await capPostgresAttachPool(
+         connection,
+         tempDb,
+         DUCKLAKE_CATALOG_SESSIONS,
+      ).catch((capError: unknown) =>
+         logger.warn("Could not cap a DuckLake catalog's Postgres sessions", {
+            dbName: tempDb,
+            code: errorCodeOf(capError),
+         }),
+      );
       if (metadataSchema !== undefined) {
          const found = await runSQLBounded(
             connection,
@@ -435,7 +465,10 @@ async function preflightDuckLakeCatalogFormat(
    } catch (error) {
       logger.warn(
          "DuckLake catalog-format preflight read failed; falling back to ATTACH",
-         { dbName, ...duckDBErrorLogFields(error, redactPgSecrets) },
+         {
+            dbName,
+            ...duckDBErrorLogFields(error, (s) => redactSecrets(s, "operator")),
+         },
       );
       return "unknown";
    } finally {
@@ -631,14 +664,14 @@ async function attachDuckLakeWithMode(
    // The catalog's user and password reach DuckDB as a secret, never in the
    // attach path.
    const catalog = await createPgAttachSecret(connection, dbName, pgConnString);
-   // These three attach diagnostics stay at debug: `redactPgSecrets` removes the
+   // These three attach diagnostics stay at debug: `redactSecrets` removes the
    // password and URI userinfo but not the catalog host or the DATA_PATH, which
    // would disclose the bucket and prefix to every log reader at info. The mode
    // and outcome are logged at info below.
-   logger.debug(`pgConnString: ${redactPgSecrets(catalog.path)}`);
+   logger.debug(`pgConnString: ${redactSecrets(catalog.path, "operator")}`);
    const escapedPgConnString = escapeSQL(catalog.path);
    logger.debug(
-      `Final escaped connection string: ${redactPgSecrets(escapedPgConnString)}`,
+      `Final escaped connection string: ${redactSecrets(escapedPgConnString, "operator")}`,
    );
    // The data path: given, every attach uses it (and a read-write attach may
    // create the catalog there); omitted, the catalog's recorded path is used and
@@ -690,7 +723,7 @@ async function attachDuckLakeWithMode(
    ).replace(/^, /, "");
    const attachCommand = `ATTACH OR REPLACE 'ducklake:postgres:${escapedPgConnString}' AS ${quoteIdentifier(dbName, "duckdb")} (${attachClauses});`;
    logger.debug(
-      `Attaching DuckLake database using command: ${redactPgSecrets(attachCommand)}`,
+      `Attaching DuckLake database using command: ${redactSecrets(attachCommand, "operator")}`,
    );
    // A create (the admin API's, the only caller with first-attach settings)
    // that lost is not tried again: the retry would open the other creator's
@@ -706,6 +739,18 @@ async function attachDuckLakeWithMode(
          dbName,
          attachCommand,
          creating ? 1 : DUCKLAKE_INIT_RACE_ATTEMPTS,
+      );
+      // A cap that cannot be set leaves DuckDB's own pool, as before it was
+      // capped: logged, never a failed attach.
+      await capPostgresAttachPool(
+         connection,
+         ducklakeMetadataCatalog(dbName),
+         DUCKLAKE_CATALOG_SESSIONS,
+      ).catch((capError: unknown) =>
+         logger.warn("Could not cap a DuckLake catalog's Postgres sessions", {
+            dbName,
+            code: errorCodeOf(capError),
+         }),
       );
       // Origin and instance tell apart two attaches logged in one
       // millisecond: a connection's and a destination's, or two on one
@@ -907,7 +952,9 @@ async function secureCatalogStorage(
                {
                   code: DUCKLAKE_CATALOG_UNAVAILABLE,
                   connection: dbName,
-                  ...duckDBErrorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                },
             );
          } else {
@@ -918,7 +965,9 @@ async function secureCatalogStorage(
                   connection: dbName,
                   origin: options.origin ?? "connection",
                   instance: duckDBInstanceId(connection),
-                  ...duckDBErrorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                },
             );
             await connection
@@ -1020,8 +1069,8 @@ export function firstAttachClauses(options: {
  * quoted as an identifier inside the string literal the setting takes.
  */
 export function managedSearchPathSql(dbName: string): string {
-   const alias = `"${dbName.replace(/"/g, '""')}"`;
-   return `SET search_path = '${`${alias}.main`.replace(/'/g, "''")}'`;
+   const alias = quoteIdentifier(dbName, "duckdb");
+   return `SET search_path = ${sqlString(`${alias}.main`, "duckdb")}`;
 }
 
 async function getSchemasForDuckLake(
@@ -1035,7 +1084,7 @@ async function getSchemasForDuckLake(
          const catalogName = connection.name ?? "";
          const result = await runIntrospectionSQL(
             malloyConnection,
-            `SELECT schema_name FROM information_schema.schemata WHERE catalog_name = '${sqlLiteral(catalogName, connection.type)}' ORDER BY schema_name`,
+            `SELECT schema_name FROM information_schema.schemata WHERE catalog_name = ${sqlLiteralForType(catalogName, connection.type)} ORDER BY schema_name`,
          );
          // A managed connection reads only its catalog's `main` and readable
          // schemas (managed_catalog_scope.ts): the others are not listed to it.
@@ -1103,7 +1152,7 @@ async function listTablesForDuckLake(
       async () => {
          const result = await runIntrospectionSQL(
             malloyConnection,
-            `SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = '${sqlLiteral(actualSchemaName, connection.type)}' AND table_catalog = '${sqlLiteral(catalogName, connection.type)}' ${sqlInFilter("table_name", tableNames, connection.type)} ORDER BY table_name, ordinal_position`,
+            `SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = ${sqlLiteralForType(actualSchemaName, connection.type)} AND table_catalog = ${sqlLiteralForType(catalogName, connection.type)} ${sqlInFilter("table_name", tableNames, connection.type)} ORDER BY table_name, ordinal_position`,
          );
          const rows = standardizeRunSQLResult(result);
          return groupColumnRowsIntoTables(rows, (t) => `${schemaName}.${t}`);

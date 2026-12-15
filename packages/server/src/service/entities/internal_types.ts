@@ -105,7 +105,6 @@ export type SourceMetadataType =
    | "FILTERS"
    | "GIVENS"
    | "AUTHORIZE"
-   | "AGENT_HIDDEN"
    | "NOT_QUERYABLE";
 
 /** One fact about one source, keyed by the model file it is filed under. */
@@ -114,7 +113,6 @@ export interface SourceMetadata {
    sourceName: string;
    metadata: string;
    metadataType: SourceMetadataType;
-   agentHidden?: boolean;
    servedFrom?: SourceAddress;
    filters?: Filter[];
    givens?: Given[];

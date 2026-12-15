@@ -4,9 +4,11 @@
 import {
    DataAppViewer,
    encodeResourceUri,
-   Model,
+   Loading,
+   ModelCode,
    packageFileUrl,
    useGivenUrlParams,
+   useRouterClickHandler,
    useServer,
 } from "@malloy-publisher/sdk";
 import Box from "@mui/material/Box";
@@ -14,10 +16,17 @@ import Link from "@mui/material/Link";
 import Typography from "@mui/material/Typography";
 import { useLocation, useParams } from "react-router-dom";
 import { MONO_FONT_FAMILY } from "../../../theme/colors";
+import {
+   codeViewHref,
+   codeViewRead,
+   isCodeSearch,
+} from "../../common/codeView";
 import { isEditSearch } from "../../common/documentRoutes";
 import { usePackageRoute } from "../../common/usePackageRoute";
+import { useWatchedEnvironment } from "../../common/useWatchedEnvironment";
 import ReportPage from "../ReportPage/ReportPage";
 import RoutedDocument from "./RoutedDocument";
+import ModelFileView from "./ModelFileView";
 import { PAGE_FRAME_SX } from "../pageFrame";
 
 function ModelPage() {
@@ -26,18 +35,19 @@ function ModelPage() {
    // The path under the package, after the version segment a versioned
    // package's route carries (`/<env>/<pkg>/<version>/<path>`). The listing
    // is asked for on every route (the splat route does too, so it is shared).
-   const {
-      path: modelPath,
-      versionId,
-      versionSegment,
-      writable,
-   } = usePackageRoute({ always: true });
+   const route = usePackageRoute({ always: true });
+   const { path: modelPath, versionId, versionSegment, writable } = route;
+   const malloyFile = !!modelPath?.endsWith(".malloy");
+   const codeView = malloyFile && isCodeSearch(search);
+   // Asked for a model file's page, and afresh each time it opens.
+   const watched = useWatchedEnvironment(params.environmentName, malloyFile);
+   // Who may read the package's hidden files: the Code view's rule, for both
+   // views (the Model view's use of it is in ModelFileView).
+   const read = codeViewRead({ ...route, watched });
+   const routerClick = useRouterClickHandler();
    const { server } = useServer();
-   // Given values ride in the query string, beside `?source=`, so a link to a
-   // model (and its Copy link) opens with the values the page was running with.
-   // The source is written by the same hook, so neither write drops the other
-   // or the fragment.
-   const { params: query, onGivensChange, setParam } = useGivenUrlParams();
+   // The Code view opens on the source the address names.
+   const { params: query } = useGivenUrlParams();
    if (!params.environmentName) {
       return (
          <div>
@@ -134,24 +144,44 @@ function ModelPage() {
       versionId,
    });
 
-   if (modelPath?.endsWith(".malloy")) {
+   if (codeView) {
+      const environmentName = params.environmentName;
+      const packageName = params.packageName;
       return (
          <Box sx={PAGE_FRAME_SX}>
-            <Model
-               resourceUri={resourceUri}
-               // The Explorer page's named queries wait for their Run; the model
-               // viewer's run only when opened anyway.
-               runOnDemand={true}
-               // The model viewer's source on screen is in the address, so a
-               // link to one opens on it. Replaced, not pushed: picking a source
-               // is a choice within this page, and Back should leave the model.
-               sourceName={query.source}
-               onSourceChange={(source) => setParam("source", source)}
-               givens={query}
-               onGivensChange={onGivensChange}
-               maxResultSize={512 * 1024}
-            />
+            {read.ready ? (
+               <ModelCode
+                  resourceUri={resourceUri}
+                  includeHiddenFilesAndSources={
+                     read.includeHiddenFilesAndSources
+                  }
+                  sourceName={query.source}
+                  importHref={(path) =>
+                     codeViewHref(
+                        environmentName,
+                        packageName,
+                        versionSegment,
+                        path,
+                     )
+                  }
+                  onNavigate={(href, event) => routerClick(href, event)}
+               />
+            ) : (
+               <Loading text="Fetching code..." />
+            )}
          </Box>
+      );
+   }
+   if (modelPath?.endsWith(".malloy")) {
+      return (
+         <ModelFileView
+            environmentName={params.environmentName}
+            packageName={params.packageName}
+            modelPath={modelPath}
+            versionId={versionId}
+            versionSegment={versionSegment}
+            read={read}
+         />
       );
    }
    if (modelPath?.endsWith(".malloynb")) {

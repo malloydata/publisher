@@ -53,6 +53,7 @@ import { skillsFor } from "./response";
 import {
    searchAnswer,
    searchFailure,
+   type RetrievalReason,
    type SearchResult,
    type PackageIndex,
    type ResolvedRequest,
@@ -196,7 +197,7 @@ function retrievalModelOf(args: FcjQueryArgs): string | undefined {
  */
 interface CredentialAnswer {
    retrieval: "lexical" | "error";
-   reason: string;
+   reason: RetrievalReason;
    warning?: string;
 }
 
@@ -230,7 +231,11 @@ function noCredentialFailure(): SearchResult {
             "The operator should write the key to the credential file; the next search reads it, with no restart.",
          ],
       },
-      { sources: [], retrieval: "error", retrieval_reason: "no-credential" },
+      {
+         sources: [],
+         retrieval: "error",
+         retrieval_reason: "no-credential" satisfies RetrievalReason,
+      },
    );
 }
 
@@ -500,7 +505,7 @@ async function runBoxes(
             {
                sources: [],
                retrieval: "error",
-               retrieval_reason: "provider-error",
+               retrieval_reason: "provider-error" satisfies RetrievalReason,
             },
          );
       }

@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-provinces-2022",
+ "truthQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2023' and SUBNATIONAL1_CODE ~ 'CA-%'; aggregate: value is count(SUBNATIONAL1_CODE) }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2023' and substr(SUBNATIONAL1_CODE, 1, 2) = 'CA'; group_by: SUBNATIONAL1_CODE } -> { aggregate: value is count() }",
+ "truthRows": [
+  {
+   "value": 13
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 13
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

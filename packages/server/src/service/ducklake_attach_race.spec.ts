@@ -281,7 +281,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
          const lost = (error.mock.calls as unknown[][]).filter(
             ([, fields]) =>
                (fields as { code?: string } | undefined)?.code ===
-               "duckdb_connection_unrecoverable",
+               "duckdb_instance_unrecoverable",
          );
          expect(lost).toHaveLength(1);
          expect(lost[0][1]).toMatchObject({
@@ -348,7 +348,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
          expect(
             codes.filter((c) => c === "duckdb_connection_setup_crashed"),
          ).toHaveLength(1);
-         expect(codes).not.toContain("duckdb_connection_unrecoverable");
+         expect(codes).not.toContain("duckdb_instance_unrecoverable");
       } finally {
          error.mockRestore();
          await env.releaseConnections().catch(() => {});

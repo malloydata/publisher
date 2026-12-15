@@ -20,7 +20,7 @@ export const MAX_LIMIT = 150;
  * serving one), because indexes are built per package and lazily, so an
  * unscoped search could not tell "not modelled" from "not indexed yet"; with
  * no `search_targets` a call lists instead (get_context_levels.ts); there are
- * no organizations or workspaces; and `target_type` adds `join`. `dimensional_value` is answered from the value index built at load
+ * no organizations or workspaces; and `target_type` adds `join` and `query`. `dimensional_value` is answered from the value index built at load
  * (../index/values_index.ts), and for a gated source by a lookup through the
  * query path with the caller's givens (../search/values.ts); with
  * `retrieval.dimensionValues.enabled: false` it is accepted and answered with
@@ -31,6 +31,7 @@ export const SEARCH_TARGET_TYPES = [
    "dimension",
    "measure",
    "view",
+   "query",
    "dimensional_value",
    "join",
 ] as const;
@@ -44,6 +45,25 @@ export interface PackageInfo {
    description?: string;
    one_line_summary?: string;
 }
+
+/**
+ * Why a search answered `retrieval: "error"` or a `lexical` result had no
+ * embedding. Errors: `no-credential` (the credential file is missing,
+ * unreadable or empty), `provider-error` (the embedding call failed),
+ * `unavailable` (the index could not be built), `invalid-givens` (the givens
+ * failed validation). Lexical: `credential-withheld` (the credential file
+ * holds no key for now), `vectors-rebuilding` (a key arrived and the vectors
+ * are being built), `vectors-rebuild-failed` (building them with the key
+ * failed). docs/configuration.md lists the same set.
+ */
+export type RetrievalReason =
+   | "no-credential"
+   | "provider-error"
+   | "unavailable"
+   | "invalid-givens"
+   | "credential-withheld"
+   | "vectors-rebuilding"
+   | "vectors-rebuild-failed";
 
 /** The agent-facing account of a failure: what went wrong and what to try. */
 export interface SearchErrorDetails {

@@ -157,11 +157,13 @@ export async function runToSettled(
    environmentName: string,
    packageName: string,
    timeoutMs = 240_000,
+   /** The run's options: `sourceNames`, `forceRefresh` and the like. */
+   options: Parameters<MaterializationService["createMaterialization"]>[2] = {},
 ): Promise<Materialization> {
    const created = await service.createMaterialization(
       environmentName,
       packageName,
-      {},
+      options,
    );
    const running = (
       service as unknown as { runningAbortControllers: Map<string, unknown> }

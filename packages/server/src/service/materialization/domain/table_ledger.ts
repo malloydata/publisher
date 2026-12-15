@@ -42,12 +42,12 @@ import {
  * ({@link KeptTableReason}); the rest are logged only.
  */
 export type RenameGuard =
-   | "replacement-not-committed"
-   | "not-serving-replacement"
-   | "not-in-package-records"
-   | "still-served"
+   | "replacement_not_committed"
+   | "not_serving_replacement"
+   | "not_in_package_records"
+   | "still_served"
    | "may_be_served"
-   | "still-referenced"
+   | "still_referenced"
    | "author_name";
 
 /** What the reclaim knows about one replaced table, all of it in memory. */
@@ -76,13 +76,13 @@ export interface RenameFacts {
  * by the drop.
  */
 export function renameVerdict(facts: RenameFacts): RenameGuard | undefined {
-   if (!facts.replacementCommitted) return "replacement-not-committed";
-   if (!facts.replacementServed) return "not-serving-replacement";
-   if (!facts.builtByPackage) return "not-in-package-records";
-   if (facts.servedThere) return "still-served";
+   if (!facts.replacementCommitted) return "replacement_not_committed";
+   if (!facts.replacementServed) return "not_serving_replacement";
+   if (!facts.builtByPackage) return "not_in_package_records";
+   if (facts.servedThere) return "still_served";
    if (facts.servedByLeaf) return "may_be_served";
    if (facts.referencedElsewhere || facts.claimedByActiveRun) {
-      return "still-referenced";
+      return "still_referenced";
    }
    if (!facts.publisherNamed) return "author_name";
    return undefined;
@@ -95,9 +95,9 @@ export function renameVerdict(facts: RenameFacts): RenameGuard | undefined {
  */
 export function isTransientGuard(guard: RenameGuard): boolean {
    return (
-      guard === "replacement-not-committed" ||
-      guard === "not-serving-replacement" ||
-      guard === "still-referenced"
+      guard === "replacement_not_committed" ||
+      guard === "not_serving_replacement" ||
+      guard === "still_referenced"
    );
 }
 

@@ -52,6 +52,7 @@ import {
    type TextComparison,
    textCastFix,
 } from "./extract_types";
+import { sqlStringConstant } from "../quoting";
 
 /** One row of `sp_describe_first_result_set`: the columns this reads. */
 export interface SqlServerDescribedRow {
@@ -62,9 +63,13 @@ export interface SqlServerDescribedRow {
    readonly error_message?: string | null;
 }
 
-/** `value` as a T-SQL Unicode string literal: `N'…'`, a quote doubled. */
+/**
+ * `value` as a T-SQL Unicode string constant, `N'…'`: an `EXEC` argument
+ * takes a constant, not the expression a line break makes of a SQL Server
+ * string ({@link sqlStringConstant}).
+ */
 export function sqlserverUnicodeLiteral(value: string): string {
-   return `N'${value.replace(/'/g, "''")}'`;
+   return sqlStringConstant(value, "sqlserver");
 }
 
 /**

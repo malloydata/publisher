@@ -7,7 +7,7 @@ import type { components } from "../../api";
 import type { Connection } from "@malloydata/malloy";
 import { logger } from "../../logger";
 import { standardizeRunSQLResult } from "../gcs_s3_utils";
-import { runIntrospectionSQL, sqlLiteral } from "../introspection_sql";
+import { runIntrospectionSQL, sqlLiteralForType } from "../introspection_sql";
 import {
    assertSafeSqlIdentifier,
    groupColumnRowsIntoTables,
@@ -36,6 +36,8 @@ export const TRINO: ConnectionDialect = Object.freeze({
    introspector: Object.freeze({
       schemas: getSchemasForTrino,
       tables: listTablesForTrino,
+      listedPathHasCatalog: (connection: ApiConnection) =>
+         !!connection.trinoConnection?.catalog,
    }),
 });
 
@@ -52,6 +54,33 @@ function buildTrinoEntry(connection: NamedConnection): CoreConnectionEntry {
    };
 }
 
+/**
+ * The server URL with a separate `port` merged in. A server with a path (a
+ * gateway routing to a cluster by prefix) takes the port in its authority,
+ * before the path: appended, it would land inside the path
+ * (`https://gw/clusterA:8443`), which no request reaches. Any other server
+ * keeps the appended form it has always had, so no working connection's URL
+ * changes.
+ */
+export function trinoServerWithPort(
+   server: string | undefined,
+   port: number | undefined,
+): string | undefined {
+   if (!server || !port) return server;
+   if (server.includes(port.toString())) return server;
+   let url: URL | undefined;
+   try {
+      url = new URL(server);
+   } catch {
+      url = undefined;
+   }
+   if (url === undefined || url.pathname === "/" || url.pathname === "") {
+      return `${server}:${port}`;
+   }
+   if (url.port === "") url.port = String(port);
+   return `${url.protocol}//${url.host}${url.pathname}${url.search}`;
+}
+
 function validateAndBuildTrinoCoreConfig(
    trinoConfig: components["schemas"]["TrinoConnection"] | undefined,
 ): Record<string, unknown> {
@@ -59,12 +88,7 @@ function validateAndBuildTrinoCoreConfig(
       return {};
    }
 
-   const server =
-      trinoConfig.server && trinoConfig.port
-         ? trinoConfig.server.includes(trinoConfig.port.toString())
-            ? trinoConfig.server
-            : `${trinoConfig.server}:${trinoConfig.port}`
-         : trinoConfig.server;
+   const server = trinoServerWithPort(trinoConfig.server, trinoConfig.port);
 
    const baseConfig: Record<string, unknown> = {
       server,
@@ -218,7 +242,7 @@ async function listTablesForTrino(
 
          const result = await runIntrospectionSQL(
             malloyConnection,
-            `SELECT table_name, column_name, data_type FROM ${catalogPrefix}information_schema.columns WHERE table_schema = '${sqlLiteral(schemaOnly, connection.type)}' ${sqlInFilter("table_name", tableNames, connection.type)} ORDER BY table_name, ordinal_position`,
+            `SELECT table_name, column_name, data_type FROM ${catalogPrefix}information_schema.columns WHERE table_schema = ${sqlLiteralForType(schemaOnly, connection.type)} ${sqlInFilter("table_name", tableNames, connection.type)} ORDER BY table_name, ordinal_position`,
          );
          const rows = standardizeRunSQLResult(result);
          return groupColumnRowsIntoTables(

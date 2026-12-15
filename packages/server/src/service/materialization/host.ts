@@ -25,7 +25,7 @@ import type {
    PlannedExtract,
 } from "./domain/extract_generation";
 
-import type { KeptTable, LateRows } from "./domain/types";
+import type { KeptTable, LateRows, MergeKeyNotUnique } from "./domain/types";
 import type {
    IncrementalCheckFinding,
    LedgerParent,
@@ -61,6 +61,13 @@ export interface BoundTables {
     */
    boundLateRows(): ReadonlyMap<string, LateRows>;
    /**
+    * The `mergeKeyNotUnique` the bound entries report, by content address:
+    * what the `incremental-merge-key-not-unique` warning names on every
+    * replica that binds the manifest, and what a delta or skip that does not
+    * check the key again carries.
+    */
+   boundMergeKeysNotUnique(): ReadonlyMap<string, MergeKeyNotUnique>;
+   /**
     * Which build of each parent's table each bound entry was reached over,
     * by the entry's address (incremental_upstream.ts, `boundParentReads`).
     */
@@ -77,12 +84,26 @@ export interface BoundTables {
    boundTableContract(sourceID: string): ColumnContract | undefined;
 }
 
+/**
+ * The explicit skip of a build-plan read: its stored entries alone, for code
+ * that must not see the package's extracts (see
+ * `PackageMaterialization.getBuildPlan`).
+ */
+export interface StoredEntriesOnly {
+   mechanism: "stored";
+}
+
 /** The package surface a run reads: its plan, its metadata, its connections. */
 export interface MaterializationPackage extends BuildPlanPackage {
    getPackageName(): string;
    /** The published version this package is; undefined for an unversioned one. */
    getVersionId(): string | undefined;
-   getBuildPlan(): BuildPlan | null;
+   /**
+    * The package's one build plan, extracts included; with `{ mechanism:
+    * "stored" }`, its stored entries alone (null when it declares none).
+    * See `PackageMaterialization.getBuildPlan`.
+    */
+   getBuildPlan(only?: StoredEntriesOnly): BuildPlan | null;
    /**
     * The extracts the package declares, as its binding plans them
     * (`PlannedExtract`): what an extract instruction is checked against and
@@ -95,6 +116,14 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * passthrough is built.
     */
    describeExtractOrigin?: OriginDescribe;
+   /**
+    * The first package-file pattern `planned` reads whose files are not,
+    * now, the ones the package's load hashed into its address; undefined
+    * when each still is. Absent: nothing is checked.
+    */
+   extractPackageFilesChanged?(
+      planned: PlannedExtract,
+   ): Promise<string | undefined>;
    /**
     * An extract over stored tables' query routed over the stored tables
     * `entries` name, never run: the SQL of the leg that answers, its
@@ -111,7 +140,11 @@ export interface MaterializationPackage extends BuildPlanPackage {
            columns: string[];
            reads: ReadonlySet<string>;
         }
-      | { notAnswered: string }
+      | {
+           notAnswered: string;
+           /** `extract-caller-dependent` when governance refused its query. */
+           code?: string;
+        }
    >;
    /**
     * Resolves once the plan reflects the current connections (a connection
@@ -202,6 +235,17 @@ export interface MaterializationPackage extends BuildPlanPackage {
     */
    replanWhereRunPlans?(
       planned: ReadonlySet<string>,
+      options?: { isStale?: () => boolean },
+   ): Promise<boolean>;
+   /**
+    * Re-derive the package's plan when a run found sources dispatched at
+    * addresses of it (`dispatched`) compiling to others now
+    * (`definition_changed`), so the plan the host reads next names them
+    * (see Package.replanWhereDefinitionChanged). Nothing when the plan
+    * names none of them.
+    */
+   replanWhereDefinitionChanged?(
+      dispatched: readonly string[],
       options?: { isStale?: () => boolean },
    ): Promise<boolean>;
    /**

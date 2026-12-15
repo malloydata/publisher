@@ -409,7 +409,7 @@ describe("table drop telemetry", () => {
       await dropOrders(sinon.stub().rejects(new Error("drop boom")));
 
       expect(
-         await harness.collectCounter(DROP_COUNTER, { outcome: "failure" }),
+         await harness.collectCounter(DROP_COUNTER, { outcome: "failed" }),
       ).toBe(1);
    });
 });

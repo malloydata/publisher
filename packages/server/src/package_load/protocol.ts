@@ -35,8 +35,11 @@
  * fail-closed deny.
  */
 
+import type { CheckFile, VersionContract } from "../service/inputs/contract";
+import type { FindingDraft } from "../service/inputs/binding_check";
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
 import type { AuthorSqlInventory } from "../service/author_sql_inventory";
+import type { PhysicalTableRead } from "../service/physical_table_reads";
 import type {
    AnnotationFinding,
    PackageAnnotationFinding,
@@ -120,8 +123,65 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  *
  * 16: `LoadPackageRequest.refuseInvalidAnnotations` and
  * `LoadPackageResult.refused`.
+ *
+ * 17: `SerializedModel.physicalTableReads`.
+ *
+ * 18: `ConnectionMetadataRequest.defaulted`.
+ *
+ * 19: a version's input contracts: `LoadPackageRequest.inputs`,
+ * `LoadPackageResult.inputs` and `UpstreamSchemasRequest.current`
+ * (docs/inputs.md).
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 16;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 19;
+
+/**
+ * What a load does about a published version's input contracts
+ * (docs/inputs.md, §2).
+ */
+export interface LoadInputsRequest {
+   /**
+    * Capture the version's inferred contract from what this compile reads
+    * (a publish, its dry run, or a version's first load with no contract),
+    * and return it (`LoadPackageResult.inputs.contract`).
+    */
+   capture?: boolean;
+   /**
+    * The version's stored contract, in the machine form (docs/inputs.md,
+    * §8). Under `enforce` the compile answers every input it holds from it;
+    * under `observe` the compile reads live, exactly as before contracts,
+    * and the binding check compares what it read with the contract.
+    */
+   contract?: VersionContract;
+   /** The check file of the contract's declared inputs, written on the main thread. */
+   checkFile?: CheckFile;
+   /**
+    * The check mode (the `refuseOnDrift` setting): under `observe`, every input compiles live, as
+    * before contracts; under `enforce`, every input the contract holds
+    * compiles against it.
+    */
+   mode?: "observe" | "enforce";
+   /** The `contractLargeColumns` setting, read on the main thread. */
+   contractLargeColumns?: number;
+}
+
+/** What a load returns about a version's input contracts. */
+export interface LoadInputsResult {
+   /** The contract this load captured, in the machine form. */
+   contract?: VersionContract;
+   /** Why a capture that was asked for returned no contract; the load itself stands. */
+   captureError?: string;
+   /**
+    * The binding check's findings, for a load handed a contract
+    * (docs/inputs.md, §4); the main thread gives each its `id`. Reported
+    * only: nothing is refused.
+    */
+   findings?: FindingDraft[];
+   /**
+    * The inputs the check read, by connection and handle: one it did not
+    * read (no compiled model reads it) keeps the verdict it had.
+    */
+   checked?: { connectionName: string; handle: string }[];
+}
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -270,6 +330,8 @@ export interface LoadPackageRequest {
     * skill of the same name against.
     */
    readWorkflows?: { bundledSkillNames: readonly string[] };
+   /** See {@link LoadInputsRequest}; only for a published version. */
+   inputs?: LoadInputsRequest;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -373,6 +435,13 @@ export interface SerializedModel {
     * model did not compile.
     */
    authorSql?: AuthorSqlInventory;
+   /**
+    * The model's reads of a table by a name Publisher may give one it writes
+    * (`physicalTableReads` in service/physical_table_reads.ts), found here so
+    * the main thread never walks the IR for them. Absent when the model did
+    * not compile.
+    */
+   physicalTableReads?: PhysicalTableRead[];
 }
 
 export type { SerializedNotebookCell } from "./notebook_cell_wire";
@@ -424,6 +493,13 @@ export interface LoadPackageResult {
     */
    fileDigests?: Record<string, string>;
    /**
+    * The sha256 of each `.malloynb` notebook this load compiled, by
+    * normalized URL. Apart from {@link fileDigests}, which keep a last good
+    * model serving: a reload installs its recompile only when both match what
+    * the load's gates passed.
+    */
+   notebookDigests?: Record<string, string>;
+   /**
     * The sha256 over what the package serves: each model's text this load's
     * compile read (`UNREADABLE_SHA` for one it could not read), each file the
     * walk read, and the declaration. Present only for a job with
@@ -474,6 +550,8 @@ export interface LoadPackageResult {
     * `models` empty: what the main thread fails the load with.
     */
    refused?: LoadRefusal;
+   /** See {@link LoadInputsResult}; present when the request asked about inputs. */
+   inputs?: LoadInputsResult;
 }
 
 /**
@@ -647,6 +725,12 @@ export interface ConnectionMetadataRequest {
    requestId: string;
    jobId: string;
    connectionName: string;
+   /**
+    * Set when the compile named no connection and `connectionName` is the
+    * job's default, so the main thread can tell what opened a package's
+    * sandbox (package_sandbox_use.ts). Telemetry only.
+    */
+   defaulted?: true;
 }
 
 export interface ConnectionMetadataResponse {
@@ -667,6 +751,11 @@ export interface SchemaForTablesRequest {
    jobId: string;
    connectionName: string;
    tables: Record<string, string>;
+   /**
+    * The binding check's read (docs/inputs.md, §4): a failure is reported as
+    * a finding, never taken as the load's refusal.
+    */
+   diagnostic?: true;
    options: {
       refreshTimestamp?: number;
    };
@@ -686,6 +775,8 @@ export interface SchemaForSqlRequest {
    jobId: string;
    connectionName: string;
    sentence: unknown;
+   /** See {@link SchemaForTablesRequest.diagnostic}. */
+   diagnostic?: true;
    options: {
       refreshTimestamp?: number;
    };
@@ -713,6 +804,17 @@ export interface UpstreamSchemasRequest {
    requestId: string;
    jobId: string;
    tables: UpstreamTable[];
+   /**
+    * The binding check's read: each table's catalog read again, and a read
+    * that fails is unknown, never the last reading (docs/inputs.md, §4).
+    */
+   fresh?: true;
+   /**
+    * The contract capture's read: a table whose read failed and stands on
+    * its last reading is omitted, so a capture never records an earlier
+    * reading as its baseline. The plan's reads keep the last reading.
+    */
+   current?: true;
 }
 
 export interface UpstreamSchemasResponse {

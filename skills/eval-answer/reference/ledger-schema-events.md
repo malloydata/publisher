@@ -232,11 +232,11 @@ Written by `eval-loop`, one per acceptance check decision, BEFORE any checkpoint
 |---|---|
 | `issue_ids` | |
 | `decision` | `accepted` / `rejected`. |
-| `class` | `docs` / `definition` / `skill` / `retrieval` / `justified`. `skill` is an edit to a package skill in the package's `default` skill set; it never takes the documentation shortcut in the acceptance check. |
+| `class` | `docs` / `definition` / `skill` / `retrieval`: what kind of edit was decided. `skill` is an edit to a package skill in the package's `default` skill set. Every class takes the same keep rule; none is kept on a `get_context` probe instead of measured runs. |
 | `baselineRunId` / `finalRunIds` | Plural: acceptance needs two independent runs. |
-| `regressions` | Case ids whose verdict got worse vs baseline. Must be empty to accept. |
+| `regressions` | Case ids whose verdict got worse vs baseline. An accepted edit may have some: a lost question that always passed, or a `critical` one, is kept only with a written reason, stored in `reason`. |
 | `holdoutDelta` | Confident-verdict delta on the holdout slice. |
-| `reason` | Including independent deterministic justification when that is the basis. |
+| `reason` | Why it was decided so, including any written reason the keep rule asked for (`R decide --explain`). |
 
 ### `checkpoint`
 

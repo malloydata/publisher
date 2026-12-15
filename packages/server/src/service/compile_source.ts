@@ -1,13 +1,21 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { compileFacts } from "./compile_facts";
+import { compiledSQL } from "./query_execution";
+import type { CheckedRunnable } from "./governance/governed_runnable";
 import {
    assertRefinementWhere,
    assertTimezoneReads,
    type ExtractQueryTarget,
 } from "./extracts/extract_query_checks";
+import { refusalForCaller } from "./discovery_lock";
 import { noteOpenersIn } from "./extracts/extract_scan";
-import { readTargetContainers, readUpstreamSchemas } from "./materialization";
+import {
+   plansAnyTable as onePlanPlansAnyTable,
+   readTargetContainers,
+   readUpstreamSchemas,
+} from "./materialization";
 import type {
    GivenValue,
    LogMessage,
@@ -26,24 +34,24 @@ import { NOTEBOOK_FILE_SUFFIX } from "../constants";
 import {
    AccessDeniedError,
    BadRequestError,
+   BuildPlanRefreshingError,
    CompileRefusedError,
    isLoadRefusal,
    ModelCompilationError,
    NotQueryableError,
-   PackageManifestError,
+   PackageLoadTimeoutError,
    RenderTagRefusedError,
-   ServiceUnavailableError,
    UnparseableTextError,
 } from "../errors";
 import { logger } from "../logger";
 import { getPackageLoadPool } from "../package_load/package_load_pool";
-import { redactStorageUrls } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
+import { loadOutcomeOrThrow } from "./package_load_gates";
 import {
    assertSafePackageName,
    assertSafeRelativeModelPath,
    safeJoinUnderRoot,
 } from "../path_safety";
-import { UNCODED_REPORT_FINDING } from "../report_metrics";
 import { lazyCounter } from "../telemetry";
 import {
    callerVisibleText,
@@ -65,7 +73,12 @@ import {
 } from "./annotation_near_miss";
 import { findingSeverity, routeOfNote } from "./annotation_reader";
 import { readColumnNote } from "./column_note";
-import { assertNoCallerAuthorizeAnnotation, gateNearMissOf } from "./authorize";
+import { assertAnnotationsWithinLimits } from "./annotation_size";
+import {
+   assertNoCallerAuthorizeAnnotation,
+   gateGrammarRefusalsInText,
+   gateNearMissOf,
+} from "./authorize";
 import type { CallerRegion } from "./caller_joins";
 import { compileDocument, type CompiledDocument } from "./compile_document";
 import {
@@ -73,13 +86,11 @@ import {
    assertNoRestrictedConstructs,
    exceedsDocumentBudget,
 } from "./compile_restriction";
-import {
-   assertFilterGivensParse,
-   malloyGivenToApi,
-   type MalloyGiven,
-} from "./given";
+import { malloyGivenToApi, type MalloyGiven } from "./given";
+import { GivenBinder, isRuntimeGivenError } from "./governance/givens";
 import { VersionRef } from "./identity";
 import { Model, RENDER_TAG_CODE } from "./model";
+import { extractCheckedModel } from "./model_load_checks";
 import { ModelPolicy } from "./model_policy";
 import { notebookLintProblems, reportedByDashboardLint } from "./notebook_lint";
 import {
@@ -111,11 +122,18 @@ import {
    undescribableParameterDefaults,
 } from "./model_info";
 import { overlayKey, overlayKeyOfPath } from "./overlay_key";
+import { withPackageSandboxUse } from "./package_sandbox_use";
 import {
    overlayByUrl,
    overlaidText,
    type OverlayFile,
 } from "./request_overlay";
+
+/**
+ * The warning a `/compile` with `includeSql` carries when it withholds the
+ * SQL: no model in the package to govern the query with (rule K-1).
+ */
+export const COMPILE_SQL_WITHHELD_CODE = "compile-sql-withheld";
 
 /**
  * Append-scope compile refusals, by reason.
@@ -177,12 +195,12 @@ export function packageRelativeModelPath(
  * path only keeps "hidden is indistinguishable from nonexistent"; a target the
  * boundary does not hide keeps its informative 403.
  */
-async function denyHiddenAsNotQueryable(
+async function denyHiddenAsNotQueryable<T>(
    convert: () => void | Promise<void>,
-   gate: () => Promise<void>,
-): Promise<void> {
+   gate: () => Promise<T>,
+): Promise<T> {
    try {
-      await gate();
+      return await gate();
    } catch (error) {
       if (error instanceof AccessDeniedError) {
          // The conversion must resolve the target at least as well as the gate
@@ -285,7 +303,21 @@ interface CompileContext extends CompileRequest {
    extractQueryTargets: ExtractQueryTarget[];
 }
 
-export async function compileSource(
+/**
+ * Compile `source` against a package, as the compile route and tool do. Its
+ * schema reads (a DESCRIBE on a schema-cache miss) are the package's upkeep,
+ * never a query: they leave a package sandbox's `queried` mark alone
+ * (package_sandbox_use.ts), as a load worker's compile does.
+ */
+export function compileSource(
+   ...args: Parameters<typeof compileSourceWork>
+): Promise<CompileSourceResult> {
+   return withPackageSandboxUse({ upkeep: true }, () =>
+      compileSourceWork(...args),
+   );
+}
+
+async function compileSourceWork(
    host: CompileSourceHost,
    packageName: string,
    modelName: string,
@@ -306,10 +338,14 @@ export async function compileSource(
       ...(overlay && overlay.length > 0 ? { overlay } : {}),
    };
    assertValidCompileRequest(request);
+   // A refusal that lists the published sources lists only those the
+   // caller's givens let discovery show, as on the query route.
    const compileIn = (versioned: Package | undefined) =>
       withWhatIfExtracts(host, request, versioned, () =>
          compileWith(versioned),
-      );
+      ).catch(async (error: unknown) => {
+         throw await refusalForCaller(error, givens);
+      });
    const compileWith = async (versioned: Package | undefined) => {
       const ctx = await openCompileContext(host, request, versioned);
       // The diagnostics, and a refusal, name the package's files
@@ -415,6 +451,11 @@ function assertValidCompileRequest({
 }: CompileRequest): void {
    assertSafePackageName(packageName);
    assertSafeRelativeModelPath(modelName);
+   // Before anything parses the caller's text, the authorize check below included.
+   assertAnnotationsWithinLimits([
+      ...(source !== undefined ? [source] : []),
+      ...(overlay ?? []).map((file) => file.content),
+   ]);
    if (!COMPILE_SCOPES.includes(scope)) {
       throw new BadRequestError(
          `Invalid compile scope "${String(scope)}": expected one of ` +
@@ -469,6 +510,15 @@ function assertValidCompileRequest({
          assertNoCallerAuthorizeAnnotation(source);
       } catch (err) {
          recordAuthorizeGuardRejection("compile_source");
+         // The gate is not compiled here, but the load's grammar check reads
+         // the note's text alone, so a gate the load would refuse is named in
+         // the load's own words before the author saves it.
+         const refusals = gateGrammarRefusalsInText(source);
+         if (refusals.length > 0 && err instanceof BadRequestError) {
+            throw new BadRequestError(
+               `${refusals.join("\n")}\n\nThe load refuses this gate. ${err.message}`,
+            );
+         }
          throw err;
       }
    }
@@ -835,13 +885,15 @@ async function resolveGateModel(
  * The authorize gate on a compiled runnable: the gate model's own namespace
  * when it is the target file's, otherwise the gates the runnable's ModelDef
  * carries. A denial on a target the boundary hides answers as not queryable.
+ * Resolves to the runnable governance returned (check-only): the only one
+ * `/compile`'s SQL is made from.
  */
 function gateCompiledRunnable(
    ctx: CompileContext,
    gateModel: Model,
    runnable: QueryMaterializer,
    callerRegion?: CallerRegion,
-): Promise<void> {
+): Promise<CheckedRunnable> {
    const { hasExactGateModel, source, givens } = ctx;
    return denyHiddenAsNotQueryable(
       () => {
@@ -891,7 +943,11 @@ async function compileFile(ctx: CompileContext): Promise<CompileSourceResult> {
             ...result.problems,
             ...ctx.tagProblems([
                materializationCheckSkipped(
-                  isLoadRefusal(error)
+                  // A refusal, or the worker's budget running out, says
+                  // which (and the setting that bounds it), not a compile
+                  // failure.
+                  isLoadRefusal(error) ||
+                     error instanceof PackageLoadTimeoutError
                      ? error.message
                      : "the package did not compile with this file in it",
                ),
@@ -929,12 +985,26 @@ const MATERIALIZATION_ROUTES: ReadonlySet<string> = new Set([
  * this one's sources). Text that does not parse runs them.
  */
 function declaresMaterialization(ctx: CompileContext): boolean {
-   if (ctx.pkg.getBuildPlan() !== null) return true;
+   if (plansAnyTable(ctx.pkg)) return true;
    const notes = noteOpenersIn(ctx.fullSource);
    return (
       notes === undefined ||
       notes.some((text) => MATERIALIZATION_ROUTES.has(routeOfNote(text) ?? ""))
    );
+}
+
+/**
+ * Whether `pkg`'s one build plan plans any table, a stored entry or an
+ * extract; true while its extracts are still being planned, so the checks
+ * run rather than be skipped on a plan not yet known.
+ */
+function plansAnyTable(pkg: Package): boolean {
+   try {
+      return onePlanPlansAnyTable(pkg.getBuildPlan());
+   } catch (error) {
+      if (error instanceof BuildPlanRefreshingError) return true;
+      throw error;
+   }
 }
 
 /** The warning that the load's materialization checks did not run. */
@@ -1009,7 +1079,7 @@ function loadVerdictProblems(
          } as LogMessage;
       }),
       ...warnings.map((w) => ({
-         ...warningAsProblem(w, w.code ?? UNCODED_REPORT_FINDING),
+         ...warningAsProblem(w, w.code),
          ...(w.model ? { model: w.model } : {}),
       })),
    ];
@@ -1124,7 +1194,7 @@ async function loadAppendBase(
             `Cannot validate the submitted source: the model ` +
                `"${modelName}" does not compile, so there is nothing ` +
                `to check the submitted source against. ` +
-               redactStorageUrls(error.message),
+               redactSecrets(error.message),
          );
       }
       // Missing file, permission, anything else: the caller named a
@@ -1220,7 +1290,7 @@ async function compileAppendDocument(
       source,
       modelName: ctx.modelName,
       gates: {
-         text: (text) =>
+         text: (text, definitions) =>
             gate && exact
                ? denyHiddenAsNotQueryable(
                     () => {
@@ -1228,6 +1298,7 @@ async function compileAppendDocument(
                           undefined,
                           undefined,
                           text,
+                          definitions || undefined,
                        );
                     },
                     () =>
@@ -1254,7 +1325,7 @@ async function compileAppendDocument(
                                   runnable,
                                   givens ?? {},
                                ),
-                 )
+                 ).then(() => undefined)
                : Promise.resolve(),
          constructs: (text) => refuseConstructs(ctx, baseModel, text, true),
          document: (text) => refuseConstructs(ctx, baseModel, text, false),
@@ -1461,6 +1532,26 @@ async function assertViewCallAsServed(ctx: CompileContext): Promise<void> {
    await assertExtractReads(ctx, query);
 }
 
+/**
+ * Whether the compiled text's final `run:` is one the caller wrote. At
+ * "append" the compiled file is the saved model (or a notebook's cells)
+ * followed by the caller's text, so the final query is theirs exactly when
+ * their own text has a `run:`. That is decided from their text, not from
+ * the compiled query's location: Malloy places a reference to a saved query
+ * (`run: saved_q`, `run: saved_q + { limit: 1 }`) at the saved definition,
+ * and a notebook's extended model does not list the cells' queries. With no
+ * region ("file", "package"), the whole text is theirs.
+ */
+function finalQueryIsCallers(
+   queryList: readonly unknown[] | undefined,
+   region: CallerRegion | undefined,
+): boolean {
+   if (region?.kind === "span") {
+      return lastRunStatementText(region.text) !== undefined;
+   }
+   return (queryList?.length ?? 0) > 0;
+}
+
 async function compileVirtualFile(
    ctx: CompileContext,
    /** A notebook's model: the virtual file extends it rather than loading alone. */
@@ -1483,6 +1574,8 @@ async function compileVirtualFile(
          ? base.extendModel(virtualUrl)
          : runtime.loadModel(virtualUrl);
       const model = await modelMaterializer.getModel();
+      // MALLOY-GAP: the checks below read the compiled IR, which Model does not expose.
+      const modelDef = model._modelDef;
 
       // Resolve the final query's materializer once (if there is one).
       let queryMaterializer: QueryMaterializer | null = null;
@@ -1497,13 +1590,13 @@ async function compileVirtualFile(
       // gated source is a schema oracle even without SQL. It gates what the
       // COMPILED final query reads, closing named-query and derivation
       // indirection the early text gate cannot see. (No boundary backstop:
-      // /compile is exempt by design.) NOT guarded by hasAuthorize(), which
-      // reads only top-level sources' own annotations and would skip a
-      // target gated solely by what it derives from. (A `source: x is gated`
+      // /compile is exempt by design.) Unguarded, so a target gated solely
+      // by what it derives from is never skipped. (A `source: x is gated`
       // alias carries the gate: only its OWN `#(authorize)` replaces it, and
       // caller text may not declare one.)
+      let governed: CheckedRunnable | undefined;
       if (queryMaterializer && gateModel) {
-         await gateCompiledRunnable(
+         governed = await gateCompiledRunnable(
             ctx,
             gateModel,
             queryMaterializer,
@@ -1516,10 +1609,20 @@ async function compileVirtualFile(
       // call of an extract's view target re-rooted on its stored copy, and
       // any use of one the query route refuses refused alike, in its words.
       const rerooted = queryMaterializer
-         ? viewCallAsServed(ctx, modelMaterializer, model._modelDef)
+         ? viewCallAsServed(ctx, modelMaterializer, modelDef)
          : undefined;
       if (rerooted) {
          queryMaterializer = rerooted.materializer;
+         // The SQL is the re-rooted query's, so that is what is governed
+         // for it, as the query route governs the re-rooted call.
+         if (includeSql && gateModel) {
+            governed = await gateCompiledRunnable(
+               ctx,
+               gateModel,
+               queryMaterializer,
+               ctx.callerRegion,
+            );
+         }
          // A refinement the copy cannot answer is refused without SQL too.
          if (!includeSql && rerooted.refined) {
             try {
@@ -1537,28 +1640,59 @@ async function compileVirtualFile(
       // which only a query re-roots, judged as the query route runs it.
       await assertExtractReads(ctx, queryMaterializer ?? undefined);
       if (scope !== "append") await assertViewCallAsServed(ctx);
-      if (includeSql && queryMaterializer) {
-         // A given value the compiled text's own filter types cannot read is
-         // a 400, as on the query route; checked against the submitted text's
-         // givens, since this is the only place /compile binds values.
-         assertFilterGivensParse(
+      // A given value the compiled text's own filter types cannot read is
+      // a 400, as on the query route, whether or not the text runs anything;
+      // checked against the submitted text's givens, since this is the only
+      // place /compile binds values.
+      if (includeSql && givens) {
+         GivenBinder.of(
             Array.from(model.givens.values()).map((g) =>
                malloyGivenToApi(g as MalloyGiven),
             ),
-            givens,
-         );
+         ).assertBound(givens);
+      }
+      // `loadFinalQuery()` is lazy, so a model with no `run:` still yields a
+      // materializer, and its getSQL fails as a Malloy "compiler-bug"
+      // ("Model has no queries"). Text that only declares, such as the
+      // `query: q is src -> { … }` the tool description advises for a view
+      // body, compiles clean and has no SQL to show. At "append" the final
+      // query must also be the caller's: a saved model's own `run:` is not
+      // SQL they asked for.
+      const hasRunnable = finalQueryIsCallers(
+         modelDef.queryList,
+         ctx.callerRegion,
+      );
+      // Policy over data (K-1): SQL only from the runnable governance
+      // returned. With no gate model (a package that serves no model yet)
+      // there is nothing to govern with, so the SQL is withheld, and said so.
+      const sqlWithheld: LogMessage[] =
+         includeSql && queryMaterializer && hasRunnable && !governed
+            ? ([
+                 {
+                    severity: "warn",
+                    code: COMPILE_SQL_WITHHELD_CODE,
+                    message:
+                       "sql is withheld: the package serves no model yet, so there is no model to decide this query's gates with. Publish or reload a model in the package, then compile again.",
+                 },
+              ] as LogMessage[])
+            : [];
+      if (includeSql && hasRunnable && (governed || queryMaterializer)) {
          try {
-            sql = await queryMaterializer.getSQL({ givens });
+            if (governed) {
+               sql = await compiledSQL(governed, { givens });
+            } else if (queryMaterializer) {
+               // The SQL is withheld, but its givens are still bound, as
+               // the SQL's compile would bind them: a given with no value
+               // fails the request, never only the query later. An
+               // inspection: no SQL leaves it.
+               await compileFacts(queryMaterializer, { givens });
+            }
          } catch (error) {
             // A bad caller given surfaces as a Malloy `runtime-given-*`
             // error: a 400, not a silently omitted `sql`. The prefix is
             // pinned to Malloy's codes (as in model.ts); if renamed upstream
             // a bad given would fall through to the omit branch.
-            const givenCode = (error as { code?: string })?.code;
-            if (
-               typeof givenCode === "string" &&
-               givenCode.startsWith("runtime-given-")
-            ) {
+            if (isRuntimeGivenError(error)) {
                throw new BadRequestError(
                   error instanceof Error ? error.message : String(error),
                );
@@ -1576,7 +1710,7 @@ async function compileVirtualFile(
       const readerProblem = notebookReaderProblem(
          modelName,
          fullSource,
-         model._modelDef,
+         modelDef,
          virtualUri,
       );
       // Its positions are in the concatenated file at "append", so the lint is for a whole file only.
@@ -1589,17 +1723,25 @@ async function compileVirtualFile(
       // already in `model.problems`.
       const nearMissProblems: LogMessage[] =
          scope === "append"
-            ? appendedIndexProblems(model._modelDef, ctx.callerRegion)
-            : nearMissLogMessages(model._modelDef);
+            ? appendedIndexProblems(modelDef, ctx.callerRegion)
+            : nearMissLogMessages(modelDef);
       // A parameter default publish refuses (a 424 on load), reported as the
       // compile error it is, at every scope: a saved model with one never
       // loaded, so at "append" it is the caller's new text's.
       const parameterDefaultProblems: LogMessage[] =
-         undescribableParameterDefaults(model._modelDef).map((d) => ({
+         undescribableParameterDefaults(modelDef).map((d) => ({
             severity: "error",
             code: PARAMETER_DEFAULT_NOT_LITERAL_CODE,
             message: d.message,
          })) as LogMessage[];
+      // The checks a load runs on each compiled model (model_load_checks.ts),
+      // so a file the reload refuses never compiles clean. For a whole file
+      // only: "package" gets them from the reload's own worker, and an
+      // appended fragment is not a model the load sees.
+      const loadCheckProblems =
+         scope === "file" && !base
+            ? await modelLoadCheckProblems(modelMaterializer, model)
+            : [];
       return {
          problems: tagProblems([
             ...model.problems,
@@ -1607,6 +1749,8 @@ async function compileVirtualFile(
             ...lintProblems,
             ...nearMissProblems,
             ...parameterDefaultProblems,
+            ...loadCheckProblems,
+            ...sqlWithheld,
          ]),
          sql,
       };
@@ -1634,6 +1778,38 @@ async function compileVirtualFile(
                   : notebookLintProblems(modelName, fullSource, virtualUri)),
             ]),
          };
+      }
+      throw error;
+   }
+}
+
+/**
+ * What {@link extractCheckedModel} says of a model a load would compile: its
+ * refusal as an error, worded as the load words it, and its gate warnings as
+ * warnings with their codes.
+ */
+async function modelLoadCheckProblems(
+   materializer: ModelMaterializer,
+   model: MalloyModel,
+): Promise<LogMessage[]> {
+   try {
+      const { warnings } = await extractCheckedModel(
+         materializer,
+         model,
+         undefined,
+         { recordMetrics: false },
+      );
+      return warnings.map(
+         (w) =>
+            ({
+               severity: "warn",
+               code: w.code,
+               message: w.message,
+            }) as LogMessage,
+      );
+   } catch (error) {
+      if (error instanceof ModelCompilationError) {
+         return [{ severity: "error", message: error.message } as LogMessage];
       }
       throw error;
    }
@@ -1760,10 +1936,7 @@ async function compilePackageDryRun(
       );
    }
    for (const warning of reportWarnings) {
-      collect(
-         [warningAsProblem(warning, warning.code ?? UNCODED_REPORT_FINDING)],
-         warning.model,
-      );
+      collect([warningAsProblem(warning, warning.code)], warning.model);
    }
    // What the load refuses or warns of the package's materialization
    // annotations (an unmergeable rollup, a table name that never builds).
@@ -1850,8 +2023,10 @@ async function gateReplacementOnMainThread(ctx: CompileContext): Promise<void> {
  */
 async function loadPackageInWorker(ctx: CompileContext) {
    const { source, modelName } = ctx;
-   try {
-      return await getPackageLoadPool().loadPackage({
+   // The load's own split: compile, manifest and extract declaration errors
+   // keep their 4xx, and only an infrastructure failure reads as an outage.
+   return loadOutcomeOrThrow(
+      getPackageLoadPool().loadPackage({
          upstreamSchemas: readUpstreamSchemas,
          targetContainers: readTargetContainers,
          packagePath: ctx.packagePath,
@@ -1878,26 +2053,8 @@ async function loadPackageInWorker(ctx: CompileContext) {
                  })),
               }
             : {}),
-      });
-   } catch (error) {
-      // Same split as Package.loadViaWorker: compile errors and an
-      // unusable publisher.json keep their 4xx mapping, and only an
-      // infrastructure failure reads as a worker outage. A refusal (a busy
-      // database, a DuckDB instance being replaced) keeps its own 503 kind.
-      if (
-         error instanceof MalloyError ||
-         error instanceof ModelCompilationError ||
-         error instanceof PackageManifestError ||
-         isLoadRefusal(error)
-      ) {
-         throw error;
-      }
-      throw new ServiceUnavailableError(
-         `Package compile worker unavailable: ${
-            error instanceof Error ? error.message : String(error)
-         }`,
-      );
-   }
+      }),
+   );
 }
 
 /**
@@ -1948,14 +2105,14 @@ function warningAsProblem(
    warning: Awaited<
       ReturnType<typeof Package.lintWorkerOutcome>
    >["renderTagWarnings"][number],
-   code: string,
+   code: string | undefined,
 ): LogMessage {
    return {
       severity: warning.severity ?? "warn",
       message: warning.subject
          ? `${warning.subject}: ${warning.message}`
          : warning.message,
-      code,
+      ...(code !== undefined ? { code } : {}),
    } as LogMessage;
 }
 

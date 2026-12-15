@@ -78,6 +78,13 @@ bun install
 echo "Re-vendoring @malloydata/malloy-filter for the storefront example..."
 node scripts/vendor-malloy-filter.mjs
 
+# Every place Publisher keeps its own copy of compiler knowledge carries a
+# MALLOY-GAP marker. List them, so the upgrade can delete any whose Malloy API
+# has now landed.
+echo
+echo "MALLOY-GAP markers (delete a site whose Malloy API this version adds):"
+node scripts/malloy-gaps.mjs --summary
+
 if [ -n "$PATCH_WARNINGS" ]; then
   echo
   echo "$PATCH_WARNINGS" >&2

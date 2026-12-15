@@ -39,7 +39,6 @@ ORDER BY 1 desc NULLS LAST
 
 -- ==== <hammer>/nd/nd.malloy
 ##! experimental.persistence
-##! experimental.persistence
 
 source: orders is orders_pg.table('public.nd_orders')
 
@@ -54,5 +53,9 @@ source: daily is orders -> {
   }
 }
 
+-- ==== <hammer>/nd/nd.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'nd.malloy'
+
 #@ persist name="nd_daily"
-source: daily__persist is daily
+source: daily__mat is daily__mat__base

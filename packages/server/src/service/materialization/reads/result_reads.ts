@@ -45,7 +45,7 @@ import {
 } from "../../governance/ir/prepared_query";
 import { capabilitiesOf, type Capabilities } from "../domain/dialect";
 import type { GateReads } from "./gate_reads_types";
-import { storedUpstreamResolver } from "./stored_upstream";
+import { queryKey, storedUpstreamResolver } from "./stored_upstream";
 
 /** How a value is used by the result. */
 type Use = "order" | "group" | "value";
@@ -504,11 +504,11 @@ class ResultReadWalk {
                this.stored.has(d.sourceID) &&
                d.query !== undefined
             ) {
-               this.storedQueries.add(JSON.stringify(d.query));
+               this.storedQueries.add(queryKey(d.query));
             }
          }
       }
-      return this.storedQueries.has(JSON.stringify(s.query));
+      return this.storedQueries.has(queryKey(s.query));
    }
 
    /** The queries of the stored query-shaped sources the model names. */

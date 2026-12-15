@@ -4,9 +4,7 @@
 /**
  * One word per place, on every wire field and metric label: a table in the
  * source's own connection is `database`, and an extract's table, in a managed
- * DuckLake catalog, is `extract`, wherever a tier is produced. `colocated`,
- * the word releases before this one produced, stays an accepted value of
- * `ServeVerdict.tier`, and is deleted from `RefusedSource.tier`.
+ * DuckLake catalog, is `extract`, wherever a tier is produced.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -50,23 +48,20 @@ describe("the tier vocabulary", () => {
       expect([...GATE_TIERS]).toEqual(["database"]);
    });
 
-   it("lists database and extract on RefusedSource.tier, with preaggregate retained and colocated deleted", () => {
-      expect(enumOf("RefusedSource", "tier")).toEqual([
-         "database",
-         "extract",
-         "preaggregate",
-      ]);
+   it("lists database and extract on RefusedSource.tier", () => {
+      expect(enumOf("RefusedSource", "tier")).toEqual(["database", "extract"]);
    });
 
-   it("documents colocated as retained on ServeVerdict.tier", () => {
+   it("documents database alone on ServeVerdict.tier", () => {
       const start = API_DOC.indexOf("\n    ServeVerdict:\n");
       const block = API_DOC.slice(start, start + 4000);
-      expect(block).toMatch(/`database`[\s\S]*`colocated` is\s+retained/);
+      expect(block).toMatch(/`database`/);
+      expect(block).not.toContain("colocated");
    });
 });
 
 describe("the rollup vocabulary", () => {
-   it("produces rollup as a rollup's origin, and reads preaggregate as one", () => {
+   it("produces rollup as a rollup's origin, and reads an input-only preaggregate as one", () => {
       expect(originOfTable("rollup", "r@file:///m.malloy")).toBe("rollup");
       expect(originOf("preaggregate")).toBe("rollup");
       expect(originOf(undefined)).toBe("persist");
@@ -80,18 +75,17 @@ describe("the rollup vocabulary", () => {
       expect(ROLLUP_INVALID_CODE).toBe("rollup-invalid");
    });
 
-   it("keeps preaggregate an accepted origin where releases wrote it, and produces none on new fields", () => {
-      for (const schema of ["PersistSourcePlan", "ManifestEntry"]) {
-         expect(enumOf(schema, "origin")).toEqual([
-            "persist",
-            "materialize",
-            "view",
-            "query",
-            "rollup",
-            "preaggregate",
-         ]);
-      }
+   it("accepts preaggregate only on ManifestEntry.origin, as input, and lists it on no other origin", () => {
+      expect(enumOf("ManifestEntry", "origin")).toEqual([
+         "persist",
+         "materialize",
+         "view",
+         "query",
+         "rollup",
+         "preaggregate",
+      ]);
       for (const schema of [
+         "PersistSourcePlan",
          "RefusedSource",
          "QueryPathServer",
          "QueryPathCandidate",
@@ -107,7 +101,7 @@ describe("the rollup vocabulary", () => {
       }
    });
 
-   it("lists each renamed code as retained", () => {
+   it("lists the rollup codes and none of their former names", () => {
       for (const code of [
          "preaggregate-invalid",
          "preaggregate-unknown-key",
@@ -118,12 +112,8 @@ describe("the rollup vocabulary", () => {
          "preaggregate-not-mergeable",
          "preaggregate-join-one-key-repeated",
       ]) {
-         expect(API_DOC).toContain(`\`${code}\``);
+         expect(API_DOC).not.toContain(`\`${code}\``);
       }
-      // The warning's old code is named as retained, no longer produced.
-      expect(API_DOC).toMatch(
-         /`preaggregate-not-built` is\s+`rollup-not-built`'s former name, retained, no longer\s+produced/,
-      );
       for (const code of [
          "rollup-not-a-measure",
          "rollup-unknown-grain",

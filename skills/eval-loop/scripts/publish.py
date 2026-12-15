@@ -92,7 +92,7 @@ ALLOW_PROXY = "--allow-proxy-connections"
 
 
 def refuse_proxies(base: str, env: str, allow: bool) -> None:
-    """A local speed loop predicts and proposes; it never builds. Over
+    """A local speed loop never builds through a proxy to a host. Over
     connections that proxy to a host, a publish here would build every
     persisted table through the host's warehouse. Refused unless asked for,
     and refused too when the connection list cannot be read: an unread list
@@ -111,7 +111,7 @@ def refuse_proxies(base: str, env: str, allow: bool) -> None:
     raise SystemExit(
         f"Refused: {env} on {base} reaches its data through a proxy to a host "
         f"({', '.join(proxies)}: type \"publisher\"). A publish here builds the model's tables "
-        f"through the host's warehouse, and a local run only predicts and proposes.\n"
+        f"through the host's warehouse, and a local run only predicts and proposes there.\n"
         f"Fix: leave the edit in the editable copy and propose it (R predict, then a pull request); "
         f"a person publishes it on the host, and a confirm replay there measures it. To quality-test "
         f"an edit, reload the watched package instead. To publish here anyway, pass {ALLOW_PROXY}.")

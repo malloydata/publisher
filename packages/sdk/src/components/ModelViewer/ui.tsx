@@ -17,9 +17,12 @@ export function QueryCode({
    code,
    testId,
    framed = true,
+   language = "malloy",
 }: {
    code: string;
    testId?: string;
+   /** The highlighter's language: the Malloy, or the SQL it compiles to. */
+   language?: "malloy" | "sql";
    /** False: the code as one section of a card someone else frames (an open field row's). */
    framed?: boolean;
 }) {
@@ -27,13 +30,13 @@ export function QueryCode({
    const [html, setHtml] = useState<string | undefined>(undefined);
    useEffect(() => {
       let live = true;
-      highlight(code, "malloy", mode)
+      highlight(code, language, mode)
          .then((out) => live && setHtml(out))
          .catch(() => live && setHtml(undefined));
       return () => {
          live = false;
       };
-   }, [code, mode]);
+   }, [code, mode, language]);
    return (
       <Box
          data-testid={testId}

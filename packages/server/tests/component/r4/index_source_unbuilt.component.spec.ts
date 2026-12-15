@@ -7,7 +7,7 @@
  *
  *  (a) a stored answer is unchanged;
  *  (c) no ready table: 409 `INDEX_SOURCE_UNBUILT`, with `unbuiltReason`
- *      (`unbuilt`, or `refused` for a declaration the plan refused);
+ *      (`awaiting_build`, or `refused` for a declaration the plan refused);
  *  (b) HELD: a ready table is bound and the served copy declines it, which
  *      is still answered live;
  *  (d) a source with no declaration of its own (an extension that only
@@ -169,7 +169,7 @@ describe("index queries on a source that declares a stored table", () => {
             json: {
                code: 409,
                reason: "INDEX_SOURCE_UNBUILT",
-               unbuiltReason: "unbuilt",
+               unbuiltReason: "awaiting_build",
             },
          });
       });
@@ -188,7 +188,10 @@ describe("index queries on a source that declares a stored table", () => {
             http(await run("run: p -> { index: * }", "index")),
          ).toMatchObject({
             status: 409,
-            json: { reason: "INDEX_SOURCE_UNBUILT", unbuiltReason: "unbuilt" },
+            json: {
+               reason: "INDEX_SOURCE_UNBUILT",
+               unbuiltReason: "awaiting_build",
+            },
          });
       });
 
@@ -229,7 +232,10 @@ describe("index queries on a source that declares a stored table", () => {
          const answer = await run("run: pub -> { index: * }", "index");
          expect(http(answer)).toMatchObject({
             status: 409,
-            json: { reason: "INDEX_SOURCE_UNBUILT", unbuiltReason: "unbuilt" },
+            json: {
+               reason: "INDEX_SOURCE_UNBUILT",
+               unbuiltReason: "awaiting_build",
+            },
          });
          const message = "error" in answer ? answer.error.message : "";
          expect(message).toContain('Source "pub"');
@@ -290,7 +296,7 @@ describe("index queries on a source that declares a stored table", () => {
          });
          expect(
             (locked as { json: { unbuiltReason?: string } }).json.unbuiltReason,
-         ).toBe("unbuilt");
+         ).toBe("awaiting_build");
          expect(
             http(
                await run("run: scoped -> { index: * }", "index", {

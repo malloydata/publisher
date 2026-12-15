@@ -33,7 +33,8 @@ import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import type { ManifestEntry } from "../domain/types";
-import { buildExtracts, type ExtractBuildContext } from "./extract_build";
+import { type ExtractBuildContext } from "./extract_build";
+import { buildExtracts } from "../../../test_helpers/extract_builds";
 import {
    applyDeltaScript,
    planIncrementalStep,
@@ -379,6 +380,7 @@ async function extractRefresh(
       sourceID: "events_extract@a.malloy",
       target: "credible.events",
       connection: "credible",
+      table: "events",
       address: ADDRESS,
       queryName: "events_extract",
       modelPath: "a.malloy",
@@ -455,7 +457,7 @@ async function extractRefresh(
                      ? {
                           mode: "incremental" as const,
                           base: {
-                             generation: base.extract!.generation,
+                             generation: base.generation!,
                              entry: base,
                           },
                        }

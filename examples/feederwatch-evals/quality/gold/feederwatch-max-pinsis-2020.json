@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-max-pinsis-2020",
+ "truthQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2021' and SPECIES_CODE = 'pinsis'; aggregate: value is HOW_MANY.max() }",
+ "verifyQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2021' and s.american_english_name = 'Pine Siskin'; select: value is HOW_MANY; order_by: value desc; limit: 1 }",
+ "truthRows": [
+  {
+   "value": 400
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 400
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

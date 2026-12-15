@@ -2927,6 +2927,51 @@ class McpCallToolErrors(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(said, rb.retrieval_error_message("provider-error"))
 
+    def test_a_server_with_no_embedding_provider_is_ready(self):
+        # It answers `retrieval: "lexical"` with no reason. The gate used to
+        # call that an unrecognised value and refuse the run and the replay.
+        a = argparse.Namespace(mcp_url="http://x/mcp", environment="e",
+                               package="p")
+        for payload in ({"sources": [], "retrieval": "lexical",
+                         "judge_model": "off"},
+                        {"sources": []}):
+            result = {"isError": False, "content": [
+                {"type": "text", "text": json.dumps(payload)}]}
+            with self.reply(result), \
+                    mock.patch.object(rb.time, "sleep", lambda s: None):
+                ready, said = rb.wait_retrieval_ready(a)
+            self.assertTrue(ready, payload)
+            self.assertEqual(said, "no embedding provider configured, so "
+                                   "every call is lexical; the run is "
+                                   "consistent")
+
+    def test_a_bare_lexical_from_a_server_that_names_no_models_is_refused(self):
+        # An old server could answer so while a configured provider warmed.
+        a = argparse.Namespace(mcp_url="http://x/mcp", environment="e",
+                               package="p")
+        result = {"isError": False, "content": [
+            {"type": "text",
+             "text": json.dumps({"sources": [], "retrieval": "lexical"})}]}
+        with self.reply(result), \
+                mock.patch.object(rb.time, "sleep", lambda s: None):
+            ready, said = rb.wait_retrieval_ready(a)
+        self.assertFalse(ready)
+        self.assertIn("unrecognised retrieval value 'lexical'", said)
+
+    def test_a_lexical_answer_with_a_reason_is_still_refused(self):
+        # A withheld key is not "no provider": waiting does not supply one.
+        a = argparse.Namespace(mcp_url="http://x/mcp", environment="e",
+                               package="p")
+        payload = {"sources": [], "retrieval": "lexical",
+                   "retrieval_reason": "credential-withheld"}
+        result = {"isError": False, "content": [
+            {"type": "text", "text": json.dumps(payload)}]}
+        with self.reply(result), \
+                mock.patch.object(rb.time, "sleep", lambda s: None):
+            ready, said = rb.wait_retrieval_ready(a)
+        self.assertFalse(ready)
+        self.assertEqual(said, rb.withheld_key_message("credential-withheld"))
+
     def test_an_error_reply_without_a_retrieval_error_still_raises(self):
         a = argparse.Namespace(mcp_url="http://x/mcp", environment="e",
                                package="p")
@@ -3114,6 +3159,22 @@ class Recovery(unittest.TestCase):
     def test_why_an_attempt_is_voided(self):
         self.assertEqual([rb.voided_reason(self.attempts[q]) for q in ("ok", "cut", "dirty")],
                          [None, "truncated", "contaminated"])
+
+    def test_a_failed_run_is_voided_and_answered_again_at_the_same_cap(self):
+        # The answerer errored (the CLI exited with an error, or the server
+        # was dead): run_judge gives it no verdict, so it is answered again.
+        # A finished attempt, judged wrong, is never voided.
+        self.attempts["ok2"] = {"qid": "ok2", "error": "error_during_execution", "cost_usd": 0.1}
+        self.assertEqual(rb.voided_reason(self.attempts["ok2"]), "failed")
+        self.assertIsNone(rb.voided_reason({"qid": "x", "submitted": True, "verdict": "no_match"}))
+        for q in ("ok3", "ok4"):  # three voided of six: at most half
+            self.cases.append({"qid": q})
+            self.attempts[q] = {"qid": q}
+            (self.art / q).mkdir(parents=True)
+        done, seen = self.recover()
+        self.assertEqual(done, ["cut", "dirty", "ok2"])
+        self.assertEqual(seen["ok2"], (30, False))
+        self.assertEqual(rb.recovery_marker(self.out, "ok2")["reason"], "failed")
 
     def test_only_voided_cases_are_answered_again_fresh_and_a_truncated_one_at_double_the_cap(self):
         done, seen = self.recover()

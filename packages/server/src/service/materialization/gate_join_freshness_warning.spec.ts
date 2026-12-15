@@ -189,9 +189,9 @@ source: orders is ${ORDERS} extend {
 
       it("for a v1 #@ persist on a table-shaped source, whose gate dimension reads its join at read", async () => {
          await load(model('#@ persist name="t"'));
-         // Plan admits it, and its build refuses it
-         // (persist-not-materializable: v1 builds only a query-shaped
-         // source), so no table stores the joined value.
+         // `#@ persist` is `#(materialize)`'s synonym: the table does not
+         // inline the join, so the gate dimension reads it live at every
+         // query, as for `#(materialize)` above; nothing to warn of.
          expect(kept()).toHaveLength(1);
          expect(warnings()).toEqual([]);
       });

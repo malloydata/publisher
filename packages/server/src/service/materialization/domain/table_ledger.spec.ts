@@ -33,13 +33,13 @@ describe("renameVerdict", () => {
    });
 
    const rows: [Partial<RenameFacts>, RenameGuard][] = [
-      [{ replacementCommitted: false }, "replacement-not-committed"],
-      [{ replacementServed: false }, "not-serving-replacement"],
-      [{ builtByPackage: false }, "not-in-package-records"],
-      [{ servedThere: true, servedByLeaf: true }, "still-served"],
+      [{ replacementCommitted: false }, "replacement_not_committed"],
+      [{ replacementServed: false }, "not_serving_replacement"],
+      [{ builtByPackage: false }, "not_in_package_records"],
+      [{ servedThere: true, servedByLeaf: true }, "still_served"],
       [{ servedByLeaf: true }, "may_be_served"],
-      [{ referencedElsewhere: true }, "still-referenced"],
-      [{ claimedByActiveRun: true }, "still-referenced"],
+      [{ referencedElsewhere: true }, "still_referenced"],
+      [{ claimedByActiveRun: true }, "still_referenced"],
       [{ publisherNamed: false }, "author_name"],
    ];
    for (const [facts, guard] of rows) {
@@ -78,12 +78,12 @@ describe("renameVerdict", () => {
          };
       }
       expect(order).toEqual([
-         "replacement-not-committed",
-         "not-serving-replacement",
-         "not-in-package-records",
-         "still-served",
+         "replacement_not_committed",
+         "not_serving_replacement",
+         "not_in_package_records",
+         "still_served",
          "may_be_served",
-         "still-referenced",
+         "still_referenced",
          "author_name",
       ]);
       expect(renameVerdict(facts)).toBeUndefined();
@@ -91,12 +91,12 @@ describe("renameVerdict", () => {
 
    it("retries only the guards a later run may find passing, and lists only two", () => {
       const guards: RenameGuard[] = [
-         "replacement-not-committed",
-         "not-serving-replacement",
-         "not-in-package-records",
-         "still-served",
+         "replacement_not_committed",
+         "not_serving_replacement",
+         "not_in_package_records",
+         "still_served",
          "may_be_served",
-         "still-referenced",
+         "still_referenced",
          "author_name",
       ];
       expect(
@@ -104,12 +104,12 @@ describe("renameVerdict", () => {
             guards.map((g) => [g, [isTransientGuard(g), keptReasonOf(g)]]),
          ),
       ).toEqual({
-         "replacement-not-committed": [true, undefined],
-         "not-serving-replacement": [true, undefined],
-         "not-in-package-records": [false, undefined],
-         "still-served": [false, undefined],
+         replacement_not_committed: [true, undefined],
+         not_serving_replacement: [true, undefined],
+         not_in_package_records: [false, undefined],
+         still_served: [false, undefined],
          may_be_served: [false, "may_be_served"],
-         "still-referenced": [true, undefined],
+         still_referenced: [true, undefined],
          author_name: [false, "author_name"],
       });
    });

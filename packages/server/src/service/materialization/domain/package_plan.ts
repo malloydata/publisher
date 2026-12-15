@@ -141,6 +141,13 @@ export interface PersistedViewName {
    spelling?: "materialize";
 }
 
+/** A persisted named query's generated build source, named as its author wrote it. */
+export interface PersistedQueryName {
+   queryName: string;
+   /** `materialize` for a query declared with `#(materialize)`. */
+   spelling?: "materialize";
+}
+
 /**
  * A package's build plan as plain data. `Finding` is the planner's
  * annotation finding (`PackageAnnotationFinding`).
@@ -194,6 +201,8 @@ export interface PackagePlan<Finding = unknown> {
    modelGateLines: ModelGateLines;
    /** Each persisted view's build source, by its sourceID. */
    persistedViews: Record<string, PersistedViewName>;
+   /** Each persisted named query's build source, by its sourceID. */
+   persistedQueries: Record<string, PersistedQueryName>;
    refusalNotices: RefusalNotices;
    /** The base and grain of each rollup in `plan.refusedSources`, by sourceID. */
    refusedRollups: Record<string, RefusedRollup>;

@@ -21,6 +21,8 @@ import { tempBuildPlanPackages } from "../test_helpers/incremental_test_harness"
 import { compilePackageBuildPlan } from "./materialization/plan/build_plan_compile";
 import type { FinishedBuildPlan } from "./materialization/plan/build_plan";
 import { deriveSelfInstructions } from "./materialization/run/run_instructions";
+import { rollupNoteFindings } from "./rollup_note";
+import { RENAMED_TABLE_RECLAIM } from "./materialization/domain/table_name";
 
 const packages = tempBuildPlanPackages();
 let restore: (() => void) | undefined;
@@ -97,13 +99,14 @@ describe("a rollup's name= places its table", () => {
       expect(findingsOf(compiled)).toEqual([]);
    });
 
-   it("fails namespace= in any case, with or without other keys, beside name=, or reading the environment (rollup-invalid)", async () => {
-      for (const placement of [
-         'namespace="analytics"',
-         'Namespace="analytics"',
-         'NAMESPACE="analytics" freshness.window="1h"',
-         'namespace="analytics" name="analytics.t"',
-         "namespace=@env.NS",
+   it("fails namespace= in any case, with or without other keys, or beside name= (rollup-retired-key)", async () => {
+      for (const [placement, code] of [
+         ['namespace="analytics"', "rollup-retired-key"],
+         ['Namespace="analytics"', "rollup-retired-key"],
+         ['NAMESPACE="analytics" freshness.window="1h"', "rollup-retired-key"],
+         ['namespace="analytics" name="analytics.t"', "rollup-retired-key"],
+         // A note that reads the environment fails as that first.
+         ["namespace=@env.NS", "rollup-invalid"],
       ]) {
          const { compiled } = await compile(
             `source: orders is ${ROWS} extend {
@@ -114,7 +117,7 @@ describe("a rollup's name= places its table", () => {
          );
          expect([placement, findingsOf(compiled)]).toEqual([
             placement,
-            [["rollup-invalid", "orders.total"]],
+            [[code, "orders.total"]],
          ]);
       }
       const { compiled } = await compile(
@@ -125,14 +128,29 @@ describe("a rollup's name= places its table", () => {
 `,
       );
       const message = (compiled.annotationFindings ?? []).find(
-         (f) => f.code === "rollup-invalid",
+         (f) => f.code === "rollup-retired-key",
       )?.message;
       expect(message).toContain(
          'has namespace="analytics", which is retired: write name="analytics.by_category" in its place.',
       );
+      expect(message).toContain(RENAMED_TABLE_RECLAIM);
+      // Not only the constant: the guidance itself reaches the message.
       expect(message).toContain(
-         "the table is renamed: it is rebuilt once under the new name, and the old one is dropped once the new one serves",
+         "or a later one, reclaims the old one under the rename rule (docs/materialization.md#the-rename-rule)",
       );
+   });
+
+   it("reads a -namespace deletion as declaring nothing, as on every route", () => {
+      expect(
+         rollupNoteFindings('#(rollup) grain=["x"] -namespace').map(
+            (f) => f.code,
+         ),
+      ).toEqual([]);
+      expect(
+         rollupNoteFindings('#(rollup) grain=["x"] namespace="n"').map(
+            (f) => f.code,
+         ),
+      ).toEqual(["rollup-retired-key"]);
    });
 
    it("builds the namespace= rewrite in its schema, under the new leaf", async () => {
@@ -161,7 +179,6 @@ describe("a rollup's name= places its table", () => {
          "two leaves at one grain",
          'name="a.t"\n  #(rollup) grain=["category"] name="a.u"',
       ],
-      ["both name= and namespace=", 'name="a.t" namespace="a"'],
    ] as const) {
       it(`fails the load for ${label}`, async () => {
          const { compiled } = await compile(

@@ -79,8 +79,8 @@ interface Fixture {
     */
    hostManifest(entries: Record<string, unknown>): Promise<void>;
    /**
-    * Write `model` over the package's model and reload it in place, as an
-    * edit does: the models recompile, and no table is bound again.
+    * Write `model` over the package's model and reload the package, as a
+    * watch-mode save does: the edit loads through the load gates.
     */
    editModel(model: string): Promise<void>;
    dispose(): Promise<void>;
@@ -259,7 +259,7 @@ async function fixture(
             path.join(loaded.getPackagePath(), "m.malloy"),
             edited,
          );
-         await loaded.reloadAllModels({});
+         await env.getPackage(parsePackageName(PKG), true);
       },
       hostManifest: async (entries) => {
          const location = path.join(root, `host-${Date.now()}.json`);
@@ -966,7 +966,7 @@ source: flights is warehouse.table('public.flights') extend {
          expect(served.servedFrom).toBe("database");
       });
 
-      it("answers live once a reload moves the primary key, with no rebind", async () => {
+      it("answers as live does once a reload moves the primary key and rebinds the manifest", async () => {
          await f.editModel(model("alt_id"));
          const answer = await f.query(SEG);
          // Live's own answer over a key the data holds twice: it counts
@@ -977,9 +977,10 @@ source: flights is warehouse.table('public.flights') extend {
             { carrier: "AA", flight_count: 1, seg_miles: 300 },
             { carrier: "UA", flight_count: 2, seg_miles: 500 },
          ]);
-         expect(answer.servedFrom).toBeUndefined();
-         // The table was built under the key the model declared then.
-         expect(answer.reasons).toContain("NOT_BUILT");
+         // The reload binds the host's manifest again: its tables serve,
+         // but never the rollup checked under the key the model declared
+         // then.
+         expect(answer.servedBy).not.toBe("rollup");
       });
    },
 );
@@ -1034,7 +1035,7 @@ source: flights is warehouse.table('public.flights') extend {
          expect(served.servedFrom).toBe("database");
       });
 
-      it("answers live once a reload moves the primary key, with no rebuild", async () => {
+      it("answers as live does once a reload moves the primary key, with no rebuild", async () => {
          await f.editModel(model("alt_id"));
          const answer = await f.query(SEG);
          // Live's own answer over a key the data holds twice (see above).
@@ -1042,9 +1043,11 @@ source: flights is warehouse.table('public.flights') extend {
             { carrier: "AA", flight_count: 1, seg_miles: 300 },
             { carrier: "UA", flight_count: 2, seg_miles: 500 },
          ]);
-         expect(answer.servedFrom).toBeUndefined();
-         // The table was built under the key the model declared then.
-         expect(answer.reasons).toContain("NOT_BUILT");
+         // The reload keeps the tables the run bound (a watched package's
+         // reload rebinds what it served), but never the rollup checked
+         // under the key the model declared then.
+         expect(answer.servedFrom).toBe("database");
+         expect(answer.servedBy).not.toBe("rollup");
       });
    },
 );

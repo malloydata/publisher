@@ -37,13 +37,16 @@ import {
    internalErrorToHttpError,
    type ErrorKind,
 } from "../errors";
+import { errorCodeOf } from "../error_code";
 import { logger, traceIdOf } from "../logger";
+import { emitEvent, eventsEnabled } from "./logs/events";
+import { queryEventAttributes } from "./logs/query_event";
 import type {
    StorageRead,
    StorageReadOutcome,
    StorageReadUnavailable,
 } from "./storage_read";
-import { redactConnectionSecretShapes } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import { settings } from "../settings";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
 import { readQueryFieldReads } from "./classification";
@@ -399,6 +402,11 @@ interface AccessPath {
       mode?: string;
       /** What the answer was measured on: `table`, or `live`. */
       measuredOn?: "table" | "live";
+      /**
+       * A table that answered is past its freshness window and within its
+       * bound: served, marked stale (docs/inputs.md, §5).
+       */
+      stale?: true;
    };
    considered: AccessPathCandidate[];
 }
@@ -430,6 +438,7 @@ export function accessPathOf(report: {
       via?: string;
       mode?: string;
       measuredOn?: string;
+      stale?: boolean;
    };
    considered: readonly {
       tableId: string;
@@ -473,6 +482,7 @@ export function accessPathOf(report: {
          report.servedBy.measuredOn === "live"
             ? { measuredOn: report.servedBy.measuredOn }
             : {}),
+         ...(report.servedBy.stale === true ? { stale: true as const } : {}),
       },
       considered: report.considered.map((c) => ({
          tableId: c.tableId,
@@ -557,19 +567,27 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
    storageReadUnavailable?: StorageReadUnavailable;
    /** The refusal's message, on a non-ok outcome. Never a gate's detail: the route already redacts those. */
    error?: string;
+   /** The refusal's code on a non-ok outcome (error_code.ts): its kind, a driver's code, or its class. Never its message, so it is what the logs store keeps. */
+   errorCode?: string;
 }
 
 /**
- * Emit one record: a logger line at `info` with `event: "access"`, and the
- * same facts as attributes on the active span when there is one.
+ * Emit one record: a logger line at `info` with `event: "access"`, the same
+ * facts as attributes on the active span when there is one, and a
+ * `publisher.query` event for the logs store, which carries the record
+ * without its `#(secure)` given values (logs/query_event.ts).
  */
 export function emitAccessRecord(record: AccessRecord): void {
-   logAccessRecord(record);
    setAccessSpanAttributes(record);
+   writeAccessRecord(record);
 }
 
-function logAccessRecord(record: AccessRecord): void {
+/** The record's log line and its `publisher.query` event: everything but the span. */
+function writeAccessRecord(record: AccessRecord): void {
    logger.info("Access record", record);
+   if (eventsEnabled()) {
+      emitEvent("publisher.query", queryEventAttributes(record));
+   }
 }
 
 /** The `publisher.access.*` attributes of `record`, on the active span. */
@@ -664,9 +682,7 @@ function recordedErrorText(error: unknown, answered: string): string {
    const text = ANSWERED_TEXT_KINDS.has(errorKind(error))
       ? answered
       : // Driver errors quote connection config back; the record is a log line.
-        redactConnectionSecretShapes(
-           String((error as Error)?.message ?? error),
-        );
+        redactSecrets(String((error as Error)?.message ?? error), "operator");
    return text.slice(0, MAX_RECORDED_ERROR_CHARS);
 }
 
@@ -708,8 +724,9 @@ function emitBestEffort(
 
 /**
  * Run one request and emit exactly one access record for it, the only place
- * one is emitted: `ok` when `run` resolves, `cancelled` when `signal` aborted,
- * else the outcome the error maps to. A route wraps its whole request,
+ * one is emitted: `cancelled` when `signal` aborted (whether `run` then
+ * resolved or failed), `ok` when `run` resolves, else the outcome the error
+ * maps to. A route wraps its whole request,
  * pre-model steps included, so a refusal before the model is recorded too.
  */
 export async function withAccessRecord<T>(
@@ -739,6 +756,7 @@ export async function withAccessRecord<T>(
                : { outcome: outcomeOf(error, status), status }),
             durationMs: durationMs(),
             error: recordedErrorText(error, json.message),
+            errorCode: errorCodeOf(error),
          };
       });
       throw error;
@@ -746,13 +764,23 @@ export async function withAccessRecord<T>(
    // Read now, so a record held back for its storage read still says how
    // long the request took.
    const tookMs = durationMs();
+   // A run that finished after its client left answered nobody: cancelled,
+   // as a run that failed for it is.
+   const gone = signal?.aborted === true;
    const okRecord = (storageRead?: StorageReadOutcome): AccessRecord => ({
       event: "access",
       ...base,
       ...(audit.version ? { version: audit.version } : {}),
       ...audit.summary,
-      outcome: "ok",
-      status: 200,
+      ...(gone
+         ? {
+              outcome: "cancelled" as const,
+              status: 499,
+              // As a run that failed for it records them.
+              error: "Query cancelled: client disconnected",
+              errorCode: "query_cancelled",
+           }
+         : { outcome: "ok" as const, status: 200 }),
       durationMs: tookMs,
       ...(audit.servedFrom !== undefined
          ? { servedFrom: audit.servedFrom }
@@ -785,11 +813,11 @@ export async function withAccessRecord<T>(
       const written = Promise.race([pending, timedOut]).then(
          (outcome) => {
             clearTimeout(timer);
-            emitBestEffort(() => okRecord(outcome), logAccessRecord);
+            emitBestEffort(() => okRecord(outcome), writeAccessRecord);
          },
          () => {
             clearTimeout(timer);
-            emitBestEffort(() => okRecord(), logAccessRecord);
+            emitBestEffort(() => okRecord(), writeAccessRecord);
          },
       );
       pendingRecords.add(written);

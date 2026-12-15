@@ -145,23 +145,17 @@ function boundAtPin(
    plan: IndexGuardPlan | undefined,
 ): boolean {
    const { snapshot } = pinned;
-   const withdrawn = snapshot.withdrawn;
    if (
       snapshot.bindings.some(
          (b) =>
             (b.kind === "materialize" || b.kind === "persist") &&
-            (b.sourceIDs ?? []).includes(sourceID) &&
-            !withdrawn?.has(b.virtualHandle),
+            (b.sourceIDs ?? []).includes(sourceID),
       )
    ) {
       return true;
    }
    const entityId = plan?.plannedEntityId(sourceID);
-   return (
-      entityId !== undefined &&
-      entityId in snapshot.entries &&
-      !withdrawn?.has(entityId)
-   );
+   return entityId !== undefined && entityId in snapshot.entries;
 }
 
 /**
@@ -195,6 +189,8 @@ export async function unbuiltIndexSource(args: {
    // does not hold (a host may build elsewhere): never claimed here.
    return {
       sourceName: name,
-      unbuiltReason: args.plan?.refused(sourceID) ? "refused" : "unbuilt",
+      unbuiltReason: args.plan?.refused(sourceID)
+         ? "refused"
+         : "awaiting_build",
    };
 }

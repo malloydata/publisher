@@ -152,7 +152,9 @@ describe("R-13: the upstream column types in the content address", () => {
    });
 
    it("folds a table that could not be read as a stable value, apart from any read", () => {
-      const failed: UpstreamSchemaReadings = { [T]: { unread: "read_failed" } };
+      const failed: UpstreamSchemaReadings = {
+         [T]: { unread: "connection_failed" },
+      };
       expect(address("by_cat", failed)).toBe(address("by_cat", failed));
       expect(address("by_cat", failed)).not.toBe(
          address("by_cat", readingsWith("INTEGER")),

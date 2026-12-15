@@ -256,7 +256,7 @@ source: fresh is orders extend { dimension: two is id * 2 }
          },
       ]);
    });
-   it("fails the load, on its own route, for a fallback outside live and stale_ok, before the rewrite", async () => {
+   it("fails the load, on its own route, for a fallback outside live and refuse, before the rewrite", async () => {
       const s = await scan({
          "m.malloy": `#@ persist storage="lake" freshness.fallback="fail"
 source: retired_rows is pg.table('public.orders') -> { select: id }
@@ -272,12 +272,12 @@ source: kept is pg.table('public.orders') -> { select: id }
          [
             "persist-invalid",
             1,
-            '#@ persist on retired_rows: `freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "stale_ok"',
+            '#@ persist on retired_rows: `freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "refuse"',
          ],
          [
             "materialize-invalid",
             4,
-            "#(materialize) on bogus_rows: has a freshness.fallback= that is not one of live, stale_ok",
+            "#(materialize) on bogus_rows: has a freshness.fallback= that is not one of live, refuse",
          ],
       ]);
    });
@@ -1085,9 +1085,14 @@ ${rows}
          ],
       ]) {
          const r = await rewrite(`#(extract) into="credible.orders" ${keys}`);
+         // A property name that is not plain names the rename, at its note.
+         const rename =
+            code === "query-metadata-invalid"
+               ? "; rename it to a plain name: a letter or underscore, then letters, digits and underscores"
+               : "";
          expect([keys, r.findings.map((f) => [f[0], f[2]])]).toEqual([
             keys,
-            [[code, `#(extract) on orders: ${problem}`]],
+            [[code, `#(extract) on orders: ${problem}${rename}`]],
          ]);
          expect([keys, materializeReason(keys)]).toEqual([
             keys,

@@ -4,7 +4,7 @@
 /**
  * Stored sources chained over an extract's reader, on a real server: a
  * `#@ persist` base over the reader and an extension that persists by its
- * own `persist` are refused as `persist-not-built` (reason
+ * own `persist` are refused as `materialize-not-built` (reason
  * `extract_reader_stored`); an extension that
  * writes only `#@ name=` over that base is refused as `upstream_unread`,
  * since its build would read the base's generation-less extract address,
@@ -149,8 +149,8 @@ describe.skipIf(!url)("stored sources chained over an extract's reader", () => {
       const plan = (await (await fetch(`${api()}/build-plan`)).json()) as {
          sources?: Record<string, unknown>;
       };
-      // A keyed `#@ persist` on a source warns for one release; it is
-      // read apart from the refusals.
+      // A keyed `#@ persist` on a source warns `deprecated-persist-keys`;
+      // it is read apart from the refusals.
       const deprecated = (pkg.warnings ?? [])
          .filter((w) => w.code === "deprecated-persist-keys")
          .map((w) => w.subject ?? "")
@@ -168,7 +168,8 @@ describe.skipIf(!url)("stored sources chained over an extract's reader", () => {
          planned: Object.keys(plan.sources ?? {}).sort(),
          pext:
             (pkg.warnings ?? []).find(
-               (w) => w.subject === "pext" && w.code === "persist-not-built",
+               (w) =>
+                  w.subject === "pext" && w.code === "materialize-not-built",
             )?.message ?? "",
       };
    }
@@ -275,9 +276,10 @@ describe.skipIf(!url)("stored sources chained over an extract's reader", () => {
    it("refuses each stored source alone, builds only the extract, and answers every source from its current generation", async () => {
       const expected = {
          warnings: [
-            ["pbase", "persist-not-built", "extract_reader_stored"],
-            ["pctl", "persist-not-built", "extract_reader_stored"],
-            ["pext", "persist-not-built", "upstream_unread"],
+            // `#@ persist` on a source is `#(materialize)`'s synonym.
+            ["pbase", "materialize-not-built", "extract_reader_stored"],
+            ["pctl", "materialize-not-built", "extract_reader_stored"],
+            ["pext", "materialize-not-built", "upstream_unread"],
          ],
          deprecated: ["pctl", "pext"],
          planned: ["st_q@m.malloy"],

@@ -32,6 +32,15 @@ import {
    type SpawnedServer,
 } from "../../harness/spawn_server";
 
+/**
+ * A 409's reason as 0.24.x named it: an extract's refusal answers
+ * SOURCE_REFUSED since 0.25.0, its old reason kept on detail.legacyReason.
+ */
+function legacyOr(body: unknown): unknown {
+   const b = body as { reason?: unknown; detail?: { legacyReason?: unknown } };
+   return b?.detail?.legacyReason ?? b?.reason;
+}
+
 setDefaultTimeout(300_000);
 
 const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
@@ -250,8 +259,11 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          headers: { "content-type": "application/json" },
          body: JSON.stringify({ name: pkg, manifestLocation: file }),
       });
-      const body = (await res.json()) as { manifestBindingStatus?: string };
-      expect([res.status, body.manifestBindingStatus]).toEqual([200, "bound"]);
+      expect(res.status).toBe(200);
+      const state = (await (await fetch(`${api(pkg)}/status`)).json()) as {
+         manifestBindingStatus?: string;
+      };
+      expect(state.manifestBindingStatus).toBe("bound");
    }
 
    beforeAll(async () => {
@@ -498,7 +510,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          "hosted.malloy",
          "run: orders -> { aggregate: n }",
       );
-      expect([before.status, before.body.reason]).toEqual([
+      expect([before.status, legacyOr(before.body)]).toEqual([
          409,
          "EXTRACT_AWAITING_BUILD",
       ]);

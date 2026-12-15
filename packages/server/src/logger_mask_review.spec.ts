@@ -12,7 +12,9 @@ import { describe, expect, it } from "bun:test";
 import { Writable } from "stream";
 import winston from "winston";
 import { guardedEntries, maskedForLog, publisherLogFormat } from "./logger";
-import { redactSignedUrlParams } from "./pg_helpers";
+import { REDACTION_PASSES_FOR_TESTS } from "./redaction";
+
+const { redactSignedUrlParams } = REDACTION_PASSES_FOR_TESTS;
 
 const SECRET = "deadbeef1234";
 const SIGNED = `https://b.s3.amazonaws.com/k?X-Amz-Credential=AKIAX&X-Amz-Signature=${SECRET}`;

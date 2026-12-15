@@ -31,8 +31,18 @@ export const EXTERNALS: readonly string[] = [
    "pg-native",
    "@malloydata/db-snowflake",
    "@malloydata/db-sqlserver",
+   // The connector's own mssql (and its tedious): the session broker's pool
+   // subclasses mssql's, and mssql matches parameter types by identity, so
+   // the server and the connector must load the one copy.
+   "mssql",
+   "tedious",
    "@malloydata/db-trino",
    "@malloydata/db-databricks",
+   // The driver db-databricks installs, which nobody declares: an extract's
+   // build reads a Databricks origin on a session of its own through it
+   // (src/service/extracts/databricks_build_session.ts). Declaring it would
+   // re-hoist apache-arrow across the lockfile.
+   "@databricks/sql",
    "@google-cloud/storage",
    "@azure/identity",
    "@azure/storage-blob",

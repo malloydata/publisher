@@ -16,6 +16,7 @@
 
 import { errorCodeOf } from "../../../error_code";
 import { leafKey } from "../domain/physical_table";
+import { plansAnyTable } from "../domain/one_plan";
 import {
    BadRequestError,
    BuildInstructionsInvalidError,
@@ -29,7 +30,7 @@ import {
    PackageVersionError,
    UnconfiguredConnectionError,
 } from "../../../errors";
-import { quoteTablePath, UnquotableIdentifierError } from "../../quoting";
+import { TablePath, UnquotableIdentifierError } from "../../quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
 import type { MaterializationMode } from "../../../materialization_metrics";
@@ -66,7 +67,9 @@ import {
    MalformedLedgerEntry,
    ManifestEntry,
    ManifestReference,
+   MergeKeyNotUnique,
    RefusedSource,
+   SourceFailure,
 } from "../domain/types";
 import {
    BuildRunFailedError,
@@ -75,8 +78,21 @@ import {
    withFailedRunManifest,
 } from "./build_failure_class";
 import { autoExtractOrders } from "./extract_auto_orders";
-import { buildExtracts, type StoredRead } from "./extract_build";
-import { ExtractBuildRefusedError } from "./extract_build_errors";
+import {
+   extractBuilder,
+   type ExtractNode,
+   type StoredRead,
+} from "./extract_build";
+import type { MechanismBuilder } from "./run_walk";
+import type {
+   InstructedBuildOptions,
+   StoredSoFar,
+} from "./materialization_instructed_run";
+import {
+   ExtractBuildRefusedError,
+   ExtractCallerDependentError,
+} from "./extract_build_errors";
+import { EXTRACT_GATE_REFUSAL } from "../domain/gate_refusal";
 import type {
    ExtractBuildOrder,
    PlannedExtract,
@@ -125,7 +141,6 @@ import {
    declaredFreshnessIndex,
    pastDeclaredWindow,
    stampDataAsOf,
-   stampDeclaredFreshness,
 } from "./freshness_stamp";
 import {
    deriveSelfInstructions,
@@ -141,6 +156,7 @@ import { TableClaims } from "./table_claims";
 import { uncarryLostTables, uncarryUnownedTables } from "./table_ownership";
 import { isRollupOrigin } from "../domain/table_plans";
 import { readRunHistory } from "../../versions/run_history";
+import { withSessionScope } from "../../sessions/scope";
 
 /** What a run is asked to do: createMaterialization's options, resolved. */
 export interface RunBuildOptions {
@@ -344,7 +360,7 @@ async function storedReadFor(
    run: Pick<RunScope, "startedAt" | "orchestrated">,
    target: RunTarget,
    derived: RunInstructions,
-   built: InstructedBuildResult,
+   built: Pick<InstructedBuildResult, "entries" | "readFrom">,
 ): Promise<StoredRead> {
    const p = order.planned;
    const upstreams = p.storedUpstreams ?? [];
@@ -371,6 +387,9 @@ async function storedReadFor(
    }
    const answered = await target.pkg.storedReadOf(p, built.entries);
    if ("notAnswered" in answered) {
+      if (answered.code === EXTRACT_GATE_REFUSAL) {
+         throw new ExtractCallerDependentError(answered.notAnswered);
+      }
       throw new ExtractBuildRefusedError(
          `${answered.notAnswered}: it is built over its stored upstreams' tables, never from the origin's raw rows`,
       );
@@ -379,9 +398,12 @@ async function storedReadFor(
    if (problem) throw new ExtractBuildRefusedError(problem);
    // Each table's anchor, as the run stamps it: its build's start, or the
    // oldest table that build read; a carried table keeps its own.
-   const anchors = stampDeclaredFreshness(
+   const anchors = stampDataAsOf(
       built.entries,
-      declaredFreshnessIndex(target.pkg.getBuildPlan()),
+      declaredFreshnessIndex(
+         target.pkg.getBuildPlan({ mechanism: "stored" }),
+         target.pkg.getExtractPlan?.(),
+      ),
       new Set(Object.keys(derived.carried)),
       new Date(run.startedAt),
       built.readFrom,
@@ -467,6 +489,18 @@ function runQueryContext(run: RunScope): QueryContext {
    };
 }
 
+/**
+ * Whether the package the run builds serves an older model than its files
+ * (its last reload refused them), which a plan derived from those files is
+ * not the package's, as for a connection edit's re-derivation. A version's
+ * files never change.
+ */
+function servesOlderModel(run: RunScope, target: RunTarget): () => boolean {
+   return () =>
+      target.versionId === undefined &&
+      target.environment.getRefusedReloads().has(run.packageName);
+}
+
 /** What a run's failure handling reads, set as the run goes. */
 interface RunState {
    markedShared: boolean;
@@ -509,6 +543,12 @@ interface RunInstructions {
    rebuiltToVerify?: ReadonlySet<string>;
    /** The extract generations the run builds, in the extract lane. */
    extracts: ExtractBuildOrder[];
+   /**
+    * A standalone run of named sources: every entry of the most recent
+    * manifest it neither builds nor carries itself (extracts included),
+    * carried forward as it is, so what serves keeps serving. Empty otherwise.
+    */
+   untouched?: Record<string, ManifestEntry>;
 }
 
 /** What the instructed build returned. */
@@ -659,7 +699,20 @@ export class MaterializationService {
                   );
                },
             }).run(...args),
-         buildOneSource: (options) => buildSource(options),
+         // A build's statements go in its database's `build` lane. The build's
+         // own signal stays the build's: its cleanup (a staging table's
+         // DROP, the swap) must still run after a cancel, which a scope
+         // signal would refuse; `signal: undefined` keeps a caller's out too.
+         buildOneSource: (options) =>
+            withSessionScope(
+               {
+                  lane: "build",
+                  path: "build",
+                  reservations: new Map(),
+                  signal: undefined,
+               },
+               () => buildSource(options),
+            ),
          dropManifestEntries: (...args) =>
             this.reclaimer.dropManifestEntries(...args),
          commitManifest: (...args) => this.committer.commit(...args),
@@ -679,6 +732,11 @@ export class MaterializationService {
     */
    protected get runningAbortControllers(): Map<string, AbortController> {
       return this.lifecycle.runningAbortControllers;
+   }
+
+   /** Runs in this process from hand-off until they settle (see RunLifecycle.runsInFlight). */
+   get runsInFlight(): number {
+      return this.lifecycle.runsInFlight;
    }
 
    private runInBackground(
@@ -880,7 +938,10 @@ export class MaterializationService {
          versions,
          orchestrated,
          buildInstructions,
+         sourceNames,
       } = await this.resolveRunTarget(environmentName, packageName, options);
+      // The names it builds, as the plan names them.
+      options = { ...options, sourceNames };
 
       // The slot the run holds while it is active. An auto-run of a `scope:
       // package` package writes the tables every version shares, so one runs
@@ -1048,10 +1109,22 @@ export class MaterializationService {
             `Version ${version} of package ${packageName} is not its latest, and the package's materialization scope is "package": its versions share the package's tables, so an auto-run of this version would rebuild what latest serves. Build latest, give each version tables of its own with "materialization": { "scope": "version" } in publisher.json, or pass buildInstructions to build into tables you name.`,
          );
       }
-      // An extract plan still being made refuses the run before it starts,
-      // retryably (503, Retry-After): a standalone run builds the extracts
-      // it names, and instructions are checked against it.
-      pkg.getExtractPlan?.();
+      // The one plan, extracts included. One whose extracts are still being
+      // planned refuses the run before it starts, retryably (503,
+      // Retry-After): a standalone run builds the extracts it names, and
+      // instructions are checked against them.
+      const plan = pkg.getBuildPlan();
+      // A standalone run of named sources builds only what it names: a name
+      // the package does not declare would build nothing and read as done.
+      // A persisted view or query may be named as its author wrote it.
+      const sourceNames =
+         !orchestrated && options.sourceNames?.length
+            ? declaredSourceNames(
+                 options.sourceNames,
+                 pkg.isBuildPlanUnavailable() ? null : plan,
+                 packageName,
+              )
+            : options.sourceNames;
       if (orchestrated) {
          // Validate against the plan the run will build from: a connection
          // edit re-derives it (build_plan_connection_refresh.spec.ts), and so
@@ -1067,9 +1140,11 @@ export class MaterializationService {
                `The build plan of package ${packageName} could not be derived, so the build instructions cannot be checked against it. Reload the package to derive it again.`,
             );
          }
+         // Stored entries alone: an extract's instruction names the
+         // destination that is its own to name.
          buildInstructions = ignoringManagedDestinations(
             buildInstructions!,
-            pkg.getBuildPlan(),
+            pkg.getBuildPlan({ mechanism: "stored" }),
             environment,
             packageName,
          );
@@ -1083,13 +1158,23 @@ export class MaterializationService {
          if (split.problems.length > 0) {
             throw new BuildInstructionsInvalidError(split.problems.join("; "));
          }
+         if (split.generationAliases > 0) {
+            logger.warn(
+               "An extract's build instruction named its generation as extract.generation. Deprecated: send BuildInstruction.generation",
+               { packageName, count: split.generationAliases },
+            );
+            recordDeprecatedUsage(
+               "extract_generation",
+               split.generationAliases,
+            );
+         }
          // Before the plan's checks, which a run of extracts alone skips: no
          // run may carry a retired ledger entry past this point.
          refuseRetiredLedgerPlaces(options.ledger);
          // A run of extracts alone needs no stored-table plan.
          if (split.extracts.length === 0 || split.others.length > 0) {
             validateInstructions(
-               pkg.getBuildPlan(),
+               pkg.getBuildPlan({ mechanism: "stored" }),
                split.others,
                options.ledger,
                options.reseed ?? false,
@@ -1129,6 +1214,7 @@ export class MaterializationService {
          versions,
          orchestrated,
          buildInstructions,
+         sourceNames,
       };
    }
 
@@ -1370,26 +1456,14 @@ export class MaterializationService {
                   : {}),
             },
          );
-         // What earlier deltas found missing, from the manifest bound now;
-         // a delta or skip carries it until a rebuild.
          if (incremental) {
-            const bound = pkg.boundTables?.();
-            incremental.priorLateRows = bound?.boundLateRows();
-            incremental.noteIncrementalCheck = (sourceEntityId, finding) =>
-               pkg.noteIncrementalCheck?.(sourceEntityId, finding);
-            incremental.boundEntries = bound?.boundIncrementalEntries();
-            // Standalone only: which build of its parent's table each
-            // incremental extension last read, when the local ledger store
-            // cannot say. A caller's ledger carries it (incremental_build.ts).
-            if (opts.ledger === undefined) {
-               incremental.boundParentReads = bound?.boundParentReads();
-            }
+            withBoundTables(incremental, pkg, opts.ledger === undefined);
          }
 
-         const derived = await this.deriveRunInstructions(
+         const derived = await this.withUntouchedCarried(
             run,
             target,
-            incremental,
+            await this.deriveRunInstructions(run, target, incremental),
          );
          const { instructions } = derived;
          await this.claimRunTables(run, target, instructions, state);
@@ -1430,18 +1504,14 @@ export class MaterializationService {
             instructions.map((instruction) => instruction.sourceEntityId),
          );
 
-         const built = await this.withExtractBuilds(
+         const built = await this.runInstructedBuild(
             run,
             target,
             derived,
-            await this.runInstructedBuild(
-               run,
-               target,
-               derived,
-               incremental,
-               state,
-            ),
+            incremental,
+            state,
          );
+         await this.replanWhereDefinitionChanged(run, target, built.failures);
          // The warehouse may have moved since the package's plan was
          // derived (a `name=` schema created after the load): a source this
          // run's plan built that the package's plan refused would serve
@@ -1466,6 +1536,13 @@ export class MaterializationService {
             // Each source's reason on the failed run's manifest, as a
             // committed run names them.
             const failed = failedRunManifestOf(err);
+            if (failed && state.target) {
+               await this.replanWhereDefinitionChanged(
+                  run,
+                  state.target,
+                  failed.failures,
+               );
+            }
             if (failed) {
                // failedRunManifestOf found it on an error that carries one.
                const relative = packageRelativeRun(
@@ -1583,8 +1660,10 @@ export class MaterializationService {
          environmentId,
          packageName,
          runId: id,
+         // Stored entries alone: an extract's generations are reclaimed by
+         // the generational rule (reclaimer.ts), never as write targets.
          targets: writeTargetsFor(
-            pkg.getBuildPlan(),
+            pkg.getBuildPlan({ mechanism: "stored" }),
             state.buildsStarted
                .filter((b) => !b.authorNamed)
                .map((b) => b.instruction),
@@ -1643,8 +1722,7 @@ export class MaterializationService {
                  compileRunPlan(pkg, signal, packageName),
               );
 
-      // A `#@ persist` source Malloy's build walk did not plan fails the
-      // package's load (`persist-not-materializable`), so a package that
+      // An invalid annotation fails the package's load, so a package that
       // reaches a run has none: one source's mistake never refuses the
       // whole run. What can reach one is the files on disk changed since the
       // load: a save the load refused (the package serves its last good
@@ -1744,6 +1822,7 @@ export class MaterializationService {
             id,
             reader,
          );
+
          // Each incremental source's newest entry, over the bound
          // manifest's: a run of some sources binds a manifest naming only
          // those, while an extension's last read and its parent's last
@@ -1771,7 +1850,9 @@ export class MaterializationService {
          let recheck: Record<string, BuildInstruction>;
          let confirmExists: Record<string, BuildInstruction>;
          let advanced: Record<string, ManifestEntry>;
-         const freshness = declaredFreshnessIndex(pkg.getBuildPlan());
+         const freshness = declaredFreshnessIndex(
+            pkg.getBuildPlan({ mechanism: "stored" }),
+         );
          // Each table it keeps (carried, or advanced by a delta), held to
          // its contract as it is now: one altered since the bind is
          // rebuilt in full, never carried and built over; an advanced one
@@ -1807,7 +1888,12 @@ export class MaterializationService {
                   },
                   {
                      forceRefresh: opts.forceRefresh ?? false,
+                     // A stored table whose entry has no anchor (built
+                     // before tables were stamped) is rebuilt too, window
+                     // or none: every stored entry carries its dataAsOf.
                      pastWindow: (sourceEntityId, prior) =>
+                        (prior.extract === undefined &&
+                           prior.dataAsOf === undefined) ||
                         pastDeclaredWindow(
                            prior,
                            freshness.factsAt(sourceEntityId),
@@ -1873,6 +1959,37 @@ export class MaterializationService {
          renamed,
          ...(rebuiltToVerify ? { rebuiltToVerify } : {}),
          extracts: await this.extractOrders(run, target),
+      };
+   }
+
+   /**
+    * `derived`, with what a standalone run of named sources leaves untouched
+    * (`RunInstructions.untouched`): it writes a whole manifest all the same,
+    * so every entry of the most recent one it neither builds nor carries is
+    * carried forward as it is. Any other run is returned as it is.
+    */
+   private async withUntouchedCarried(
+      run: RunScope,
+      target: RunTarget,
+      derived: RunInstructions,
+   ): Promise<RunInstructions> {
+      const { id, packageName, opts, orchestrated } = run;
+      if (orchestrated || !opts.sourceNames?.length) return derived;
+      const prior = await this.committer.mostRecentEntries(
+         target.environmentId,
+         packageName,
+         id,
+         target.reader,
+      );
+      return {
+         ...derived,
+         untouched: untouchedEntries(
+            prior,
+            derived.carried,
+            derived.instructions,
+            derived.extracts,
+            target,
+         ),
       };
    }
 
@@ -1955,7 +2072,10 @@ export class MaterializationService {
                instructions,
                {
                   supersede: true,
-                  targets: writeTargetsFor(pkg.getBuildPlan(), instructions),
+                  targets: writeTargetsFor(
+                     pkg.getBuildPlan({ mechanism: "stored" }),
+                     instructions,
+                  ),
                },
             );
          }
@@ -1981,7 +2101,10 @@ export class MaterializationService {
             instructions,
             {
                supersede: false,
-               targets: writeTargetsFor(pkg.getBuildPlan(), instructions),
+               targets: writeTargetsFor(
+                  pkg.getBuildPlan({ mechanism: "stored" }),
+                  instructions,
+               ),
             },
          );
       } else if (!orchestrated && instructions.length > 0) {
@@ -1995,26 +2118,28 @@ export class MaterializationService {
             packageName,
             id,
             instructions,
-            writeTargetsFor(pkg.getBuildPlan(), instructions),
+            writeTargetsFor(
+               pkg.getBuildPlan({ mechanism: "stored" }),
+               instructions,
+            ),
          );
       }
    }
 
    /**
-    * `built` with the run's extract generations built beside it
-    * (extract_build.ts): each one's manifest entry or failure joins the
-    * run's. A run that wrote nothing at all, and failed something, fails
-    * as a run whose every source failed does.
+    * The builder of the run's extract generations (extract_build.ts), in
+    * the run's one walk (run_walk.ts): each built after the stored tables
+    * its query reads, over `stored`, the stored tables built or carried so
+    * far, beneath what a run of named sources leaves untouched.
     */
-   private async withExtractBuilds(
+   private extractBuilderFor(
       run: RunScope,
       target: RunTarget,
       derived: RunInstructions,
-      built: InstructedBuildResult,
-   ): Promise<InstructedBuildResult> {
-      if (derived.extracts.length === 0) return built;
+      stored: StoredSoFar,
+   ): MechanismBuilder {
       const { environment } = target;
-      const extracts = await buildExtracts(derived.extracts, {
+      const builder = extractBuilder(derived.extracts, {
          environment,
          managedSchemas: async (connection) =>
             new Set(
@@ -2025,6 +2150,12 @@ export class MaterializationService {
                ].map((s) => s.toLowerCase()),
             ),
          originConnection: (name) => target.pkg.getMalloyConnection(name),
+         ...(target.pkg.extractPackageFilesChanged
+            ? {
+                 packageFilesChanged: (planned) =>
+                    target.pkg.extractPackageFilesChanged!(planned),
+              }
+            : {}),
          ...(target.pkg.describeExtractOrigin
             ? { describeOrigin: target.pkg.describeExtractOrigin }
             : {}),
@@ -2034,40 +2165,101 @@ export class MaterializationService {
          // base; a host's run fails it, and the host reseeds.
          reseedInRun: !run.orchestrated,
          storedRead: (order) =>
-            storedReadFor(order, run, target, derived, built),
+            storedReadFor(order, run, target, derived, {
+               entries: { ...derived.untouched, ...stored.entries() },
+               readFrom: stored.readFrom(),
+            }),
          buildMetadata: {
             packageMaterialization: target.pkg.getMaterializationConfig(),
             context: runQueryContext(run),
          },
       });
-      const entries = { ...built.entries, ...extracts.entries };
-      const failures = { ...built.failures, ...extracts.failures };
-      if (
-         Object.keys(entries).length === 0 &&
-         Object.keys(extracts.failures).length > 0
-      ) {
-         throw withFailedRunManifest(
-            new BuildRunFailedError(
-               Object.values(failures)
-                  .map((f) => f.reason)
-                  .join("; "),
-               combineRetryable(
-                  Object.values(failures).map((f) => f.retryable),
-               ),
+      // An extract's reads of its origin go in the `build` lane: each node's
+      // build in a scope of its own (AsyncLocalStorage, so it is the async
+      // build that carries it), its reservations its own, as builds are
+      // serial.
+      return {
+         ...builder,
+         build: (node: ExtractNode) =>
+            withSessionScope(
+               {
+                  lane: "build",
+                  path: "extract",
+                  reservations: new Map(),
+                  signal: undefined,
+               },
+               () => builder.build(node),
             ),
-            { failures },
-         );
-      }
-      return { ...built, entries, failures };
+      };
    }
 
-   /** The instructed build of the run's sources, with its uniqueness ledger. */
+   /**
+    * The instructed build of the run's tables, of every mechanism, in one
+    * walk, with its uniqueness ledger. A run of named sources carries
+    * forward what it did not touch, beneath what it built. A run that wrote
+    * nothing at all, and failed an extract, fails as a run whose every
+    * source failed does.
+    */
    private async runInstructedBuild(
       run: RunScope,
       target: RunTarget,
       derived: RunInstructions,
       incremental: IncrementalRunContext | undefined,
       state: RunState,
+   ): Promise<InstructedBuildResult> {
+      let extracts: MechanismBuilder | undefined;
+      let built = await this.executeInstructedBuild(
+         run,
+         target,
+         derived,
+         incremental,
+         state,
+         derived.extracts.length === 0
+            ? undefined
+            : (stored) => {
+                 extracts = this.extractBuilderFor(
+                    run,
+                    target,
+                    derived,
+                    stored,
+                 );
+                 return [extracts];
+              },
+      );
+      if (derived.untouched && Object.keys(derived.untouched).length > 0) {
+         built = {
+            ...built,
+            entries: { ...derived.untouched, ...built.entries },
+         };
+      }
+      const extractFailures = extracts?.failures() ?? {};
+      if (
+         Object.keys(built.entries).length === 0 &&
+         Object.keys(extractFailures).length > 0
+      ) {
+         throw withFailedRunManifest(
+            new BuildRunFailedError(
+               Object.values(built.failures)
+                  .map((f) => f.reason)
+                  .join("; "),
+               combineRetryable(
+                  Object.values(built.failures).map((f) => f.retryable),
+               ),
+            ),
+            { failures: built.failures },
+         );
+      }
+      return built;
+   }
+
+   /** The instructed build of the run's tables (InstructedBuild.run). */
+   private async executeInstructedBuild(
+      run: RunScope,
+      target: RunTarget,
+      derived: RunInstructions,
+      incremental: IncrementalRunContext | undefined,
+      state: RunState,
+      otherBuilders: InstructedBuildOptions["otherBuilders"],
    ): Promise<InstructedBuildResult> {
       const { id, packageName, opts, signal, orchestrated } = run;
       const { environmentId, environment, pkg, compiled } = target;
@@ -2083,7 +2275,7 @@ export class MaterializationService {
       // source since (judged against tables bound after the served plan was
       // derived), and then holds no table for it.
       const refusedAtPlan = planRefusalOf(
-         pkg.getBuildPlan()?.sources ?? {},
+         pkg.getBuildPlan({ mechanism: "stored" })?.sources ?? {},
          target.planRefusals,
       );
       return await this.collaborators.executeInstructedBuild({
@@ -2106,7 +2298,9 @@ export class MaterializationService {
          ...(rebuiltToVerify ? { rebuiltToVerify } : {}),
          hostInstructed: orchestrated,
          freshness: (() => {
-            const index = declaredFreshnessIndex(pkg.getBuildPlan());
+            const index = declaredFreshnessIndex(
+               pkg.getBuildPlan({ mechanism: "stored" }),
+            );
             return {
                windowSecondsAt: (address: string) =>
                   index.factsAt(address)?.freshnessWindowSeconds,
@@ -2143,6 +2337,7 @@ export class MaterializationService {
             state.buildsStarted.push({ instruction, authorNamed });
             this.buildInFlight(run, instruction.physicalTableName);
          },
+         ...(otherBuilders ? { otherBuilders } : {}),
       });
    }
 
@@ -2155,16 +2350,43 @@ export class MaterializationService {
       target: RunTarget,
    ): Promise<void> {
       try {
-         // A plan derived from files the package's last reload refused is
-         // not the package's, as for a connection edit's re-derivation.
          await target.pkg.replanWhereRunPlans?.(target.plannedSourceIDs, {
-            isStale: () =>
-               target.versionId === undefined &&
-               target.environment.getRefusedReloads().has(run.packageName),
+            isStale: servesOlderModel(run, target),
          });
       } catch (err) {
          logger.warn(
             "Could not re-derive the build plan for the sources a run built that it refused",
+            {
+               packageName: run.packageName,
+               code: errorCodeOf(err),
+            },
+         );
+      }
+   }
+
+   /**
+    * See {@link RunTarget.pkg}'s `replanWhereDefinitionChanged`, for the
+    * sources `failures` reports `definition_changed`. Before the run
+    * settles, so a host that reads the plan on its answer reads the
+    * addresses those sources compile to now. Never changes the run's
+    * answer: each stays `definition_changed`.
+    */
+   private async replanWhereDefinitionChanged(
+      run: RunScope,
+      target: RunTarget,
+      failures: Readonly<Record<string, SourceFailure>>,
+   ): Promise<void> {
+      const dispatched = Object.values(failures)
+         .filter((failure) => failure.code === "definition_changed")
+         .map((failure) => failure.sourceEntityId);
+      if (dispatched.length === 0) return;
+      try {
+         await target.pkg.replanWhereDefinitionChanged?.(dispatched, {
+            isStale: servesOlderModel(run, target),
+         });
+      } catch (err) {
+         logger.warn(
+            "Could not re-derive the build plan for the sources a run found compiling to other addresses",
             {
                packageName: run.packageName,
                code: errorCodeOf(err),
@@ -2229,14 +2451,15 @@ export class MaterializationService {
       const sourcesRefused =
          Object.keys(derivedRefused).length + instructedRefused;
       const durationMs = Date.now() - startedAt;
-      // A standalone run stamps its tables' declared freshness, as a host
-      // stamps the manifest it distributes; a host's run leaves the window
-      // and fallback to the host. Either stamps each database entry's
-      // `dataAsOf`, which an extract over the table reads its age from.
-      const freshnessIndex = declaredFreshnessIndex(pkg.getBuildPlan());
-      const committedEntries = (
-         orchestrated ? stampDataAsOf : stampDeclaredFreshness
-      )(
+      // Every run, standalone or a host's, stamps each database entry's
+      // `dataAsOf`, which the bind ages it from and an extract over the
+      // table reads its age from, and nothing else about its freshness:
+      // the declaration alone decides that (domain/freshness.ts).
+      const freshnessIndex = declaredFreshnessIndex(
+         pkg.getBuildPlan({ mechanism: "stored" }),
+         pkg.getExtractPlan?.(),
+      );
+      const committedEntries = stampDataAsOf(
          entries,
          freshnessIndex,
          new Set(Object.keys(carried)),
@@ -2402,7 +2625,10 @@ export class MaterializationService {
       // Carried forward, so never in the build loop: counted once the run
       // has committed them. A host's reference to an address this run
       // rebuilt was counted as built.
-      const kindByAddress = buildKindsByAddress(compiled, pkg.getBuildPlan());
+      const kindByAddress = buildKindsByAddress(
+         compiled,
+         pkg.getBuildPlan({ mechanism: "stored" }),
+      );
       for (const [address, entry] of Object.entries(carried)) {
          if (failures[address] || telemetry.builtAddresses.has(address)) {
             continue;
@@ -2629,7 +2855,7 @@ export class MaterializationService {
          throw databaseAccessFailure(error) ?? error;
       }
       try {
-         quoteTablePath(tableName, connection.dialectName);
+         TablePath.renderManifest(tableName, connection.dialectName);
       } catch (error) {
          if (error instanceof UnquotableIdentifierError) {
             throw new InvalidArgumentError(error.message);
@@ -2725,4 +2951,146 @@ export function incompatibleTablesOf(
       "function"
       ? pkg.incompatibleTables(prior)
       : new Set(Object.keys(prior ?? {}));
+}
+
+/**
+ * A standalone run's `sourceNames` as its one build plan names them: each a
+ * planned or refused entry of it, a stored source's or an extract's query
+ * alike, or a persisted view's or query's name as its author wrote it
+ * (`r2 -> v`, `mq`; `authorName`), which is read as its build source's name.
+ * Refuses (400) any name the package does not declare. Not checked while the
+ * plan is unavailable, which the run reports itself, or when it plans
+ * nothing.
+ */
+function declaredSourceNames(
+   sourceNames: readonly string[],
+   plan: BuildPlan | null,
+   packageName: string,
+): string[] {
+   if (!plan || !plansAnyTable(plan)) return [...sourceNames];
+   /** Each name a caller may write, to the name the run builds by. */
+   const named = new Map<string, string>();
+   for (const s of Object.values(plan.sources ?? {})) {
+      named.set(s.name, s.name);
+      if (s.authorName !== undefined) named.set(s.authorName, s.name);
+   }
+   for (const s of Object.values(plan.refusedSources ?? {})) {
+      named.set(s.name, s.name);
+      const author = authorNameOfBuildSource(s.name);
+      if (author !== undefined && !named.has(author)) named.set(author, s.name);
+   }
+   const unknown = [...new Set(sourceNames)].filter((n) => !named.has(n));
+   if (unknown.length > 0) {
+      throw new BadRequestError(
+         `sourceNames names ${unknown.length === 1 ? "a source" : "sources"} package ${packageName} does not declare: ${unknown.map((n) => `"${n}"`).join(", ")}. Name a persist, #(materialize) or rollup source of its build plan, a persisted view or query as its author wrote it, or an extract's query.`,
+      );
+   }
+   return [...new Set(sourceNames.map((n) => named.get(n)!))];
+}
+
+/**
+ * The author's name of a persisted view's or query's generated build source
+ * (`tq__v1__view` → `tq -> v1`, `q1__query` → `q1`), as `authorName` names
+ * it; undefined for any other name.
+ */
+function authorNameOfBuildSource(name: string): string | undefined {
+   const view = /^(.+)__(.+)__view$/.exec(name);
+   if (view) return `${view[1]} -> ${view[2]}`;
+   return /^(.+)__query$/.exec(name)?.[1];
+}
+
+/**
+ * Of `prior` (the most recent manifest's entries), those a run of named
+ * sources leaves as they are: not carried or rebuilt by its instructions,
+ * not an extract it builds, and still at an address the package plans (a
+ * source of its build plan that the plan does not refuse, or any extract
+ * it declares), so nothing it no longer declares, and no build-plan source
+ * it now refuses, is carried.
+ *
+ * An extract the extract plan refuses IS carried, deliberately. One held
+ * past an origin-state finding (docs/extracts.md, "Findings") keeps
+ * serving its bound generation only while the manifest names it; when its
+ * column prediction refused it (`PlannedExtract.refusal`) no run builds
+ * it, so this prior entry is what keeps it bound once the run commits.
+ * Dropping refused extracts here would refuse it, as a run of every source
+ * does.
+ */
+function untouchedEntries(
+   prior: Readonly<Record<string, ManifestEntry>>,
+   carried: Readonly<Record<string, ManifestEntry>>,
+   instructions: readonly BuildInstruction[],
+   extracts: readonly ExtractBuildOrder[],
+   target: RunTarget,
+): Record<string, ManifestEntry> {
+   const touched = new Set<string>([
+      ...Object.keys(carried),
+      ...instructions.map((i) => i.sourceEntityId),
+      ...extracts.map((e) => e.planned.sourceEntityId),
+   ]);
+   // A source the plan holds but also refuses (a rollup refused for its
+   // gate stays in `sources`): a full run would not carry its table, so
+   // neither does this.
+   // Stored entries here, every extract below: a refused extract's
+   // refusal names no address.
+   const plan = target.pkg.getBuildPlan({ mechanism: "stored" });
+   const refused = plan?.refusedSources ?? {};
+   const planned = new Set<string>([
+      ...Object.entries(plan?.sources ?? {})
+         .filter(([sourceID]) => !(sourceID in refused))
+         .map(([, s]) => s.sourceEntityId),
+      // Every extract, refused ones too: a held extract's entry is carried.
+      ...(target.pkg.getExtractPlan?.() ?? []).map((e) => e.sourceEntityId),
+   ]);
+   return Object.fromEntries(
+      Object.entries(prior).filter(
+         ([address]) => !touched.has(address) && planned.has(address),
+      ),
+   );
+}
+
+/**
+ * Each bound `mergeKeyNotUnique` with the run that advanced the build it is
+ * of, read off the same bound snapshot (IncrementalRunContext,
+ * `priorMergeKeysNotUnique`).
+ */
+function priorMergeKeysOf(
+   findings: ReadonlyMap<string, MergeKeyNotUnique> | undefined,
+   entries: ReadonlyMap<string, Pick<ManifestEntry, "ledger">> | undefined,
+): Map<string, { finding: MergeKeyNotUnique; advancedBy?: string }> {
+   const out = new Map<
+      string,
+      { finding: MergeKeyNotUnique; advancedBy?: string }
+   >();
+   for (const [id, finding] of findings ?? []) {
+      const advancedBy = entries?.get(id)?.ledger?.advancedBy;
+      out.set(id, { finding, ...(advancedBy ? { advancedBy } : {}) });
+   }
+   return out;
+}
+
+/**
+ * Hand an incremental run what the package binds now, and where it notes
+ * its checks: what earlier deltas found missing (a delta or skip carries it
+ * until a rebuild), each bound entry's build, each repeated merge key with
+ * the build it is of (from this one snapshot: `boundEntries` is later
+ * merged with newer store entries) and, for a standalone run, which build
+ * of its parent's table each incremental extension last read, when the
+ * local ledger store cannot say (a caller's ledger carries it,
+ * incremental_build.ts).
+ */
+function withBoundTables(
+   incremental: IncrementalRunContext,
+   pkg: Pick<MaterializationPackage, "boundTables" | "noteIncrementalCheck">,
+   standalone: boolean,
+): void {
+   const bound = pkg.boundTables?.();
+   incremental.priorLateRows = bound?.boundLateRows();
+   incremental.noteIncrementalCheck = (sourceEntityId, finding) =>
+      pkg.noteIncrementalCheck?.(sourceEntityId, finding);
+   incremental.boundEntries = bound?.boundIncrementalEntries();
+   incremental.priorMergeKeysNotUnique = priorMergeKeysOf(
+      bound?.boundMergeKeysNotUnique(),
+      incremental.boundEntries,
+   );
+   if (standalone) incremental.boundParentReads = bound?.boundParentReads();
 }

@@ -67,6 +67,50 @@ class RefsWorkOnceServed(unittest.TestCase):
         self.assertEqual(itp.place_ref(self.pkg, src, "../shared/u.parquet"),
                          (str(self.root / "shared" / "u.parquet"), None))
 
+    def test_a_symlinked_data_file_keeps_its_relative_form(self):
+        # The download is kept outside the package and the package's data/
+        # holds a symlink to it. Resolving the link put the ref outside the
+        # package, so it became an absolute path the DuckDB sandbox refuses.
+        (self.root / "shared" / "u.parquet").write_text("")
+        (self.pkg / "data" / "u.parquet").symlink_to(self.root / "shared" / "u.parquet")
+        src = self.pkg / "m.malloy"
+        self.assertEqual(itp.place_ref(self.pkg, src, "data/u.parquet"),
+                         ("data/u.parquet", "data"))
+
+    def test_a_dot_dot_after_a_symlinked_directory_names_the_file_the_os_opens(self):
+        # data/link -> ../shared/sub: data/link/../u.parquet is shared/u.parquet,
+        # not data/u.parquet, which folding the text gave.
+        (self.root / "shared" / "sub").mkdir()
+        (self.pkg / "data" / "link").symlink_to(self.root / "shared" / "sub")
+        (self.pkg / "data" / "u.parquet").write_text("a")
+        (self.root / "shared" / "u.parquet").write_text("b")
+        src = self.pkg / "m.malloy"
+        self.assertEqual(itp.place_ref(self.pkg, src, "data/link/../u.parquet"),
+                         (str(self.root / "shared" / "u.parquet"), None))
+
+    def test_a_dot_dot_inside_a_symlinked_data_dir_keeps_its_relative_form(self):
+        # data -> ../shared: data/sub/../u.parquet and data/u.parquet are the
+        # same file, so the ref stays relative and data/ is copied in.
+        (self.pkg / "data").rmdir()
+        (self.root / "shared" / "sub").mkdir()
+        (self.root / "shared" / "u.parquet").write_text("b")
+        (self.pkg / "data").symlink_to(self.root / "shared")
+        src = self.pkg / "m.malloy"
+        self.assertEqual(itp.place_ref(self.pkg, src, "data/sub/../u.parquet"),
+                         ("data/u.parquet", "data"))
+
+    def test_main_hard_links_the_file_a_symlinked_data_file_names(self):
+        (self.root / "shared" / "u.parquet").write_text("rows")
+        (self.pkg / "data" / "u.parquet").symlink_to(self.root / "shared" / "u.parquet")
+        (self.pkg / "m.malloy").write_text(
+            "source: u is duckdb.table('data/u.parquet')\n")
+        out = self.root / "truth"
+        itp.main(["--package", str(self.pkg), "--out", str(out), "--name", "t"])
+        copied = out / "data" / "u.parquet"
+        self.assertFalse(copied.is_symlink())
+        self.assertEqual(copied.read_text(), "rows")
+        self.assertIn("'data/u.parquet'", (out / "truth.malloy").read_text())
+
     def test_a_dir_holding_models_is_not_linked(self):
         (self.pkg / "models").mkdir()
         (self.pkg / "models" / "x.malloy").write_text("")

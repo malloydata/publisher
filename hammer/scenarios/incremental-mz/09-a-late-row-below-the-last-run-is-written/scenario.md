@@ -16,7 +16,7 @@ source's newest value. A row stamped before the previous run but loaded after
 it is above that start, so it is read however late it lands.
 
 A row stamped below even that point is out of every delta's reach. The run
-counts it (`lateRows` on its manifest entry, a `persist-incremental-late-rows`
+counts it (`lateRows` on its manifest entry, a `incremental-late-rows`
 warning on the package), and a `reseed` recovers it. (`lookback=`, which starts
 deltas far enough back to read such rows themselves, is
 `incremental-delta-lookback`.)
@@ -123,7 +123,7 @@ row 4 in the window just below the delta's start.
 
 ## Warns ivl
 
-cites: persist-incremental-late-rows
+cites: incremental-late-rows
 
 ## SQL the stored table still lacks it
 

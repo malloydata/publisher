@@ -13,7 +13,7 @@
     "warnings": [
       {
         "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) name=\"daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "subject": "daily"
       }
     ]
@@ -62,7 +62,7 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "daily",
             "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632"
@@ -84,7 +84,7 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
+          "origin": "materialize",
           "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632",
           "tableSql": "sha256:3a9219ba1b44bf91",
           "tier": "database",
@@ -140,7 +140,7 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "daily",
             "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632"
@@ -162,7 +162,7 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
+          "origin": "materialize",
           "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632",
           "tableSql": "sha256:cdb547eb76d598ed",
           "tier": "database",
@@ -218,7 +218,7 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "daily",
             "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632"
@@ -240,7 +240,7 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
+          "origin": "materialize",
           "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632",
           "tableSql": "sha256:3a9219ba1b44bf91",
           "tier": "database",
@@ -296,7 +296,7 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "daily",
             "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632"
@@ -318,7 +318,7 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
+          "origin": "materialize",
           "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632",
           "tableSql": "sha256:2fa59055e6fe055d",
           "tier": "database",
@@ -374,7 +374,7 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "daily",
             "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632"
@@ -396,7 +396,7 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
+          "origin": "materialize",
           "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632",
           "tableSql": "sha256:c44ddeb158420bd9",
           "tier": "database",

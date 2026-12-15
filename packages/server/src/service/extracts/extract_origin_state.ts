@@ -11,11 +11,18 @@
  *   whatever is bound.
  * - `origin_state`: the origin's state now. With no generation bound at the
  *   extract's current address in the manifest bound at (re)load, the
- *   extract alone is refused (its readers answer 409 `EXTRACT_REFUSED`) and
+ *   extract alone is refused (its readers answer 409 `SOURCE_REFUSED`, legacy reason
+ *   `EXTRACT_REFUSED`) and
  *   the rest of the package loads. With one bound, the extract stays
  *   `bound`, keeps serving that generation with `finding` set and a package
- *   warning naming it, and the next build fails without changing what
- *   serves.
+ *   warning naming it. Its next build is never attempted when the finding
+ *   is its column prediction's (the build plan marks it refused), and fails
+ *   when its origin still cannot be reached or described. A host's manifest
+ *   keeps naming the generation; a standalone run of every source that
+ *   does not build it writes no entry for it, so it is refused once that
+ *   manifest binds while a load still finds the finding, while one of named sources carries its entry forward
+ *   unless it builds it. Only a prediction's refusal makes it a build
+ *   plan `refusedSources` entry.
  *
  * A code never decided at load ({@link NEVER_AT_LOAD}) is a build's
  * failure, a notice, or a refusal the build plan makes whatever is bound.
@@ -23,10 +30,7 @@
  * Pure.
  */
 
-import type { components } from "../../api";
-
-/** The contract's finding codes (`ExtractFindingCode`). */
-export type ExtractFindingCode = components["schemas"]["ExtractFindingCode"];
+import type { ExtractFindingCode } from "./extract_findings";
 
 /** What a code an extract's load reports is about, which decides what it does. */
 export type FindingSubject = "origin_state" | "text";
@@ -38,12 +42,19 @@ export const NEVER_AT_LOAD = [
    // The build plan refused a stored table the extract reads: refused
    // whatever is bound (extract_stored_upstreams.ts).
    "extract-upstream-refused",
-   // A build's own failures, never an `ExtractFindingCode`.
-   "extract-merge-key-invalid",
+   // A build's own failures, each carried as that build's finding.
+   "extract-merge-key-not-unique",
+   "extract-merge-key-null",
    "extract-generation-unconfirmed",
    "extract-build-conflict",
    // A notice: it refuses nothing.
    "extract-collation-order",
+   // A package warning that names another code's refusal; never a finding.
+   "extract-refused",
+   // A model-text read past what its package binds (K-5): a
+   // load error line or a statement's 400, never an extract's finding
+   // (managed_catalog_scope.ts).
+   "extract-read-out-of-scope",
 ] as const;
 
 type NeverAtLoad = (typeof NEVER_AT_LOAD)[number];
@@ -55,6 +66,7 @@ type ExtractDeclarationCode =
    | "extract-in-notebook"
    | "extract-into-invalid"
    | "extract-invalid"
+   | "extract-merge-key-invalid"
    | "extract-not-query"
    | "extract-origin-unconfigured"
    | "extract-refined"
@@ -87,6 +99,7 @@ export const LOAD_CODE_SUBJECTS: Readonly<
    "extract-in-notebook": "text",
    "extract-into-invalid": "text",
    "extract-invalid": "text",
+   "extract-merge-key-invalid": "text",
    "extract-key-not-output": "text",
    "extract-not-query": "text",
    "extract-origin-unconfigured": "text",
@@ -150,7 +163,7 @@ export type OriginStateVerdict<F extends OriginStateFinding> =
         readonly finding: F;
         readonly warning: string;
      }
-   /** Refused: readers get 409 `EXTRACT_REFUSED`. */
+   /** Refused: readers get 409 `SOURCE_REFUSED` (legacy reason `EXTRACT_REFUSED`). */
    | { readonly state: "refused"; readonly finding: F };
 
 /**
@@ -170,7 +183,7 @@ export function originStateVerdict<F extends OriginStateFinding>(
       return {
          state: "bound",
          finding,
-         warning: `[${finding.code}] ${finding.message}: it keeps serving the generation it has, and its next build fails until this is fixed`,
+         warning: `[${finding.code}] ${finding.message}: it keeps serving the generation it has for now; until this is fixed a build may not replace it, and a standalone run of every source may leave it refused (docs/extracts.md, "Findings")`,
       };
    }
    return { state: "refused", finding };

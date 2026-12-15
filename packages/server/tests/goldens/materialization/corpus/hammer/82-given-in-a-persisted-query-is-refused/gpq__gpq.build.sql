@@ -17,7 +17,6 @@ WHERE base."org_id"=1
 -- generated files
 
 -- ==== <hammer>/gpq/gpq.malloy
-##! experimental.persistence
 ##! experimental { persistence givens }
 given: ORG_ID :: number is 1
 
@@ -26,5 +25,9 @@ source: raw is orders_pg.sql('SELECT org_id, amount FROM public.gpq_rows')
                             
 source: inside is raw -> { where: org_id = $ORG_ID; select: * }
 
+-- ==== <hammer>/gpq/gpq.malloy.materialize.malloy
+##! experimental.persistence
+import { inside__mat__base is inside } from 'gpq.malloy'
+
 #@ persist name="gpq_inside"
-source: inside__persist is inside
+source: inside__mat is inside__mat__base

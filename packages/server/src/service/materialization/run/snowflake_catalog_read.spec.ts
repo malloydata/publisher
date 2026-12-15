@@ -7,14 +7,14 @@
  * `connection.table('…')` name, and the rows it matches back.
  */
 import { describe, expect, it } from "bun:test";
-import { foldedTablePathParts } from "../../quoting";
+import { TablePath } from "../../quoting";
 import {
    nativeTypeCatalogBatches,
    nativeTypeCatalogRead,
 } from "./warehouse_sql";
 
 const batchOf = (name: string) => {
-   const parts = foldedTablePathParts(name, "snowflake")!;
+   const parts = TablePath.foldedParts(name, "snowflake")!;
    const [batch] = nativeTypeCatalogBatches([{ key: "k", parts }], "snowflake");
    return batch;
 };
@@ -56,7 +56,7 @@ describe("a Snowflake table's catalog read", () => {
 
    it("F-61: reads one table by plain equality too", () => {
       const read = nativeTypeCatalogRead(
-         foldedTablePathParts('gdc.analytics."Mixed"', "snowflake")!,
+         TablePath.foldedParts('gdc.analytics."Mixed"', "snowflake")!,
          "snowflake",
       )!;
       expect(read.sql).toContain('FROM "GDC".information_schema.columns');

@@ -22,7 +22,7 @@ import {
 import {
    buildCopyText,
    crossFileCopyTexts,
-   storedSourceCopyText,
+   storedSourcesCopyText,
 } from "./materialize_build_copy";
 
 /**
@@ -259,9 +259,9 @@ source: orders is raw include { private: org_id; public: * } extend {
 
    describe("a source whose build reads a #@ persist source", () => {
       it(
-         "is built from the author's file, storing its public fields only",
+         "is built through its build copy, storing its hidden fields too, as over a #(materialize) source",
          async () => {
-            const { c, plans } =
+            const { plans } =
                await planOf(`##! experimental { access_modifiers persistence }
 source: raw is duckdb.sql("select 1 as id, 'acme' as org_id")
 
@@ -273,12 +273,10 @@ source: orders is raw_p -> { select: id, org_id } extend {
   private dimension: secret is id * 2
 }
 `);
-            // Its copy would declare raw_p a second time, so no copy is made.
-            expect(stored(plans[0])).toEqual(["id", "org_id"]);
-            const nodes = c.builds.flatMap((b) => b.order);
-            expect(
-               nodes.every((id) => !id.includes(".materialize-build.")),
-            ).toBe(true);
+            // `#@ persist` on raw_p is `#(materialize)`'s synonym, which the
+            // copy never declares to Malloy, so the copy is made.
+            const orders = plans.find((p) => p.sourceName === "orders")!;
+            expect(stored(orders)).toEqual(["id", "org_id", "secret:private"]);
          },
          { timeout: 30000 },
       );
@@ -748,7 +746,7 @@ source: orders is base extend { dimension: east is region_code = 'EAST' }
    });
 });
 
-describe("storedSourceCopyText: a source re-rooted on its own build source", () => {
+describe("storedSourcesCopyText: a source re-rooted on its own build source", () => {
    const text = [
       "##! experimental.persistence",
       "source: raw is duckdb.table('t')",
@@ -780,12 +778,13 @@ describe("storedSourceCopyText: a source re-rooted on its own build source", () 
 
    it("re-roots the declaration, drops the stored computed dimension, keeps the measures, and imports the build source", () => {
       expect(
-         storedSourceCopyText(
-            text,
-            plan,
-            declaration as never,
-            "m.malloy.materialize.malloy",
-         ),
+         storedSourcesCopyText(text, [
+            {
+               plan: plan,
+               declaration: declaration as never,
+               importFrom: "m.malloy.materialize.malloy",
+            },
+         ]),
       ).toBe(
          [
             "##! experimental.persistence",
@@ -808,18 +807,19 @@ describe("storedSourceCopyText: a source re-rooted on its own build source", () 
          "}",
       ].join("\n");
       expect(
-         storedSourceCopyText(
-            clipped,
-            plan,
+         storedSourcesCopyText(clipped, [
             {
-               url: "file:///pkg/m.malloy",
-               range: {
-                  start: { line: 0, character: 8 },
-                  end: { line: 3, character: 1 },
-               },
-            } as never,
-            "m.malloy.materialize.malloy",
-         ),
+               plan,
+               declaration: {
+                  url: "file:///pkg/m.malloy",
+                  range: {
+                     start: { line: 0, character: 8 },
+                     end: { line: 3, character: 1 },
+                  },
+               } as never,
+               importFrom: "m.malloy.materialize.malloy",
+            },
+         ]),
       ).toBe(
          [
             "import { orders__mat } from 'm.malloy.materialize.malloy'",
@@ -833,18 +833,19 @@ describe("storedSourceCopyText: a source re-rooted on its own build source", () 
 
    it("is undefined when the declaration is not where the range says", () => {
       expect(
-         storedSourceCopyText(
-            text,
-            plan,
+         storedSourcesCopyText(text, [
             {
-               ...declaration,
-               range: {
-                  start: { line: 40, character: 0 },
-                  end: { line: 41, character: 0 },
-               },
-            } as never,
-            "m.malloy.materialize.malloy",
-         ),
+               plan,
+               declaration: {
+                  ...declaration,
+                  range: {
+                     start: { line: 40, character: 0 },
+                     end: { line: 41, character: 0 },
+                  },
+               } as never,
+               importFrom: "m.malloy.materialize.malloy",
+            },
+         ]),
       ).toBeUndefined();
    });
 });

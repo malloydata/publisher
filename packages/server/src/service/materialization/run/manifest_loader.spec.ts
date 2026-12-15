@@ -15,6 +15,7 @@ import {
    fetchManifestEntries,
    isManifestNotFound,
    ManifestUnusableError,
+   readLocationBounded,
    splitManifestEntries,
 } from "./manifest_loader";
 
@@ -106,109 +107,44 @@ describe("fetchManifestEntries", () => {
       });
    });
 
-   it("carries the host-supplied freshness fields verbatim (database)", async () => {
+   it("binds an entry's dataAsOf and ignores any window, fallback or max a host still sends, valid or not", async () => {
+      // The declaration alone decides a table's freshness: a host that sends
+      // these fields (as before 0.25.0) is neither obeyed nor refused.
       const dataAsOf = "2026-07-07T00:00:00.000Z";
-      const file = await writeManifest({
-         entries: {
-            gated: {
-               sourceEntityId: "gated",
-               physicalTableName: "schema.gated_mz",
-               dataAsOf,
-               freshnessWindowSeconds: 3600,
-               freshnessFallback: "stale_ok",
-            },
-            ungated: {
-               sourceEntityId: "ungated",
-               physicalTableName: "schema.ungated_mz",
-            },
-         },
-      });
-
-      const { tableNameManifest } = await fetchManifestEntries(file);
-
-      // Filter-free: freshness fields are retained for the serve-path gate; a
-      // window-less entry is left un-gated.
-      expect(tableNameManifest).toEqual({
-         gated: {
-            tableName: "schema.gated_mz",
-            dataAsOf,
-            freshnessWindowSeconds: 3600,
-            freshnessFallback: "stale_ok",
-         },
-         ungated: { tableName: "schema.ungated_mz" },
-      });
-   });
-
-   it("refuses a manifest whose entry carries the retired freshnessFallback fail, rather than read it as another fallback", async () => {
-      const file = await writeManifest({
-         entries: {
-            ok: {
-               sourceEntityId: "ok",
-               physicalTableName: "schema.ok_mz",
-               freshnessFallback: "live",
-            },
-            retired: {
-               sourceEntityId: "retired",
-               physicalTableName: "schema.retired_mz",
-               dataAsOf: "2026-07-07T00:00:00.000Z",
-               freshnessWindowSeconds: 3600,
-               freshnessFallback: "fail",
-            },
-         },
-      });
-      const refused = await fetchManifestEntries(file).then(
-         () => undefined,
-         (error: unknown) => error,
-      );
-      expect(refused).toBeInstanceOf(ManifestUnusableError);
-      expect((refused as ManifestUnusableError).problem).toBe("invalid");
-      expect((refused as Error).message).toContain(
-         '(retired) whose freshnessFallback is "fail", which is not one of "live", "stale_ok" ("fail" is no longer supported)',
-      );
-   });
-
-   it("refuses a manifest whose entry carries a freshnessWindowSeconds that is not a positive whole number", async () => {
-      for (const window of [0, -60, 1.5, "3600"]) {
+      for (const sent of [
+         { freshnessWindowSeconds: 3600, freshnessFallback: "refuse" },
+         { freshnessWindowSeconds: 3600, freshnessFallback: "stale_ok" },
+         { freshnessFallback: "fail" },
+         { freshnessFallback: "bogus" },
+         { freshnessWindowSeconds: 0 },
+         { freshnessWindowSeconds: -60 },
+         { freshnessWindowSeconds: "3600" },
+         { freshnessMaxSeconds: 60 },
+         { freshnessMaxSeconds: null },
+      ]) {
          const file = await writeManifest({
             entries: {
-               odd: {
-                  sourceEntityId: "odd",
-                  physicalTableName: "schema.odd_mz",
-                  freshnessWindowSeconds: window,
+               gated: {
+                  sourceEntityId: "gated",
+                  physicalTableName: "schema.gated_mz",
+                  dataAsOf,
+                  ...sent,
+               },
+               ungated: {
+                  sourceEntityId: "ungated",
+                  physicalTableName: "schema.ungated_mz",
+                  ...sent,
                },
             },
          });
-         const refused = await fetchManifestEntries(file).then(
-            () => undefined,
-            (error: unknown) => error,
-         );
-         expect(refused).toBeInstanceOf(ManifestUnusableError);
-         expect((refused as ManifestUnusableError).problem).toBe("invalid");
-         expect((refused as Error).message).toContain(
-            `(odd) whose freshnessWindowSeconds is ${JSON.stringify(window)}, which is not a whole number of seconds greater than zero`,
-         );
-      }
-   });
 
-   it("refuses a manifest whose entry carries any other freshnessFallback outside live and stale_ok", async () => {
-      const file = await writeManifest({
-         entries: {
-            odd: {
-               sourceEntityId: "odd",
-               physicalTableName: "schema.odd_mz",
-               freshnessFallback: "bogus",
-            },
-         },
-      });
-      const refused = await fetchManifestEntries(file).then(
-         () => undefined,
-         (error: unknown) => error,
-      );
-      expect(refused).toBeInstanceOf(ManifestUnusableError);
-      expect((refused as ManifestUnusableError).problem).toBe("invalid");
-      expect((refused as Error).message).toContain(
-         '(odd) whose freshnessFallback is "bogus", which is not one of "live", "stale_ok"',
-      );
+         const { tableNameManifest } = await fetchManifestEntries(file);
+
+         expect(tableNameManifest).toEqual({
+            gated: { tableName: "schema.gated_mz", dataAsOf },
+            ungated: { tableName: "schema.ungated_mz" },
+         });
+      }
    });
 
    it("reads via a file:// URI", async () => {
@@ -360,42 +296,6 @@ describe("fetchManifestEntries", () => {
 });
 
 describe("splitManifestEntries", () => {
-   it("keeps a legacy failed entry out of both the serve manifest and the storage set", () => {
-      // A manifest written by 0.0.245-0.0.246 records a failed source among its
-      // entries, with the required `physicalTableName` naming a table the build
-      // never created. Those manifests are at rest in the store and in bound
-      // manifest files, so this read boundary sees them after an upgrade.
-      //
-      // The name is the danger: auto-run names are stable, so it resolves to the
-      // PRIOR generation's real table and a binding would serve it as fresh --
-      // worse than a miss, because nothing reports it. Delete this test with the
-      // field it tolerates.
-      const split = splitManifestEntries(
-         {
-            ok: {
-               sourceEntityId: "ok",
-               sourceName: "healthy",
-               physicalTableName: "healthy_v1",
-               connectionName: "wh",
-            },
-            legacyFailed: {
-               sourceEntityId: "legacyFailed",
-               sourceName: "broken",
-               physicalTableName: "broken_v1_prior_generation",
-               connectionName: "wh",
-               error: "Permission denied while writing to dataset analytics",
-            } as unknown as ManifestEntry,
-         },
-         "test",
-      );
-
-      expect(Object.keys(split.tableNameManifest)).toEqual(["ok"]);
-      expect(
-         split.extractEntries.legacyFailed,
-         "a legacy failed entry must not reach a serve binding either",
-      ).toBeUndefined();
-   });
-
    it("skips an entry with no table name rather than serving it", () => {
       // The split reads `physicalTableName` to decide an entry is servable, so a
       // malformed entry that carries no name must be dropped rather than bound to
@@ -425,11 +325,6 @@ describe("splitManifestEntries", () => {
 
    it("logs a skipped entry, unless the split is quiet", () => {
       const entries = {
-         legacyFailed: {
-            sourceEntityId: "legacyFailed",
-            physicalTableName: "broken_v1",
-            error: "failed",
-         } as unknown as ManifestEntry,
          nameless: { sourceEntityId: "nameless" } as unknown as ManifestEntry,
       };
       const warn = spyOn(logger, "warn");
@@ -440,7 +335,6 @@ describe("splitManifestEntries", () => {
          expect(warn.mock.calls.length).toBe(0);
          const loud = splitManifestEntries(entries, "test");
          expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([
-            "Manifest entry records a failed source; skipping",
             "Manifest entry has no physicalTableName; skipping",
          ]);
          expect(quiet).toEqual(loud);
@@ -531,5 +425,121 @@ describe("splitManifestEntries: an incremental entry's ledger", () => {
          "test",
       );
       expect(split.tableNameManifest.ev?.ledger).toEqual(ledger as never);
+   });
+});
+
+describe("splitManifestEntries: an incremental entry's repeated merge key", () => {
+   it("binds mergeKeyNotUnique, which every replica warns of, and binds none for an entry without it", () => {
+      const split = splitManifestEntries(
+         {
+            ev: {
+               sourceEntityId: "ev",
+               physicalTableName: "ev_t",
+               connectionName: "wh",
+               mergeKeyNotUnique: { mergeKeys: ["id"] },
+            } as unknown as ManifestEntry,
+            older: {
+               sourceEntityId: "older",
+               physicalTableName: "older_t",
+               connectionName: "wh",
+            } as unknown as ManifestEntry,
+         },
+         "test",
+      );
+      expect(split.tableNameManifest.ev?.mergeKeyNotUnique).toEqual({
+         mergeKeys: ["id"],
+      });
+      expect("mergeKeyNotUnique" in split.tableNameManifest.older!).toBe(false);
+   });
+});
+
+describe("readLocationBounded on a local location", () => {
+   let dir: string;
+   beforeEach(async () => {
+      dir = await fs.mkdtemp(path.join(os.tmpdir(), "bounded-read-"));
+   });
+   afterEach(async () => {
+      await fs.rm(dir, { recursive: true, force: true });
+   });
+
+   // Windows has no mkfifo.
+   it.skipIf(process.platform === "win32")(
+      "refuses a FIFO with no writer at once, rather than waiting on its open",
+      async () => {
+         const { execFileSync } = await import("child_process");
+         const fifo = path.join(dir, "contract.json");
+         execFileSync("mkfifo", [fifo]);
+         const started = Date.now();
+         await expect(
+            readLocationBounded(fifo, { maxBytes: 1024, timeoutMs: 5_000 }),
+         ).rejects.toThrow(/not a regular file/);
+         expect(Date.now() - started).toBeLessThan(2_000);
+      },
+   );
+
+   it("refuses a directory, and reads a regular file", async () => {
+      await expect(
+         readLocationBounded(dir, { maxBytes: 1024, timeoutMs: 5_000 }),
+      ).rejects.toThrow(/not a regular file/);
+      const file = path.join(dir, "c.json");
+      await fs.writeFile(file, "{}");
+      expect(
+         Buffer.from(
+            await readLocationBounded(file, {
+               maxBytes: 1024,
+               timeoutMs: 5_000,
+            }),
+         ).toString(),
+      ).toBe("{}");
+   });
+});
+
+describe("readLocationBounded on a gs:// location", () => {
+   it("aborts the download when the read times out, not only its stream", async () => {
+      const { GoogleAuth } = await import("google-auth-library");
+      const { PassThrough } = await import("stream");
+      let seen: AbortSignal | undefined;
+      // A download that never ends on its own: only its signal stops it.
+      const request = spyOn(GoogleAuth.prototype, "request").mockImplementation(
+         (async (opts: { signal?: AbortSignal }) => {
+            seen = opts.signal;
+            const body = new PassThrough();
+            body.write("{");
+            return { data: body, status: 200 };
+         }) as never,
+      );
+      try {
+         const started = Date.now();
+         await expect(
+            readLocationBounded("gs://bucket/contract.json", {
+               maxBytes: 1024,
+               timeoutMs: 100,
+            }),
+         ).rejects.toThrow(/Timed out/);
+         expect(Date.now() - started).toBeLessThan(2_000);
+         expect(seen?.aborted).toBe(true);
+      } finally {
+         request.mockRestore();
+      }
+   });
+
+   it("reads a missing object as not found, code 404", async () => {
+      const { GoogleAuth } = await import("google-auth-library");
+      const request = spyOn(GoogleAuth.prototype, "request").mockImplementation(
+         (async () => {
+            throw Object.assign(new Error("No such object"), {
+               response: { status: 404 },
+            });
+         }) as never,
+      );
+      try {
+         const error = await readLocationBounded("gs://bucket/missing.json", {
+            maxBytes: 1024,
+            timeoutMs: 5_000,
+         }).catch((e: unknown) => e);
+         expect((error as { code?: unknown }).code).toBe(404);
+      } finally {
+         request.mockRestore();
+      }
    });
 });

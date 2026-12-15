@@ -446,7 +446,7 @@ It reads only the Publisher API, and sends nothing until a reader opens a row or
 | `columnDescriptions` (experimental)                                       | Descriptions of a table's columns, for a dimension with no doc of its own, marked as generated                  |
 | `extensions` (experimental)                                               | What a hosting platform adds to rows, runs and the picker; see below                                            |
 
-`modelQueryKey` and `runQueryKey` are the viewer's cache keys for a model and a run, for a host that refreshes them or reads the same model.
+`modelQueryKey` and `runQueryKey` are the viewer's cache keys for a model and a run, for a host that refreshes them. `modelQueryKey` is the start of a model's key, which the viewer ends with the server, so invalidate by it as a prefix (react-query's default) rather than reading it exactly.
 
 **`extensions` (experimental).** No host has been built on these yet, so they may change in a minor release until one has:
 

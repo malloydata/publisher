@@ -64,6 +64,8 @@ export function packageRelativeText(
       spellings.add(slashed);
       const urlPath = slashed.startsWith("/") ? slashed : `/${slashed}`;
       // A URL as its reader printed it: encoded, or decoded (a space).
+      // Every spelling is wanted here, so these are built by hand.
+      /* eslint-disable no-restricted-syntax */
       spellings.add(`file://${urlPath}`);
       spellings.add(`file://${encodeURI(urlPath)}`);
       // A drive's colon, encoded.
@@ -72,6 +74,7 @@ export function packageRelativeText(
             `file://${encodeURI(urlPath).replace(/^\/([A-Za-z]):/, "/$1%3A")}`,
          );
       }
+      /* eslint-enable no-restricted-syntax */
       if (pathModule === path && pathModule.isAbsolute(root)) {
          try {
             spellings.add(pathToFileURL(root).href);

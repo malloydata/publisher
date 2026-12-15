@@ -1,7 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { quotedIdentifier } from "./malloy_text";
+import type * as Malloy from "@malloydata/malloy-interfaces";
+import { queryToMalloy } from "@malloydata/malloy-interfaces";
 
 /** One query whose compiled result the render-tag check reads. */
 export interface RenderTagTarget {
@@ -35,7 +36,9 @@ export function renderTagTargets(
       }
       targets.push({
          label: query.name,
-         queryString: `run: ${quotedIdentifier(query.name)}`,
+         queryString: queryToMalloy({
+            definition: { kind: "query_reference", name: query.name },
+         }),
       });
    }
    for (const source of sources ?? []) {
@@ -48,13 +51,25 @@ export function renderTagTargets(
          if (!view.name || !view.annotations?.length) {
             continue;
          }
-         // Quoted: an unquoted name like `gated-source` fails to lex, and the
-         // prepare would silently skip the very view this validates.
+         // Printed by Malloy, which quotes a name that needs it: an unquoted
+         // `gated-source` fails to lex, and the prepare would silently skip
+         // the very view this validates.
          targets.push({
             label: `${source.name} -> ${view.name}`,
-            queryString: `run: ${quotedIdentifier(source.name)} -> ${quotedIdentifier(view.name)}`,
+            queryString: queryToMalloy(viewCall(source.name, view.name)),
          });
       }
    }
    return targets;
+}
+
+/** `run: source -> view`, as a query Malloy prints. */
+function viewCall(source: string, view: string): Malloy.Query {
+   return {
+      definition: {
+         kind: "arrow",
+         source: { kind: "source_reference", name: source },
+         view: { kind: "view_reference", name: view },
+      },
+   };
 }

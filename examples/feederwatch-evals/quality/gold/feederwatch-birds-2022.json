@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-birds-2022",
+ "truthQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2023'; aggregate: value is HOW_MANY.sum() }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2023'; group_by: SUB_ID; aggregate: n is HOW_MANY.sum() } -> { aggregate: value is n.sum() }",
+ "truthRows": [
+  {
+   "value": 9974339
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 9974339
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-08",
+ "truthPackage": "feederwatch-truth"
+}

@@ -19,10 +19,14 @@
 // Every .malloy file under <packages-dir> is read, and a .malloynb notebook's code cells, each at
 // its line in the file. A package is the directory holding the nearest publisher.json.
 // Without --all only the rows that fail are printed; the summary always counts both.
-// Exit code: 0 when nothing would fail, 1 when something would, 2 on a usage error.
+// Exit code: 0 when nothing would fail, 1 when something would, 2 on a usage
+// error or a crash.
 
 import * as fs from "fs";
 import * as path from "path";
+import { failLoudly } from "./notes";
+
+failLoudly();
 
 const [checkout, root, ...flags] = process.argv.slice(2);
 if (!checkout || !root) {

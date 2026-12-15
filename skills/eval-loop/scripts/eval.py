@@ -16,6 +16,7 @@
   python3 eval.py improve  --set <set-dir> --label baseline-01 --experiment fix1   # one edit per cluster
   python3 eval.py package  --set <set-dir> --label baseline-01
   python3 eval.py history  --set <set-dir>         # every run as one servable page
+  python3 eval.py optimize --set <set-dir> --budget-usd 80   # a whole improve-quality run, to a decision, unattended
   python3 eval.py routine --kind quality --set <set-dir>   # check, verify, run, diagnose, package, history, share
   python3 eval.py routine --kind speed   --set <set-dir>   # check, time the stored queries, diagnose, package, history, share
   python3 eval.py push     --set <set-dir> --label baseline-01   # share a run ([store])
@@ -25,7 +26,7 @@
   python3 eval.py export   --set <set-dir> --label baseline-01   # a run as CSV tables to share
   python3 eval.py import-run --set <set-dir> --from <dir>         # a run rebuilt from those tables
   python3 eval.py ingest   --set <set-dir> --turns t.jsonl --queries q.jsonl   # production logs into the history tables
-  python3 eval.py local-history --set <set-dir> --publisher-db <root>/publisher.db --builds --out d/  # a local Publisher's history, for ingest
+  python3 eval.py local-history --set <set-dir> --publisher http://localhost:4000 --out d/  # a local Publisher's history, for ingest (--log <root>/publisher.log for a server without the logs store)
   python3 eval.py judge-sample pick --set <set-dir> --label prod-01   # draw production turns to judge; `collect` keeps the verdicts
   python3 eval.py build-set --set <set-dir> --label prod-01   # production questions and queries into the set
   python3 eval.py predict  --set <set-dir> --quality-run fix-01 --commit <sha>   # what a change should do in production
@@ -57,7 +58,7 @@ import config  # noqa: E402
 VERBS = ("check", "serve", "publish", "experiment", "verify", "run", "replay",
          "query-replay", "accept", "diagnose", "improve", "package", "history", "push", "pull",
          "routine", "runs", "versions", "export", "import-run", "simulate", "ingest", "local-history", "hosted-history", "judge-sample", "build-set", "predict", "outcomes",
-         "history-export")
+         "history-export", "optimize")
 
 
 def flag_value(args: list[str], flag: str) -> str | None:
@@ -81,6 +82,7 @@ def run_dir_from_label(args: list[str]) -> list[str]:
         raise SystemExit("Invalid --label: expected one run name, got "
                          f"{given}. Fix: name each run with --run for an A/B, "
                          "e.g. --run <workdir>/runs/a --run <workdir>/runs/b")
+    args = runs_by_name(args)
     label = flag_value(args, "--label")
     if label is None:
         if "--label" in args:
@@ -106,6 +108,34 @@ def run_dir_from_label(args: list[str]) -> list[str]:
         return out
     cfg = config.load(pathlib.Path(flag_value(out, "--set")))
     return [*out, "--run", str(cfg.workdir() / "runs" / label)]
+
+
+def runs_by_name(args: list[str]) -> list[str]:
+    """A bare run name given to `--run` or `--compare-run` (the label `R check`
+    prints) becomes `<workdir>/runs/<name>`, when that run exists and no path of
+    that name does. improve-quality.md passes the base check's runs that way."""
+    def resolve(x: str) -> str:
+        if "/" not in x and not pathlib.Path(x).exists() and flag_value(args, "--set"):
+            try:
+                named = config.load(pathlib.Path(flag_value(args, "--set"))).workdir() / "runs" / x
+            except (OSError, SystemExit, ValueError):
+                named = None
+            if named is not None and named.is_dir():
+                return str(named)
+        return x
+
+    out, flag = [], None
+    for x in args:
+        if flag:
+            x = resolve(x)
+            flag = None
+        elif x in ("--run", "--compare-run"):
+            flag = x
+        elif x.startswith(("--run=", "--compare-run=")):
+            name, _, value = x.partition("=")
+            x = f"{name}={resolve(value)}"
+        out.append(x)
+    return out
 
 
 def drop_flag(args: list[str], flag: str) -> list[str]:
@@ -234,6 +264,9 @@ def dispatch(argv: list[str]) -> int:
     if verb == "routine":
         import routine
         return routine.main(rest)
+    if verb == "optimize":
+        import optimize
+        return optimize.main(rest)
     if verb == "simulate":
         import simulate
         return simulate.main(rest)

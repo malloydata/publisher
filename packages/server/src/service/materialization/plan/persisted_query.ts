@@ -21,6 +21,7 @@
  * persisted views'.
  */
 
+import { mkSourceID } from "../../source_identity";
 import { Annotations } from "@malloydata/malloy";
 import {
    byCodepoint,
@@ -52,7 +53,6 @@ export const PERSIST_QUERY_NOT_BUILT = "persist-query-not-built";
 export interface DeclaredPersistQuery {
    /** The query's name in its declaring file. */
    name: string;
-   /** The declaring file's URL. */
    declaringURL: string;
    /** The compiled `NamedQueryDef`. */
    def: NamedQueryLike;
@@ -111,10 +111,11 @@ interface NamedQueryLike {
 
 /**
  * The named queries in a compiled model whose own statement declares
- * `#@ persist` or `#(materialize)`, the `#@` line read as Malloy reads it (presence, any spelling a parser
- * accepts, an `@env.` line included). With `declaredHere`, only those whose
- * declaring file it admits; every query is listed once, under the name its
- * declaring file gives it. Fail-open: an unreadable entry is skipped.
+ * `#@ persist` or `#(materialize)`, the `#@` line read as Malloy reads it
+ * (presence, any spelling a parser accepts, an `@env.` line included). With
+ * `declaredHere`, only those whose declaring file it admits; every query is
+ * listed once, under the name its declaring file gives it. Fail-open: an
+ * unreadable entry is skipped.
  */
 export function declaredPersistQueries(
    modelDef: unknown,
@@ -151,7 +152,7 @@ export function declaredPersistQueries(
             continue;
          }
       }
-      const id = `${name}@${url}`;
+      const id = mkSourceID(name, url);
       if (materialize.length > 0) {
          const read = readMaterializeResult(materialize, "query");
          const problems = persisted
@@ -304,6 +305,8 @@ export function persistQueryNotBuiltFinding(
    refused: RefusalKey,
    reason?: string,
    spelling?: "materialize",
+   /** What answers it, in place of "live" (`so the query is answered live`). */
+   answered = "so the query is answered live",
 ): PackageAnnotationFinding {
    const on = `${spellingText(spelling)} on query "${name}"`;
    return {
@@ -314,10 +317,8 @@ export function persistQueryNotBuiltFinding(
          : PERSIST_QUERY_NOT_BUILT,
       message:
          reason === undefined
-            ? `${on} is not built, so the query is ` +
-              `answered live. ${workaround(name, spelling)}`
-            : `${on} is not built, so the query is ` +
-              `answered live: ${reason}. ${workaround(name, spelling)}`,
+            ? `${on} is not built, ${answered}. ${workaround(name, spelling)}`
+            : `${on} is not built, ${answered}: ${reason}. ${workaround(name, spelling)}`,
       subject: name,
       model,
       refused,

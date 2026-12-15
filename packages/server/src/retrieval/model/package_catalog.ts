@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { redactStorageUrls } from "../../pg_helpers";
+import { redactSecrets } from "../../redaction";
 import type { EnvironmentCatalog } from "../../service/environment_ports";
 import { logger } from "../../logger";
 import { parseEnvironmentName } from "../../service/identity";
@@ -75,14 +75,14 @@ export async function readPackageCatalog(
                // A load error can quote a storage URL: never in an answer.
                ...(stale
                   ? {
-                       error: redactStorageUrls(stale.message),
+                       error: redactSecrets(stale.message),
                        stale: true as const,
                     }
                   : {}),
             });
          }
          for (const [failed, message] of environment.getFailedPackages()) {
-            packages.push({ name: failed, error: redactStorageUrls(message) });
+            packages.push({ name: failed, error: redactSecrets(message) });
          }
          results.push({ name, packages });
       } catch (error) {
@@ -95,7 +95,7 @@ export async function readPackageCatalog(
          });
          results.push({
             name,
-            error: redactStorageUrls(message),
+            error: redactSecrets(message),
             packages: [],
          });
       }

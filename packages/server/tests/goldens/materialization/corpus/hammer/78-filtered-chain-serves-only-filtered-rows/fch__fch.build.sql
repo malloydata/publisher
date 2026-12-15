@@ -22,7 +22,6 @@ SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals
 
 -- ==== <hammer>/fch/fch.malloy
 ##! experimental.persistence
-##! experimental.persistence
 
 source: all_deals is orders_pg.sql('SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals')
 
@@ -36,9 +35,13 @@ source: pipeline_now is deals extend {
   where: is_open
 }
 
-#@ persist name="fch_deals_tbl"
-source: deals__persist is deals
+-- ==== <hammer>/fch/fch.malloy.materialize.malloy
+##! experimental.persistence
+import { deals__mat__base is deals } from 'fch.malloy'
+import { pipeline_now__mat__base is pipeline_now } from 'fch.malloy'
 
 #@ persist name="fch_deals_tbl"
+source: deals__mat is deals__mat__base
+
 #@ persist name="fch_open_tbl"
-source: pipeline_now__persist is pipeline_now
+source: pipeline_now__mat is pipeline_now__mat__base

@@ -14,9 +14,11 @@ for extracts. This file is the domain model of record and the map.
 **Mechanism** is one of `stored` or `extract`.
 
 - **Stored:** a cache in the source's own warehouse. It must equal live (R4
-  checks it). A declaration it cannot build is answered live, and a stale
-  table falls back per its `freshness.fallback` (`live`, the default,
-  answers live; `stale_ok` keeps reading the table).
+  checks it). A declaration it cannot build is answered live. A table serves
+  within its bound (`freshness.max`, or twice its window), marked stale past
+  its window; past the bound its source falls back per its
+  `freshness.fallback` (`live`, the default, answers live over a bound
+  upstream; `refuse` answers 409 `SOURCE_REFUSED`).
 - **Extract:** a copy in a managed DuckLake catalog that replaces its origin.
   It never answers live.
 
@@ -32,7 +34,7 @@ one word on every wire field and metric label (`domain/vocabulary.ts`).
 | Ownership: whether a source stores a table | `plan/declaration.ts` (`tableOwnerOf`) |
 | Query shape | the compiler's answer (`domain/query_shaped.ts`) |
 | Placement (`name=`, the nested form winning) | `plan/declaration.ts` |
-| The plan | `PlanLifecycle` holds the package's `PackagePlan` (stored tables) and its planned extracts side by side, and the facade serves both (`getBuildPlan`, `getServedBuildPlan`, `getExtractPlan`). The extracts are not in `PackagePlan` itself: it crosses the load worker before extracts are planned, and is re-derived without them |
+| The plan | one accessor, `getBuildPlan()`: stored entries and extracts in one plan (an extract's entry carries `extract`), joined by `plan/extract_plan.ts`. Code that must not see extracts says so, with `getBuildPlan({ mechanism: "stored" })`. `PlanLifecycle` still holds the `PackagePlan` (stored tables) and the planned extracts side by side, since `PackagePlan` crosses the load worker before extracts are planned (that planning needs origin I/O), and `getExtractPlan` still serves an extract's planning detail |
 | Connection identity | not unified: a stored address folds the connection's digest, an extract address the connection's identity (`service/extracts/extract_connection_identity.ts`). One function for both would move every stored address or every extract address |
 | The binding pin | `Snapshot` holds stored bindings and extract generations, pinned once per query |
 | The exact-view-call predicate and the view call's spans | `service/view_call.ts`, with two targets (the view leg's persisted view by sourceID, an extract's view by its IR location); each keeps its own outcome. The declaration spans and chain walks themselves are still two: the served copy's over lexer tokens (`text/declaration_text.ts`), the extract re-root's over the parse tree (`service/extracts/extract_scan.ts`) |
@@ -51,7 +53,7 @@ mechanisms is written down here, and nowhere left implicit.
 | ------- | ------ | ------- |
 | Address inputs | the connection digest, the compiled SQL, the table fold and the upstream schemas; the same in every package that compiles it | the extract query's Malloy text and the definitions it reads, `into=`, the environment and package, and each read connection's identity; never the emitted SQL, so a Malloy upgrade alone does not re-address it |
 | Build protocol and generations | pre-build key checks, a staging table, the contract capture, a swap onto a stable name, the ownership mark, the post-build key checks, the ledger; no generation | a claim on the per-address head row, a write-once generation `<address>__g<N>`, the origin findings checked in the transaction, a tagged commit; the echoed manifest entry is the binding |
-| Freshness consequence | `window` passed means stale, and a stale table falls back per its `freshness.fallback`: `live` (the default) answers live, `stale_ok` keeps reading the table | `window` passed means stale, which is a signal; `max` is the hard expiry, past which readers are refused |
+| Freshness consequence | `window` passed means stale: within the bound (`max`, or twice the window) the table serves, marked stale; past it `live` (the default) answers live and `refuse` refuses | the same bound; past it readers are refused (`SOURCE_REFUSED`, `load-table-expired`) |
 | Outcome fallback | a valid declaration this deployment cannot build is refused alone and answered live | refused alone, and readers are answered 409 |
 | Correctness invariant | equals live (R4) | equals the origin at its `dataAsOf`, under its declared comparisons |
 
@@ -183,7 +185,7 @@ still bypass `index.ts` are listed there too.
 | Declaration        | What an author wrote on one source to ask for a table                                                                                                                                                             |
 | Mechanism          | How a declaration is answered: `stored` (a cache that equals live and falls back to it) or `extract` (a copy that replaces its origin, never live)                                                              |
 | Tier               | Where a table lives: `database` (the source's own warehouse), the only tier a stored table builds in; or `extract` (an extract's copy, in a managed DuckLake catalog through a storage destination over it)                                                           |
-| Kind               | What a table holds: `persist`, `materialize`, `pair`, `rollup`, `view` (a persisted view's or named query's table); `query` names a named query's table where a binding, a metric or the wire needs the two apart |
+| Kind               | What a table holds: `persist` (an earlier release's `#@ persist` source, now read as `materialize`), `materialize`, `pair`, `rollup`, `view` (a persisted view's or named query's table); `query` names a named query's table where a binding, a metric or the wire needs the two apart |
 | Address            | A table's identity, of two kinds. A stored table's is its content address (`sourceEntityId`) and its connection; Malloy's own key for it, where that differs, is the compiler key, and a physical name is never part of it. An extract's is `<target>__x<16 hex>`, also its `sourceEntityId` and the prefix of its generations' names |
 | Refusal            | Plan decided not to build a declaration (wire: `refusedSources`)                                                                                                                                                  |
 | Omission           | Plan could not plan a declaration or file: it did not compile (wire: `omittedSources`, `omittedFiles`)                                                                                                            |

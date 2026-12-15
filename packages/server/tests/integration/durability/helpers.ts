@@ -37,6 +37,8 @@ const UNSET_SETTINGS = [
    "PUBLISHER_INITIALIZE_STORAGE",
    "PUBLISHER_CONFIG",
    "PUBLISHER_CONFIG_PATH",
+   // A refusal case must not inherit the shell's choice of recreate.
+   "PUBLISHER_STORE_ON_UNUSABLE",
 ];
 const UNSET_PREFIXES = ["SHUTDOWN_", "PUBLISHER_SHUTDOWN_"];
 

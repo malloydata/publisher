@@ -41,7 +41,7 @@ import {
 import { managedSearchPathSql } from "../../dialects/ducklake";
 import { managedCatalogRefusal } from "../../managed_catalog_scope";
 import { runInternalSQL } from "../../duckdb_lockdown";
-import { quoteIdentifier, tablePathParts } from "../../quoting";
+import { duckdbLiteral, quoteIdentifier, TablePath } from "../../quoting";
 import { fileOutsideScope } from "../../same_catalog_tables";
 import { serializeSQL } from "../../single_select";
 import { STORAGE_DIALECT } from "../domain/dialect";
@@ -219,7 +219,7 @@ export async function withManagedBuildSession<T>(
    const { connection } = args;
    const name = connection.name ?? "";
    const readable = readableSchemasOf(connection);
-   const parts = tablePathParts(args.physicalTableName, STORAGE_DIALECT) ?? [];
+   const parts = TablePath.parts(args.physicalTableName, STORAGE_DIALECT) ?? [];
    // `<alias>.t` is the catalog's `main`, as DuckDB resolves it (and as
    // managed_catalog_scope.ts reads it); DuckDB refuses it as ambiguous
    // should the catalog hold a schema of the catalog's name.
@@ -452,7 +452,7 @@ async function refuseOutOfScopeReads(
       const types = await run(
          "SELECT lower(table_schema) AS s, lower(table_name) AS t, table_type " +
             "FROM information_schema.tables " +
-            `WHERE lower(table_catalog) = '${alias.toLowerCase().replace(/'/g, "''")}'`,
+            `WHERE lower(table_catalog) = ${duckdbLiteral(alias.toLowerCase())}`,
       );
       const typeOf = new Map(
          types.map((r) => [`${String(r.s)}.${String(r.t)}`, r.table_type]),

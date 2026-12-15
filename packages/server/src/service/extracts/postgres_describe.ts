@@ -34,11 +34,7 @@ import {
    postgresJudged,
 } from "../materialization/domain/collation";
 import { unfinalizedPostgresSQL } from "../materialization";
-import {
-   foldedTablePathParts,
-   quoteIdentifier,
-   quotePathParts,
-} from "../quoting";
+import { quoteIdentifier, TablePath } from "../quoting";
 import type {
    ExtractColumnRef,
    ExtractDescribeColumn,
@@ -521,11 +517,11 @@ async function describeOperand(
    // path's own text, and never a path that is not SQL names.
    let from: string;
    if (origin.kind === "table") {
-      const parts = foldedTablePathParts(origin.tablePath, "postgres", {
+      const parts = TablePath.foldedParts(origin.tablePath, "postgres", {
          strict: true,
       });
       if (parts === undefined) return undefined;
-      from = quotePathParts(parts, "postgres");
+      from = TablePath.render(parts, "postgres");
    } else {
       from = `(${origin.sql}) AS extract_operand`;
    }

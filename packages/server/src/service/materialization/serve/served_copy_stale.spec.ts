@@ -15,10 +15,8 @@ import {
    SingleConnectionRuntime,
 } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { variantsOf } from "../../query_serving";
 import { type Binding, pin, type Snapshot } from "../domain/binding";
 import { explanationOfDecline, LegDecline } from "../domain/leg_decline";
-import type { LegAnswer } from "./leg";
 import { readsLapsedAt } from "./served_copy_lanes";
 import { ServedCopyServe } from "./served_copy_serve";
 
@@ -37,9 +35,12 @@ source: other is duckdb.sql("SELECT 'b' AS cat, 2 AS amt")
 const BUILT = "2026-01-01T00:00:00.000Z";
 const BUILT_MS = Date.parse(BUILT);
 const WINDOW = 60;
-/** One millisecond past the last instant the window still reads. */
-const LAPSED = new Date(BUILT_MS + WINDOW * 1000 + 1);
-const INSIDE = new Date(BUILT_MS + WINDOW * 1000);
+/** The default bound: twice the window. */
+const BOUND = 2 * WINDOW;
+/** One millisecond past the last instant the bound still reads. */
+const LAPSED = new Date(BUILT_MS + BOUND * 1000 + 1);
+/** Past the window and within the bound: still read, marked stale. */
+const INSIDE = new Date(BUILT_MS + BOUND * 1000);
 
 /** One model load, so every query's sourceIDs match the bindings'. */
 const loaded = runtime.loadModel(MODEL);
@@ -75,17 +76,8 @@ function binding(over: Partial<Binding> & { source: string }): Binding {
    } as Binding;
 }
 
-function snapshotOf(
-   bindings: Binding[],
-   withdrawn?: string[],
-   withdrawnUnread?: string[],
-): Snapshot {
-   return {
-      bindings,
-      entries: {},
-      ...(withdrawn ? { withdrawn: new Set(withdrawn) } : {}),
-      ...(withdrawnUnread ? { withdrawnUnread: new Set(withdrawnUnread) } : {}),
-   } as unknown as Snapshot;
+function snapshotOf(bindings: Binding[]): Snapshot {
+   return { bindings, entries: {} } as unknown as Snapshot;
 }
 
 function serve(): ServedCopyServe {
@@ -107,13 +99,12 @@ async function judged(
    bindings: Binding[],
    at: Date,
    query = "run: daily -> { aggregate: total }",
-   withdrawn?: string[],
 ): Promise<{ decline: unknown; original: LegDecline }> {
    const original = notServed();
    const decline = await serve().staleDeclineFor(
       original,
       author(query),
-      pin(snapshotOf(bindings, withdrawn), at),
+      pin(snapshotOf(bindings), at),
    );
    return { decline, original };
 }
@@ -150,7 +141,7 @@ describe("staleDeclineFor", () => {
       ).toBe("text");
    });
 
-   it("keeps the decline when every table is inside its window", async () => {
+   it("keeps the decline when every table is within its bound, past its window included", async () => {
       const { decline, original } = await judged(
          [binding({ source: "base" })],
          INSIDE,
@@ -165,7 +156,9 @@ describe("staleDeclineFor", () => {
       const d = decline as LegDecline;
       expect(d.reason).toBe("STALE");
       expect(d.callerDetail).toBeUndefined();
-      expect(d.message).toBe("a table on the queried source's chain is stale");
+      expect(d.message).toBe(
+         "a table on the queried source's chain is past its freshness bound",
+      );
       expect(explanationOfDecline(d)).toEqual({ code: "served_copy_stale" });
    });
 
@@ -200,9 +193,8 @@ describe("staleDeclineFor", () => {
       expect(isStale(decline)).toBe(true);
    });
 
-   it('keeps the decline past the window under fallback="stale_ok", or with no window', async () => {
+   it("keeps the decline with no window or no anchor", async () => {
       for (const b of [
-         binding({ source: "base", freshnessFallback: "stale_ok" }),
          binding({ source: "base", freshnessWindowSeconds: undefined }),
          binding({ source: "base", freshAsOf: undefined }),
       ]) {
@@ -229,19 +221,11 @@ describe("staleDeclineFor", () => {
       expect(isStale(decline)).toBe(true);
    });
 
-   it("does not call a withdrawn table inside its window stale: the pin's fresh list keeps it", async () => {
-      const b = binding({ source: "base" });
-      const { decline, original } = await judged([b], INSIDE, undefined, [
-         b.virtualHandle,
-      ]);
-      expect(decline).toBe(original);
-   });
-
-   it("calls a withdrawn table past its window stale", async () => {
-      const b = binding({ source: "base" });
-      const { decline } = await judged([b], LAPSED, undefined, [
-         b.virtualHandle,
-      ]);
+   it('expires the retired fallback="stale_ok" at the bound like any other', async () => {
+      const { decline } = await judged(
+         [binding({ source: "base", freshnessFallback: "stale_ok" })],
+         LAPSED,
+      );
       expect(isStale(decline)).toBe(true);
    });
 
@@ -270,89 +254,37 @@ describe("readsLapsedAt", () => {
          ...over,
       }) as Binding;
 
-   it("lapses one millisecond past the window's end, not at it", () => {
-      expect(readsLapsedAt([b()], at(WINDOW * 1000))).toBe(false);
-      expect(readsLapsedAt([b()], at(WINDOW * 1000 + 1))).toBe(true);
+   it("lapses one millisecond past the bound's end (twice the window), not at it, and not at the window", () => {
+      expect(readsLapsedAt([b()], at(WINDOW * 1000 + 1))).toBe(false);
+      expect(readsLapsedAt([b()], at(BOUND * 1000))).toBe(false);
+      expect(readsLapsedAt([b()], at(BOUND * 1000 + 1))).toBe(true);
       expect(readsLapsedAt([b()], at(0))).toBe(false);
    });
 
-   it("lapses a zero-second window one millisecond after its anchor", () => {
-      const zero = b({ freshnessWindowSeconds: 0 });
-      expect(readsLapsedAt([zero], at(0))).toBe(false);
-      expect(readsLapsedAt([zero], at(1))).toBe(true);
+   it("lapses at a stamped freshness.max", () => {
+      const max = b({ freshnessMaxSeconds: WINDOW + 5 });
+      expect(readsLapsedAt([max], at((WINDOW + 5) * 1000))).toBe(false);
+      expect(readsLapsedAt([max], at((WINDOW + 5) * 1000 + 1))).toBe(true);
    });
 
-   it("never lapses with no window, no anchor, an unreadable anchor, or stale_ok", () => {
+   it("never lapses with no window, no anchor, or an unreadable anchor; the retired stale_ok lapses at the bound", () => {
       const late = at(10 * 365 * 24 * 3600 * 1000);
       for (const never of [
          b({ freshnessWindowSeconds: undefined }),
          b({ freshAsOf: undefined }),
          b({ freshAsOf: "not a date" }),
-         b({ freshnessFallback: "stale_ok" }),
       ]) {
          expect(readsLapsedAt([never], late)).toBe(false);
       }
-   });
-
-   it("treats an absent fallback as live", () => {
-      expect(
-         readsLapsedAt(
-            [b({ freshnessFallback: undefined })],
-            at(WINDOW * 1000 + 1),
-         ),
-      ).toBe(true);
+      expect(readsLapsedAt([b({ freshnessFallback: "stale_ok" })], late)).toBe(
+         true,
+      );
    });
 
    it("is any of the bindings, and none of an empty list", () => {
       const fresh = b({ freshnessWindowSeconds: 3600 });
-      expect(readsLapsedAt([fresh, b()], at(WINDOW * 1000 + 1))).toBe(true);
-      expect(readsLapsedAt([fresh], at(WINDOW * 1000 + 1))).toBe(false);
-      expect(readsLapsedAt([], at(WINDOW * 1000 + 1))).toBe(false);
-   });
-});
-
-describe("a served answer that reads a withdrawn table", () => {
-   /** The served variant's attempt, for an answer that read `read`. */
-   async function attempt(snapshot: Snapshot, read: Binding): Promise<unknown> {
-      const [variant] = variantsOf(
-         [
-            {
-               kind: "served",
-               applies: () => true,
-               attempt: async () =>
-                  ({
-                     runnable: {} as never,
-                     tablesRead: [read],
-                  }) as unknown as LegAnswer,
-            },
-         ],
-         { givens: undefined } as never,
-         pin(snapshot, INSIDE),
-         { modelPath: "m.malloy" },
-      );
-      try {
-         await variant.attempt();
-         return undefined;
-      } catch (err) {
-         return err;
-      }
-   }
-
-   it("declines served_copy_stale when it was built from a changed upstream", async () => {
-      const b = binding({ source: "base" });
-      const err = await attempt(snapshotOf([b], [b.virtualHandle]), b);
-      expect(isStale(err)).toBe(true);
-      expect((err as LegDecline).reason).toBe("STALE");
-   });
-
-   it("declines served_copy_upstream_unread, not stale, when that upstream could not be read", async () => {
-      const b = binding({ source: "base" });
-      const err = await attempt(
-         snapshotOf([b], [b.virtualHandle], [b.virtualHandle]),
-         b,
-      );
-      expect(err).toBeInstanceOf(LegDecline);
-      expect((err as LegDecline).code).toBe("served_copy_upstream_unread");
-      expect((err as LegDecline).reason).toBe("NOT_SERVED");
+      expect(readsLapsedAt([fresh, b()], at(BOUND * 1000 + 1))).toBe(true);
+      expect(readsLapsedAt([fresh], at(BOUND * 1000 + 1))).toBe(false);
+      expect(readsLapsedAt([], at(BOUND * 1000 + 1))).toBe(false);
    });
 });

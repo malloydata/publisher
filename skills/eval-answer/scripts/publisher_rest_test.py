@@ -35,7 +35,7 @@ class PackageVersionTests(unittest.TestCase):
         got = self.read({
             "api/v0/environments/e/packages/p": {"versionId": "1.2.0", "latestVersion": "1.2.0"},
             "api/v0/environments/e/packages/p/versions/1.2.0":
-                {"id": "1.2.0", "latest": True, "contentHash": "h", "archiveStatus": "unarchive"}})
+                {"id": "1.2.0", "latest": True, "contentHash": "h", "archived": False}})
         self.assertEqual(got, {"id": "1.2.0", "latest": True, "contentHash": "h", "archived": False})
 
     def test_unversioned_package_has_no_id(self):
@@ -285,6 +285,52 @@ class ExtractBuildTests(unittest.TestCase):
         with unittest.mock.patch.object(publisher_rest, "get_json", get_json):
             return publisher_rest.materialization_state("http://x", "e", "p")
 
+    def test_a_build_the_served_plan_no_longer_names_is_not_reported(self):
+        # The candidate was built, then the model before it was served again.
+        built = {"id": "r1", "manifest": {"entries": {"orders__x8": {**self.ENTRY, "extract": None}}}}
+        responses = {
+            "api/v0/environments/e/packages/p/build-plan": {"sources": {}, "refusedSources": {}},
+            "api/v0/environments/e/packages/p/materializations?limit=1": [built]}
+
+        def get_json(base, path, timeout=30):
+            if path in responses:
+                return responses[path]
+            raise OSError("HTTP Error 404")
+        with unittest.mock.patch.object(publisher_rest, "get_json", get_json):
+            self.assertNotIn("builds", publisher_rest.materialization_state("http://x", "e", "p"))
+            responses["api/v0/environments/e/packages/p/build-plan"] = {
+                "sources": {"orders@m.malloy": {"name": "orders"}}, "refusedSources": {}}
+            got = publisher_rest.materialization_state("http://x", "e", "p")
+        self.assertEqual([b["source"] for b in got["builds"]], ["orders"])
+
+    def test_a_built_table_gets_its_rows_and_bytes_from_the_stats_route(self):
+        # The manifest reports no rows on a local build; one stats read of the table fills them in.
+        entry = {**self.ENTRY, "extract": None, "rowCount": None, "connectionName": "duckdb"}
+        built = {"id": "r1", "manifest": {"entries": {"orders__x8": entry}}}
+        stats = "api/v0/environments/e/packages/p/connections/duckdb/schemas/main/tables/orders__x8__g1/stats"
+        responses = {
+            "api/v0/environments/e/packages/p/build-plan": {"sources": {"orders@m.malloy": {"name": "orders"}},
+                                                            "refusedSources": {}},
+            "api/v0/environments/e/packages/p/materializations?limit=1": [built],
+            stats: {"status": "answered", "resource": "main.orders__x8__g1", "method": "counted",
+                    "asOf": "2026-12-09T19:10:00Z", "rowCount": 971180, "bytes": 31457280}}
+
+        def get_json(base, path, timeout=30):
+            if path in responses:
+                return responses[path]
+            raise OSError("HTTP Error 404")
+        with unittest.mock.patch.object(publisher_rest, "get_json", get_json):
+            (b,) = publisher_rest.materialization_state("http://x", "e", "p")["builds"]
+            self.assertEqual((b["rows"], b["storedBytes"]), (971180, 31457280))
+            # An estimate is not a row count: the bytes are kept, the rows stay unknown.
+            responses[stats] = {**responses[stats], "method": "estimated", "rowCountBand": {"low": 0, "high": 971180}}
+            (b,) = publisher_rest.materialization_state("http://x", "e", "p")["builds"]
+            self.assertEqual((b["rows"], b["storedBytes"]), (None, 31457280))
+            # A table that is gone, or a server without the route: nothing, never zero.
+            del responses[stats]
+            (b,) = publisher_rest.materialization_state("http://x", "e", "p")["builds"]
+            self.assertEqual((b["rows"], b["storedBytes"]), (None, None))
+
     def test_an_extract_is_bound_by_its_own_state_not_the_package_binding(self):
         got = self.state("bound")
         self.assertEqual((got["extractSources"], got["bound"]), (["orders"], True))
@@ -388,6 +434,20 @@ class Auth(unittest.TestCase):
             self.assertEqual(publisher_rest.auth_headers(), {})
         with mock.patch.dict(os.environ, {"EVAL_PUBLISHER_TOKEN": "t0k"}):
             self.assertEqual(publisher_rest.auth_headers(), {"Authorization": "Bearer t0k"})
+
+    def test_a_token_over_plain_http_to_another_host_is_warned_once_and_still_sent(self):
+        import contextlib
+        import io
+        import os
+        from unittest import mock
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"EVAL_PUBLISHER_TOKEN": "t0k"}), contextlib.redirect_stderr(err):
+            for url in ("http://box.example/api", "http://box.example/x", "http://localhost:4000/x",
+                        "https://host.example/x"):
+                self.assertEqual(publisher_rest.auth_headers(url), {"Authorization": "Bearer t0k"})
+        self.assertEqual(err.getvalue().count("over plain http"), 1)
+        self.assertIn("box.example", err.getvalue())
+        self.assertNotIn("t0k", err.getvalue())
 
 
 if __name__ == "__main__":

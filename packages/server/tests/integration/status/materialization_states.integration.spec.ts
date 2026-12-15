@@ -138,7 +138,7 @@ describe("the materialization summary after real builds", () => {
    it("reads built, failed and hidden items on /status after a partial build", async () => {
       expect(await build("mixed")).toBe("MANIFEST_FILE_READY");
       const digest = await digestOf("mixed");
-      expect(digest?.counts).toMatchObject({ built: 2, failed: 1 });
+      expect(digest?.counts).toMatchObject({ bound: 2, failed: 1 });
       // `good` built and serves, so it is not listed; `bad` is; the hidden
       // source built too, and would be counted, not named, if it were not.
       expect(digest?.notServed).toEqual([
@@ -163,7 +163,7 @@ describe("the materialization summary after real builds", () => {
       const byName = Object.fromEntries(
          (body.materializationSummary?.items ?? []).map((i) => [i.name, i]),
       );
-      expect(byName.good).toMatchObject({ state: "built", serves: "serves" });
+      expect(byName.good).toMatchObject({ state: "bound", serves: "serves" });
       // A published version answers a reload unchanged, so it keeps the
       // record of the failed build; its reason is the driver's, cleaned.
       expect(byName.bad).toMatchObject({
@@ -180,7 +180,7 @@ describe("the materialization summary after real builds", () => {
    it("records the failures of a run that built nothing", async () => {
       expect(await build("allbad")).toBe("FAILED");
       const digest = await digestOf("allbad");
-      expect(digest?.counts).toMatchObject({ failed: 1, built: 0 });
+      expect(digest?.counts).toMatchObject({ failed: 1, bound: 0 });
       const item = digest?.notServed[0];
       expect(item).toMatchObject({
          name: "only_bad",

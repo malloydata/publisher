@@ -26,7 +26,7 @@ import {
    recordedCatalogSettings,
    stripTrailingSlashes,
 } from "../../dialects/ducklake_catalog";
-import { redactStorageUrls } from "../../../pg_helpers";
+import { redactSecrets } from "../../../redaction";
 import { runInternalSQL, runInternalStatement } from "../../duckdb_lockdown";
 import { escapeSQL, installAndLoadExtension } from "../../duckdb_session_setup";
 import { commitMessageSql } from "../domain/duckdb_sql";
@@ -323,7 +323,7 @@ function readerWords(
    )) {
       words = words.split(uri).join(label);
    }
-   return redactStorageUrls(words).trim();
+   return redactSecrets(words).trim();
 }
 
 /**

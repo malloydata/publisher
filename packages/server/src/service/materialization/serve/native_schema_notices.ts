@@ -19,6 +19,7 @@
 import type { Binding } from "../domain/binding";
 import type { MaterializePlan } from "../domain/table_plans";
 import { SourceMap } from "../text/source_map";
+import { asWrittenBinding } from "./served_copy_columns";
 import { bigIntegerReads, nativeTypeLookup } from "../stored_column_types";
 
 /** The warning code a column read without its captured type is reported with. */
@@ -47,20 +48,21 @@ export function nativeSchemaNotices(
 ): NativeSchemaNotice[] {
    const map = SourceMap.of(modelDef);
    const out: NativeSchemaNotice[] = [];
-   for (const binding of bindings) {
-      const plan = binding.sourceIDs
+   for (const boundAs of bindings) {
+      const plan = boundAs.sourceIDs
          ?.map((id) => materializePlans[id])
          .find((p) => p !== undefined);
       const authorIDs = plan
          ? [plan.sourceID]
-         : (binding.sourceIDs ??
-           [map.sourceIDOf(binding.sourceName)].filter(
+         : (boundAs.sourceIDs ??
+           [map.sourceIDOf(boundAs.sourceName)].filter(
               (id): id is string => id !== undefined,
            ));
       const node = authorIDs
          .map((id) => map.node(id))
          .find((n) => n !== undefined);
       if (!node) continue;
+      const { asWritten, binding } = asWrittenBinding(boundAs, plan, node.def);
       const def = node.def as { fields?: unknown[]; dialect?: unknown };
       const captured = nativeTypeLookup(binding.nativeSchema);
       const uncaptured = bigIntegerReads(binding.schema, def.fields, {
@@ -68,7 +70,7 @@ export function nativeSchemaNotices(
          nativeTypeOf: captured,
          // A v1 table stores its query's output names; a `#(materialize)`
          // table, each field's own name after its renames.
-         storesOutputNames: !plan,
+         storesOutputNames: asWritten,
       }).filter((r) => captured(r.column) === undefined);
       if (uncaptured.length === 0) continue;
       out.push({

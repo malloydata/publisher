@@ -42,7 +42,7 @@ stored.
 
 ## Republish refused pcs
 
-cites: #(materialize) no longer reads `partition=`; remove it
+cites: `partition=` is no longer read on `#(materialize)`; remove it
 
 ## Build refused pcs
 

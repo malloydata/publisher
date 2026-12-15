@@ -6,6 +6,7 @@ import {
    stripDefinitionWrapper,
    stripDocAnnotations,
    viewDeclaration,
+   withTagLines,
 } from "./codeDisplay";
 
 describe("stripDocAnnotations", () => {
@@ -21,6 +22,16 @@ describe("stripDocAnnotations", () => {
       expect(stripDocAnnotations(code)).toBe(
          "#(index)\n    recall_year is `Report Received Date`.year",
       );
+   });
+
+   it("ends a block note at a closer with trailing text, keeping the definition after it", () => {
+      const code = ["#|(doc)", "Description", "|# // end", "x is 1"].join("\n");
+      expect(stripDocAnnotations(code)).toBe("x is 1");
+   });
+
+   it("does not end a `#|` block at a `|##` line", () => {
+      const code = ["#|(doc)", "|## not a closer", "|#", "x is 1"].join("\n");
+      expect(stripDocAnnotations(code)).toBe("x is 1");
    });
 
    it("drops a `#(doc)` line, leaving the definition", () => {
@@ -186,5 +197,30 @@ describe("viewDeclaration", () => {
       expect(viewDeclaration("by_year", "other_view + { limit: 3 }")).toBe(
          "other_view + { limit: 3 }",
       );
+   });
+});
+
+describe("withTagLines", () => {
+   const decl = "view: by_state is {\n  group_by: state_province\n}";
+   it("puts each tag on its own line above a declaration that has none", () => {
+      expect(withTagLines(decl, ["bar_chart", "size=lg"])).toBe(
+         "# bar_chart\n# size=lg\n" + decl,
+      );
+   });
+   it("leaves a declaration that already opens with annotations alone", () => {
+      const tagged = "# line_chart\n" + decl;
+      expect(withTagLines(tagged, ["line_chart"])).toBe(tagged);
+   });
+   it("returns the code unchanged with no tags", () => {
+      expect(withTagLines(decl, undefined)).toBe(decl);
+      expect(withTagLines(decl, [])).toBe(decl);
+   });
+   it("keeps the tags above the view keyword once viewDeclaration reads it", () => {
+      expect(
+         viewDeclaration(
+            "by_state",
+            withTagLines("by_state is {\n  group_by: x\n}", ["bar_chart"]),
+         ),
+      ).toBe("# bar_chart\nview: by_state is {\n  group_by: x\n}");
    });
 });

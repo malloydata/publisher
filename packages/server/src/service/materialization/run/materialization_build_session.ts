@@ -33,21 +33,23 @@ import {
 import os from "node:os";
 import path from "node:path";
 import type { components } from "../../../api";
-import { duckDBByteSize, getDuckDBMemoryLimit } from "../../../config";
+import {
+   duckDBByteSize,
+   getConfiguredDuckDBMemoryLimit,
+} from "../../../config";
 import { settings } from "../../../settings";
 import { BadRequestError } from "../../../errors";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import { errMessage } from "../../../utils";
 import {
+   duckDBInstanceOf,
    runAsInternalStatement,
+   runExclusiveOnDuckDBInstance,
    tokenizeDuckDBSQL,
 } from "../../duckdb_lockdown";
-import {
-   quoteIdentifier,
-   quoteManifestTablePath,
-   tablePathParts,
-} from "../../quoting";
+import { recordDuckDBInstanceMemoryLimit } from "../../duckdb_instance_caps";
+import { quoteIdentifier, TablePath } from "../../quoting";
 import type { TableCollations } from "../domain/collation";
 import { collationCatalogBatches } from "./warehouse_sql";
 import { ContractCaptureFailedError } from "../../../errors";
@@ -59,7 +61,6 @@ import {
    wideIntegerColumns,
    isCastConversionError,
    keepsWarehouseType,
-   STORED_COLUMN_TYPE_MISMATCH_CODE,
    type DeclaredColumn,
 } from "../stored_column_types";
 import { recordStoredColumnTypeMismatch } from "./run_telemetry";
@@ -77,6 +78,7 @@ import {
 import { DUCKDB_FATAL_ERROR } from "../../duckdb_fatal";
 import { hardCloseWhenIdle } from "../../duckdb_hard_close";
 import { withDuckDBIsolationScope } from "../../duckdb_instance_sharing";
+import { TRANSACTION_PROBE } from "../../duckdb_open_transaction";
 import { withStatementGate } from "../../duckdb_statement_gate";
 import { showAliasAsConnection } from "../../dialects/postgres";
 import {
@@ -320,9 +322,6 @@ export function answeredByDuckDB(error: unknown): boolean {
    const message = errMessage(error);
    return DUCKDB_ERROR.test(message) && !PARSER_ERROR.test(message);
 }
-
-/** Asks whether a transaction is open: a BEGIN inside one fails, and with none open the pair leaves none. */
-const TRANSACTION_PROBE = "BEGIN; ROLLBACK";
 
 /** After a fatal error, keeps a local DuckDB-file catalog's write-ahead log instead of checkpointing possibly broken in-memory state into it on close. */
 const NO_SHUTDOWN_CHECKPOINT = "PRAGMA disable_checkpoint_on_shutdown";
@@ -580,7 +579,7 @@ const SESSION_CLOSED =
  * disconnect's destructor rolls an open DuckLake transaction back itself, and
  * a failure there throws past the destructor and aborts the process. DuckDB
  * clears the transaction before it rolls back, so this protects even when the
- * ROLLBACK fails. Never throws.
+ * ROLLBACK fails (the rule in duckdb_open_transaction.ts). Never throws.
  */
 async function rollbackBeforeDisconnect(
    session: IsolatedSessionConnection,
@@ -770,21 +769,30 @@ export async function applyLoadSessionSettings(
    session: DuckDBConnection,
 ): Promise<void> {
    const cap = settings.get("admin.memoryLimit");
-   const configured = getDuckDBMemoryLimit();
+   // The operator's own value only: a derived share is sized for a sandbox.
+   const configured = getConfiguredDuckDBMemoryLimit();
    const memoryLimit =
       configured !== undefined &&
       duckDBByteSize(configured) < duckDBByteSize(cap)
          ? configured
          : cap;
-   for (const setting of [
-      `memory_limit='${escapeSQL(memoryLimit)}'`,
-      `max_temp_directory_size='${escapeSQL(settings.get("admin.maxTempDirectorySize"))}'`,
-      "preserve_insertion_order=false",
-      // No parquet_metadata_cache: DuckDB < 2.0 fails the second read of an encrypted file it cached (DuckDB issue 24311).
-      "enable_http_metadata_cache=true",
-   ]) {
-      await session.runSQL(`SET ${setting}`);
-   }
+   // Opened first, so the lane below is the instance's: a memory squeeze
+   // (duckdb_memory_release.ts) holds the same lane, and cannot restore the
+   // limit it read over the one set here.
+   await session.runSQL("SELECT 1");
+   await runExclusiveOnDuckDBInstance(session, async () => {
+      for (const setting of [
+         `memory_limit='${escapeSQL(memoryLimit)}'`,
+         `max_temp_directory_size='${escapeSQL(settings.get("admin.maxTempDirectorySize"))}'`,
+         "preserve_insertion_order=false",
+         // No parquet_metadata_cache: DuckDB < 2.0 fails the second read of an encrypted file it cached (DuckDB issue 24311).
+         "enable_http_metadata_cache=true",
+      ]) {
+         await session.runSQL(`SET ${setting}`);
+      }
+      // memory_limit is the instance's: /status sums it at this cap from now on.
+      recordDuckDBInstanceMemoryLimit(duckDBInstanceOf(session), memoryLimit);
+   });
 }
 
 /**
@@ -1093,10 +1101,10 @@ async function buildOnFederatedSession(
 
    // Qualified with the destination catalog: an unqualified name would land
    // in the session's throwaway in-memory catalog and vanish with it.
-   // quoteManifestTablePath, NOT quoteTablePath, to match how the serve side
-   // renders the path (an already-quoted name passes through). A mismatch
+   // TablePath.renderManifest, as the serve side renders the path (an
+   // already-quoted name is parsed and re-quoted). A mismatch
    // surfaces only at run time, past the live fallback, and 400s every query.
-   const target = quoteManifestTablePath(
+   const target = TablePath.renderManifest(
       storageTablePath(
          destinationName,
          physicalTableName,
@@ -1370,13 +1378,21 @@ function sourceFederationConfig(sourceConnection: ApiConnection): {
    bigqueryConnection?: components["schemas"]["BigqueryConnection"];
    snowflakeConnection?: components["schemas"]["SnowflakeConnection"];
    postgresConnection?: components["schemas"]["PostgresConnection"];
+   mysqlConnection?: components["schemas"]["MysqlConnection"];
    proxy?: components["schemas"]["ConnectionProxy"];
+   sessionLimit?: number;
 } {
    return {
       name: sourceConnection.name ?? "src",
+      // The source's own limit holds for its build's attach too, whether or
+      // not the connection itself has opened a session yet.
+      ...(typeof sourceConnection.sessionLimit === "number"
+         ? { sessionLimit: sourceConnection.sessionLimit }
+         : {}),
       bigqueryConnection: sourceConnection.bigqueryConnection,
       snowflakeConnection: sourceConnection.snowflakeConnection,
       postgresConnection: sourceConnection.postgresConnection,
+      mysqlConnection: sourceConnection.mysqlConnection,
       // federatePostgres opens the tunnel; buildGeneration closes it.
       proxy: sourceConnection.proxy,
    };
@@ -1443,7 +1459,7 @@ export async function createTableWithDeclaredTypes(
       logger.warn(
          "A declared-type cast could not convert a stored value; the build fails",
          {
-            finding: STORED_COLUMN_TYPE_MISMATCH_CODE,
+            finding: "declared_type_cast_failed",
             physicalTableName: quotedTablePath,
             // Not the message: it quotes the value the cast refused.
             code: errorCode,
@@ -1694,7 +1710,7 @@ async function readCollationsOrFail(
 ): Promise<TableCollations> {
    const faked = fakedCollations();
    if (faked) return faked;
-   const parts = tablePathParts(target, STORAGE_DIALECT);
+   const parts = TablePath.parts(target, STORAGE_DIALECT);
    const [batch] = parts
       ? collationCatalogBatches([{ key: "t", parts }], STORAGE_DIALECT)
       : [];

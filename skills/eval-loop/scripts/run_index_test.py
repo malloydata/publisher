@@ -62,9 +62,9 @@ class Index(unittest.TestCase):
         self.assertIn("slice joins", out)
 
     def test_versions_highest_first_with_flips_over_comparable_cases(self):
-        served = [{"id": "1.1.0", "latest": True, "archiveStatus": "unarchive"},
-                  {"id": "1.0.0", "latest": False, "archiveStatus": "archive"},
-                  {"id": "0.9.0", "latest": False, "archiveStatus": "unarchive"}]
+        served = [{"id": "1.1.0", "latest": True, "archived": False},
+                  {"id": "1.0.0", "latest": False, "archived": True},
+                  {"id": "0.9.0", "latest": False, "archived": False}]
         rows = ri.versions(ri.runs(self.w, n_cases=3), served)
         self.assertEqual([r["version"] for r in rows], ["1.1.0", "1.0.0", "0.9.0"])
         top = rows[0]

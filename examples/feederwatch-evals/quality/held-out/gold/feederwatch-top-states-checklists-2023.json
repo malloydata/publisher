@@ -1,0 +1,55 @@
+{
+ "qid": "feederwatch-top-states-checklists-2023",
+ "truthQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024'; group_by: name is SUBNATIONAL1_CODE; aggregate: value is count(SUB_ID); order_by: value desc, name; limit: 5 }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024'; group_by: SUB_ID, st is SUBNATIONAL1_CODE } -> { group_by: name is st; aggregate: value is count(); order_by: value desc, name; limit: 5 }",
+ "truthRows": [
+  {
+   "name": "CA-ON",
+   "value": 21373
+  },
+  {
+   "name": "US-NY",
+   "value": 17923
+  },
+  {
+   "name": "US-PA",
+   "value": 12948
+  },
+  {
+   "name": "US-VA",
+   "value": 12089
+  },
+  {
+   "name": "US-CA",
+   "value": 9319
+  }
+ ],
+ "verifyRows": [
+  {
+   "name": "CA-ON",
+   "value": 21373
+  },
+  {
+   "name": "US-NY",
+   "value": 17923
+  },
+  {
+   "name": "US-PA",
+   "value": 12948
+  },
+  {
+   "name": "US-VA",
+   "value": 12089
+  },
+  {
+   "name": "US-CA",
+   "value": 9319
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on name, value"
+ },
+ "derivedAt": "2026-12-08",
+ "truthPackage": "feederwatch-truth"
+}

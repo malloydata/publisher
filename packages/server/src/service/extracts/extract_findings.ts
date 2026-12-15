@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { components } from "../../api";
+
 /**
  * The findings an extract's describe reports, in the contract every
  * extract finding follows: a kebab-case `code`, a `location` in model names
@@ -18,34 +20,49 @@
  * `warn` package warning.
  */
 
-/** Every code of a finding about an extract's origin. */
-export const EXTRACT_FINDING_CODES = [
+/** The contract's finding codes (`ExtractFindingCode` in the API). */
+export type ExtractFindingCode = components["schemas"]["ExtractFindingCode"];
+
+/**
+ * Whether an extract's describe reports each code; a code it never reports
+ * comes from the load's own checks, the build plan or a build. Keyed by every
+ * code, so a code the API adds fails to compile here until it is placed.
+ */
+export const DESCRIBE_REPORTS: Readonly<Record<ExtractFindingCode, boolean>> = {
    // No DuckDB type holds every value of the column exactly.
-   "extract-type-unmapped",
+   "extract-type-unmapped": true,
    // A numeric with no fixed scale (a bare Postgres numeric, `avg`, arithmetic).
-   "extract-numeric-unconstrained",
+   "extract-numeric-unconstrained": true,
    // Text whose equality changes, or is unknown, on a column not declared
    // `#(column) compare="exact"`.
-   "extract-collation-unacknowledged",
+   "extract-collation-unacknowledged": true,
    // Text compared in a way no `compare=` value declares (Snowflake's `-pi`).
-   "extract-collation-unsupported",
+   "extract-collation-unsupported": true,
    // The origin could not be reached to describe the query.
-   "extract-origin-unreachable",
+   "extract-origin-unreachable": true,
    // The origin answered without what the query reads (a table it no
    // longer holds).
-   "extract-origin-incompatible",
+   "extract-origin-incompatible": true,
    // The origin's dialect has no describe.
-   "extract-origin-unsupported",
+   "extract-origin-unsupported": true,
    // A table read that does not name every part of its name.
-   "extract-table-unqualified",
+   "extract-table-unqualified": true,
    // A file read by a path outside the package.
-   "extract-file-outside-package",
+   "extract-file-outside-package": true,
    // A build met a timestamp with a digit past the microsecond: a build's
    // failure, never a load finding.
-   "extract-precision-lost",
-] as const;
-
-export type ExtractFindingCode = (typeof EXTRACT_FINDING_CODES)[number];
+   "extract-precision-lost": false,
+   "extract-caller-dependent": false,
+   "extract-connection-identity-incomplete": false,
+   "extract-key-not-output": false,
+   "extract-watermark-unsupported": false,
+   "extract-upstream-refused": false,
+   // A build's own failures.
+   "extract-merge-key-not-unique": false,
+   "extract-merge-key-null": false,
+   "extract-generation-unconfirmed": false,
+   "extract-build-conflict": false,
+};
 
 /**
  * An extract's target, in the form the plan names it: a named query, a view

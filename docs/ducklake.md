@@ -98,7 +98,10 @@ Two consequences for models:
   schema can read an unlisted one, its catalog-held rows and statistics included (the storage scope
   still stops its files). List only schemas whose views read listed schemas. An extract's
   copy, which its storage destination writes in its own `destinationSchema`, is read through that
-  destination's session.
+  destination's session. A model's own text reads a destination's schema more narrowly than raw SQL
+  does: only its own package's extracts, through their targets, at the bound snapshot, and no
+  other table there (`extract-read-out-of-scope`,
+  [extracts.md](extracts.md#what-model-text-reads-in-a-destinations-schema)).
 
 A catalog with nothing to scope to, a config with no `bucketUrl` whose catalog records no data path, is
 not attached: the attach fails naming the catalog, and the next lookup retries it. A `publisher` proxy
@@ -223,6 +226,21 @@ a credential and no response returns one. The listener binds `127.0.0.1` unless 
 says otherwise (`PUBLISHER_HOST` does not move it), and it is unauthenticated: it can drop tables, so keep
 it on loopback or behind an authenticating proxy.
 
+It also refuses what a browser on another page could send. It answers only a `Host` of `localhost`,
+an address in `127.0.0.0/8`, `[::1]` or a name in `PUBLISHER_ADMIN_ALLOWED_HOSTS` (comma-separated,
+compared by name alone, in any case and with or without one trailing dot; an entry is a hostname, IPv4
+address or bracketed IPv6 address, with no scheme, port or path), and answers any other `Host`
+`403 HOST_NOT_ALLOWED`. A request with an `Origin` other
+than its own, or a `Sec-Fetch-Site` other than `same-origin` or `none`, is `403 CROSS_ORIGIN_REFUSED`;
+a request with neither header, as `curl`, a script or the control plane sends, passes. So a deployment
+that widens `PUBLISHER_ADMIN_HOST` lists the names its callers use (a Kubernetes service name, or
+`host.docker.internal` when a container reaches the host's listener); startup warns when it widens and
+lists none. An empty `Host` is refused the same way, and HTTP/1.1 with no `Host` at all gets `400` from the HTTP parser. A request to
+`/health*`, or to `/metrics` on an admin-only process, with neither header answers an IP-literal `Host`, for probes and scrapes by pod IP;
+otherwise the listener's checks apply there too, so a DNS name that is not loopback or listed is refused on them as on any route. A browser
+behind a TLS-terminating proxy is always refused, because its `Origin` is `https` and the listener's is
+`http`, and a proxy that rewrites `Host` owns the host check.
+
 **Running it on its own.** The catalog database's role reaches every catalog in it, which is fine when one
 operator owns the server and every catalog. When the server serves other people's environments, keep the
 two apart with two top-level settings, both `true` by default and given in `publisher.config.json`, as a
@@ -320,7 +338,9 @@ writes no data, and answers `201` with the table and a `rowCount` of 0.
 The snapshot of a copy or a define carries a record, `{"publisherTable":1,…}`, which is no load, so
 `GET …/loads` never lists it. `GET …/tables/{table}` reports a table's partition spec as `partitionedBy`
 (one a since-retired `partition=` build wrote, or any `SET PARTITIONED BY`), empty for an unpartitioned
-table.
+table, and its `rowCount`: the live rows as of the read, exact, summed from the catalog's metadata in one
+snapshot and never estimated or scanned, and absent when the metadata does not account for every row. A
+table PUT answers with the count its own load took.
 
 **Loads.** A table PUT copies one file, whatever it holds becoming the table, or defines an empty one. A
 load (`POST …/tables/{table}/loads`) applies rows to a table under a contract, for a pipeline that delivers
@@ -490,7 +510,7 @@ a stream in batches:
   LOAD_CONFLICT`: nothing is written, retry. A schema dropped before that transaction begins is a `404
   SCHEMA_NOT_FOUND`.
 - A load runs in its own DuckDB session, bounded to `PUBLISHER_ADMIN_MEMORY_LIMIT` of memory (default 1.5 GB,
-  or `PUBLISHER_DUCKDB_MEMORY_LIMIT` when that is lower, so a load needs both raised to use more) and
+  or `PUBLISHER_DUCKDB_MEMORY_LIMIT` when that is set and lower, so a load needs both raised to use more) and
   `PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE` of spill (default 6 GiB) under the system temp directory. A server that runs both the admin listener and the serving API shares its CPU and
   memory between a load and user queries; run the admin listener on its own (`"servingApiEnabled":
   false`) when loads are large.
@@ -565,9 +585,11 @@ it, so in a mixed-version deployment upgrade every server before any config leav
 destination puts every table an extract's build writes in that schema (`materialized`, say) instead of
 `main`, and the serve binding reads it from there. A table PUT may write people's own tables in `main` (an upload lands
 there); a load may not, so loads, and the tables a load will later merge into, go in a schema you create with
-`PUT /catalogs/{catalog}/schemas/{schema}`. A destination that shares its catalog with a managed read-only
-connection must set `destinationSchema`, since every managed connection reads `main`, and a build without one
-writes there. No build creates the schema: the catalog's owner does, and a build into a destination whose
+`PUT /catalogs/{catalog}/schemas/{schema}`. A destination that shares its catalog with a managed
+connection must set `destinationSchema` to a schema other than `main`, since every managed connection reads
+`main`, and a build without one writes there. Such a destination's tables in `main` (extracts and stored tables) are not protected
+from other packages' model text. In 0.25.1 the environment's load, and a destination or connection update that
+makes that pair, warn `destination-builds-into-main`, naming both; from 0.26.0 the load fails and the update answers 400. No build creates the schema: the catalog's owner does, and a build into a destination whose
 `destinationSchema` the catalog lacks is refused with a message naming both.
 
 Publisher builds the schema a storage destination builds into (`destinationSchema`, or `main` when it
@@ -591,6 +613,27 @@ itself, with `400 SCHEMA_RESERVED`: every managed connection reads `main`, and a
 The target is that the check no longer depends on which process answers: a destination records its claim
 on its schema in the catalog itself, in a marker the build writes, and every writer of the catalog checks
 the marker. Until then the check is only as complete as the memory of the process that receives the write.
+
+A table a build wrote is refused whatever its schema: a table PUT that would replace a table, or a load into
+one, answers `409 TABLE_OWNED_ELSEWHERE` when the table carries the ownership mark a database-tier build
+writes as its comment ([whose table it is](materialization.md#whose-table-it-is)). The answer has no `detail`;
+its message names the package that built the table, because the admin API is the operator's surface, while the
+serving API's refusal of the same name ([the drop route](materialization.md#the-drop-route)) hides the holder.
+This holds on an admin-only listener too, because it reads the mark from the catalog, not from the loaded
+environments. Write another table. To drop the build's table, use the package's drop route on the serving
+API, which checks whether the package still serves it; a table DELETE here does not, so a DELETE followed by a
+write leaves the package serving the new rows. A table PUT that creates a table, and a table PUT or load into
+a table whose comment is not a mark (an extract's `extract <address> g<n>` comment is not one), are not
+affected.
+
+Not covered: an extract's generation tables, which carry no mark, so on an admin-only listener nothing
+protects them; a table whose build could not write its mark (the mark is best-effort); and a compaction or a
+schema DELETE, which only `SCHEMA_IS_DESTINATION` refuses. The check is not atomic with the write, in two
+ways. It is its own query before the write's transaction begins, with the session's setup (attach, settings,
+lockdown) between them, so a build that replaces the table in that window is overwritten; a build that commits
+after the transaction began fails a load with `409 LOAD_CONFLICT`, and a table PUT's commit failure answers
+500. And a database-tier build writes its mark after it commits its table, best-effort, so a write in that
+unmarked stretch passes, and the build's late mark then names the written table as the package's.
 
 A connection's `readableSchemas` may not list a schema a storage destination of its environment builds
 into, when both name the same catalog (database and metadata schema; a connection that only shares a data

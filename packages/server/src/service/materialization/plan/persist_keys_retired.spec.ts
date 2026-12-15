@@ -19,6 +19,7 @@ import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { sourcesIn } from "../../../test_helpers/materialization_test_fixtures";
 import { derivePackagePlan } from "./build_plan";
 import { Annotations } from "@malloydata/malloy";
+import { parseAnnotation } from "@malloydata/malloy-tag";
 import { annotationNearMisses } from "../../annotation_near_miss";
 import { persistKeysRetiredFindings } from "../../annotation_reader";
 
@@ -44,7 +45,25 @@ const retired = (c: Awaited<ReturnType<typeof compiled>>) =>
       .map((f) => [f.subject, f.outcome, f.rewrite ?? f.message]);
 
 describe("#@ persist with a Publisher key", () => {
-   it("warns on a source, with the #(materialize) line carrying every key, and still plans it as written", async () => {
+   it("names the line the source is read as: a base's name= is not carried to its extension", async () => {
+      const c =
+         await compiled(`${RAW}#@ persist name="base_t" freshness.window="1d"
+source: base is raw -> { group_by: id, c }
+#@ persist
+source: child is base extend { where: id > 0 }
+`);
+      const rewrites = Object.fromEntries(
+         (c.annotationFindings ?? [])
+            .filter((f) => f.code === "deprecated-persist-keys")
+            .map((f) => [f.subject, f.rewrite?.split(" in place of")[0]]),
+      );
+      expect(rewrites).toEqual({
+         base: 'write `#(materialize) name="base_t" freshness.window="1d"`',
+         child: 'write `#(materialize) freshness.window="1d"`',
+      });
+   });
+
+   it("warns on a source, with the #(materialize) line carrying every key, and plans it as that line", async () => {
       const c =
          await compiled(`${RAW}#@ persist name="x" freshness.window="1d" query_metadata.team="ops"
 source: s is raw -> { group_by: id, c }
@@ -57,12 +76,12 @@ source: s is raw -> { group_by: id, c }
          ["s", "deprecated"],
       ]);
       expect(warned[0]?.rewrite).toStartWith(
-         'write `#(materialize) name="x" freshness.window="1d" query_metadata.team="ops"` in place of the `#@ persist` line. The source then rebuilds once',
+         'write `#(materialize) name="x" freshness.window="1d" query_metadata.team="ops"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once',
       );
-      // Built and keyed exactly as before: a #@ persist source named x.
+      // Built as the `#(materialize)` line it is read as, named x.
       const plan = derivePackagePlan(c, null).plan;
       const [entry] = Object.values(plan?.sources ?? {});
-      expect(entry?.origin).toBe("persist");
+      expect(entry?.origin).toBe("materialize");
       expect(entry?.annotationFields).toMatchObject({ name: "x" });
       expect(
          loadVerdictOfPlan(derivePackagePlan(c, null), {
@@ -298,6 +317,37 @@ query:
          ["t -> v2", "persist-retired-key"],
          ["t -> v3", "persist-retired-key"],
       ]);
+   });
+
+   // The rewrite is MOTLY an author pastes: each value must read back as the
+   // type it was written as, a date as a date and a string with a quote in it
+   // as that string.
+   it("writes each value in the rewrite so it reads back as written", () => {
+      const [finding] = persistKeysRetiredFindings(
+         new Annotations({
+            blockNotes: [
+               {
+                  text: '#@ persist name="say \\"hi\\"" query_metadata.since=@2024-01-01 query_metadata.n=3',
+                  at: AT,
+               },
+            ],
+         } as never),
+         "view",
+      );
+      const line = /`(#\(materialize\)[^`]*)`/.exec(
+         finding?.rewrite ?? "",
+      )?.[1];
+      expect(line).toBe(
+         '#(materialize) name="say \\"hi\\"" query_metadata.since=@2024-01-01T00:00:00.000Z query_metadata.n=3',
+      );
+      const tag = parseAnnotation([
+         `# ${line!.slice("#(materialize) ".length)}`,
+      ]).tag;
+      expect(tag.text("name")).toBe('say "hi"');
+      expect(tag.date("query_metadata", "since")).toEqual(
+         new Date("2024-01-01T00:00:00.000Z"),
+      );
+      expect(tag.numeric("query_metadata", "n")).toBe(3);
    });
 
    it("keeps a flag with no value in the rewrite", async () => {

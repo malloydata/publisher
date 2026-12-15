@@ -48,6 +48,30 @@ class FakeModel:
         return out[:int(re.search(r"limit: (\d+)", malloy)[1])]
 
 
+class LargeFieldTest(unittest.TestCase):
+    def test_a_golden_with_a_long_record_reads_back(self):
+        """A list key's truthRows went over csv's 131,072-character field
+        limit, and reading the record's rows raised before the build. A
+        fresh interpreter, so no other test's setting hides it."""
+        import subprocess
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        code = f"""
+import contextlib, io, pathlib, sys
+sys.path.insert(0, {str(pathlib.Path(__file__).resolve().parent)!r})
+import pull_set, record, set_store
+d = pathlib.Path({d!r})
+c = {{"qid": "q1", "question": "q?", "split": "dev", "caseRevision": 1, "goldenRevision": 1,
+      "golden": {{"kind": "list", "status": "verified", "value": {{"n": 1}}}}}}
+row = set_store.golden_row(c, {{"truthRows": [{{"x": "y" * 200000}}]}}, "t", "w", "2026-12-01T00:00:00+00:00")
+with contextlib.redirect_stdout(io.StringIO()):
+    record.write(d, "golden", "w_g", [row])
+print(len(pull_set.from_csv([d], tables={{"golden": None}})["golden"]), len(record.read_rows(d, "golden")))
+"""
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "1 1"), r.stderr[-500:])
+
+
 class PullTest(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())

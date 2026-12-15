@@ -1011,6 +1011,19 @@ describe("SSH proxy validation", () => {
       },
    );
 
+   it.each([-1, 1.5, 2147483648])(
+      "rejects buildStatementTimeoutMs %p, past what Postgres accepts too",
+      (value) => {
+         expect(() =>
+            assembleEnvironmentConnections([
+               { ...directPg({}), buildStatementTimeoutMs: value },
+            ]),
+         ).toThrow(
+            `Connection 'pg-direct' has buildStatementTimeoutMs ${JSON.stringify(value)}: expected a whole number of milliseconds from 0 (none) to 2147483647.`,
+         );
+      },
+   );
+
    it.each([1, 30000, 2147483647])(
       "accepts statementTimeoutMilliseconds %p",
       (value) => {
@@ -2410,5 +2423,30 @@ describe("a name DuckDB reserves for its own catalogs is refused where it become
       expect(rejected).toHaveLength(1);
       expect(rejected[0].name).toBe("System");
       expect(rejected[0].reason).toMatch(/DuckDB reserves/);
+   });
+});
+
+describe("assembleEnvironmentConnections — managed", () => {
+   const postgres = (managed: boolean): ApiConnection => ({
+      name: "wh",
+      type: "postgres",
+      managed,
+      postgresConnection: { host: "h", databaseName: "d" },
+   });
+
+   it("rejects managed: true on a connection that is not DuckLake, naming it", () => {
+      expect(() => assembleEnvironmentConnections([postgres(true)])).toThrow(
+         "Connection 'wh' sets managed: true, which only a DuckLake connection takes",
+      );
+      // A 400 an API caller can act on, not a 500.
+      expect(() => assembleEnvironmentConnections([postgres(true)])).toThrow(
+         BadRequestError,
+      );
+   });
+
+   it("accepts managed: false on any type", () => {
+      expect(() =>
+         assembleEnvironmentConnections([postgres(false)]),
+      ).not.toThrow();
    });
 });

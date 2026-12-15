@@ -8,10 +8,9 @@
  * the three never disagree on what is invalid.
  *
  * It carries the `#@ persist name=` values the raw model text refuses, every
- * `malformed` finding, two sources an author's `name=` puts on one table
- * the invalid incremental
- * declarations, and each model's invalid annotations and misspelled routes,
- * each line with its code.
+ * `malformed` finding, two sources an author's `name=` puts on one table,
+ * the invalid incremental declarations, and each model's invalid
+ * annotations and misspelled routes, each line with its code.
  */
 
 import type { AnnotationFields } from "../domain/types";
@@ -19,6 +18,7 @@ import {
    codedLine,
    MATERIALIZATION_TABLE_COLLISION_CODE,
    MATERIALIZE_INVALID_CODE,
+   MATERIALIZE_NOT_BUILT_CODE,
    MATERIALIZE_VIEW_INVALID_CODE,
    PERSIST_INVALID_CODE,
    PERSIST_NOT_BUILT_CODE,
@@ -31,8 +31,7 @@ import {
    isPersistedResultSourceID,
    type MaterializePlan,
 } from "../domain/table_plans";
-import { PERSIST_VIEW_NOT_BUILT } from "./persisted_view";
-import { PERSIST_QUERY_NOT_BUILT } from "./persisted_query";
+import { persistedResultNotBuiltCode } from "./persisted_view";
 import {
    authorNameOf,
    describeMembers,
@@ -42,6 +41,7 @@ import {
 import type { IncrementalDeclaration } from "../domain/incremental";
 import type {
    ModelGateLines,
+   PersistedQueryName,
    PersistedViewName,
    PersistNameProblem,
 } from "../domain/package_plan";
@@ -64,6 +64,8 @@ interface GatedPlan {
    materializePlans?: Readonly<Record<string, MaterializePlan>>;
    /** Each persisted view's build source, named as its author wrote it. */
    persistedViews?: Readonly<Record<string, PersistedViewName>>;
+   /** Each persisted named query's build source, with its spelling. */
+   persistedQueries?: Readonly<Record<string, PersistedQueryName>>;
    /** The models' own lines, as the plan collected them from the files. */
    modelGateLines?: Partial<ModelGateLines>;
 }
@@ -96,11 +98,37 @@ export function invalidFindingLines(
       );
 }
 
-/** The not-built code of a planned source: a persisted view's, a query's, or a source's. */
-export function refusalCodeOf(sourceID: string, name: string): string {
+export interface PersistedResultNames {
+   persistedViews?: Readonly<Record<string, { spelling?: "materialize" }>>;
+   persistedQueries?: Readonly<Record<string, { spelling?: "materialize" }>>;
+}
+
+/**
+ * The not-built code of a planned source: a `#(materialize)` source's
+ * (`materialize`), a persisted view's or a query's in the spelling its
+ * author declared it with ({@link persistedResultNotBuiltCode}), or a
+ * `#@ persist` source's.
+ */
+export function refusalCodeOf(
+   sourceID: string,
+   name: string,
+   names: PersistedResultNames = {},
+   materialize = false,
+): string {
+   if (materialize) return MATERIALIZE_NOT_BUILT_CODE;
    if (isPersistedResultSourceID(sourceID)) {
-      if (name.endsWith("__view")) return PERSIST_VIEW_NOT_BUILT;
-      if (name.endsWith("__query")) return PERSIST_QUERY_NOT_BUILT;
+      if (name.endsWith("__view")) {
+         return persistedResultNotBuiltCode(
+            "view",
+            names.persistedViews?.[sourceID]?.spelling,
+         );
+      }
+      if (name.endsWith("__query")) {
+         return persistedResultNotBuiltCode(
+            "query",
+            names.persistedQueries?.[sourceID]?.spelling,
+         );
+      }
    }
    return PERSIST_NOT_BUILT_CODE;
 }
@@ -110,13 +138,14 @@ export function refusalCodeOf(sourceID: string, name: string): string {
  * `sourceEntityId`) an author's `name=` puts on one physical table in one
  * destination (persistTableTarget, tableNamesMeet), where each build would
  * overwrite the other. Imports of the same source are not flagged. Each
- * carries the not-built code its sources are
- * refused under when the deployment opts out.
+ * carries the not-built code its sources are refused under when the
+ * deployment opts out.
  */
 export function planCollisions(
    plan: BuildPlan | null,
    materializePlans: Readonly<Record<string, MaterializePlan>> | undefined,
    versionScoped: boolean,
+   names: PersistedResultNames = {},
 ): {
    /** The opt-out's warning: each refused alone and answered live. */
    message: string;
@@ -164,7 +193,7 @@ export function planCollisions(
             ...(target.written !== undefined
                ? { written: target.written }
                : {}),
-            kind: refusalCodeOf(sourceID, source.name),
+            kind: refusalCodeOf(sourceID, source.name, names, !!materialize),
          });
       }
       targets.set(target.key, bucket);
@@ -180,7 +209,8 @@ export function planCollisions(
       if (colliding.length < 2) continue;
       const kinds = new Set(colliding.map((m) => m.kind));
       const what =
-         `#@ persist sources ${describeMembers(colliding)} all resolve ` +
+         // Either spelling: `#@ persist` on a source is `#(materialize)`.
+         `Stored sources ${describeMembers(colliding)} all resolve ` +
          `to the same materialized table "${name}" on connection ` +
          `"${destination}". Distinct sources must not share a physical ` +
          `target — the second build would overwrite the first, and a ` +
@@ -240,7 +270,6 @@ function refusedPolicySourcesOf(
    );
 }
 
-/** {@link IncrementalPolicySource} of each of `sources` that declares one. */
 function policySourcesOf(
    sources: Readonly<
       Record<
@@ -300,7 +329,6 @@ function incrementalGateLines(
    ];
 }
 
-/** The collisions as load-failure lines, each ending with its code. */
 export function collisionGateLines(
    collisions: readonly { enforced: string }[],
 ): string[] {
@@ -310,10 +338,8 @@ export function collisionGateLines(
 }
 
 /**
- * The load-failure text of a derived plan, or "" when it is valid: the raw
- * text's `name=` problems, its invalid findings, its collisions and its invalid incremental declarations, then the models'
- * invalid annotations and near misses. The one text the
- * load, a run's guard, a re-derivation and a package compile read.
+ * The load-failure text of a derived plan, or "" when it is valid. The one
+ * text the load, a run's guard, a re-derivation and a package compile read.
  */
 export function loadGateText(
    gated: GatedPlan,
@@ -326,6 +352,7 @@ export function loadGateText(
             gated.plan,
             gated.materializePlans,
             judgement.versionScoped,
+            gated,
          ),
       ),
       ...incrementalGateLines(

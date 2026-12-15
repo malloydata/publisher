@@ -7,15 +7,18 @@
  * each quote doubled. Pure.
  */
 
+// MALLOY-GAP(unfiled): Dialect.sqlQuoteIdentifier that domain/ can reach without naming a dialect
+
+import { QUOTE_DOUBLED, stringLiteral } from "./sql_literal";
+
 /** `name` as a DuckDB identifier. */
 export function duckdbIdent(name: string): string {
    return `"${name.replace(/"/g, '""')}"`;
 }
 
 /** `value` as a DuckDB string literal (a backslash is never an escape). */
-export function duckdbString(value: string): string {
-   return `'${value.replace(/'/g, "''")}'`;
-}
+export const duckdbString = (value: string): string =>
+   stringLiteral(value, QUOTE_DOUBLED);
 
 /**
  * The statement that sets the commit message of the DuckLake transaction it

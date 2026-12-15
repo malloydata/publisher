@@ -20,9 +20,12 @@
  * - **Incremental**: a delta committed onto the base's table
  *   (extract_delta.ts).
  *
- * Every failure changes nothing that serves: a transaction that does not
- * commit leaves no table and no snapshot, and the previous generation keeps
- * serving.
+ * A failure writes nothing: a transaction that does not commit leaves no
+ * table and no snapshot. What serves then depends on who binds the run's
+ * manifest: under a host's run, whose manifest keeps naming the previous
+ * generation, it keeps serving; a standalone run's manifest has no entry
+ * for the failed extract, so once the run commits the extract awaits a
+ * build.
  *
  * Effects: destination and warehouse SQL through build-scoped sessions.
  */
@@ -44,11 +47,19 @@ import {
    extractManifestEntry,
    extractsInBuildOrder,
    generationTable,
+   readsUpstream,
    type EchoedGeneration,
    type ExtractBuildOrder,
    type ExtractBuildOutcome,
+   type PlannedExtract,
 } from "../domain/extract_generation";
 import { taggedSnapshots } from "../domain/extract_snapshots";
+import {
+   extractKey,
+   storedKey,
+   type MechanismBuilder,
+   type WalkNode,
+} from "./run_walk";
 import type { ManifestEntry, SourceFailure } from "../domain/types";
 import type { BuildEnvironment } from "./build_upstreams";
 import {
@@ -67,6 +78,7 @@ import {
    confirmedWithRowCount,
    fullGenerationCommit,
    buildWatermark,
+   withClaimCheck,
 } from "./extract_catalog";
 import { markRule } from "../domain/watermark";
 import {
@@ -91,6 +103,7 @@ import {
 } from "./extract_staged_build";
 import type { OriginDescribe } from "../host";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
+import type { OriginRowStream } from "../../extracts/staged_origin_read";
 import {
    buildGeneration,
    createTableAndDescribe,
@@ -129,12 +142,20 @@ export interface ExtractBuildContext {
     * no stored table answers it. Absent: no such extract is built.
     */
    storedRead?(order: ExtractBuildOrder): Promise<StoredRead>;
+   /**
+    * The first package-file pattern an extract reads whose files are not
+    * the ones its address hashed (`MaterializationPackage.extractPackageFilesChanged`),
+    * asked once its build has read them. Absent: nothing is checked.
+    */
+   packageFilesChanged?(planned: PlannedExtract): Promise<string | undefined>;
    signal?: AbortSignal;
    now?: () => Date;
    /** Test seam for the passthrough (`buildGeneration`). */
    deps?: BuildSessionDeps;
    /** Test seam for the origins' exact reads. */
    originReads?: ExtractOriginReads;
+   /** Test seam for the staged reads' row streamers (`ORIGIN_STREAMS`). */
+   originStreams?: ReadonlyMap<string, OriginRowStream>;
    /**
     * The run's query-metadata layers: each origin read carries the origin
     * connection's default and enforced metadata, the package's declared
@@ -166,24 +187,58 @@ export interface StoredRead {
 /** One generation as this run wrote it, for the chained builds after it. */
 type Written = EchoedGeneration & { dataAsOf: string };
 
+/** An extract's node in the run's walk (run_walk.ts). */
+export interface ExtractNode extends WalkNode {
+   order: ExtractBuildOrder;
+}
+
 /**
- * Build each order, upstreams first: the manifest entry of each generation
- * written, by its plan entry's `sourceEntityId`, and each failure.
+ * The extract mechanism's builder (run_walk.ts): one node per order, each
+ * after the extracts it reads (`upstreams`) and the stored tables its query
+ * reads (`storedUpstreams`), so its stored read is of the table this run
+ * built. A node whose upstream extract failed is refused; one whose stored
+ * upstream failed is refused by its stored read (no table built in this
+ * run).
  */
-export async function buildExtracts(
+export function extractBuilder(
    orders: readonly ExtractBuildOrder[],
    context: ExtractBuildContext,
-): Promise<{
-   entries: Record<string, ManifestEntry>;
-   failures: Record<string, SourceFailure>;
-}> {
+): MechanismBuilder<ExtractNode> {
    const entries: Record<string, ManifestEntry> = {};
    const failures: Record<string, SourceFailure> = {};
    const written = new Map<string, Written>();
    const failed = new Set<string>();
    const byPlanned = new Map(orders.map((o) => [o.planned, o]));
-   for (const planned of extractsInBuildOrder([...byPlanned.keys()])) {
-      let order = byPlanned.get(planned)!;
+   const nodes: ExtractNode[] = extractsInBuildOrder([...byPlanned.keys()]).map(
+      (planned) => ({
+         keys: [extractKey(planned.target)],
+         upstreams: [
+            ...planned.upstreams.map(extractKey),
+            ...(planned.storedUpstreams ?? []).map((u) =>
+               storedKey(u.sourceID),
+            ),
+         ],
+         order: byPlanned.get(planned)!,
+      }),
+   );
+   const build = async (node: ExtractNode): Promise<void> => {
+      let order = node.order;
+      const planned = order.planned;
+      // One that reads an upstream always builds in full, whatever its
+      // order asked: a delta from its own mark misses an upstream row
+      // restated, deleted or landed late below it (`readsUpstream`).
+      if (planned.incremental && readsUpstream(planned)) {
+         logger.info(
+            "Extract reads an upstream, so it builds a full generation",
+            {
+               target: planned.target,
+               address: planned.address,
+               generation: order.generation,
+               reason: "chained",
+            },
+         );
+         if (order.mode === "incremental") order = asFullGeneration(order);
+      }
       const target = planned.target.toLowerCase();
       const source = {
          kind: "extract",
@@ -203,8 +258,28 @@ export async function buildExtracts(
          }
          let outcome: ExtractBuildOutcome;
          building = true;
+         // Its address hashes the package files it reads as the load read
+         // them: a build that read them since an edit would write rows its
+         // address does not name. Checked once the build has read them, in
+         // its transaction before it claims the generation, so a refused
+         // build writes and tags nothing. A reload hashes them again, and
+         // builds at the address that names them.
+         // Its limits: an edit undone while the build reads is not seen,
+         // and an unchanged hash is trusted while a file's real path, inode,
+         // change time, modification time and size hold, so a same-size
+         // edit within one coarse timestamp tick can be missed.
+         const checkFiles = async () => {
+            const changed = await context.packageFilesChanged?.(planned);
+            if (changed !== undefined) {
+               throw new ExtractBuildRefusedError(
+                  `the package file ${changed} it reads changed since the package loaded (or can no longer be read), so this generation was not written: its table's address names the file as the load read it. Reload the package, or retry if the files did not change`,
+               );
+            }
+         };
+         const build = (o: ExtractBuildOrder) =>
+            withClaimCheck(checkFiles, () => buildOne(o, written, context));
          try {
-            outcome = await buildOne(order, written, context);
+            outcome = await build(order);
          } catch (error) {
             // A standalone run reseeds itself: the same generation, in full.
             if (
@@ -225,7 +300,7 @@ export async function buildExtracts(
                },
             );
             order = asFullGeneration(order);
-            outcome = await buildOne(order, written, context);
+            outcome = await build(order);
          }
          const entry = extractManifestEntry(outcome);
          entries[planned.sourceEntityId] = entry;
@@ -263,8 +338,15 @@ export async function buildExtracts(
             context.signal?.aborted === true,
          );
       }
-   }
-   return { entries, failures };
+   };
+   return {
+      mechanism: "extract",
+      nodes: () => nodes,
+      build,
+      built: () => Object.keys(entries).length,
+      entries: () => entries,
+      failures: () => failures,
+   };
 }
 
 /** `order` as a full generation of the same number: what a standalone run reseeds with. */
@@ -274,6 +356,7 @@ function asFullGeneration(order: ExtractBuildOrder): ExtractBuildOrder {
       instruction: {
          ...order.instruction,
          physicalTableName: table,
+         generation: order.generation,
          extract: { generation: order.generation },
       },
       planned: order.planned,
@@ -510,6 +593,9 @@ async function buildFromOrigin(
             ...(context.originReads
                ? { originReads: context.originReads }
                : {}),
+            ...(context.originStreams
+               ? { streams: context.originStreams }
+               : {}),
          },
       );
    }
@@ -622,7 +708,7 @@ async function buildChained(
          `its query reads ${read.refused}, which a chained extract may not: it reads only the package's own extracts`,
       );
    }
-   if (read.reads.moved.length > 0 || read.reads.published.length > 0) {
+   if (read.reads.moved.length > 0) {
       throw new ExtractBuildRefusedError(
          "its query reads a table of the managed database besides the package's own extracts, which a chained build does not read",
       );

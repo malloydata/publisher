@@ -19,6 +19,7 @@ import {
 } from "./versions/version_service";
 import type { Version } from "../storage/DatabaseInterface";
 import { StatusSnapshot, type StatusVersionRecords } from "./status_snapshot";
+import { pendingDuckDBReleases } from "./duckdb_hard_close";
 
 /**
  * The correctness proof for the `/status` snapshot (ms2data/service#7795).
@@ -36,6 +37,13 @@ import { StatusSnapshot, type StatusVersionRecords } from "./status_snapshot";
 
 const GOOD = `source: numbers is duckdb.sql("SELECT 1 AS answer")\n`;
 const BROKEN = `source: numbers is duckdb.sql("SELECT 1 AS answer") extend { dimension: x is nope }\n`;
+
+/**
+ * A memory ceiling every DuckDB instance overruns, so each body carries
+ * `duckdbMemoryOvercommit` and the comparison covers it whatever the host's
+ * memory, not only on a runner small enough to overcommit.
+ */
+const REPORT_OVERCOMMIT = { PUBLISHER_MEMORY_MAX_BYTES: String(1024 * 1024) };
 
 let root: string;
 let store: EnvironmentStore | undefined;
@@ -157,6 +165,26 @@ async function settleLoads(): Promise<void> {
 }
 
 /**
+ * Wait until no DuckDB release is still under way. A load reads its models'
+ * string capabilities without waiting (recordStringCapabilitiesAtLoad), and
+ * a copy released while that statement runs (an unload, a delete, an
+ * environment's delete) keeps its instance open until the statement
+ * returns. `duckdbMemoryOvercommit` counts the open instances when it is
+ * read, so an instance closing between the snapshot's read and the
+ * listing's differs though neither is wrong (a macOS release gate saw 24
+ * against 23 after the environment's delete).
+ */
+async function settleDuckDBReleases(): Promise<void> {
+   const deadline = Date.now() + 30_000;
+   while (pendingDuckDBReleases() > 0) {
+      if (Date.now() > deadline) {
+         throw new Error("DuckDB releases still under way after 30 s");
+      }
+      await new Promise((r) => setTimeout(r, 5));
+   }
+}
+
+/**
  * The snapshot answers what the old computation answers, building nothing.
  * `inFlight`: the step holds a load open on purpose, so none is waited for.
  */
@@ -165,6 +193,7 @@ async function expectSnapshotEqualsFresh(
    inFlight = false,
 ): Promise<void> {
    if (!inFlight) await settleLoads();
+   await settleDuckDBReleases();
    for (const includeLoading of [false, true]) {
       const before = misses();
       const snapshot = await store!.getStatus({ includeLoading });
@@ -223,6 +252,7 @@ for (const inline of ["on", "off"]) {
                // versions.
                PUBLISHER_WATCH: "alpha,beta",
                PUBLISHER_PACKAGE_INLINE_FIELDS: inline,
+               ...REPORT_OVERCOMMIT,
             },
          );
          const alpha = await environmentOf("alpha");
@@ -306,6 +336,7 @@ for (const inline of ["on", "off"]) {
          await boot([{ name: "org", packages: ["anchor"] }], {
             PUBLISHER_VERSION_PROMOTION: "explicit",
             PUBLISHER_PACKAGE_INLINE_FIELDS: inline,
+            ...REPORT_OVERCOMMIT,
          });
          let org = await environmentOf("org");
          let versions = org.getVersionService() as VersionService<Package>;
@@ -330,10 +361,10 @@ for (const inline of ["on", "off"]) {
          await versions.setLatest("sales", "1.1.0");
          await expectSnapshotEqualsFresh("latest moved");
 
-         await versions.setArchiveStatus("sales", "1.0.0", "archive");
+         await versions.setArchived("sales", "1.0.0", true);
          await expectSnapshotEqualsFresh("archived");
 
-         await versions.setArchiveStatus("sales", "1.0.0", "unarchive");
+         await versions.setArchived("sales", "1.0.0", false);
          await expectSnapshotEqualsFresh("unarchived, not loaded");
 
          await versions.getLoaded("sales", "1.0.0");
@@ -435,7 +466,7 @@ describe("/status snapshot version rows", () => {
       expect(await sales()).toMatchObject({
          versionId: "1.0.0",
          loaded: true,
-         archiveStatus: "unarchive",
+         archived: false,
          latestVersion: null,
       });
 
@@ -510,7 +541,7 @@ describe("/status snapshot version rows", () => {
       expect(sales).toMatchObject({
          versionId: "1.0.0",
          loaded: true,
-         archiveStatus: "unarchive",
+         archived: false,
          latestVersion: null,
       });
       listAll.restore();

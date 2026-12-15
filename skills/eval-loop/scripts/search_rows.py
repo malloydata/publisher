@@ -16,6 +16,9 @@ Four tables, one answer (run, qid, attempt) at a time:
                    in that source (`entity_rank_in_target`). Target 0 holds
                    what matched no target, such as a source card when no
                    source target was sent, so every returned source has a row.
+                   `matched` says the same in a column readers can test: 1
+                   under a target, 0 for target 0 (the index is in the key,
+                   so it cannot be null).
   retrieval_need   each entity the key needs (a group of alternatives is one
                    need): whether search delivered it and, when not, why.
 
@@ -140,7 +143,7 @@ def hit_row(index: int, h: dict[str, Any], source_rank: dict[str, int], rank: in
             required: set[str]) -> dict[str, Any]:
     eid = h["entity_id"]
     rel = h.get("relevance")
-    return {"target_index": index, "entity_id": eid, "entity_kind": sr.split_entity(eid)[0],
+    return {"target_index": index, "matched": index > 0, "entity_id": eid, "entity_kind": sr.split_entity(eid)[0],
             "source": h.get("source"), "source_rank": source_rank.get(str(h.get("source") or "")),
             "entity_rank_in_target": rank, "position": h.get("position"),
             "is_required": eid in required,

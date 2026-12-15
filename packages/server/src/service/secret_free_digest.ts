@@ -20,12 +20,14 @@
  * A user's `setupSQL` is SQL, which can spell a credential in more ways than
  * any mask can follow, so it is never hashed: editing it moves no address.
  * Postgres's `setupSQL` is Publisher's own `statement_timeout` (no user
- * setupSQL reaches a Postgres connection) and is hashed as it is. Every
+ * setupSQL reaches a Postgres connection) and is hashed as it is. MySQL's is
+ * Publisher's own session setup, the same on every connection, and is left
+ * out, so a MySQL connection keeps the digest it had before it carried one. Every
  * other input (host, port, database, user, path, catalog) still distinguishes
  * one dataset from another, and an input that holds no credential is hashed
  * as it is, so a connection with neither keeps the digest, and the stored
  * tables, it has. The other drivers hash no credential and no user setupSQL
- * (MySQL, SQL Server, Snowflake, BigQuery, DuckLake's and the Publisher
+ * (SQL Server, Snowflake, BigQuery, DuckLake's and the Publisher
  * proxy's own digests, and a proxied Postgres connection's, set where it is
  * built) and keep theirs.
  *
@@ -37,22 +39,16 @@
 
 import { DatabricksConnection } from "@malloydata/db-databricks";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { MySQLConnection } from "@malloydata/db-mysql";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { TrinoConnection } from "@malloydata/db-trino";
 import { type Connection, makeDigest } from "@malloydata/malloy";
-import {
-   redactConnectionSecretShapes,
-   redactSignedUrlParams,
-} from "../pg_helpers";
+import { DIGEST_SECRET_SETTING, redactSecrets } from "../redaction";
 
 type DigestPart = string | undefined;
 
 /** What replaces a credential in a digest input. */
 const MARK = "***";
-
-/** A parameter or setting name whose value is a credential: an access key, secret, token, password or connection string. */
-const SECRET_SETTING =
-   /pass(word)?|pwd|secret|token|credential|connection_?string|sas|(^|[_.])(api_?)?key(_?id)?([_.]|$)/i;
 
 /**
  * `text` with every credential it can carry replaced by a fixed mark, and
@@ -61,7 +57,7 @@ const SECRET_SETTING =
  * private key.
  */
 export function withoutSecrets(text: string): string {
-   return redactSignedUrlParams(redactConnectionSecretShapes(text));
+   return redactSecrets(text, "digest");
 }
 
 /**
@@ -137,7 +133,7 @@ function searchParameter(
 
 /** Whether a parameter or setting name names a credential; Postgres reads `-` in a switch's name as `_`. */
 function isSecretName(name: string): boolean {
-   return SECRET_SETTING.test(name.replace(/-/g, "_"));
+   return DIGEST_SECRET_SETTING.test(name.replace(/-/g, "_"));
 }
 
 /** libpq `options` with the value of each switch that sets a secret-named setting masked. */
@@ -210,6 +206,19 @@ export function secretFreeDigestParts(
          c.digestWorkingDirectory,
          undefined,
       ];
+   }
+   if (digestOf === MySQLConnection.prototype.getDigest) {
+      const { host, port, user, database } = (
+         connection as unknown as {
+            config: {
+               host?: string;
+               port?: number;
+               user?: string;
+               database?: string;
+            };
+         }
+      ).config;
+      return ["mysql", host, portText(port), user, database, undefined];
    }
    if (digestOf === DatabricksConnection.prototype.getDigest) {
       const { host, path, defaultCatalog, defaultSchema } = (

@@ -2,6 +2,31 @@
 
 Read `concepts.md` first.
 
+**One command.** `python3 eval.py optimize --set <set> --budget-usd <N>`
+runs this whole workflow with nobody watching: the baseline, the judge
+check, diagnose, each candidate with its reruns and repairs, the confirm
+check, `R end`, `R push`, and the history app when `--package` names one.
+It calls the conductor agent only for judgement: which targets and what
+edit, and the written explanation the keep rule sometimes asks for. It
+stops only when the budget would run out or on a safety breach: a held-out
+key read before a decision, or another conductor holding the lock. The rest
+of this file is what it does, for running it step by step.
+
+**Read the run through `R show`.** It prints each check's scores for each
+group, each working question's verdicts, the failure clusters, each
+candidate, and what the keep rule is waiting for. It never prints a holdout
+answer or a key. Never open a run's folder (`events.jsonl`, `artifacts/`),
+the set's `held-out/` folder, or the stored golden or answer rows: a read of
+one before a decision voids the run. Build the history app with `R
+publish-recording`, after `R end`, never by copying rows yourself.
+
+**One conductor at a time.** `R begin` locks the run's out folder, the eval
+repo and the skills worktree, and `R end` unlocks them. Another conductor
+is refused, with the name of the one holding the lock. Set `R_HOLDER` to
+your agent's name when several agents share one session. A lock with no R
+command for two hours is stale, and the next `R begin` takes it over. To
+clear one held by a conductor that is gone: `R unlock --force`.
+
 **Goal:** one pull request with every model edit `R decide` kept, or a record
 of the candidates and what became of each: usually up to 3 (`R candidate
 --max-tries N --why "..."` goes past, with the reason stored). Candidates are screened on
@@ -13,15 +38,21 @@ of the candidates and what became of each: usually up to 3 (`R candidate
    candidate is an edit the server must reload
    (`../reference/optimizing-locally.md`); its Fix line says how. Then a
    check of every question of the published model: `R measure`, `R measure`,
-   `R check` (no `--select`: a baseline is `all`). If it is
-   INVALID, the harness failed and the number measures nothing: find the
+   `R check` (no `--select`: a baseline is `all`). `R measure` answers any
+   voided answer again itself before the check. If the check is still
+   INVALID only because answers were voided (`unscored`, `run_failed` or
+   `voided`), run `R check --recover`: it answers just those again, once each, and checks
+   the same runs again (`../reference/measurement.md`, "Voided answers").
+   Otherwise, or if it is still INVALID, the harness failed and the number
+   measures nothing: find the
    cause and clear it ("When something is stuck" in `concepts.md`), then
    measure again. If it is INVALID a second time, usually stop: `R end
    --status stopped --reason check_invalid`, rebuild the history app (step
    6), and report the test that failed. Go on only when you know the cause
    and have fixed it. Flips do not stop you: they are often what
    the loop is for. A doubted key does not stop you either: start the
-   repair agent for it (`../reference/repair-agent.md`) and carry on; the keep rule
+   repair agent for it (`../reference/repair-agent.md`; with an agent set,
+   `R decide` starts it itself) and carry on; the keep rule
    holds that question aside until it is repaired. Then `R judge-check`: it
    judges every answer of run b 3 times. `R candidate` refuses while more
    than 10% of the answers got mixed verdicts; it names them. Usually start
@@ -123,7 +154,10 @@ of the candidates and what became of each: usually up to 3 (`R candidate
       - **kept**: the next candidate builds on it. Back to 1.
       - **rejected**: write in its note what the next attempt should know.
         Back to 1.
-      - **more runs needed**: run `R measure --rerun` as many times as it
+      - **more runs needed**: when `R` can serve each model itself
+        (`../reference/keep-rule.md`, "When it cannot decide yet"), `R
+        decide` runs the reruns and decides, and you never see this answer.
+        Otherwise run `R measure --rerun` as many times as it
         says. Before each, serve the model it prints: the candidate, or the
         base (your host's setup says how, while the candidate is open). After
         a kept candidate screened on `focus`, the base for the keep rule is
@@ -132,13 +166,24 @@ of the candidates and what became of each: usually up to 3 (`R candidate
       - **inconclusive**: say so in its note. Back to 1. It is not a reason
         to avoid that edit later.
 
+      A rejected candidate can be decided again when the keep rule changed
+      or a key it read was repaired after the decision: `R candidate
+      --reopen <candidate> --why "..."`, then serve its edit and `R decide`.
+      It reuses the candidate's runs and reruns only the missing tries
+      (`../reference/keep-rule.md`, "Reopening a rejected candidate").
+
       When it says a question is **held for repair**, the judge doubted its
-      key before this edit too. Start the repair agent for it
+      key, before this edit or only with it, and the decision did not hinge
+      on it. With an agent set, `R decide` has already started the repair
+      agent and stored what it settled; then reopen the candidate if it
+      says so. Otherwise start the repair agent for it
       (`../reference/repair-agent.md`) if no one has. A held question is not a reason
-      to stop.
+      to stop. When it says **HALT**, the decision hinges on a doubted key:
+      repair the key before you decide.
 
       When it **refuses because an agent read a held-out answer key**, the run is
-      void. `R` has marked every candidate of it `key_read`, and nothing
+      void. Only a read made before a decision counts: one made after the
+      last `R decide` (or `R end`) informed nothing that was decided. `R` has marked every candidate of it `key_read`, and nothing
       more can be decided in this session: the read stays in your
       transcript, so every later audit finds it again. Stop the loop and
       skip steps 3 and 4. Run `R end`. It audits again, ends the step as
@@ -176,8 +221,9 @@ of the candidates and what became of each: usually up to 3 (`R candidate
    turn). You run it, for the repair agent's rows too.
    If it is refused, say so in your reply with the error: the rows stay in
    `<out>`, and a person loads them.
-6. **The history app:** "Rebuild the app" in `build-history-app.md`
-   says whether this run needs one: with local storage the app is rebuilt
+6. **The history app:** `R publish-recording --package <copy>` builds it
+   in a subprocess, and only after `R end`. "Rebuild the app" in
+   `build-history-app.md` says whether this run needs one: with local storage the app is rebuilt
    once and new rows show without it, and with merged tables an unchanged
    `// Tables read:` line needs none. When it does, rebuild it in its own
    pull request (none for a local copy), and never merge it. Rebuild it even when the run

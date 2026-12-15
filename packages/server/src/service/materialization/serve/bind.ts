@@ -22,17 +22,14 @@
  */
 
 import type { AnnotationFields } from "../domain/types";
-import {
-   quoteManifestTablePath,
-   UnquotableIdentifierError,
-} from "../../quoting";
+import { TablePath, UnquotableIdentifierError } from "../../quoting";
 import {
    type MaterializePlan,
    type StoredColumn,
    isRollupOrigin,
    type TableOrigin,
 } from "../domain/table_plans";
-import { capabilitiesOf } from "../domain/dialect";
+import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import {
    compatible,
    declaredMoves as contractDeclaredMoves,
@@ -40,8 +37,9 @@ import {
    servableContract,
 } from "../domain/column_contract";
 import {
-   isZonedTimestamp,
    spelledNativeType,
+   isZonedTimestamp,
+   capturedOfNative,
    storedColumnsOfOutput,
    storedMalloyType,
 } from "../stored_column_types";
@@ -187,7 +185,7 @@ export function bindDatabaseEntries(args: {
          try {
             entries[sourceEntityId] = {
                ...entry,
-               tableName: quoteManifestTablePath(entry.tableName, dialect),
+               tableName: TablePath.renderManifest(entry.tableName, dialect),
             };
          } catch (err) {
             if (!(err instanceof UnquotableIdentifierError)) throw err;
@@ -232,7 +230,7 @@ interface DatabasePlanSource {
    sourceEntityId: string;
    connectionName: string;
    dialect?: string;
-   origin?: TableOrigin | "preaggregate";
+   origin?: TableOrigin;
    annotationFields?: AnnotationFields;
 }
 
@@ -312,7 +310,7 @@ export function deriveDatabaseServeBindings(args: {
       if (!source.dialect) continue;
       let tablePath: string;
       try {
-         tablePath = quoteManifestTablePath(entry.tableName, source.dialect);
+         tablePath = TablePath.renderManifest(entry.tableName, source.dialect);
       } catch (err) {
          if (!(err instanceof UnquotableIdentifierError)) throw err;
          continue;
@@ -394,29 +392,6 @@ function withNestedNative(
 }
 
 /**
- * A table's columns from the warehouse types its build captured, spelled as
- * a capture spells them (`spelledNativeType`): for a table whose build could
- * not read its columns back (Postgres's schema reader refuses a name with no
- * schema, which is how a build names its tables). Undefined with none to
- * read.
- */
-function capturedOfNative(
-   nativeSchema: readonly { name: string; type: string }[] | undefined,
-   dialect: string | undefined,
-): StoredColumn[] | undefined {
-   if (!nativeSchema?.length || !dialect) return undefined;
-   try {
-      return nativeSchema.flatMap((c) => {
-         const type = spelledNativeType(c.type, dialect);
-         return type ? [{ name: c.name, type }] : [];
-      });
-   } catch {
-      // A dialect Malloy does not know: no spelling to read them with.
-      return undefined;
-   }
-}
-
-/**
  * The columns a v1 database `#@ persist` build wrote, derived from the
  * source's compiled definition (for a table built before its build captured
  * a schema). A v1 build source is query-shaped, so its
@@ -478,6 +453,12 @@ export function persistStoredColumnsOf(
 export interface UnreadTable {
    sourceEntityId: string;
    reason: UnreadReason;
+   /**
+    * This server's session broker turned the read away, so the table stays
+    * bound on its column contract (its previous verdict) and is read again:
+    * a check that could not finish never moves a table to live.
+    */
+   kept?: true;
 }
 
 /**
@@ -500,7 +481,9 @@ export interface IncompatibleTable {
  *
  * - a table with no contract, or one listing no column, is left out
  *   (`contractMissing`);
- * - a table whose read failed, or that was not read, is left out (`unread`);
+ * - a table whose read failed, or that was not read, is left out (`unread`),
+ *   except one this server's session broker turned away, which stays bound
+ *   on its contract and is read again (`unread`, `kept`);
  * - a table that no longer matches its contract, or whose source now declares
  *   another type than it was built for, is left out (`incompatible`).
  *
@@ -552,17 +535,33 @@ export function applyObservedColumns(args: {
          left.add(id);
          continue;
       }
-      const read: ObservedColumns = observed.get(id) ?? {
+      const observedRead: ObservedColumns = observed.get(id) ?? {
          unread: "not_read",
       };
-      if ("unread" in read) {
+      if ("unread" in observedRead && !observedRead.brokerRefused) {
          unread.push({
             sourceEntityId: id,
-            reason: read.unread,
+            reason: observedRead.unread,
          });
          left.add(id);
          continue;
       }
+      // A read the session broker turned away says nothing of the table: it
+      // is judged as its contract recorded it (its previous verdict), so
+      // every check that needs no warehouse read still runs (a declaration
+      // that moved, a DuckLake column held as a DOUBLE), and a table kept is
+      // read again by the unread retry, never moved to live for it.
+      const keptReason =
+         "unread" in observedRead ? observedRead.unread : undefined;
+      const read =
+         "unread" in observedRead
+            ? asRecorded(contract, entry.contract)
+            : observedRead;
+      const keep = () => {
+         if (keptReason !== undefined) {
+            unread.push({ sourceEntityId: id, reason: keptReason, kept: true });
+         }
+      };
       // The one comparator: the table as read now against its contract.
       // A table that no longer matches is left out, never cast or narrowed.
       const verdict = compatible(contract, read);
@@ -639,10 +638,12 @@ export function applyObservedColumns(args: {
                },
                leftOutColumns: asDouble,
             };
+            keep();
             continue;
          }
       }
       entries[id] = entry;
+      keep();
    }
    const bindings = args.bindings.flatMap((b): Binding[] => {
       if (left.has(b.virtualHandle)) return [];
@@ -682,6 +683,75 @@ export function applyObservedColumns(args: {
       contractMissing,
       incompatible,
    };
+}
+
+/**
+ * A table as its column contract recorded it, for one whose read the
+ * session broker turned away: each column with the native type its build
+ * captured. A DuckLake 128-bit integer, which the build recorded as the
+ * DOUBLE its files hold with `gateExact` false (`deriveContract`), is read
+ * as `storedAsDouble`, so it is left out of every read as a read would
+ * leave it.
+ */
+function asRecorded(
+   contract: NonNullable<ReturnType<typeof servableContract>>,
+   /** The contract as the entry holds it, before parsing defaults a missing `gateExact`. */
+   raw: unknown,
+): Extract<ObservedColumns, { columns: unknown }> {
+   // Only a column that recorded `gateExact: false` is a DuckLake double: an
+   // older contract that recorded none says nothing, and its column stays.
+   const recordedInexact = new Set<string>();
+   const parsedRaw = typeof raw === "string" ? safeJson(raw) : raw;
+   const rawColumns = (parsedRaw as { columns?: unknown } | undefined)?.columns;
+   if (Array.isArray(rawColumns)) {
+      for (const c of rawColumns as { name?: unknown; gateExact?: unknown }[]) {
+         if (typeof c?.name === "string" && c.gateExact === false) {
+            recordedInexact.add(c.name);
+         }
+      }
+   }
+   return {
+      dialect: contract.dialect,
+      columns: contract.columns.map((c) => {
+         const spelled = spelledOrUnknown(c.nativeType, contract.dialect);
+         const asDouble =
+            // DuckLake's tables are in the DuckDB family's dialect.
+            contract.dialect === STORAGE_DIALECT &&
+            recordedInexact.has(c.name) &&
+            spelled === "DOUBLE";
+         return {
+            name: c.name,
+            ...(spelled ? { type: spelled } : {}),
+            nativeType: c.nativeType,
+            ...(asDouble ? { storedAsDouble: true as const } : {}),
+         };
+      }),
+   };
+}
+
+/**
+ * `nativeType` spelled for `dialect`, or undefined when it cannot be (a
+ * dialect this server does not know): the column then keeps its binding's
+ * declared type.
+ */
+function spelledOrUnknown(
+   nativeType: string,
+   dialect: string,
+): string | undefined {
+   try {
+      return spelledNativeType(nativeType, dialect);
+   } catch {
+      return undefined;
+   }
+}
+
+/** `text` parsed as JSON, or undefined when it does not parse. */
+function safeJson(text: string): unknown {
+   try {
+      return JSON.parse(text);
+   } catch {
+      return undefined;
+   }
 }
 
 /**

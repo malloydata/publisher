@@ -16,13 +16,9 @@ import {
 } from "./telemetry";
 
 import { getMaxQueryRows, getMaxResponseBytes } from "./config";
+import type { QueryCapType } from "./errors";
+import { assertTestSeam } from "./test_seam";
 
-/**
- * `unserializable` is distinct from `bytes`: the response could not become
- * JSON at all, which may happen under a raised cap (the engine's own string
- * limit can be lower), so alerts must not conflate the two.
- */
-export type QueryCapType = "rows" | "bytes" | "unserializable";
 export type QueryCapSource = "connection_sql" | "model_query";
 
 /** A cap gauge read per scrape, so an env-var change shows immediately; a parse failure reports -1. */
@@ -77,5 +73,6 @@ export function recordQueryCapExceeded(
 
 /** Test-only: drop cached instruments so a fresh MeterProvider captures them. */
 export function resetQueryCapTelemetryForTesting(): void {
+   assertTestSeam("resetQueryCapTelemetryForTesting");
    resetInstrumentsForTesting();
 }

@@ -31,6 +31,7 @@
  * left out: none is read past such a gate today.
  */
 
+import { parseSourceID } from "../../source_identity";
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
 import type { components } from "../../../api";
 import { collectEntryPointGates } from "../../gate_classification";
@@ -49,7 +50,6 @@ type ApiPackageWarning = NonNullable<
    components["schemas"]["Package"]["warnings"]
 >[number];
 
-/** The warning's code. */
 export const GATE_FIELD_THROUGH_JOIN_NO_FRESHNESS_CODE =
    "gate-field-through-join-no-freshness";
 
@@ -239,7 +239,7 @@ export function gateJoinFreshnessWarnings(
       }
       const fields = gateFieldsBakedThroughJoin(map, sourceID, inline);
       if (fields.length === 0) continue;
-      const name = node.name ?? sourceID.split("@")[0];
+      const name = node.name ?? parseSourceID(sourceID)?.name ?? sourceID;
       warnings.push({
          model: modelPath,
          subject: name,

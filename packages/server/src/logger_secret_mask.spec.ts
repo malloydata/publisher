@@ -17,7 +17,7 @@ import {
    maskedForLog,
    publisherLogFormat,
 } from "./logger";
-import { initFailedLine } from "./pg_helpers";
+import { initFailedLine } from "./redaction";
 
 const SECRET = "deadbeef1234";
 const SIGNED = `HTTP GET error on 'https://b.s3.amazonaws.com/org_1/t.parquet?X-Amz-Credential=AKIAX&X-Amz-Signature=${SECRET}' (HTTP 403)`;

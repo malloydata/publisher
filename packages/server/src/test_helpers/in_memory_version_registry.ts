@@ -25,7 +25,6 @@ import type {
    PackageRecord,
    PromoteRule,
    Version,
-   VersionArchiveStatus,
 } from "../storage/DatabaseInterface";
 
 export function inMemoryVersionRegistry(): Record<string, unknown> {
@@ -203,7 +202,7 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          versions.set(key, {
             ...version,
             hostOwned: version.hostOwned === true,
-            archiveStatus: "unarchive",
+            archived: false,
             archivedAt: null,
             promotedAt: null,
             demotedAt: null,
@@ -227,7 +226,7 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
             versionKey(environmentId, packageName, versionId),
          );
          if (!target) throw notFound(packageName, versionId);
-         if (target.archiveStatus === "archive") {
+         if (target.archived) {
             throw new PackageVersionError(
                "VERSION_ARCHIVED",
                `Version ${versionId} of package ${packageName} is archived; unarchive it before making it latest.`,
@@ -239,18 +238,18 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          movePointer(environmentId, packageName, current, versionId);
          return true;
       },
-      setVersionArchiveStatus: async (
+      setVersionArchived: async (
          environmentId: string,
          packageName: string,
          versionId: string,
-         status: VersionArchiveStatus,
+         archived: boolean,
       ) => {
          const target = versions.get(
             versionKey(environmentId, packageName, versionId),
          );
          if (!target) throw notFound(packageName, versionId);
-         if (target.archiveStatus === status) return { ...target };
-         if (status === "archive") {
+         if (target.archived === archived) return { ...target };
+         if (archived) {
             if (readLatest(environmentId, packageName) === versionId) {
                throw new PackageVersionError(
                   "VERSION_IS_LATEST",
@@ -258,7 +257,7 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
                );
             }
             const active = versionsOf(environmentId, packageName).filter(
-               (v) => v.archiveStatus === "unarchive",
+               (v) => !v.archived,
             );
             if (active.length <= 1) {
                throw new PackageVersionError(
@@ -268,8 +267,8 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
             }
          }
          const now = new Date();
-         target.archiveStatus = status;
-         target.archivedAt = status === "archive" ? now : null;
+         target.archived = archived;
+         target.archivedAt = archived ? now : null;
          target.updatedAt = now;
          return { ...target };
       },

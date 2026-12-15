@@ -42,7 +42,6 @@ FROM (
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence access_modifiers }
 import "raw.malloy"
 
@@ -64,8 +63,36 @@ source: rehidden is customers_raw -> {
   measure: west_n is count() { where: region_raw = 'west' }
 }
 
+-- ==== <pkg>/m.malloy.0.materialize-build.malloy
+##! experimental.access_modifiers
+##! experimental { persistence access_modifiers }
+import "raw.malloy"
+
+                         
+source: dropped is orders_raw -> {
+  select: id, region, status, amount
+} extend {
+  except: status
+  measure: total is amount.sum()
+}
+
+                          
+source: rehidden is customers_raw -> {
+  select: id, segment, home_region
+} extend {
+  rename: region_raw is home_region
+} include { public: region_raw; public: * } extend {
+  measure: n is count()
+  measure: west_n is count() { where: region_raw = 'west' }
+} include { public: * }
+
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { dropped__mat__base is dropped } from 'm.malloy'
+import { rehidden__mat__base is rehidden } from 'm.malloy.0.materialize-build.malloy'
+
 #@ persist name="dropped"
-source: dropped__persist is dropped
+source: dropped__mat is dropped__mat__base
 
 #@ persist name="rehidden"
-source: rehidden__persist is rehidden
+source: rehidden__mat is rehidden__mat__base

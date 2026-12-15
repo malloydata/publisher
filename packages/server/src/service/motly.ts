@@ -21,16 +21,15 @@ import { parseAnnotation, type Tag } from "@malloydata/malloy-tag";
 /**
  * Whether an annotation is on the MOTLY route (plain `#`/`##`), separate from
  * whether it should be read: `parseMotly` must tell "not MOTLY" from "MOTLY but
- * dropped for `@env.`" to report the second. Per Malloy's `parsePrefix`, the
- * MOTLY route is the one where nothing remains after stripping the sigil.
+ * dropped for `@env.`" to report the second. Malloy's `routeOf` decides it: the
+ * MOTLY route is `""`, and a malformed prefix (a pasted U+00A0 after `#`) is
+ * no route at all, so that line is dropped here as Malloy drops it.
  */
 export function onMotlyRoute(text: string): boolean {
-   const afterSigil = text.replace(/^##?\|?/, "");
-   // `[ \t\r\n]`, not `\s`: Malloy's separator class is narrower, and a
-   // pasted U+00A0 admitted here would make the parser swallow
-   // `# label="Region"` as the route. Malloy drops that line as
-   // `malformed-route`, so dropping it here agrees.
-   return afterSigil === "" || /^[ \t\r\n]/.test(afterSigil);
+   return (
+      routeOf({ value: text.trimStart() } as Parameters<typeof routeOf>[0]) ===
+      ""
+   );
 }
 
 /**
@@ -660,7 +659,7 @@ export function readStartingGivens(
     */
    declaredType: (name: string) => string | undefined,
 ): Record<string, string> | undefined {
-   const entries = tag?.tag("givens");
+   const entries = routeGroup(tag, "givens");
    if (!entries) return undefined;
    const collected: Record<string, string> = {};
    for (const [name, value] of entries.entries()) {
@@ -699,5 +698,45 @@ export function experimentalFlagKeys(notes: readonly unknown[]): string[] {
       >[0]),
       "!",
    );
-   return [...(tag.tag("experimental")?.entries() ?? [])].map(([key]) => key);
+   return [...(routeGroup(tag, "experimental")?.entries() ?? [])].map(
+      ([key]) => key,
+   );
+}
+
+/**
+ * Whether `path` is written on `tag` as the compiler applies it: set, or with
+ * a key set below it. A group a `-freshness` deleted that a later
+ * `freshness.window=` writes into reads `has("freshness")` false and
+ * `has("freshness", "window")` true, so a reader reads each value by its
+ * full path and never gates a key on its group.
+ */
+export function writesPath(tag: Tag, ...path: string[]): boolean {
+   if (tag.has(...path)) return true;
+   return [...(nodeAt(tag, path)?.entries() ?? [])].some(([key]) =>
+      writesPath(tag, ...path, key),
+   );
+}
+
+/** The node at `path`, deleted or not. */
+function nodeAt(tag: Tag, path: readonly string[]): Tag | undefined {
+   let node: Tag | undefined = tag;
+   for (const key of path) {
+      node = [...(node?.entries() ?? [])].find(([k]) => k === key)?.[1];
+   }
+   return node;
+}
+
+/**
+ * The group at `path` of `tag` (`freshness`, `query_metadata`, `# drill`),
+ * as the compiler applies it: present when it is set or a key below it is
+ * ({@link writesPath}), its keys read on it as written. Every reader of a
+ * nested group reads it here: `tag.tag()` answers nothing for a group a
+ * `-drill` deleted, though a later `drill.to=` writes into it, and the route
+ * ratchet allows no other group read.
+ */
+export function routeGroup(
+   tag: Tag | undefined,
+   ...path: string[]
+): Tag | undefined {
+   return tag && writesPath(tag, ...path) ? nodeAt(tag, path) : undefined;
 }

@@ -12,6 +12,7 @@
  */
 
 import { logger } from "./logger";
+import { assertTestSeam } from "./test_seam";
 
 let storeUnrecoverable = false;
 
@@ -23,7 +24,7 @@ export function markStoreUnrecoverable(): void {
    logger.error(
       "Publisher's own database cannot be recovered; liveness now fails",
       {
-         code: "duckdb_instance_unrecoverable",
+         code: "store_unrecoverable",
          source: "store",
          scope: "process",
       },
@@ -35,5 +36,6 @@ export function isStoreUnrecoverable(): boolean {
 }
 
 export function resetLivenessForTests(): void {
+   assertTestSeam("resetLivenessForTests");
    storeUnrecoverable = false;
 }

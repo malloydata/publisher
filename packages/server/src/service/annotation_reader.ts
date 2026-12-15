@@ -19,6 +19,7 @@ import {
    FRESHNESS_KEYS,
    freshnessValueProblem,
 } from "./materialization/domain/freshness";
+import { RENAMED_TABLE_RECLAIM } from "./materialization/domain/table_name";
 import {
    payloadOf,
    routeOf,
@@ -26,9 +27,15 @@ import {
    type DocumentLocation,
    type LogMessage,
 } from "@malloydata/malloy";
-import { parseAnnotation, Tag } from "@malloydata/malloy-tag";
-import { parseBounded, parseRouteTag } from "./motly";
+import { parseAnnotation, quoteString, Tag } from "@malloydata/malloy-tag";
+import { parseBounded, parseRouteTag, routeGroup, writesPath } from "./motly";
+
+export { routeGroup, writesPath };
 import { oldKeyForms } from "./old_key_forms";
+// A deep import: the statement parser, which keeps the order and line of each
+// statement, is not on the package's public index (see old_key_forms.ts).
+import { parse as parseStatements } from "@malloydata/motly-ts-parser/build/parser/src/parser";
+import type { Statement } from "@malloydata/motly-ts-parser/build/parser/src/ast";
 import type { components } from "../api";
 
 type RefusedSource = components["schemas"]["RefusedSource"];
@@ -130,6 +137,202 @@ export function routeDeletesKey(
       ...payloads.map((payload) => `# ${payload}`),
    ]);
    return tag !== undefined && messages.length === 0 && !tag.has(key);
+}
+
+/** Whether a note only deletes keys (`#(rollup) -storage`), declaring nothing of its own. */
+export function noteOnlyDeletes(text: string): boolean {
+   const payload = withoutBlockCloser(payloadOfNote(text.trimStart()));
+   const { tag, messages } = parseBounded([`# ${payload}`]);
+   return (
+      tag !== undefined &&
+      messages.length === 0 &&
+      [...tag.entries()].length > 0 &&
+      [...tag.entries()].every(([key]) => !tag.has(key))
+   );
+}
+
+/**
+ * `notes` on one route of one object, split into the declarations the route
+ * reads: one, the route merged as the compiler merges it, except on a route
+ * read one declaration per note ({@link RouteSpec.declarationPerNote}). There,
+ * a note that only deletes keys (`#(rollup) -storage`) declares nothing of its
+ * own: it is read with the declaration before it, or, before any, the first
+ * after it.
+ */
+export function routeDeclarations<T extends { text: string }>(
+   notes: readonly T[],
+   route: string,
+): T[][] {
+   if (!PUBLISHER_ROUTES[route]?.declarationPerNote) {
+      return notes.length > 0 ? [[...notes]] : [];
+   }
+   const out: T[][] = [];
+   let leading: T[] = [];
+   for (const note of notes) {
+      const deletesOnly = noteOnlyDeletes(note.text);
+      if (deletesOnly && out.length > 0) out[out.length - 1].push(note);
+      else if (deletesOnly) leading.push(note);
+      else {
+         out.push([...leading, note]);
+         leading = [];
+      }
+   }
+   if (leading.length > 0) out.push(leading);
+   return out;
+}
+
+/**
+ * The offsets in `payload` of each top-level statement that sets `key`
+ * (`storage="lake"`, its trailing space included), found by MOTLY's own
+ * statement parser, so never inside a quoted value. None when it does not
+ * parse.
+ */
+export function keyStatementSpans(
+   payload: string,
+   key: string,
+): { start: number; end: number }[] {
+   try {
+      return parseStatements(payload)
+         .filter(
+            (st) =>
+               (st.kind === "setEq" || st.kind === "assignBoth") &&
+               st.path.length === 1 &&
+               st.path[0] === key,
+         )
+         .map((st) => ({
+            start: st.span.begin.offset,
+            end: st.span.end.offset,
+         }));
+   } catch {
+      return [];
+   }
+}
+
+/** The code of {@link deletedKeyResets}' warning. */
+export const ANNOTATION_DELETED_KEY_RESET_CODE = "annotation-deleted-key-reset";
+
+/** One write or deletion of a key path, in the order the route reads it. */
+interface KeyStatement {
+   path: string[];
+   deletes: boolean;
+   /** Which note, by index, and its 0-based line within that note. */
+   note: number;
+   line: number;
+}
+
+function keyStatements(
+   statements: readonly Statement[],
+   prefix: string[],
+   note: number,
+   out: KeyStatement[],
+): void {
+   for (const statement of statements) {
+      if (statement.kind === "clearAll") continue;
+      const path = [...prefix, ...statement.path];
+      // A block (`key { … }`, `key: { … }`) writes the keys inside it, each
+      // its own statement; the block itself sets nothing.
+      if (
+         statement.kind !== "updateProperties" &&
+         statement.kind !== "replaceProperties"
+      ) {
+         out.push({
+            path,
+            deletes: statement.kind === "define" && statement.deleted,
+            note,
+            line: statement.span.begin.line,
+         });
+      }
+      if ("properties" in statement && statement.properties) {
+         keyStatements(statement.properties, path, note, out);
+      }
+   }
+}
+
+/**
+ * Each key a note sets with `key=` (or a bare `key`, or `key { … }`) after
+ * an earlier `-key` on the same route deleted it. The compiler keeps the
+ * deletion: only `key:=` sets a deleted key again, so the author almost
+ * certainly expected a key that is not set. `notes` are one object's notes on
+ * one route, in order; a route the registry does not read as MOTLY tag
+ * properties, or notes that do not parse, give none. Each names the line of
+ * the deletion and of the write (1-based, from the note's `at`), and is a
+ * warning: the notes still load as the compiler reads them.
+ */
+export function deletedKeyResets(
+   notes: readonly { text: string; at?: DocumentLocation }[],
+   route: string,
+): AnnotationFinding[] {
+   const spec = PUBLISHER_ROUTES[route];
+   // `#(filter)` is read by its own frozen tokenizer, not merged as MOTLY.
+   // A reserved route is never checked, and a retired one has one finding,
+   // its own.
+   if (
+      spec?.payload !== "tag" ||
+      spec.reserved ||
+      spec.deprecation === "fail" ||
+      route === "filter"
+   )
+      return [];
+   const owned = spec.ownedTags
+      ? new Set(Object.keys(spec.ownedTags))
+      : undefined;
+   const findings: AnnotationFinding[] = [];
+   for (const declaration of routeDeclarations(notes, route)) {
+      const payloads = declaration.map((note) =>
+         withoutBlockCloser(payloadOfNote(note.text.trimStart())),
+      );
+      const { tag, messages } = parseBounded(payloads.map((p) => `# ${p}`));
+      if (!tag || messages.length > 0) continue;
+      const all: KeyStatement[] = [];
+      try {
+         payloads.forEach((payload, i) =>
+            keyStatements(parseStatements(payload), [], i, all),
+         );
+      } catch {
+         continue;
+      }
+      // On the `#` route only the tags Publisher owns (`# drill`, a given's
+      // controls) are Publisher's: Malloy's render tags are never checked.
+      const ops = owned ? all.filter((op) => owned.has(op.path[0])) : all;
+      const lineOf = (op: KeyStatement) => {
+         const at = declaration[op.note].at;
+         return at ? at.range.start.line + op.line + 1 : undefined;
+      };
+      const reported = new Set<string>();
+      ops.forEach((write, i) => {
+         // A write the compiler applies (`key:=`, or a key below a deleted
+         // group) reads as set: no warning.
+         if (write.deletes || tag.has(...write.path)) return;
+         const deletion = ops
+            .slice(0, i)
+            .find(
+               (op) =>
+                  op.deletes &&
+                  op.path.length <= write.path.length &&
+                  op.path.every((k, j) => k === write.path[j]),
+            );
+         if (!deletion) return;
+         const key = deletion.path.join(".");
+         if (reported.has(key)) return;
+         reported.add(key);
+         const spelled = routeSpelling(route);
+         const deletedAt = lineOf(deletion);
+         const writtenAt = lineOf(write);
+         const at = declaration[write.note].at;
+         findings.push({
+            route,
+            outcome: "unservable",
+            code: ANNOTATION_DELETED_KEY_RESET_CODE,
+            message:
+               `\`${write.path.join(".")}=\`${writtenAt ? ` on line ${writtenAt}` : ""} does not set it again: ` +
+               `\`-${key}\`${deletedAt ? ` on line ${deletedAt}` : ""} deleted it from \`${spelled}\`, and a later ` +
+               "`key=` does not restore a deleted key, so it stays deleted",
+            rewrite: `write \`${key}:=…\` to set it again, or remove \`-${key}\``,
+            ...(at ? { at } : {}),
+         });
+      });
+   }
+   return findings;
 }
 
 /**
@@ -333,9 +536,12 @@ export function tagPayloadKeys(payload: string): string[] {
 /** `#(index)`'s top-level keys: `freshness` is a group ({@link INDEX_GROUPS}). */
 const INDEX_KEYS: ReadonlySet<string> = new Set(["refresh", "freshness"]);
 
-/** `#(index)`'s groups and their keys, as on `#(materialize)`. */
+/**
+ * `#(index)`'s groups and their keys, as on `#(materialize)` but for
+ * `freshness.max`, which bounds a stored table and an index stores none.
+ */
 const INDEX_GROUPS: Readonly<Record<string, ReadonlySet<string>>> = {
-   freshness: FRESHNESS_KEYS,
+   freshness: new Set([...FRESHNESS_KEYS].filter((k) => k !== "max")),
 };
 
 /**
@@ -447,32 +653,28 @@ export function isIndexFamilyNote(text: string): boolean {
    );
 }
 
-/** The mark that keeps a source out of agent retrieval. Deprecated, still read. */
+/** A deprecated mark nothing reads: every note on it warns, in every spelling. */
 export const AGENT_HIDDEN_ROUTE = "agent-hidden";
 
 /**
- * Every spelling of the mark that hides, past Malloy's own route: a malformed
- * prefix (`#( agent-hidden )`, `#agent-hidden`, `#(agent-hidden)x`) and a
- * MOTLY tag naming it (`# agent-hidden`, `# (agent-hidden)`). Read wide on
- * purpose: a missed mark exposes a source the author meant to withhold, and
- * the hosted service reads the plan's verdict.
+ * Every spelling of the mark past Malloy's own route: a malformed prefix
+ * (`#( agent-hidden )`, `#agent-hidden`, `#(agent-hidden)x`) and a MOTLY tag
+ * naming it (`# agent-hidden`, `# (agent-hidden)`). Each one warns, so an
+ * author who meant to hide a source learns that nothing does.
  */
 const AGENT_HIDDEN_MARK = /^#\|?\s*[([{<]?\s*agent-hidden\b/;
 
 /**
- * Whether a note marks agent-hidden at `level`: `#(agent-hidden)` on a
- * source, `##(agent-hidden)` on a model file. Every bracket pair Malloy
- * routes and a block note (`#|(agent-hidden) … |#`) count, as do the
- * near-miss spellings {@link AGENT_HIDDEN_MARK} lists.
+ * Whether a note is an agent-hidden mark, `#(agent-hidden)` or
+ * `##(agent-hidden)`, so it warns as one: every bracket pair Malloy routes, a
+ * block note (`#|(agent-hidden) … |#`) and the near-miss spellings
+ * {@link AGENT_HIDDEN_MARK} lists count, so `#( agent-hidden )` is no near
+ * miss.
  */
-export function marksAgentHidden(
-   text: string,
-   level: "source" | "file",
-): boolean {
-   if (!text.startsWith("#")) return false;
-   const fileLevel = text.startsWith("##");
-   if (fileLevel !== (level === "file")) return false;
-   const note = fileLevel ? text.slice(1) : text;
+export function marksAgentHidden(text: string): boolean {
+   const trimmed = text.trimStart();
+   if (!trimmed.startsWith("#")) return false;
+   const note = trimmed.startsWith("##") ? trimmed.slice(1) : trimmed;
    return (
       routeOfNote(note) === AGENT_HIDDEN_ROUTE || AGENT_HIDDEN_MARK.test(note)
    );
@@ -576,6 +778,13 @@ export interface RouteSpec {
     */
    retired?: true;
    /**
+    * A retired route that is no older spelling of another, but whose notes
+    * now belong on this route under a key: `#(dbt)` for `#(pipeline)`. A
+    * near miss of it points here, and a different case of it (`#(DBT)`)
+    * fails as it does.
+    */
+   retiredFor?: string;
+   /**
     * Whether the registry's own findings on this route fail the load
     * (`"fail"`, the default) or warn (`"warn"`): the placement, parse,
     * key and deprecation checks. A route warns while deployed packages still
@@ -595,10 +804,22 @@ export interface RouteSpec {
     */
    deprecation?: "warn" | "fail";
    /**
+    * With `deprecation: "warn"`: nothing reads the route, so its warning says
+    * the note has no effect and is ignored.
+    */
+   ignored?: true;
+   /**
     * On the `#` route: the tags Publisher owns there, by top-level key, each
     * where it attaches. Malloy's render tags on the route stay Malloy's.
     */
    ownedTags?: Readonly<Record<string, OwnedTag>>;
+   /**
+    * Each note on the route is its own declaration (`#(rollup)`: each line
+    * is one grain), rather than the route merged as one tag. A note that
+    * only deletes keys belongs to the declaration beside it
+    * ({@link routeDeclarations}).
+    */
+   declarationPerNote?: true;
 }
 
 /**
@@ -806,7 +1027,7 @@ export const MATERIALIZE_KEYS: ReadonlySet<string> = new Set([
  * destination, or a `name=` whose container places it in the source's own
  * warehouse), and its `freshness` group, as on `#@ persist`. A closed set:
  * any other key is malformed, and the retired `namespace=` is
- * `rollup-invalid`, with the `name=` to write.
+ * `rollup-retired-key`, with the `name=` to write.
  */
 export const ROLLUP_ROUTE_KEYS: ReadonlySet<string> = new Set([
    "grain",
@@ -899,6 +1120,22 @@ const RESERVED: RouteSpec = {
       "Reserved: nothing reads it yet, so nothing on a bracketed note is checked. A bare `#` or `##` tag opening with the route word fails the load.",
    reserved: true,
 };
+
+/**
+ * A reserved route retired for `#(pipeline)`, whose note now names its tool
+ * by key: `#(dbt) …` becomes `#(pipeline) dbt=…`. Not an alias: the rewrite
+ * is not a rename, and `#(pipeline)` attaches nowhere yet.
+ */
+function retiredForPipeline(tool: string): RouteSpec {
+   return {
+      payload: "tag",
+      attachesTo: [],
+      grammar: `Retired: write \`#(pipeline) ${tool}=…\`.`,
+      replacedBy: `write \`#(pipeline) ${tool}=…\`: dbt and dlt share the reserved \`#(pipeline)\` route, each by its own key, and nothing reads it yet`,
+      deprecation: "fail",
+      retiredFor: "pipeline",
+   };
+}
 
 /** A gate's payload. */
 const GATE_GRAMMAR =
@@ -1015,7 +1252,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          persist: ["source", "query", "view"],
       },
       grammar:
-         "MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`, fail the load as `persist-retired-key` on a view or a named query, and warn `deprecated-persist-keys` on a source; write them on `#(materialize)`). The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `rollup-invalid`, with the `#(rollup)` line to write instead.",
+         "MOTLY tag properties: Malloy's `persist` directive. On a source, `#@ persist` is a synonym of `#(materialize)`: its own `#@` lines are read as the `#(materialize)` line they mean, under that route's rules, codes and messages. Publisher's keys on it (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) warn `deprecated-persist-keys` on a source, and fail the load as `persist-retired-key` on a view or a named query; write them on `#(materialize)`. The retired `preaggregate` directive (`#@ preaggregate`, `#@ -preaggregate`) fails the load as `preaggregate-retired`, with the `#(rollup)` line to write instead.",
       keys: PERSIST_KEYS,
       groups: FRESHNESS_GROUP,
       retiredKeys: {
@@ -1032,7 +1269,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "tag",
       attachesTo: ["source", "query", "view"],
       grammar:
-         'MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.fallback` `live` or `stale_ok`; `inline` a list of the source\'s joins; `storage` a destination name, rewritten to an extract. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `query_metadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.',
+         'MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.max` the bound, a duration as the window is written (default twice the window), read from this declaration only; `freshness.fallback` `live` or `refuse`, what the source answers past the bound (the retired `stale_ok` reads as `refuse`, with `freshness-stale-ok-retired`); `inline` a list of the source\'s joins; `storage` a destination name, rewritten to an extract. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `query_metadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.',
       keys: MATERIALIZE_KEYS,
       groups: FRESHNESS_GROUP,
       retiredKeys: {
@@ -1047,13 +1284,20 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "tag",
       attachesTo: ["measure"],
       grammar:
-         "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-invalid`, with the `name=` to write.",
+         "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window`, `freshness.max` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-retired-key`, with the `name=` to write.",
       keys: ROLLUP_ROUTE_KEYS,
       groups: FRESHNESS_GROUP,
+      // Read in any case (plan/rollup_plan.ts, rollup_note.ts), which names
+      // the exact `name=` for the rollup's grain.
+      retiredKeys: {
+         namespace: `write name="<namespace>.by_<grain>" in its place; ${RENAMED_TABLE_RECLAIM}`,
+      },
+      declarationPerNote: true,
    },
-   // `#(rollup)`'s retired spelling, registered so every note on it fails
-   // the load (service/retired_preaggregate.ts) with the rewrite to
-   // `#(rollup)`.
+   // `#(rollup)`'s retired spelling, registered so every note on it, and
+   // every `#@ preaggregate` line, fails the load as `preaggregate-retired`
+   // (service/retired_preaggregate.ts) with the exact `#(rollup)` line to
+   // write.
    preaggregate: {
       payload: "tag",
       attachesTo: ["measure"],
@@ -1062,6 +1306,8 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       aliasOf: "rollup",
       retired: true,
       groups: FRESHNESS_GROUP,
+      replacedBy: "write `#(rollup)` with the same keys",
+      deprecation: "fail",
    },
    // An extract anywhere else is refused by the extract scan itself
    // (`extract-invalid`).
@@ -1091,28 +1337,32 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          'MOTLY tag properties. `compare` how an extract\'s output column compares: `"exact"`.',
       keys: COLUMN_KEYS,
    },
-   // Deprecated. Hides a source from agent retrieval and the agent catalog;
-   // it stays queryable by name (retrieval/model/catalog.ts,
-   // entities/source_extraction.ts). Read in every spelling
-   // `marksAgentHidden` lists, and each one warns.
+   // Deprecated, and read by nothing: a marked source is served to agents
+   // and retrieval like any other. Every spelling `marksAgentHidden` lists
+   // warns.
    "agent-hidden": {
       payload: "none",
       attachesTo: ["model", "source"],
       grammar:
-         "None. On a source it keeps the source out of agent retrieval and the agent catalog; `##(agent-hidden)` on a model file does so for every source the file declares. The source stays queryable by name. Still read while it warns.",
+         "None. Has no effect and is ignored: the source (or, as `##(agent-hidden)`, every source the model file declares) appears in agent retrieval and the agent catalog like any other.",
       replacedBy:
-         "where a source may answer 404 by name, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md). Curation is not the same: a curated-out source is not queryable by name, and on a curated package a source a notebook declares answers 404 too. Where the source must stay queryable by name, keep `#(agent-hidden)` for now",
+         "remove it. To keep a source from agents, leave it out of the package's `index.malloy` `export { … }` (docs/discovery-and-access.md); a curated-out source is not queryable by name either",
       deprecation: "warn",
+      ignored: true,
       enforcement: "warn",
    },
    // Deprecated, still read (service/filter.ts): every source declaring one
-   // warns `deprecated-filter-annotation` with the rewrite to `given:`.
+   // warns `deprecated-filter` (deprecated/lints.ts) with the rewrite to
+   // `given:`.
    filter: {
       payload: "tag",
       attachesTo: ["source"],
       grammar:
          'Deprecated: write `given:` (docs/givens.md). MOTLY tag properties, written above the `source:` statement: `dimension` the dimension to filter, `type` one of `equal`, `in`, `like`, `greater_than`, `less_than`, `name` the filter\'s name (the dimension\'s, by default), and `implicit` and `required`, each a bare flag (`required`, never `required=true`). Keys and flags are read in any case. The JSON form on a field (`#(filter) {"type": "Star"}`) is a notebook filter-bar setting Publisher does not read.',
       keys: new Set(["name", "dimension", "type", "implicit", "required"]),
+      replacedBy:
+         "declare a `given:` for each filter and read it in the source (docs/givens.md)",
+      deprecation: "warn",
       enforcement: "warn",
    },
    // Deprecated: a notebook's filter panel, which Publisher no longer has.
@@ -1128,9 +1378,14 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       enforcement: "warn",
    },
    test: RESERVED,
-   dbt: RESERVED,
-   ingest: RESERVED,
+   // dbt and dlt share one route, each tool by its own key (`dbt=`, `dlt=`).
+   pipeline: RESERVED,
    contract: RESERVED,
+   // The routes `#(pipeline)` replaced while all three were reserved. Read
+   // by nothing, so every note on one fails the load as `<route>-retired`,
+   // wherever it is written, with the `#(pipeline)` line to write.
+   dbt: retiredForPipeline("dbt"),
+   ingest: retiredForPipeline("dlt"),
    "!": {
       payload: "tag",
       attachesTo: EVERY_PLACEMENT,
@@ -1208,6 +1463,8 @@ export const RECOGNIZED_PERSIST_KEYS: ReadonlySet<string> = new Set([
 export const MATERIALIZE_INVALID_CODE = "materialize-invalid";
 export const PERSIST_INVALID_CODE = "persist-invalid";
 export const ROLLUP_INVALID_CODE = "rollup-invalid";
+/** The retired `namespace=` on `#(rollup)`, in any case. */
+export const ROLLUP_RETIRED_KEY_CODE = "rollup-retired-key";
 export const PERSIST_VIEW_INVALID_CODE = "persist-view-invalid";
 export const PERSIST_QUERY_INVALID_CODE = "persist-query-invalid";
 export const PERSIST_VIEW_UNPARSEABLE_CODE = "persist-view-unparseable";
@@ -1252,6 +1509,24 @@ export function codesOfLines(text: string): string[] {
       (m) => m[1],
    );
    return [...new Set(codes)];
+}
+
+/**
+ * Load-failure messages joined into one, as `loadErrors` and a stale entry
+ * compose them: with a space, except after a part whose last line is a
+ * {@link codedLine}, which keeps its line so {@link codesOfLines} still finds
+ * its code wherever the part lands.
+ */
+export function joinLoadMessages(parts: readonly string[]): string {
+   return parts
+      .filter((part) => part !== "")
+      .reduce(
+         (joined, part) =>
+            joined === ""
+               ? part
+               : `${joined}${/ \[[a-z][a-z0-9-]*\]$/.test(joined) ? "\n" : " "}${part}`,
+         "",
+      );
 }
 
 /** One diagnostic about an annotation, with its outcome under the outcome rule. */
@@ -1308,10 +1583,7 @@ export function readRouteTag(
    const spelled = routeSpelling(route);
    const retiredKeyCode = `${route === "@" ? "persist" : route}-retired-key`;
    if (accepted) {
-      const unread = unreadRouteKeys(tag, route, {
-         keys: accepted,
-         countDeleted: true,
-      });
+      const unread = unreadRouteKeys(tag, route, { keys: accepted });
       const unknown = ({ path, near }: UnreadKey): AnnotationFinding => ({
          route,
          // Every route's key set is closed: a typo (`nmae=`) would otherwise
@@ -1323,6 +1595,8 @@ export function readRouteTag(
       for (const [key] of tag.entries()) {
          const retired = retiredRewrite(spec, key);
          if (retired !== undefined) {
+            // Deleting a retired key (`-sharing`) declares nothing.
+            if (!tag.has(key)) continue;
             findings.push({
                route,
                outcome: "malformed",
@@ -1340,7 +1614,7 @@ export function readRouteTag(
       // every route that takes the group (`#(materialize)` and the rollup
       // routes check theirs where they are planned).
       const group = accepted.has("freshness")
-         ? tag.tag("freshness")
+         ? routeGroup(tag, "freshness")
          : undefined;
       const problem =
          route === "@" && group ? freshnessValueProblem(group) : undefined;
@@ -1370,25 +1644,26 @@ export interface UnreadKey {
 }
 
 /**
- * The keys `tag` sets that `route` does not read, in the order written: each
+ * The keys `tag` writes that `route` does not read, in the order written: each
  * top-level key outside its key set (or `keys`, when narrower), then each
  * key in one of its groups (`freshness`) outside the group's set, then each
  * key written under one of its value keys (`refresh.extra=`). A retired
  * key is not one: it has its own finding. Every route's readers ask this
  * here, and word their findings themselves.
+ *
+ * The one `-key` policy: a deletion is written like a key. Deleting a key
+ * the route reads, or has retired, declares nothing and is not reported;
+ * deleting any other key is reported as the unknown key it names.
  */
 export function unreadRouteKeys(
    tag: Tag,
    route: string,
    {
       keys,
-      countDeleted = false,
       countOldForms = false,
    }: {
       /** The keys to accept, when narrower than the route's. */
       keys?: ReadonlySet<string>;
-      /** Count a deleted key (`-name`) as written. */
-      countDeleted?: boolean;
       /**
        * Count an old key form (`queryMetadata`), which the old-key-form check
        * otherwise reports with its rewrite.
@@ -1399,10 +1674,7 @@ export function unreadRouteKeys(
    const spec = PUBLISHER_ROUTES[route];
    const accepted = keys ?? spec?.keys;
    if (!accepted) return [];
-   const written = (t: Tag) =>
-      [...t.entries()]
-         .map(([key]) => key)
-         .filter((key) => countDeleted || t.has(key));
+   const written = (t: Tag) => [...t.entries()].map(([key]) => key);
    const out: UnreadKey[] = [];
    for (const key of written(tag)) {
       if (accepted.has(key) || retiredRewrite(spec, key) !== undefined)
@@ -1412,7 +1684,7 @@ export function unreadRouteKeys(
    }
    for (const [name, groupKeys] of Object.entries(spec?.groups ?? {})) {
       if (!accepted.has(name)) continue;
-      const group = tag.tag(name);
+      const group = routeGroup(tag, name);
       if (!group) continue;
       for (const key of written(group)) {
          if (groupKeys.has(key)) continue;
@@ -1425,7 +1697,7 @@ export function unreadRouteKeys(
       }
    }
    for (const under of spec?.valueKeys ?? []) {
-      const value = tag.tag(...under.split("."));
+      const value = routeGroup(tag, ...under.split("."));
       if (!value || !tag.has(...under.split("."))) continue;
       for (const key of written(value)) {
          out.push({ path: `${under}.${key}`, under });
@@ -1447,11 +1719,21 @@ export function persistAnnotationFindings(
    {
       incremental = false,
       subjectKind = "source",
-   }: { incremental?: boolean; subjectKind?: "source" | "query" } = {},
+      materializeTag,
+   }: {
+      incremental?: boolean;
+      subjectKind?: "source" | "query";
+      /**
+       * The keys of the `#(materialize)` line the planner reads a source's
+       * `#@ persist` as (`materializeNotes`): what a deprecation's rewrite
+       * writes.
+       */
+      materializeTag?: Tag;
+   } = {},
 ): PackageAnnotationFinding[] {
    return [
       ...readRouteTag(annotations, "@", RECOGNIZED_PERSIST_KEYS).findings,
-      ...persistKeysRetiredFindings(annotations, subjectKind),
+      ...persistKeysRetiredFindings(annotations, subjectKind, materializeTag),
    ].map((finding) => {
       // On an incremental source a typo'd `merge_key=` has a quiet cost:
       // the delta is applied by range replace instead of by row identity.
@@ -1473,18 +1755,42 @@ const PERSIST_PUBLISHER_KEYS: ReadonlySet<string> = new Set(
    [...PERSIST_KEYS].filter((k) => k !== "persist" && k !== "storage"),
 );
 
-/** One MOTLY value as an author writes it: a quoted string, a bare number, `@true`. */
+/**
+ * One MOTLY value as an author writes it, reading back as the same type: a
+ * quoted string, a bare number, `@true`, a date as `@<ISO instant>`.
+ */
 function motlyScalar(value: unknown): string {
    if (typeof value === "number") return String(value);
    if (typeof value === "boolean") return value ? "@true" : "@false";
-   if (value instanceof Date) return JSON.stringify(value.toISOString());
-   return JSON.stringify(String(value));
+   if (value instanceof Date) return `@${value.toISOString()}`;
+   return quoteString(String(value));
 }
 
 /**
  * `tag`'s properties as `key="value"` assignments, a group's as
  * `group.key="value"`, a flag with no value as its bare name.
  */
+/**
+ * `tag`'s Publisher keys in `order`'s key order, then any `order` does not
+ * hold. A retired or unknown key is not carried, as the chain's own carry
+ * leaves it out.
+ */
+function inWrittenOrder(tag: Tag, order: Tag): Tag {
+   const keys = Object.keys(tag.properties ?? {}).filter((k) =>
+      PERSIST_PUBLISHER_KEYS.has(k),
+   );
+   const first = Object.keys(order.properties ?? {}).filter((k) =>
+      keys.includes(k),
+   );
+   const properties = Object.fromEntries(
+      [...first, ...keys.filter((k) => !first.includes(k))].map((k) => [
+         k,
+         (tag.properties ?? {})[k],
+      ]),
+   );
+   return new Tag({ properties } as ConstructorParameters<typeof Tag>[0]);
+}
+
 function motlyAssignments(tag: Tag, prefix = ""): string[] {
    const out: string[] = [];
    for (const [key, value] of tag.entries()) {
@@ -1516,8 +1822,10 @@ const PERSIST_KEYS_DEPRECATED_CODE = "deprecated-persist-keys";
  * `freshness.*`, the incremental keys, `query_metadata`) as one finding whose
  * rewrite is the `#(materialize)` line carrying the same keys. On a view or a
  * named query it is `persist-retired-key`, which fails the load. On a source
- * it is {@link PERSIST_KEYS_DEPRECATED_CODE}, a warning: the source builds and
- * serves as before, and rebuilds once when moved to `#(materialize)`. A bare
+ * it is {@link PERSIST_KEYS_DEPRECATED_CODE}, a warning: the source is read as
+ * the `#(materialize)` line it means (`materializeNotes`, declaration.ts), at
+ * the address its table has always had, which moving a query-shaped source
+ * to `#(materialize)` changes once. A bare
  * `#@ persist` stays valid, and so does every `#@ persist` line Publisher
  * generates itself: only an author's notes are read here. `storage=` on a
  * view or a named query is `persist-retired-key` too, its rewrite an
@@ -1532,6 +1840,12 @@ const PERSIST_KEYS_DEPRECATED_CODE = "deprecated-persist-keys";
 export function persistKeysRetiredFindings(
    annotations: Annotations,
    position: "source" | "view" | "query",
+   /**
+    * On a source, the keys of the `#(materialize)` line the planner reads it
+    * as: the rewrite writes these, never a key the source only inherits from
+    * a base that is not its own (a base's `name=`).
+    */
+   materializeTag?: Tag,
 ): AnnotationFinding[] {
    let tag: Tag;
    try {
@@ -1540,7 +1854,8 @@ export function persistKeysRetiredFindings(
       return [];
    }
    if (!tag.has("persist")) return [];
-   const nested = position === "source" ? undefined : tag.tag("persist");
+   const nested =
+      position === "source" ? undefined : routeGroup(tag, "persist");
    // `storage=` on a result is retired, as on `#(materialize)` there.
    const storage: AnnotationFinding[] =
       position !== "source" && (tag.has("storage") || !!nested?.has("storage"))
@@ -1560,7 +1875,8 @@ export function persistKeysRetiredFindings(
    const carried = new Tag({});
    for (const from of [tag, nested]) {
       for (const [key, value] of from?.entries() ?? []) {
-         if (PERSIST_PUBLISHER_KEYS.has(key)) {
+         // A deletion (`#@ -name`) writes no key to move.
+         if (PERSIST_PUBLISHER_KEYS.has(key) && from?.has(key)) {
             carried.properties = { ...carried.properties, [key]: value };
          }
       }
@@ -1569,7 +1885,11 @@ export function persistKeysRetiredFindings(
    if (keys.length === 0) return [...storage, ...nestedKeys];
    // malloy-text: key names and a rewrite shown in a finding's message, never compiled
    const named = keys.map((k) => `\`${k}\``).join(", ");
-   const line = `#(materialize) ${motlyAssignments(carried).join(" ")}`;
+   const line = `#(materialize) ${motlyAssignments(
+      position === "source" && materializeTag
+         ? inWrittenOrder(materializeTag, carried)
+         : carried,
+   ).join(" ")}`.trimEnd();
    if (position === "source") {
       // An old key form on the line (`queryMetadata`, a retired spelling)
       // fails the load with its own `#(materialize)` rewrite
@@ -1588,8 +1908,8 @@ export function persistKeysRetiredFindings(
             route: "@",
             outcome: "deprecated",
             code: PERSIST_KEYS_DEPRECATED_CODE,
-            message: `${named} on \`#@ persist\` is deprecated: Publisher's keys are written on \`#(materialize)\`. The source still builds and serves as written. This will fail the load in a future release`,
-            rewrite: `write \`${line}\` in place of the \`#@ persist\` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild`,
+            message: `${named} on \`#@ persist\` is deprecated: Publisher's keys are written on \`#(materialize)\`. Publisher reads it as that \`#(materialize)\` line, under every \`#(materialize)\` rule. This will fail the load in a future release`,
+            rewrite: `write \`${line}\` in place of the \`#@ persist\` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild`,
             key: keys[0],
          },
       ];
@@ -1623,6 +1943,7 @@ function nestedPersistKeyFindings(nested: Tag): AnnotationFinding[] {
    for (const [key] of nested.entries()) {
       const retired = retiredRewrite(spec, key);
       if (retired !== undefined) {
+         if (!nested.has(key)) continue;
          out.push({
             route: "@",
             outcome: "malformed",

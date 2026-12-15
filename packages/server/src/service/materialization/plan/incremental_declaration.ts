@@ -137,7 +137,6 @@ function outputColumnTypes(source: PersistSource): Map<string, string> {
    return columns;
 }
 
-/** Resolve one declared name against the compiled output schema. */
 function resolveName(
    name: string,
    columns: Map<string, string>,
@@ -152,7 +151,6 @@ function resolveName(
    };
 }
 
-/** Read one persist-tag key: its scalar text, or why there is none. */
 function readKey(
    tag: Tag | undefined,
    key: "refresh" | "watermark" | "merge_key" | "lookback",
@@ -227,11 +225,9 @@ function readMergeKeyNames(tag: Tag | undefined): {
 
 /**
  * An incremental declaration's keys as written, read off its tag alone, with
- * no compiled source: the mode, which keys are present, the malformed values,
- * and the names it gives, unresolved. Enough to judge the declaration's own
- * coherence (`incrementalDeclarationRejections`) on a source that has no
- * build source to resolve names against, such as one with an unbound
- * parameter.
+ * no compiled source. Enough to judge the declaration's own coherence
+ * (`incrementalDeclarationRejections`) on a source that has no build source
+ * to resolve names against, such as one with an unbound parameter.
  */
 interface WrittenIncrementalKeys
    extends Pick<

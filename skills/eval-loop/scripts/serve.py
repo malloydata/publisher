@@ -410,19 +410,42 @@ HARNESS_ROW_LIMIT = 100_000
 ROW_LIMIT_ENV = "PUBLISHER_DEFAULT_QUERY_ROW_LIMIT"
 
 
+# The server's logs store holds every earlier query and tool call on that
+# server, and its built-in `logs` environment serves them, so an answerer could
+# look up how an earlier attempt answered. The environment also changes what a
+# bare get_context lists. Off on every harness server, even when the caller's
+# shell or a release's default turns it on: no harness step reads the store of
+# a server the harness started. A variable, not a flag: a release without the
+# logs store ignores it.
+LOGS_ENV = "PUBLISHER_LOGS_ENABLED"
+
+
+def server_env(base: dict[str, str], root: pathlib.Path, derived: bool) -> dict[str, str]:
+    """The environment every harness server starts with."""
+    env = {**base, ("PUBLISHER_ROOT" if derived else "SERVER_ROOT"): str(root),
+           LOGS_ENV: "false"}
+    if not derived:
+        env[ROW_LIMIT_ENV] = str(HARNESS_ROW_LIMIT)
+    return env
+
+
 def server_cmd(server: pathlib.Path | list[str], root: pathlib.Path, port: int,
-               mcp_port: int, seed: bool, derived: bool = True) -> list[str]:
+               mcp_port: int, seed: bool, derived: bool = True,
+               simulate: bool = False) -> list[str]:
     """The argv for one Publisher, with `--init` only when seeding.
 
     `server` is a clone's dist/server.mjs, run with node, or an argv that
     starts one (the npx form `npx_launch` builds). An older release gets the
-    row limit from ROW_LIMIT_ENV instead of the flag.
+    row limit from ROW_LIMIT_ENV instead of the flag. `simulate` adds
+    `--materialize-simulate`: a flag or variable only, never the config file.
     """
     launch = ["node", str(server)] if isinstance(server, pathlib.Path) else list(server)
     cmd = [*launch, "--root" if derived else "--server_root", str(root),
            "--port", str(port), "--mcp-port" if derived else "--mcp_port", str(mcp_port)]
     if derived:
         cmd += ["--query-default-row-limit", str(HARNESS_ROW_LIMIT)]
+    if simulate:
+        cmd += ["--materialize-simulate"]
     return [*cmd, "--init"] if seed else cmd
 
 
@@ -623,6 +646,15 @@ def main(argv: list[str] | None = None) -> int:
                          "reaches. The mount is decided when the environment "
                          "is first loaded, so add --reinit to switch a server "
                          "root that is already serving")
+    ap.add_argument("--materialize-simulate", action="store_true",
+                    help="serve with simulated materialization: every materialized "
+                         "source, view and rollup is planned and routed by the real "
+                         "router over tables that are never built, rows come back "
+                         "live, and every build is refused (409 SIMULATION_ACTIVE). "
+                         "A replay on it says which table answers each query, and "
+                         "which the router refuses, before anything is built "
+                         "(improve-latency step 3.5). Needs --watch-env. Restart "
+                         "without it to build")
     ap.add_argument("--reinit", action="store_true",
                     help="drop the store and re-read publisher.config.json. "
                          "Needed after a config edit -- a new environment or a "
@@ -702,6 +734,10 @@ def main(argv: list[str] | None = None) -> int:
         pidfile.unlink()
         return 0
 
+    if a.materialize_simulate and not a.watch_env:
+        raise SystemExit("--materialize-simulate needs --watch-env: Publisher simulates "
+                         "only the packages watch mode mounts in place, and refuses to "
+                         "start without one")
     if a.warm_retrieval and not (a.environment and a.package):
         raise SystemExit("--warm-retrieval needs --environment and --package")
     if a.publisher_dir:
@@ -742,9 +778,7 @@ def main(argv: list[str] | None = None) -> int:
     root.mkdir(parents=True, exist_ok=True)
     changed, previous = (write_config(root, role_config(cfg, a.role))
                          if cfg is not None else (False, None))
-    env = {**os.environ, ("PUBLISHER_ROOT" if derived else "SERVER_ROOT"): str(root)}
-    if not derived:
-        env[ROW_LIMIT_ENV] = str(HARNESS_ROW_LIMIT)
+    env = server_env(os.environ, root, derived)
     if cfg is not None and a.role == "model" and cfg.get("model", "versioning") is not None:
         # Unset leaves the server's default (on, from 0.13).
         env["PUBLISHER_PACKAGE_VERSIONING"] = "on" if cfg.versioned() else "off"
@@ -762,7 +796,11 @@ def main(argv: list[str] | None = None) -> int:
     note = retrieval_note(env) if a.role != "truth" else None
     if note:
         print(note)
-    cmd = server_cmd(server, root, a.port, a.mcp_port, seed, derived)
+    cmd = server_cmd(server, root, a.port, a.mcp_port, seed, derived,
+                     simulate=a.materialize_simulate)
+    if a.materialize_simulate:
+        print("simulated materialization: tables are planned and routed, never built; "
+              "restart without --materialize-simulate to build")
     logfile = root / "publisher.log"
     log_start = logfile.stat().st_size if logfile.exists() else 0   # this start's lines follow
     log = logfile.open("a")

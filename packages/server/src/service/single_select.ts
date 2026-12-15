@@ -5,6 +5,7 @@ import { DuckDBInstance } from "@duckdb/node-api";
 import { BadRequestError } from "../errors";
 import { logger } from "../logger";
 import { DUCKDB_FATAL_ERROR, fatalErrorType } from "./duckdb_fatal";
+import { registerHeldDuckDBInstance } from "./duckdb_instance_caps";
 import {
    introspectionCallInParse,
    introspectionNameIn,
@@ -27,15 +28,12 @@ import {
  */
 let parser: Promise<DuckDBInstance> | undefined;
 
-/**
- * The statement separator `@malloydata/db-duckdb` splits raw SQL on before it
- * runs any of it (its DuckDB dialect's `hackSplitComment`). The connector
- * splits with `String.prototype.split` on this exact, case-sensitive text,
- * wherever it appears: inside a comment or a string literal too. So DuckDB's
- * parser reads the text after it as part of a comment, while the connector
- * runs it as a statement of its own.
- */
-export const DUCKDB_STATEMENT_SEPARATOR = "-- hack: split on this";
+/** The parser instance's `memory_limit`. */
+const PARSER_MEMORY_LIMIT = "64MB";
+
+// Defined beside the string-literal helpers that must write around it.
+import { DUCKDB_STATEMENT_SEPARATOR } from "./quoting";
+export { DUCKDB_STATEMENT_SEPARATOR };
 
 /** Whether the connector would split `sql` into more than one statement. */
 export function containsStatementSeparator(sql: string): boolean {
@@ -46,11 +44,19 @@ function parserInstance(): Promise<DuckDBInstance> {
    if (!parser) {
       parser = DuckDBInstance.create(":memory:", {
          threads: "1",
+         // It parses, and holds nothing: a small cap, counted in the memory
+         // budget's sum (duckdb_instance_caps.ts) like every held instance.
+         memory_limit: PARSER_MEMORY_LIMIT,
          enable_external_access: "false",
-      }).catch((error) => {
-         parser = undefined;
-         throw error;
-      });
+      })
+         .then((instance) => {
+            registerHeldDuckDBInstance(instance, PARSER_MEMORY_LIMIT);
+            return instance;
+         })
+         .catch((error) => {
+            parser = undefined;
+            throw error;
+         });
    }
    return parser;
 }

@@ -263,6 +263,67 @@ describe("planSourceRefresh: a boundary measured under a partition= address", ()
    });
 });
 
+describe("planSourceRefresh: whether a bound merge-key finding is of the build a refresh starts from", () => {
+   const lineage = {
+      physicalTableName: "daily",
+      connectionName: "wh",
+      sourceEntityId: "addr",
+      watermarkName: "d",
+      watermarkType: "date",
+      mergeKeys: ["id"],
+      scopeColumns: [] as string[],
+      strategy: "merge" as const,
+   };
+   // A boundary under another definition: planned as a seed, which is
+   // enough to note what the refresh starts from.
+   const recorded = (advancedBy: string) => ({
+      sourceEntityId: "other",
+      coveredThroughValue: "2026-02-01",
+      coveredThroughType: "date",
+      watermarkDimension: "d",
+      mergeKeyDimensions: ["id"],
+      derivedStrategy: "merge" as const,
+      physicalTableName: "daily",
+      connectionName: "wh",
+      advancedByMaterializationId: advancedBy,
+   });
+   const startsFromBound = async (advancedBy: string) => {
+      const context = {
+         environmentId: "env",
+         packageName: "pkg",
+         materializationId: "run",
+         forceRefresh: false,
+         now: new Date("2026-03-01T00:00:00Z"),
+         declarations: {},
+         ledger: {
+            getIncrementalLedgerEntry: async () => recorded(advancedBy),
+         },
+         // The finding's build, from the bound snapshot; boundEntries,
+         // merged with a newer store entry, names another build.
+         priorMergeKeysNotUnique: new Map([
+            ["addr", { finding: { mergeKeys: ["id"] }, advancedBy: "run-1" }],
+         ]),
+         boundEntries: new Map([["addr", { ledger: { advancedBy: "run-2" } }]]),
+      } as unknown as IncrementalRunContext;
+      await planSourceRefresh({
+         context,
+         lineage,
+         target: {
+            dialect: "postgres",
+            quotedTablePath: '"public"."daily"',
+            logicalTablePath: "public.daily",
+         } as unknown as DeltaTarget,
+         columns: ["d", "id"],
+      });
+      return context.boundIsPriorBuild?.has("addr") ?? false;
+   };
+
+   it("notes the source when the recorded boundary is the finding's build, and not when another run advanced it, whatever boundEntries names", async () => {
+      expect(await startsFromBound("run-1")).toBe(true);
+      expect(await startsFromBound("run-2")).toBe(false);
+   });
+});
+
 describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () => {
    const ENTRY = {
       connectionName: "wh",

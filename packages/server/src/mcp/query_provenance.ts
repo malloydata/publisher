@@ -72,8 +72,6 @@ const SKIP_MESSAGES: Record<SkipReason, string> = {
    GRAIN_TOO_COARSE:
       "The rollup's grain does not cover the query's groups or filters.",
    TIME_ZONE: "It was built in another time zone than the query's.",
-   CROSS_CONNECTION:
-      "The query needs a join the table's connection cannot reach.",
    COUNT_SEMANTICS:
       "The query has an aggregate the table cannot reproduce as the live query computes it.",
    COMPARISON_SEMANTICS:

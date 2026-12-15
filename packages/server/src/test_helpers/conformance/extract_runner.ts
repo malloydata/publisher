@@ -28,6 +28,7 @@ import { type HttpErrorAnswer, internalErrorToHttpError } from "../../errors";
 import { unrecordedAudit } from "../../service/access_record";
 import { Environment } from "../../service/environment";
 import { parsePackageName } from "../../service/identity";
+import type { components } from "../../api";
 import type { Package } from "../../service/package";
 import type { MaterializationService } from "../../service/materialization/run/materialization_service";
 import type { PlannedExtract } from "../../service/materialization/domain/extract_generation";
@@ -63,6 +64,12 @@ export interface ExtractEnvironment {
    ): Promise<string | undefined>;
    /** Rewrite one file of a package in place, as an origin's data changes. */
    writeFile(name: string, file: string, text: string): void;
+   /** Reload package `name` from its files, as `?reload=true` does. */
+   reload(name: string): Promise<void>;
+   /** Package `name`'s stored entries, as its load derived them. */
+   buildPlan(name: string): Promise<ReturnType<Package["getBuildPlan"]>>;
+   /** Package `name`'s one build plan, extracts included (`GET …/build-plan`). */
+   onePlan(name: string): Promise<components["schemas"]["BuildPlan"]>;
    /** Run `query` in `model` of package `name`, as the package serves it now. */
    run(
       name: string,
@@ -86,7 +93,25 @@ export interface ExtractEnvironment {
    /** The finding code of each extract of package `name` that `/status` reports refused. */
    refusedCodes(name: string): Promise<string[]>;
    /** A standalone run of package `name`, settled: what it built and failed. */
-   build(name: string): Promise<Materialization>;
+   build(
+      name: string,
+      /** The run's options, as `POST …/materializations` takes them. */
+      options?: Parameters<MaterializationService["createMaterialization"]>[2],
+   ): Promise<Materialization>;
+   /**
+    * Package `name`'s refused sources, as its build plan holds them
+    * (`[name, reason, origin, message]`), and its warnings that name a
+    * refusal's code (`[subject, code, reason, message]`).
+    */
+   refusals(name: string): Promise<{
+      refused: [string, string, string | undefined, string | undefined][];
+      warnings: [
+         string | undefined,
+         string | undefined,
+         string | undefined,
+         string,
+      ][];
+   }>;
    /** Statements on the origin connection, `pg` or `wh` (none without one). */
    origin(...statements: string[]): Promise<void>;
    /** The catalog, as a writer sees it: the last statement's rows. */
@@ -275,7 +300,40 @@ export async function openExtractEnvironment(options: {
             .filter((s) => s.state === "refused")
             .map((s) => s.finding?.code ?? "(no finding)");
       },
-      build: (name) => runToSettled(service, repo, "e1", name),
+      build: (name, options) =>
+         runToSettled(service, repo, "e1", name, undefined, options),
+      reload: async (name) => {
+         await env!.getPackage(parsePackageName(name), true);
+      },
+      onePlan: async (name) => (await packageOf(name)).getBuildPlan(),
+      buildPlan: async (name) =>
+         (await packageOf(name)).getBuildPlan({ mechanism: "stored" }),
+      async refusals(name) {
+         const pkg = await packageOf(name);
+         const refused = Object.values(
+            pkg.getBuildPlan({ mechanism: "stored" })?.refusedSources ?? {},
+         ).map(
+            (r) =>
+               [r.name, r.reason, r.origin, r.message] as [
+                  string,
+                  string,
+                  string | undefined,
+                  string | undefined,
+               ],
+         );
+         const warnings = pkg
+            .annotationFindingWarnings()
+            .map(
+               (w) =>
+                  [w.subject, w.code, w.reason, w.message] as [
+                     string | undefined,
+                     string | undefined,
+                     string | undefined,
+                     string,
+                  ],
+            );
+         return { refused, warnings };
+      },
       async origin(...statements) {
          if (statements.length === 0) return;
          const name = options.warehouseOrigin

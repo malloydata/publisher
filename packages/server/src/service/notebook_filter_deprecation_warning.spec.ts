@@ -7,7 +7,7 @@
 
 /**
  * A source a `.malloynb` notebook declares with `#(filter)` gets the
- * `deprecated-filter-annotation` warning a `.malloy` file's does, once, on
+ * `deprecated-filter` warning a `.malloy` file's does, once, on
  * the notebook. Advisory: the package still loads.
  */
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -62,7 +62,7 @@ describe("a notebook-declared #(filter) source", () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
    });
 
-   it("warns deprecated-filter-annotation once, naming the notebook", async () => {
+   it("warns deprecated-filter once, naming the notebook", async () => {
       fs.writeFileSync(
          path.join(tempDir, "legacy.malloynb"),
          `>>>markdown\n# Legacy\n>>>malloy\n#(filter) dimension=region type=in\nsource: nb_filtered is ${ROWS} extend { measure: n is count() }\n>>>malloy\nrun: nb_filtered -> { aggregate: n }`,
@@ -73,7 +73,7 @@ describe("a notebook-declared #(filter) source", () => {
       );
       const pkg = await Package.create("env", "pkg", tempDir, config);
       const found = (pkg.getPackageMetadata().warnings ?? []).filter(
-         (w) => w.code === "deprecated-filter-annotation",
+         (w) => w.code === "deprecated-filter",
       );
       expect(found).toHaveLength(1);
       expect(found[0]).toMatchObject({

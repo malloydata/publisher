@@ -6,7 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { QueryController } from "../../controller/query.controller";
 import { ReportController } from "../../controller/report.controller";
-import { DashboardNotFoundError } from "../../errors";
+import { ReportNotFoundError } from "../../errors";
 import type { EnvironmentStore } from "../../service/environment_store";
 import type { ThemeStore } from "../../service/theme_store";
 import { mcpServicesFor } from "../../test_helpers/mcp_services";
@@ -428,7 +428,7 @@ describe("answerReportApi", () => {
       expect(answer).toEqual({ status: 200, data: { result: "{}" } });
       const [request, options] = calls[0] as [
          Record<string, unknown>,
-         { querySlotLabel?: string },
+         { querySlotLabel?: string; surface?: string },
       ];
       expect(request).toMatchObject({
          environmentName: "examples",
@@ -444,7 +444,10 @@ describe("answerReportApi", () => {
       });
       expect(String(request.versionId)).toContain("1.2.0");
       // Taken inside the access record, so a refusal at the cap is recorded.
-      expect(options).toEqual({ querySlotLabel: "mcp:reportPanel" });
+      expect(options).toEqual({
+         querySlotLabel: "mcp:reportPanel",
+         surface: "mcp",
+      });
    });
 
    it("runs a query on the version the body pins, and refuses two different ones", async () => {
@@ -489,7 +492,7 @@ describe("answerReportApi", () => {
    it("a refused query comes back as its REST status and body", async () => {
       const queryController = {
          getQuery: async () => {
-            throw new DashboardNotFoundError("no such model");
+            throw new ReportNotFoundError("no such model");
          },
       } as unknown as QueryController;
       const answer = await answerReportApi(

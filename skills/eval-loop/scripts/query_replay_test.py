@@ -421,6 +421,23 @@ class Compare(unittest.TestCase):
         self.assertEqual((c["total_before_ms"], c["total_after_ms"]), (2102, 1506))
         self.assertFalse(c["blocked"])
 
+    def test_a_declared_rewrite_is_compared_on_rows_and_time_and_an_undeclared_one_is_not(self):
+        old = [result("by-month", 2000), result("other", 500)]
+        new = [{**result("by-month", 20), "query": "run: by_month_since_2010"},
+               {**result("other", 500), "query": "run: t -> other"}]
+        c = qr.compare(old, new, band=0.2, min_delta_ms=10, rewritten={"by-month"})
+        self.assertEqual((c["rewritten"], c["query_changed"]), (["by-month"], ["other"]))
+        self.assertEqual([e["qid"] for e in c["faster"]], ["by-month"])
+        self.assertFalse(c["blocked"])
+        self.assertIn("compared across a rewrite", "\n".join(qr.fmt_compare(c, "x", "y")))
+        # The rewrite must return the old text's rows.
+        new[0]["rows_sha"] = "s2"
+        c = qr.compare(old, new, band=0.2, min_delta_ms=10, rewritten={"by-month"})
+        self.assertEqual((c["rows_changed"], c["blocked"]), (["by-month"], True))
+        # Without the declaration a changed text is left out, as before.
+        c = qr.compare(old, new, band=0.2, min_delta_ms=10)
+        self.assertEqual(c["query_changed"], ["by-month", "other"])
+
     def test_a_result_the_default_row_limit_cut_off_cannot_show_rows_held(self):
         old = [result("big", 1000), result("ok", 100)]
         new = [{**result("big", 500), "rows_capped": 1000}, result("ok", 100)]
@@ -446,6 +463,12 @@ class Compare(unittest.TestCase):
         said = "\n".join(qr.fmt_compare(c, "x", "y"))
         self.assertIn("not verified, not blocking", said)
         self.assertNotIn("BLOCKED", said)
+
+    def test_a_rewritten_query_blocks_when_its_old_source_was_touched(self):
+        old = [{**result("w1", 1000), "source": "orders", "rows_capped": 100000}]
+        new = [{**result("w1", 500), "source": "daily", "rows_capped": 100000}]
+        c = qr.compare(old, new, band=0.2, min_delta_ms=10, touched={"orders"})
+        self.assertEqual((c.get("rows_capped"), c.get("rows_capped_untouched"), c["blocked"]), (["w1"], None, True))
 
     def test_two_replays_of_one_version_say_how_large_the_noise_is(self):
         old = [result("a", 1000), result("b", 100), result("tiny", 2)]
@@ -543,8 +566,22 @@ class StubPublisher(http.server.BaseHTTPRequestHandler):
     fail = False
     fail_body = b'{"message": "down"}'
 
+    # GET /api/v0/status's body, when a test sets one; otherwise GET is not
+    # served at all (501), as before.
+    status = None
+
     def log_message(self, *a):
         pass
+
+    def do_GET(self):
+        if StubPublisher.status is None or self.path.split("?")[0] != "/api/v0/status":
+            self.send_response(501)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(StubPublisher.status).encode())
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -605,6 +642,28 @@ class Rest(unittest.TestCase):
         self.assertEqual((r["httpStatus"], r["errorReason"]), (409, "EXTRACT_AWAITING_BUILD"))
         self.assertTrue(r["error"].startswith("HTTP 409: "))
 
+    def test_a_source_refused_extract_keeps_its_legacy_reason(self):
+        srv = http.server.HTTPServer(("127.0.0.1", 0), StubPublisher)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        StubPublisher.fail = 409
+        StubPublisher.fail_body = json.dumps({
+            "code": 409, "reason": "SOURCE_REFUSED",
+            "finding": {"code": "load-table-expired"},
+            "extract": {"target": "lake.orders", "modelPath": "o.malloy"},
+            "detail": {"legacyReason": "EXTRACT_EXPIRED"},
+            "message": "refused"}).encode()
+        try:
+            r = publisher_rest.timed_query(f"http://127.0.0.1:{srv.server_port}", "e", "p", "m.malloy",
+                                           "run: orders -> v")
+        finally:
+            StubPublisher.fail, StubPublisher.fail_body = False, b'{"message": "down"}'
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual((r["errorReason"], r["errorFindingCode"], r["errorExtract"], r["errorLegacyReason"]),
+                         ("SOURCE_REFUSED", "load-table-expired", True, "EXTRACT_EXPIRED"))
+        self.assertEqual(qr.extract_refusal(r), "EXTRACT_EXPIRED")
+        self.assertFalse(qr.retry_once(r))
+
 
 # A path report for a query an extract answered (docs/extracts.md, "The path
 # report"): servedBy.kind extract, with each extract it read.
@@ -653,15 +712,41 @@ class Extracts(unittest.TestCase):
         self.assertEqual((s["answered_by"], s["served_from_storage"]), ({"extract": 1}, 1))
         self.assertEqual(s["extract_data_as_of"], "2026-12-06T06:00:00Z")
 
-    def test_awaiting_build_and_expired_get_one_retry(self):
-        # The first attempt of each call is refused; its retry answers.
-        one, sent = self.answers("EXTRACT_AWAITING_BUILD", None, "EXTRACT_EXPIRED", None, None)
+    def test_a_source_refused_extract_is_read_by_its_finding_and_extract(self):
+        # Publisher 0.25.0: SOURCE_REFUSED, the finding's code and an extract object.
+        got = {"errorReason": "SOURCE_REFUSED", "errorFindingCode": "load-table-unbuilt",
+               "errorExtract": True, "errorLegacyReason": "EXTRACT_AWAITING_BUILD"}
+        self.assertEqual(qr.extract_refusal(got), "EXTRACT_AWAITING_BUILD")
+        self.assertTrue(qr.retry_once(got))
+        # The legacy reason alone decides nothing once the finding is there.
+        self.assertFalse(qr.retry_once({"errorReason": "SOURCE_REFUSED",
+                                        "errorLegacyReason": "EXTRACT_AWAITING_BUILD"}))
+        # A stored refuse table's unbuilt carries no extract object: no retry, no extract reason.
+        stored = {"errorReason": "SOURCE_REFUSED", "errorFindingCode": "load-table-unbuilt"}
+        self.assertIsNone(qr.extract_refusal(stored))
+        self.assertFalse(qr.retry_once(stored))
+        # Expiry is never retried.
+        expired = {"errorReason": "SOURCE_REFUSED", "errorFindingCode": "load-table-expired", "errorExtract": True}
+        self.assertEqual(qr.extract_refusal(expired), "EXTRACT_EXPIRED")
+        self.assertFalse(qr.retry_once(expired))
+        refused = {"errorReason": "SOURCE_REFUSED", "errorFindingCode": "extract-origin-unreachable",
+                   "errorExtract": True}
+        self.assertEqual(qr.extract_refusal(refused), "EXTRACT_REFUSED")
+        self.assertFalse(qr.retry_once(refused))
+        self.assertIsNone(qr.extract_refusal({"errorReason": "SOURCE_REFUSED"}))
+        self.assertEqual(qr.extract_refusal({"errorReason": "EXTRACT_REFUSED"}), "EXTRACT_REFUSED")
+
+    def test_awaiting_build_gets_one_retry_and_expired_none(self):
+        # The first attempt is refused awaiting a build; its retry answers.
+        one, sent = self.answers("EXTRACT_AWAITING_BUILD", None, None, None)
         with unittest.mock.patch.object(qr, "timed_query", side_effect=one):
             row = qr.time_one({"qid": "q", "query": "run: orders -> v", "modelPath": "m"}, self.a(), None)
         self.assertIsNone(row["error"])
-        self.assertEqual(len(sent), 5)
-        self.assertEqual([c["role"] for c in row["call_log"]], ["other", "warmup", "other", "timed", "timed"])
+        self.assertEqual(len(sent), 4)
+        self.assertEqual([c["role"] for c in row["call_log"]], ["other", "warmup", "timed", "timed"])
         self.assertEqual(row["call_log"][0]["error_reason"], "EXTRACT_AWAITING_BUILD")
+        # An expired copy is not retried: every replica computes the same instant.
+        self.assertFalse(qr.retry_once({"errorReason": "EXTRACT_EXPIRED"}))
 
     def test_a_refusal_that_outlasts_its_retry_is_a_failed_query_never_slow_or_live(self):
         one, sent = self.answers(*["EXTRACT_AWAITING_BUILD"] * 6)
@@ -716,6 +801,54 @@ class Replay(unittest.TestCase):
             code = qr.main(["--set", str(self.set), "--from", "base", "--label", label,
                             "--publisher", self.url, *extra])
         return code, out.getvalue(), self.root / "w" / "runs" / label
+
+    STALE = {"operationalState": "serving", "loadErrors": [
+        {"environment": "e", "package": "other", "message": "not this one", "stale": True},
+        {"environment": "e", "package": "p", "stale": True, "failedAt": "2026-12-10T01:00:00Z",
+         "message": "orders.malloy:3:1: error: no such field 'x'"}]}
+
+    def test_a_stale_package_is_refused_before_anything_is_timed(self):
+        StubPublisher.status, StubPublisher.bodies = self.STALE, []
+        self.addCleanup(setattr, StubPublisher, "status", None)
+        with self.assertRaises(SystemExit) as cm:
+            self.replay("perf-stale")
+        msg = str(cm.exception)
+        self.assertIn("serves package p in e stale", msg)
+        self.assertIn("no such field 'x'", msg)
+        self.assertIn("fix the model", msg)
+        self.assertIn("--allow-stale", msg)
+        self.assertEqual(StubPublisher.bodies, [])
+        self.assertFalse((self.root / "w" / "runs" / "perf-stale" / "run.json").exists())
+
+    def test_allow_stale_times_it_and_records_the_check(self):
+        StubPublisher.status = self.STALE
+        self.addCleanup(setattr, StubPublisher, "status", None)
+        code, out, d = self.replay("perf-stale-ok", "--allow-stale")
+        self.assertEqual(code, 0)
+        self.assertIn("served stale (--allow-stale)", out)
+        st = json.loads((d / "run.json").read_text())["materialization"]["modelStatus"]
+        self.assertEqual((st["read"], st["stale"], st["allowed"], st["failedAt"]),
+                         (True, True, True, "2026-12-10T01:00:00Z"))
+
+    def test_a_current_package_and_an_unreadable_status_are_recorded_not_refused(self):
+        StubPublisher.status = {"operationalState": "serving", "loadErrors": [
+            {"environment": "e", "package": "other", "stale": True, "message": "m"}]}
+        self.addCleanup(setattr, StubPublisher, "status", None)
+        code, _, d = self.replay("perf-current")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads((d / "run.json").read_text())["materialization"]["modelStatus"],
+                         {"read": True, "stale": False})
+        StubPublisher.status = None
+        code, _, d = self.replay("perf-unread")
+        self.assertEqual(code, 0)
+        st = json.loads((d / "run.json").read_text())["materialization"]["modelStatus"]
+        self.assertEqual((st["read"], st["stale"]), (False, None))
+
+    def test_a_transient_stale_package_is_told_to_wait_not_to_fix_the_model(self):
+        st = {"read": True, "stale": True, "transient": True, "message": "database refused"}
+        msg = qr.stale_refusal("http://x", "e", "p", st)
+        self.assertIn("not a model fault", msg)
+        self.assertNotIn("fix the model", msg)
 
     def test_an_unbuilt_extract_is_warned_as_refused_never_as_live(self):
         _, out, _ = self.replay("perf-x", mat={"persistSources": ["orders"], "extractSources": ["orders"],

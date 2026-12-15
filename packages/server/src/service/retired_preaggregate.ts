@@ -3,7 +3,7 @@
 
 /**
  * The retired rollup spellings, `#(preaggregate)` and `#@ preaggregate`. Each
- * fails the load as `rollup-invalid`, the finding naming the note as written
+ * fails the load as `preaggregate-retired`, the finding naming the note as written
  * and the exact `#(rollup)` line to write instead.
  *
  * Detected from the note's parsed statements, never from its text: a `#@`
@@ -37,7 +37,7 @@ import type {
    TagValue,
 } from "@malloydata/motly-ts-parser/build/parser/src/ast";
 import {
-   ROLLUP_INVALID_CODE,
+   deprecatedRouteCode,
    payloadOfNote,
    payloadsOnRoute,
    publisherRouteOf,
@@ -46,11 +46,15 @@ import {
 import { annotationValue } from "./malloy_text";
 import {
    isPlainNamePath,
+   RENAMED_TABLE_RECLAIM,
    rollupLeafOfGrain,
 } from "./materialization/domain/table_name";
 
-/** The retired word, compared in lower case. */
+/** The retired word, compared in lower case, and the route it is registered as. */
 const RETIRED = "preaggregate";
+
+/** `preaggregate-retired`: every note in a retired spelling fails with it. */
+export const PREAGGREGATE_RETIRED_CODE = deprecatedRouteCode(RETIRED);
 
 /** The `#@` keys carried onto `#(rollup)` with their value as written. */
 const PLACEMENT_KEYS: ReadonlySet<string> = new Set(["name"]);
@@ -118,9 +122,9 @@ export function retiredPreaggregateFinding(
          ?.trimEnd() ?? "";
    const { why, rewrite } = rewriteOf(retired);
    return {
-      route: "rollup",
+      route: RETIRED,
       outcome: "malformed",
-      code: ROLLUP_INVALID_CODE,
+      code: PREAGGREGATE_RETIRED_CODE,
       message: `\`${written}\` is no longer read: ${why}`,
       rewrite,
       ...(at ? { at } : {}),
@@ -372,7 +376,7 @@ function translate(written: readonly Written[]): {
             true,
          );
          placed.push(
-            "namespace= is retired too, and is written as name=: a name= leaf cannot spell the readable name namespace= gave the table, so the table is renamed, rebuilt once under the new name, and the old one is dropped once the new one serves",
+            `namespace= is retired too, and is written as name=: a name= leaf cannot spell the readable name namespace= gave the table, so ${RENAMED_TABLE_RECLAIM}`,
          );
       }
    }

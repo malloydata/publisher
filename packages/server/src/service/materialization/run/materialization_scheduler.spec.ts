@@ -40,7 +40,7 @@ interface FakeVersion {
    packageName: string;
    versionId: string;
    dirName: string;
-   archiveStatus: "archive" | "unarchive";
+   archived: boolean;
    manifestPath: string | null;
    hostOwned?: boolean;
    /** Its publisher.json. */
@@ -56,7 +56,7 @@ function fakeVersion(
       packageName: "v",
       versionId,
       dirName: versionId,
-      archiveStatus: "unarchive",
+      archived: false,
       manifestPath: null,
       manifest,
       ...overrides,
@@ -77,7 +77,7 @@ function fakeEnv(
             ? null
             : {
                  activeVersions: async () =>
-                    versions.filter((v) => v.archiveStatus !== "archive"),
+                    versions.filter((v) => !v.archived),
                  publishedManifestOf: async (v: FakeVersion) => v.manifest,
               },
    };
@@ -233,6 +233,88 @@ describe("MaterializationScheduler", () => {
       // The next tick runs as usual.
       await sched.tick(t0 + 2);
       expect(service.calls.length).toBe(1);
+   });
+
+   it("fires nothing from a sweep that resumes after stop()", async () => {
+      // A shutdown stops the scheduler while a sweep waits on its anchor read.
+      const service = fakeService({ lastFireAt: new Date(t0 - 10 * 60_000) });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let entered!: () => void;
+      const blocked = new Promise<void>((resolve) => (entered = resolve));
+      const anchor = service.getLatestScheduledFireAt.bind(service);
+      service.getLatestScheduledFireAt = (async (
+         ...args: Parameters<typeof anchor>
+      ) => {
+         entered();
+         await gate;
+         return anchor(...args);
+      }) as typeof anchor;
+      const sched = makeScheduler(
+         [fakePackage("p", { schedule: "* * * * *" })],
+         service,
+      );
+      const sweep = sched.tick(t0);
+      // Stopped while the sweep is blocked inside its anchor read, past the
+      // checks that come before it.
+      await blocked;
+      sched.stop();
+      release();
+      await sweep;
+      expect(service.calls.length).toBe(0);
+   });
+
+   it("reads nothing more once stopped mid-sweep: no later package's anchor, no version listing", async () => {
+      const service = fakeService({ lastFireAt: new Date(t0 - 10 * 60_000) });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let entered!: () => void;
+      const blocked = new Promise<void>((resolve) => (entered = resolve));
+      const anchor = service.getLatestScheduledFireAt.bind(service);
+      let first = true;
+      service.getLatestScheduledFireAt = (async (
+         ...args: Parameters<typeof anchor>
+      ) => {
+         const result = anchor(...args);
+         if (first) {
+            first = false;
+            entered();
+            await gate;
+         }
+         return result;
+      }) as typeof anchor;
+      let listed = 0;
+      const env = fakeEnv(
+         "env1",
+         [
+            fakePackage("p1", { schedule: "* * * * *" }),
+            fakePackage("p2", { schedule: "* * * * *" }),
+         ],
+         [],
+      );
+      const versions = env.getVersionService()!;
+      env.getVersionService = () => ({
+         ...versions,
+         activeVersions: async () => {
+            listed += 1;
+            return versions.activeVersions();
+         },
+      });
+      const sched = new MaterializationScheduler(
+         fakeStore([env]),
+         service,
+         CONFIG,
+         fakeCron(),
+      );
+      const sweep = sched.tick(t0);
+      await blocked;
+      sched.stop();
+      release();
+      await sweep;
+      // Only p1's anchor, read before the stop.
+      expect(service.anchorsAsked).toEqual([undefined]);
+      expect(listed).toBe(0);
+      expect(service.calls.length).toBe(0);
    });
 
    it("does not catch up a never-fired schedule on first arm", async () => {
@@ -495,17 +577,48 @@ describe("MaterializationScheduler: published versions", () => {
       expect(service.anchorsAsked).toEqual(["1.0.0", "2.0.0"]);
    });
 
+   it("arms nothing once stopped while a version's manifest is read: no anchor read", async () => {
+      const service = fakeService();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let entered!: () => void;
+      const blocked = new Promise<void>((resolve) => (entered = resolve));
+      const env = fakeEnv("env1", [], [fakeVersion("1.0.0", scheduled())]);
+      const versions = env.getVersionService()!;
+      env.getVersionService = () => ({
+         ...versions,
+         publishedManifestOf: async (v: FakeVersion) => {
+            entered();
+            await gate;
+            return versions.publishedManifestOf(v);
+         },
+      });
+      const sched = new MaterializationScheduler(
+         fakeStore([env]),
+         service,
+         CONFIG,
+         fakeCron(),
+      );
+      const sweep = sched.tick(t0);
+      await blocked;
+      sched.stop();
+      release();
+      await sweep;
+      expect(service.anchorsAsked).toEqual([]);
+      expect(service.calls).toEqual([]);
+   });
+
    it("archiving a version stops its schedule, and unarchiving it arms it again", async () => {
       const service = fakeService();
       const v1 = fakeVersion("1.0.0", scheduled());
       const sched = versionScheduler([v1], service);
       await sched.tick(t0);
 
-      v1.archiveStatus = "archive";
+      v1.archived = true;
       await sched.tick(dueLater);
       expect(service.calls).toEqual([]);
 
-      v1.archiveStatus = "unarchive";
+      v1.archived = false;
       // Armed afresh: not due on the arming tick.
       await sched.tick(dueLater + 1);
       expect(service.calls).toEqual([]);

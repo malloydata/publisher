@@ -73,6 +73,7 @@ class Rows(unittest.TestCase):
         ])
         self.assertEqual([h["entity_id"] for h in self.out["search_hit"] if h["is_required"]],
                          ["measure:orders:revenue"])
+        self.assertEqual([h["matched"] for h in self.out["search_hit"]], [True] * 4 + [False] * 2)
 
     def test_a_missed_need_is_never_asked_or_undecided(self):
         got = {n["need"]: (n["found"], n["delivery"], n["miss_reason"]) for n in self.out["retrieval_need"]}

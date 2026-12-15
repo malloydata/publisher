@@ -55,7 +55,7 @@ describe("a linear report's tile", () => {
             expect.objectContaining({
                model: "r.malloy",
                severity: "error",
-               code: "notebook-cells-unreadable",
+               code: "report-cells-unreadable",
                message: expect.stringContaining(
                   "holds more than one query expression",
                ),
@@ -75,7 +75,7 @@ describe("a linear report's tile", () => {
       const pkg = await env.getPackage(parsePackageName("pkg"));
       expect(
          (pkg.getPackageMetadata().warnings ?? []).filter(
-            (w) => w.code === "notebook-cells-unreadable",
+            (w) => w.code === "report-cells-unreadable",
          ),
       ).toEqual([]);
       expect(attachedCells(pkg.getModel("r.malloy")!).length).toBeGreaterThan(

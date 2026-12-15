@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Tests for local_history.py: a server log into prod_queries and prod_table_builds rows."""
+import contextlib
+import io
 import json
 import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import local_history as lh  # noqa: E402
+import logs_store_test as recorded  # noqa: E402
 
 REC = {"environment": "e", "package": "p", "modelPath": "m.malloy", "source": "orders",
        "durationMs": 40, "executionTimeMs": 35, "rowCount": 3, "outcome": "ok",
@@ -74,6 +78,25 @@ class Log(unittest.TestCase):
         self.assertEqual(len(queries), 1)
         self.assertEqual(left, {"denied_filter": 1, "denied_lock": 1, "refused_surface": 1, "bad_request": 1})
 
+    def test_a_query_of_the_logs_environment_is_no_row_and_is_counted(self):
+        # A config may declare its own `logs` environment, so its queries are
+        # said to be left out, never dropped silently.
+        logs_read = "info: Access record " + json.dumps({**REC, "environment": "logs"})
+        left: dict = {}
+        with tempfile.TemporaryDirectory() as d:
+            queries, _ = lh.from_log(self.write(d, "publisher.log", [HEAD, ACCESS, logs_read]), left)
+        self.assertEqual(len(queries), 1)
+        self.assertEqual(left, {lh.LOGS_READ: 1})
+
+    def test_an_environment_of_your_own_named_logs_is_kept_when_asked(self):
+        logs_query = "info: Access record " + json.dumps({**REC, "environment": "logs"})
+        left: dict = {}
+        with tempfile.TemporaryDirectory() as d:
+            queries, _ = lh.from_log(self.write(d, "publisher.log", [HEAD, ACCESS, logs_query]),
+                                     left, keep_logs_environment=True)
+        self.assertEqual(len(queries), 2)
+        self.assertEqual(left, {})
+
     def test_two_identical_queries_are_two_rows_and_a_rotation_adds_nothing_twice(self):
         with tempfile.TemporaryDirectory() as d:
             log = self.write(d, "publisher.log", [HEAD, ACCESS, ACCESS])
@@ -93,6 +116,55 @@ class Log(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             [q], _ = lh.from_log(self.write(d, "publisher.log", [HEAD, line]))
         self.assertEqual(q["at"], "2026-11-28T10:00:00Z")
+
+
+class Store(unittest.TestCase):
+    """The same events read both ways: the store path's rows are the log
+    path's, apart from each row's id and time, which are what it fixes."""
+
+    def both(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = pathlib.Path(d) / "publisher.log"
+            log.write_text("\n".join(recorded.LIVE["log"]) + "\n")
+            log_left: dict = {}
+            from_log = lh.from_log(log, log_left)
+        store_left: dict = {}
+        with recorded.replay(self):
+            from_store = lh.from_store(recorded.BASE, store_left)
+        return from_log, log_left, from_store, store_left
+
+    def test_both_paths_make_the_same_rows_from_the_same_events(self):
+        (lq, lb), log_left, (sq, sb), store_left = self.both()
+        self.assertEqual((len(sq), len(sb)), (13, 1))
+        self.assertEqual(log_left, store_left)
+        for log_rows, store_rows, rid, at in ((lq, sq, "execution_id", "at"),
+                                              (lb, sb, "build_id", "started_at")):
+            self.assertEqual([list(r) for r in store_rows], [list(r) for r in log_rows])
+            strip = lambda r: json.dumps({k: v for k, v in r.items() if k not in (rid, at)},  # noqa: E731
+                                         sort_keys=True)
+            self.assertEqual(sorted(map(strip, store_rows)), sorted(map(strip, log_rows)))
+
+    def test_a_store_row_is_named_and_timed_by_the_store(self):
+        _, _, (sq, sb), _ = self.both()
+        ids = {r["event_id"] for e in recorded.LIVE["exchanges"]
+               if "run: queries" in e["query"] and "select: event_id, recorded_at, record" in e["query"]
+               for r in json.loads(e["response"]["result"])}
+        self.assertTrue({q["execution_id"] for q in sq} <= ids)
+        # Each query keeps its own time; the readable log gave them all one.
+        self.assertEqual(len({q["at"] for q in sq}), len(sq))
+        self.assertEqual([q["at"] for q in sq], sorted(q["at"] for q in sq))
+        # Recorded at 06:54:36.053 when the 31 ms build ended.
+        self.assertEqual((sb[0]["started_at"], sb[0]["build_ms"]),
+                         ("2026-12-09T06:54:36.022000+00:00", 31))
+
+    def test_a_server_without_the_store_says_to_use_the_log(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch("urllib.request.urlopen", recorded.not_found), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as cm:
+                lh.main(["--set", d, "--publisher", recorded.BASE, "--out", d])
+        self.assertIn("Fix: read its log instead, with --log <server root>/publisher.log",
+                      str(cm.exception))
 
 
 if __name__ == "__main__":

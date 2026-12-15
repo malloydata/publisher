@@ -1640,6 +1640,9 @@ describe("service/model", () => {
          for (const attrs of await recordedQueries()) {
             expect(attrs["malloy.model.query.query"]).toBeUndefined();
             expect(attrs["malloy.model.query.rows_total"]).toBeUndefined();
+            // Author-chosen names ride the query's span, not the metric.
+            expect(attrs).not.toHaveProperty("malloy.model.query.name");
+            expect(attrs).not.toHaveProperty("malloy.model.query.source");
          }
       });
 

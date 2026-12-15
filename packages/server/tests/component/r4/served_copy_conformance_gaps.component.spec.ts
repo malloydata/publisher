@@ -145,7 +145,7 @@ for (const c of CASES) {
       const entry = Object.keys(shape.files)[0];
 
       beforeAll(async () => {
-         restore = withSwitch("on");
+         restore = withSwitch();
          const loader = await loadFixture({
             ...DATA_FILES,
             ...renderFiles(shape, c.variant),
@@ -208,7 +208,7 @@ for (const variant of ["database", "materialize_database"] as const) {
       let want: Outcome | undefined;
       let served: Outcome | undefined;
       beforeAll(async () => {
-         restore = withSwitch("on");
+         restore = withSwitch();
          const loader = await loadFixture({
             ...DATA_FILES,
             ...renderFiles(shape, variant),
@@ -289,7 +289,7 @@ source: order_facts is orders_raw -> {
    const liveInFacts = new Map<string, Outcome>();
 
    beforeAll(async () => {
-      restore = withSwitch("on");
+      restore = withSwitch();
       const loader = await loadFixture({
          ...DATA_FILES,
          "raw.malloy": RAW_MODEL,
@@ -387,7 +387,7 @@ source: raw_scoped is duckdb.sql("""
    const served = new Map<string, Outcome>();
 
    beforeAll(async () => {
-      restore = withSwitch("on");
+      restore = withSwitch();
       const loader = await loadFixture({ ...DATA_FILES, ...files });
       for (const region of callers) {
          live.set(

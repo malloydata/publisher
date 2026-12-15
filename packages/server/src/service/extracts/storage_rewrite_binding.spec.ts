@@ -36,6 +36,7 @@ import {
 } from "./extract_binding";
 import { extractTextDigest } from "./extract_scan";
 import { generatedTableName } from "./storage_rewrite";
+import { extractRefusalWarnings } from "../materialization/package_warnings";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "storage-rewrite-bind-"));
 const lake = path.join(tmp, "data") + "/";
@@ -197,6 +198,7 @@ const readerAnswer = async (
    dir: string,
    file: string,
    source: string,
+   body = "select: id",
 ) => {
    const runtime = new Runtime({
       urlReader: {
@@ -215,13 +217,18 @@ const readerAnswer = async (
    });
    return runtime
       .loadModel(pathToFileURL(path.join(dir, file)))
-      .loadQuery(`run: ${source} -> { select: id }`)
+      .loadQuery(`run: ${source} -> { ${body} }`)
       .run()
       .then(
          () => "answered",
          (error: Error) => {
             const http = internalErrorToHttpError(error, { log: false });
-            return `${http.status} ${errorReason(error) ?? error.message}`;
+            // An extract's refusal answers SOURCE_REFUSED since 0.25.0, its
+            // 0.24.x reason on detail.legacyReason.
+            const legacy = (http.json as { detail?: { legacyReason?: string } })
+               .detail?.legacyReason;
+            if (legacy) expect(http.json.reason).toBe("SOURCE_REFUSED");
+            return `${http.status} ${legacy ?? errorReason(error) ?? error.message}`;
          },
       );
 };
@@ -1995,5 +2002,193 @@ source: b is q
       expect(
          (await bound.statuses()).map((st) => [st.state, st.finding?.code]),
       ).toEqual([["refused", "extract-origin-unreachable"]]);
+   });
+});
+
+describe("an extract its origin cannot describe, beside one it can", () => {
+   it("F-58: compiles a file with one extract its origin cannot describe beside a good one: the good one serves, the other answers 409 EXTRACT_REFUSED in full", async () => {
+      const dir = packageDir({
+         "m.malloy": `#(extract) into="credible.f58_good"
+query: f58_good is pg.table('main.src_orders_r') -> { select: id }
+
+#(extract) into="credible.f58_gone"
+query: f58_gone is pg.table('main.f58_no_such_table') -> { select: id }
+
+source: good is f58_good extend { }
+source: gone is f58_gone extend { }
+`,
+      });
+      const binder = binderFor(dir, { describe: describeExtractColumns });
+      const refused = await refusedAlone(binder);
+      expect(refused).toEqual([
+         [
+            "extract-origin-incompatible",
+            expect.stringContaining("pg could not describe f58_gone: "),
+         ],
+      ]);
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const good = (await bound.statuses()).find(
+         (st) => st.target === "credible.f58_good",
+      );
+      expect(good?.state).toBe("awaiting_build");
+      // The file compiles: the good extract's readers reach its copy (not
+      // built yet here, so 409 EXTRACT_AWAITING_BUILD, never a compile
+      // error), and the refused one's readers answer its refusal in full.
+      expect(await readerAnswer(binder, dir, "m.malloy", "good")).toBe(
+         "409 EXTRACT_AWAITING_BUILD",
+      );
+      const error = await failureOf(
+         new Runtime({
+            urlReader: {
+               readURL: async (url) =>
+                  binder.rerootedText(
+                     path.relative(dir, fileURLToPath(url)),
+                     fs.readFileSync(fileURLToPath(url), "utf8"),
+                  ),
+            },
+            connections: {
+               lookupConnection: async (n) =>
+                  n === "credible"
+                     ? (await binder.lookup("credible"))!
+                     : origin,
+            },
+         })
+            .loadModel(pathToFileURL(path.join(dir, "m.malloy")))
+            .loadQuery("run: gone -> { aggregate: n is count() }")
+            .run(),
+      );
+      expect(error).toContain(
+         "extract-origin-incompatible: pg could not describe f58_gone: ",
+      );
+      expect(error).toContain("f58_no_such_table");
+      expect(
+         await readerAnswer(
+            binder,
+            dir,
+            "m.malloy",
+            "gone",
+            "aggregate: n is count()",
+         ),
+      ).toBe("409 EXTRACT_REFUSED");
+      // Planned refused with its finding, so its warning (and its summary
+      // row and verdict, which read the plan) name it; the good one builds.
+      const planned = await binder.planExtracts();
+      expect(planned.map((p) => [p.queryName, p.refusal?.code])).toEqual([
+         ["f58_gone", "extract-origin-incompatible"],
+         ["f58_good", undefined],
+      ]);
+      expect(
+         extractRefusalWarnings(planned).map((w) => [w.subject, w.reason]),
+      ).toEqual([["f58_gone", "extract_origin_incompatible"]]);
+   });
+});
+
+describe("an extract refused at load, on the package's warnings", () => {
+   it("R3-C-03: warns extract-refused once per refused extract, carrying its code and its message naming the column and type", async () => {
+      const geography = describing({
+         findings: [
+            {
+               code: "extract-type-unmapped",
+               severity: "error",
+               location: { column: "geo" },
+               message:
+                  "r3_geo.geo is GEOGRAPHY on pg; no DuckDB type holds it exactly",
+               why: "why",
+               fix: [],
+            },
+         ],
+      });
+      const binder = binderFor(
+         {
+            "m.malloy": `#(extract) into="credible.r3_ok"
+query: r3_ok is pg.table('main.src_orders_r') -> { select: id }
+
+#(extract) into="credible.r3_geo"
+query: r3_geo is pg.table('main.src_orders_r') -> { select: id, geo is name }
+`,
+         },
+         {
+            describe: async (connection, query, options) => {
+               const name = (
+                  options?.target as { queryName: string } | undefined
+               )?.queryName;
+               return name === "r3_geo"
+                  ? geography(connection, query, options)
+                  : describing()(connection, query, options);
+            },
+         },
+      );
+      await binder.adopt(await binder.scan());
+      expect(extractRefusalWarnings(await binder.planExtracts())).toEqual([
+         {
+            model: "m.malloy",
+            subject: "r3_geo",
+            code: "extract-refused",
+            reason: "extract_type_unmapped",
+            severity: "warn",
+            message:
+               'm.malloy:5: [extract-refused] r3_geo (into="credible.r3_geo") is refused at load: extract-type-unmapped: r3_geo.geo is GEOGRAPHY on pg; no DuckDB type holds it exactly',
+         },
+      ]);
+   });
+});
+
+describe("a malformed #(column) note on an extract query's output", () => {
+   it("M-13: fails the load with the #(column) check's code and wording, as on a dimension, once per note", async () => {
+      const message = await loadError(
+         binderFor({
+            "m.malloy": `#(extract) into="credible.m13"
+query: m13 is pg.table('main.src_orders_r') -> {
+  select:
+    id
+    #(column) compare="bogus"
+    name
+}
+
+#(extract) into="credible.m13b"
+query: m13b is pg.table('main.src_orders_r') -> {
+  #(column) compare="nocase"
+  select: id, name
+}
+`,
+         }).scan(),
+      );
+      const lines = message.split("\n").filter((l) => l.includes("column-"));
+      expect(lines).toEqual([
+         'm.malloy:5: [column-invalid] #(extract) on m13: `#(column) compare="bogus"`: compare="bogus" is not read; write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note',
+         'm.malloy:11: [column-invalid] #(extract) on m13b: `#(column) compare="nocase"`: compare="nocase" is not read; write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note',
+      ]);
+   });
+
+   it("M-13: reports one before a select: *, and one written as a block", async () => {
+      const message = await loadError(
+         binderFor({
+            "m.malloy": `#(extract) into="credible.m13c"
+query: m13c is pg.table('main.src_orders_r') -> {
+  #(column) compare="bogus"
+  select: *
+}
+
+#(extract) into="credible.m13d"
+query: m13d is pg.table('main.src_orders_r') -> {
+  select:
+    id
+    #|(column)
+      compare="bogus"
+    |#
+    name
+}
+`,
+         }).scan(),
+      );
+      expect(
+         message
+            .split("\n")
+            .filter((l) => l.includes("column-"))
+            .map((l) => l.split(" #(extract)")[0]),
+      ).toEqual([
+         "m.malloy:3: [column-invalid]",
+         "m.malloy:11: [column-invalid]",
+      ]);
    });
 });

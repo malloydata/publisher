@@ -60,18 +60,20 @@
  * (`ROW_LEVEL_GATE`).
  */
 
+import { parseSourceID } from "../../source_identity";
 import { requireUnique, type KeyVerdict } from "../domain/key_check";
 import type { SourceJoin } from "../text/source_map";
 import { argumentsOtherThanDefaults } from "../../governance/ir/source_graph";
 import { describeKeyType, keyTypeProblem } from "../../governance/ir/key_type";
 import { capabilitiesOf } from "../domain/dialect";
 import { bigintKeySides, isWideInteger } from "../domain/key_type_probe";
-import { splitSourceID, type RollupVariantPlan } from "../domain/table_plans";
+import { type RollupVariantPlan } from "../domain/table_plans";
 import type { MeasureExpr } from "../domain/rollup_measures";
 import type {
    QueryLevelFacts,
    QueryLevelField,
 } from "../../governance/ir/prepared_query";
+import { assertTestSeam } from "../../../test_seam";
 
 /** One join of the query's source that a rollup of its joined source can answer through. */
 export interface JoinRollupBranch {
@@ -99,6 +101,7 @@ let givenTermJoinsForTests = false;
  * Returns the restore.
  */
 export function allowGivenTermJoinsForTests(): () => void {
+   assertTestSeam("allowGivenTermJoinsForTests");
    givenTermJoinsForTests = true;
    return () => {
       givenTermJoinsForTests = false;
@@ -281,7 +284,7 @@ function boundArgumentsDetail(
 ): string | undefined {
    const bound = argumentsOtherThanDefaults(join.arguments, declaration);
    if (bound.length === 0) return undefined;
-   const named = splitSourceID(join.sourceID ?? "")?.name ?? join.name;
+   const named = parseSourceID(join.sourceID ?? "")?.name ?? join.name;
    const params = bound.map(quotedName).join(", ");
    return (
       `\`${join.name}\` joins \`${named}\` with arguments (${params}), and the ` +

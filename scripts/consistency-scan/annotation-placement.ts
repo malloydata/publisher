@@ -16,8 +16,9 @@
 // and are left out. It also reports
 //   - annotation-gate-near-miss  a misspelled #(authorize) or #(access_filter), which fails the load
 //   - extract-unparseable        an #(extract) whose tag does not parse
-//   - reserved                   a note on a reserved route (#(test), #(dbt), #(ingest),
-//                                #(contract)): a warning; it loads and nothing reads it yet
+//   - reserved                   a note on a reserved route (#(test), #(pipeline),
+//                                #(contract)): a warning; it loads and nothing reads it yet.
+//                                #(dbt) and #(ingest) are retired: <route>-retired fails
 //
 // It reads text only: no connection, no schema, no compile. Placement comes from Malloy's own
 // parser tokens, the rules from the Publisher checkout itself, so the scan and the server agree.
@@ -28,11 +29,14 @@
 // Every .malloy file under <packages-dir> is read. A package is the directory holding the nearest
 // publisher.json. A .malloynb notebook's code cells are read, each at its line in the file;
 // its markdown cells are prose and never read.
-// Exit code: 0 when nothing would fail, 1 when something would, 2 on a usage error.
+// Exit code: 0 when nothing would fail, 1 when something would, 2 on a usage
+// error or a crash.
 
 import * as fs from "fs";
 import * as path from "path";
-import { malloyFiles, openCheckout } from "./notes";
+import { failLoudly, malloyFiles, openCheckout } from "./notes";
+
+failLoudly();
 
 const [checkout, root, ...flags] = process.argv.slice(2);
 if (!checkout || !root) {
@@ -85,7 +89,7 @@ function extractUnparseable(text: string): string | undefined {
 
 /** What this scan checks; any other check the load makes is not run here. */
 const COVERED = [
-  "the server's per-note scan (annotationNearMisses): placement, parse, near misses, bare route tags, #(index), #(column) and old key forms",
+  "the server's per-note scan (annotationNearMisses): placement, parse, near misses, bare route tags, #(index), #(column), old key forms, and a notebook's #(rollup) keys",
   "annotation-gate-near-miss",
   "extract-unparseable",
 ];
@@ -129,8 +133,12 @@ for (const file of malloyFiles(path.resolve(root))) {
     // Every check the load runs on one authored note (annotation_near_miss.ts):
     // near misses, bare route tags, #(index) and #(column), placement, parse
     // and old key forms. Only a malformed finding fails the load. The others
-    // are warnings that leave the package loading, so they are left out.
-    for (const f of nearMiss.annotationNearMisses([note])) {
+    // are warnings that leave the package loading, so they are left out. A
+    // notebook builds no table, so its `#(rollup)` keys are checked here, as
+    // the load checks them (model_annotation_findings.ts).
+    for (const f of nearMiss.annotationNearMisses([note], {
+      rollupKeys: file.endsWith(".malloynb"),
+    })) {
       if (f.outcome !== "malformed") continue;
       add(
         f.code,

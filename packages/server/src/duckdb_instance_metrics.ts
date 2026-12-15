@@ -83,7 +83,7 @@ const instancesGauge = lazyInstrument(() => {
       "publisher_duckdb_instances",
       {
          description:
-            "Open DuckDB instances of the server's main thread, each with its own memory_limit and thread pool. Label: owner ('environment'|'destination'|'package'|'session'|'unscoped'), every owner reported, 0 when it has none. A storage destination's instance is one per destination per environment, whatever its session pool, and all of them are in the main thread; package-load worker threads hold their own sandboxes, which are not counted.",
+            "Open DuckDB instances of the server's main thread, each with its own memory_limit and thread pool. Label: owner ('environment'|'destination'|'package'|'session'|'unscoped'), every owner reported, 0 when it has none. A storage destination's instance is one per destination per environment, whatever its session pool. Every instance is in the main thread, every package sandbox included: package-load worker threads open no DuckDB instance and look each connection up through the main thread.",
       },
    );
    gauge.addCallback((result) => {
@@ -105,4 +105,93 @@ const instancesGauge = lazyInstrument(() => {
 export function observeDuckDBInstances(count: () => Map<string, number>): void {
    observedInstances = count;
    instancesGauge();
+}
+
+const sandboxOpens = lazyCounter(
+   "publisher_duckdb_sandbox_opens_total",
+   "Package DuckDB sandboxes opened, each a new in-memory instance with its own memory_limit, kept until its package version is released. Label: trigger, what looked it up first ('read_databases': the load's probe of the package's .parquet/.csv/.xlsx files | 'named_duckdb': a lookup naming duckdb | 'unnamed_default': a lookup naming no connection | 'connection_route': a REST or MCP call on the package's duckdb connection | 'other').",
+);
+
+/** The caller passes one of the closed triggers (package_sandbox_use.ts). */
+export function recordPackageSandboxOpen(trigger: string): void {
+   sandboxOpens().add(1, { trigger });
+}
+
+/** What one memory read of the open DuckDB instances found (duckdb_instance_memory.ts). */
+export interface DuckDBMemoryReading {
+   /** By owner; an owner whose memory is unknown (no instance has any reading) is absent. */
+   bytesByOwner: Map<string, number>;
+   /** Instances not read now, by owner, every owner present. */
+   unreadByOwner: Map<string, number>;
+   /** By `last_query` bucket; `bytes` absent for a bucket with no reading at all. */
+   packageSandboxes: Map<string, { count: number; bytes?: number }>;
+}
+
+let readMemory: (() => Promise<DuckDBMemoryReading | undefined>) | null = null;
+
+const memoryGauges = lazyInstrument(() => {
+   const meter = publisherMeter();
+   const bytes = meter.createObservableGauge("publisher_duckdb_memory_bytes", {
+      description:
+         "Memory DuckDB's buffer manager holds in the server's open DuckDB instances (the sum of memory_usage_bytes over duckdb_memory(), each instance read on its own fresh connection), in bytes. Label: owner ('environment'|'destination'|'package'|'session'|'unscoped'). An owner with no open instance reads 0; an owner none of whose instances has any reading is absent rather than 0, since its memory is unknown (an instance that attached a catalog, DuckLake or MotherDuck, is never read). Read at most once per 10s, starting no instance after 2s: an instance busy with a query, or one the read did not reach in time, counts at its last reading. publisher_duckdb_memory_unread_instances says how much of each owner's sum is stale or missing. It is memory within each instance's memory_limit; DuckDB's fixed per-instance cost is outside it.",
+      unit: "By",
+   });
+   const unread = meter.createObservableGauge(
+      "publisher_duckdb_memory_unread_instances",
+      {
+         description:
+            "Open DuckDB instances the last memory read did not read, by owner, every owner reported: counted in publisher_duckdb_memory_bytes at an earlier reading (busy with a query, past the read's budget, or a failed read) or not at all (a catalog, dead, closing). Non-zero says that owner's bytes are stale or partial.",
+      },
+   );
+   const sandboxes = meter.createObservableGauge(
+      "publisher_duckdb_package_sandboxes",
+      {
+         description:
+            "Open package DuckDB sandboxes. Label: last_query, when a sandbox on the instance last served a query ('never': only its own upkeep, meaning setup, the load, the data-file probe, compiles and Publisher's value-index reads | 'under_1h' | 'over_1h'), every bucket reported.",
+      },
+   );
+   const sandboxBytes = meter.createObservableGauge(
+      "publisher_duckdb_package_sandbox_memory_bytes",
+      {
+         description:
+            "publisher_duckdb_memory_bytes{owner=\"package\"} split by when each sandbox last served a query. Label: last_query ('never'|'under_1h'|'over_1h'); a bucket whose sandboxes have no reading at all is absent.",
+         unit: "By",
+      },
+   );
+   meter.addBatchObservableCallback(
+      async (result) => {
+         let reading: DuckDBMemoryReading | undefined;
+         try {
+            reading = await readMemory?.();
+         } catch {
+            // A scrape must not fail on these gauges; they report nothing this time.
+            return;
+         }
+         if (!reading) return;
+         for (const [owner, value] of reading.bytesByOwner) {
+            result.observe(bytes, value, { owner });
+         }
+         for (const [owner, count] of reading.unreadByOwner) {
+            result.observe(unread, count, { owner });
+         }
+         for (const [lastQuery, entry] of reading.packageSandboxes) {
+            result.observe(sandboxes, entry.count, { last_query: lastQuery });
+            if (entry.bytes !== undefined) {
+               result.observe(sandboxBytes, entry.bytes, {
+                  last_query: lastQuery,
+               });
+            }
+         }
+      },
+      [bytes, unread, sandboxes, sandboxBytes],
+   );
+   return bytes;
+});
+
+/** `publisher_duckdb_memory_bytes` and the package sandbox gauges, from `read` at each scrape. */
+export function observeDuckDBMemory(
+   read: () => Promise<DuckDBMemoryReading | undefined>,
+): void {
+   readMemory = read;
+   memoryGauges();
 }

@@ -92,6 +92,7 @@
     "sources": {
       "orders__by_region__view@<pkg>/m.malloy.persist-view.malloy": {
         "annotationFields": {},
+        "authorName": "orders -> by_region",
         "columns": [
           {
             "name": "region",
@@ -123,6 +124,7 @@
         "annotationFields": {
           "name": "orders_by_status"
         },
+        "authorName": "orders -> by_status",
         "columns": [
           {
             "name": "status",
@@ -149,6 +151,7 @@
       "orders__recent__view@<pkg>/m.malloy.persist-view.malloy": {
         "annotationFields": {},
         "asOfBuild": true,
+        "authorName": "orders -> recent",
         "columns": [
           {
             "name": "region",
@@ -174,6 +177,7 @@
       },
       "orders__two_stage__view@<pkg>/m.malloy.persist-view.malloy": {
         "annotationFields": {},
+        "authorName": "orders -> two_stage",
         "columns": [
           {
             "name": "region",

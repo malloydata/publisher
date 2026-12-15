@@ -19,7 +19,8 @@ import type { ManifestEntry } from "../domain/types";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import * as connection from "../../connection";
 import { tagCommitSql } from "../domain/extract_snapshots";
-import { buildExtracts, type ExtractBuildContext } from "./extract_build";
+import { type ExtractBuildContext } from "./extract_build";
+import { buildExtracts } from "../../../test_helpers/extract_builds";
 import { previousMark } from "./extract_delta";
 
 const ADDRESS = "events__x0123456789abcdef";
@@ -50,6 +51,7 @@ function planned(
       sourceID: "events_extract@a.malloy",
       target: "credible.events",
       connection: "credible",
+      table: "events",
       address: ADDRESS,
       queryName: "events_extract",
       modelPath: "a.malloy",
@@ -139,7 +141,7 @@ async function build(
                   ? {
                        mode: "incremental" as const,
                        base: {
-                          generation: base.extract!.generation,
+                          generation: base.generation!,
                           entry: base,
                        },
                     }
@@ -377,7 +379,8 @@ describe("an incremental commit's merge_key replace", () => {
       const g2 = await build(p, 2, ctx, g1);
       expect(g2.entry).toBeUndefined();
       expect(g2.failure).toMatchObject({
-         code: "extract-merge-key-invalid",
+         code: "extract_finding",
+         extractFinding: { code: "extract-merge-key-null", fix: [] },
          reason:
             'events_extract\'s merge_key="id" is null in the delta of generation 2: a merge needs a key that is non-null and unique within each delta, so 2 was not written',
          retryable: false,

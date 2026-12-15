@@ -16,8 +16,6 @@
  * Pure: reads only what it is handed.
  */
 
-import type { PersistSource } from "@malloydata/malloy";
-
 /** The `ModelDef` a compiled `Model` (or anything carrying one) holds. */
 export function modelDefOf<T extends { _modelDef: unknown }>(
    model: T,
@@ -62,29 +60,14 @@ export function sourceDefOf<T extends { _sourceDef: unknown }>(
    return source._sourceDef;
 }
 
-/**
- * The compiled model's `PersistSource` view of the query-shaped source
- * `sourceID` declares, read in that model's compile (its notes, positions
- * and node intact); undefined when the model cannot resolve it or it is not
- * query-shaped.
- */
-export function persistSourceOf(
-   model: unknown,
-   sourceID: string,
-): PersistSource | undefined {
-   try {
-      return (
-         model as { _persistSourceFor?: (id: string) => PersistSource }
-      )._persistSourceFor?.(sourceID);
-   } catch {
-      return undefined;
-   }
-}
-
 /** A persist source's compiled explore (its fields as Malloy presents them). */
 export function exploreOf<T extends { _explore: unknown }>(
    source: T,
 ): T["_explore"] {
+   // MALLOY-GAP(unfiled): PersistSource.explore. The public route,
+   // Model.getExploreByName(source.name), resolves a persisted dependency
+   // that is in no namespace to another source of that name
+   // (persist_source_columns.spec.ts).
    return source._explore;
 }
 
@@ -96,6 +79,9 @@ export function exploreOf<T extends { _explore: unknown }>(
 export function outputColumnsOf(source: {
    _explore: { structDef: unknown };
 }): [string | undefined, string | undefined, string | undefined][] {
+   // MALLOY-GAP(unfiled): a public numeric subtype on NumberField (integer or
+   // float); the public Field reads only `number`, and `intrinsicFields`
+   // leaves out the fields an `extend` computes, which this list keeps.
    const fields =
       (source._explore.structDef as { fields?: unknown[] }).fields ?? [];
    return fields.map((f) => {

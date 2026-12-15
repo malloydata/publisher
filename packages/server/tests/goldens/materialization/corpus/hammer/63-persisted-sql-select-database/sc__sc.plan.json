@@ -4,10 +4,10 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"raw\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"raw\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "sc.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"sc_raw\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"sc_raw\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "raw"
       }
@@ -24,9 +24,42 @@
       }
     ],
     "kinds": {
-      "raw@<hammer>/sc/sc.malloy": "persist"
+      "raw@<hammer>/sc/sc.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "raw@<hammer>/sc/sc.malloy": {
+        "buildSourceName": "raw__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          }
+        ],
+        "persist": {
+          "name": "sc_raw"
+        },
+        "persistSynonym": true,
+        "sourceID": "raw@<hammer>/sc/sc.malloy",
+        "sourceName": "raw",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "raw@<hammer>/sc/sc.malloy": {
@@ -76,7 +109,7 @@
         "freshness": null,
         "modelPath": "sc.malloy",
         "name": "raw",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,

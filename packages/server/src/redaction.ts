@@ -1,0 +1,754 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// The one redactor: every text that leaves the server (a response body, an MCP
+// answer, a log line, check mode's output, a stderr line) passes through
+// {@link redactSecrets}. It lives at `src/` root, and imports nothing, so every
+// layer and check mode's pre-logger path can use it.
+
+// Redact Postgres credentials from a string before it goes into a log line
+// or HTTP response body. Covers both libpq forms: keyword `password=...`
+// (bare and quoted values) and URI userinfo (`scheme://user:pass@host`).
+// The input is arbitrary error prose that may carry zero or more connection
+// strings: attach failures echo user-supplied connection strings verbatim
+// (DuckDB's postgres extension embeds the full DSN), so URL-parsing is not
+// an option and substitution has to be shape-based.
+//
+// Three passes, and the order is load-bearing (URI passes first: the
+// keyword pass's \S+ would otherwise eat a URI's `@host/db` tail whenever
+// a password contains the text `password=`):
+//   1. Any-scheme URI userinfo. The password class ([^/\s]+) is greedy to
+//      the LAST `@` before a `/`, matching how WHATWG URL and libpq split
+//      userinfo, so a literal `@` in a password redacts fully; bounding at
+//      `/` keeps path-@ URLs (https://h:443/@scope/pkg) and comma-joined
+//      URI lists from collapsing into one match. The username class allows
+//      empty (`postgres://:pw@h`) and a literal `@` (Azure's `user@servername`
+//      form, `postgres://myadmin@srv:pw@host`), stopping at the first `:`;
+//      it excludes `?#` so a passwordless URI with `:...@` in its query is
+//      not mangled by this pass.
+//   2. A postgres-scheme-only mop-up with first-@ semantics ([^@\s]+), for
+//      a shape pass 1 fails open on: a raw `/` in the password (invalid
+//      per RFC 3986, but connectionStrings flow through verbatim). It only
+//      recovers the password when no raw `@` precedes the `/`: with both
+//      (`postgres://u:p@a/b@h/d`), pass 1 redacts through the first `@`,
+//      and its inserted `***@` satisfies this pass's first-`@` before it
+//      ever reaches the raw `/`, so the password tail after the raw `@`
+//      stays visible (a residual gap, see below). Scheme-restricted so it
+//      can never touch an https URL.
+//   3. The keyword-form pass. A single-quoted value is matched whole, escaped
+//      quotes included, since libpq conninfo quoting backslash-escapes `'`.
+//
+// The scheme has no leading `\b`/anchor on purpose: a scheme abutting a
+// word char (`x_postgres://u:pw@h`) should still redact. Over-matching is the
+// safe direction; usernames stay visible to aid debugging. Over-redacted
+// non-secret shapes include `?password=a&sslmode=b` (loses `&sslmode=b`) and a
+// passwordless `@`-username URI with a raw `@` later in its query/fragment
+// (`postgres://u@srv:5432/db?x=a@b`, tail replaced by `***`). Residual gaps (accepted): the pass-2 shape above
+// (a raw `@` and then a raw `/` in one password, doubly invalid) keeps its
+// post-`@` tail; and a raw (unencoded) whitespace inside a password ends
+// the match early. A valid URI/libpq string encodes whitespace, and
+// dropping the `\s` bound would let a match run across surrounding
+// message text.
+//
+// The two URI passes are scanners rather than regular expressions, because
+// both regex forms are quadratic on attacker-controlled input (the message
+// echoes a user-supplied connection string). Pass 1's unanchored scheme is
+// retried at every position of a long run of letters; pass 2's password class
+// crosses `/`, so each of many `postgres://` with no `@` rescans to the end.
+// Each scanner matches exactly what its regex
+// (`[a-z][a-z0-9+.-]*://[^:/?#\s]*:[^/\s]+@` and
+// `(?:postgres|postgresql)://[^:/?#\s]*:[^@\s]+@`, case-insensitive) matches,
+// in one left-to-right pass (40,000 letters: 1.6s for the pass-1 regex, under
+// 1ms for its scanner). The keyword pass is linear and stays a regex.
+function redactPgSecrets(s: string): string {
+   return redactUserinfoPasswords(
+      redactUserinfoPasswords(s, ANY_SCHEME_LAST_AT),
+      PG_SCHEME_FIRST_AT,
+   ).replace(/password=('(?:\\.|[^'\\])*'|"[^"]*"|\S+)/gi, "password=***");
+}
+
+// One URI-userinfo pass: which schemes it accepts and where the password ends.
+interface UserinfoPass {
+   // Whether a scheme this pass accepts ends at `sep` (the index of its `://`)
+   // and starts at or after `floor`, the end of the previous match.
+   hasScheme(s: string, sep: number, floor: number): boolean;
+   // Sticky; reads the run of characters a password may contain.
+   passwordRun: RegExp;
+   // The index of the `@` that ends a password starting at `from` whose run
+   // ends at `stop`, or -1 when the userinfo carries no password.
+   passwordEnd(s: string, from: number, stop: number): number;
+}
+
+// This and each pass's `passwordRun` are sticky, so a read starts exactly at
+// `lastIndex`. Each is a single greedy class with nothing after it, so a read
+// never backtracks and costs the length of the run it returns.
+const USERNAME_RUN = /[^:/?#\s]*/y;
+
+const SCHEME_CHAR = /[a-z0-9+.-]/i;
+const SCHEME_LETTER = /[a-z]/i;
+const PG_SCHEMES = ["postgres", "postgresql"];
+
+// Pass 1. A scheme is a letter and then letters, digits, `+`, `.` or `-`, so a
+// `://` has one iff the run of scheme characters before it holds a letter: the
+// first such letter is where the regex's leftmost match began. The password
+// runs to the LAST `@` before a `/`, and holds at least one character.
+const ANY_SCHEME_LAST_AT: UserinfoPass = {
+   hasScheme(s, sep, floor) {
+      for (let i = sep - 1; i >= floor && SCHEME_CHAR.test(s[i]); i--) {
+         if (SCHEME_LETTER.test(s[i])) return true;
+      }
+      return false;
+   },
+   passwordRun: /[^/\s]*/y,
+   passwordEnd(s, from, stop) {
+      const at = s.slice(from, stop).lastIndexOf("@");
+      return at > 0 ? from + at : -1;
+   },
+};
+
+// Pass 2. The scheme is exactly `postgres` or `postgresql`, and the password
+// runs to the FIRST `@`, across `/`, and holds at least one character.
+// `toLowerCase` agrees with the regex's case-insensitive match on these two
+// words: the only non-ASCII characters that lowercase to ASCII letters become
+// `i` or `k`, which neither contains.
+const PG_SCHEME_FIRST_AT: UserinfoPass = {
+   hasScheme(s, sep, floor) {
+      return PG_SCHEMES.some(
+         (scheme) =>
+            sep - scheme.length >= floor &&
+            s.slice(sep - scheme.length, sep).toLowerCase() === scheme,
+      );
+   },
+   passwordRun: /[^@\s]*/y,
+   passwordEnd(s, from, stop) {
+      return stop > from && s[stop] === "@" ? stop : -1;
+   },
+};
+
+function runEnd(run: RegExp, s: string, from: number): number {
+   run.lastIndex = from;
+   run.exec(s); // A run may be empty, so this always matches.
+   return run.lastIndex;
+}
+
+// Replace each `scheme://user:password@` password with `***`, leaving the
+// scheme and username as they were.
+function redactUserinfoPasswords(s: string, pass: UserinfoPass): string {
+   let out = "";
+   // Everything before `copied` is already in `out`; no match starts before it.
+   let copied = 0;
+   // Where the last password run read stopped. `from` only increases and no
+   // stop character lies between an earlier `from` and its stop, so for any
+   // `from` at or before it, it is still the first stop. Reusing it is what
+   // keeps pass 2 linear: its run crosses `/`, so many `postgres://`
+   // occurrences can share one run.
+   let stop = -1;
+   let sep = s.indexOf("://");
+   while (sep !== -1) {
+      const userEnd = runEnd(USERNAME_RUN, s, sep + 3);
+      let at = -1;
+      if (s[userEnd] === ":" && pass.hasScheme(s, sep, copied)) {
+         const from = userEnd + 1;
+         if (stop < from) stop = runEnd(pass.passwordRun, s, from);
+         at = pass.passwordEnd(s, from, stop);
+      }
+      if (at === -1) {
+         sep = s.indexOf("://", sep + 1);
+         continue;
+      }
+      out += s.slice(copied, userEnd + 1) + "***@";
+      copied = at + 1;
+      sep = s.indexOf("://", copied);
+   }
+   return out + s.slice(copied);
+}
+
+/**
+ * The one list of secret-bearing field names: a connection config's
+ * credentials, as a driver or a serializer echoes them, and the HTTP headers
+ * that carry one. Read by the shape passes below, by the logger's key mask
+ * ({@link isSecretFieldName}) and by the config value collector
+ * ({@link namesSecretConfigValue}).
+ *
+ * A name matches in either casing convention and case-insensitively, because
+ * the same field arrives as `privateKey` from the API schema, `private_key`
+ * from a driver that snake-cases its config, and `Private-Key` as a header.
+ */
+export const SECRET_FIELD_NAMES = [
+   "password",
+   "passphrase",
+   "pass",
+   "privateKey",
+   "privateKeyPass",
+   // Snowflake's `private_key_passphrase=`.
+   "privateKeyPassphrase",
+   // ODBC's `PWD=` (SQL Server, Databricks).
+   "pwd",
+   // `api_key=`, `apiKey`, `apikey`.
+   "apiKey",
+   "serviceAccount",
+   "serviceAccountKeyJson",
+   "accessKey",
+   "accessToken",
+   "oauthClientSecret",
+   "clientSecret",
+   "secretAccessKey",
+   "sessionToken",
+   "peakaKey",
+   "sasUrl",
+   "sas",
+   "connectionString",
+   "credential",
+   "token",
+   "secret",
+   // Credential-bearing HTTP headers.
+   "authorization",
+   "proxyAuthorization",
+   "cookie",
+   "setCookie",
+   "xApiKey",
+   "xPeakaKey",
+] as const;
+
+/** A name as {@link isSecretFieldName} compares it: lower case, no `_` or `-`. */
+function normalizedName(name: string): string {
+   return name.toLowerCase().replace(/[-_]/g, "");
+}
+
+const NORMALIZED_SECRET_NAMES: ReadonlySet<string> = new Set(
+   SECRET_FIELD_NAMES.map(normalizedName),
+);
+
+/** Whether a field or header name is one of {@link SECRET_FIELD_NAMES}. */
+export function isSecretFieldName(name: string): boolean {
+   return NORMALIZED_SECRET_NAMES.has(normalizedName(name));
+}
+
+/**
+ * The names whose value is kept readable in a connection config, because their
+ * host and port tell "wrong password" from "wrong host": the shape passes mask
+ * the credential inside them instead.
+ */
+const READABLE_CONFIG_NAMES: ReadonlySet<string> = new Set(
+   ["connectionString", "sasUrl"].map(normalizedName),
+);
+
+/**
+ * Whether a connection config key's string value is a credential to remove
+ * whole: the key CONTAINS one of {@link SECRET_FIELD_NAMES} (`aws_secret_key`,
+ * `private_key_id`, `db_pass`), except the readable ones. Wider than
+ * {@link isSecretFieldName} on purpose: it collects values to search for,
+ * where an extra value costs nothing.
+ */
+export function namesSecretConfigValue(key: string): boolean {
+   const k = normalizedName(key);
+   if (READABLE_CONFIG_NAMES.has(k)) return false;
+   for (const name of NORMALIZED_SECRET_NAMES) {
+      if (!READABLE_CONFIG_NAMES.has(name) && k.includes(name)) return true;
+   }
+   return false;
+}
+
+/**
+ * The names a connection digest's shape pass masks: the list as it stood when
+ * digests were first computed. A digest is hashed into every stored table's
+ * address, so masking one more name would move the address of every table
+ * whose connection text carries it. A name added to the list later is left
+ * out here.
+ */
+const DIGEST_FIELD_NAMES = SECRET_FIELD_NAMES.filter(
+   (name) =>
+      ![
+         "passphrase",
+         "pass",
+         "serviceAccount",
+         "accessKey",
+         "sas",
+         "credential",
+         "authorization",
+         "proxyAuthorization",
+         "cookie",
+         "setCookie",
+         "xApiKey",
+         "xPeakaKey",
+      ].includes(name),
+);
+
+/**
+ * The names a Postgres parameter or setting name is a digest secret by
+ * containing (`db_pass`, `aws_secret`), frozen for the same reason as
+ * {@link DIGEST_FIELD_NAMES}. A camelCase name matches with or without one
+ * `_` at its word break (`connection_string`).
+ */
+const DIGEST_SETTING_NAMES = [
+   "pass",
+   "pwd",
+   "secret",
+   "token",
+   "credential",
+   "connectionString",
+   "sas",
+] as const satisfies readonly (typeof SECRET_FIELD_NAMES)[number][];
+
+/**
+ * A Postgres parameter or setting name whose value a digest masks: one that
+ * contains a name in {@link DIGEST_SETTING_NAMES}, or has a `key`, `api_key`
+ * or `key_id` segment (`aws.key`, `api_key_id`), which no field name spells.
+ */
+export const DIGEST_SECRET_SETTING = new RegExp(
+   DIGEST_SETTING_NAMES.map((n) =>
+      n.replace(/([A-Z])/g, "_?$1").toLowerCase(),
+   ).join("|") + "|(^|[_.])(api_?)?key(_?id)?([_.]|$)",
+   "i",
+);
+
+/**
+ * The names the shape passes match. `credential` and `sas` name a setting by
+ * containing them (`credential_chain`, `sas_token`), but as a bare
+ * `name=value` they are a signed URL's own parameters (`X-Amz-Credential=`),
+ * which the signed-parameter pass masks one by one.
+ */
+const SHAPE_FIELD_NAMES = SECRET_FIELD_NAMES.filter(
+   (name) => name !== "credential" && name !== "sas",
+);
+
+// A field assignment carrying one of the names, in the forms a driver or a
+// serializer produces: `"name": "value"` (JSON), `name=value` (libpq keyword
+// and query-string), `name: 'value'` where the value is quoted, and
+// `"name": 123` where the key is quoted.
+//
+// A bare `name: value` is matched only for the names in
+// SECRET_COLON_NAMES. Drivers write prose like `Cannot parse privateKey:
+// Unsupported key format` or `unexpected token: )`, where the text after the
+// colon is the explanation rather than the value; the names that read as
+// prose are left out.
+function nameAlternation(names: readonly string[]): string {
+   return names
+      .map((n) =>
+         // Accept camelCase and snake_case for the same field.
+         n.replace(/([A-Z])/g, "[_-]?$1"),
+      )
+      .join("|");
+}
+
+const SECRET_COLON_NAMES = SHAPE_FIELD_NAMES.filter(
+   (name) =>
+      ![
+         "privateKey",
+         "token",
+         "secret",
+         "pass",
+         "connectionString",
+         "serviceAccount",
+         "accessKey",
+         "authorization",
+         "proxyAuthorization",
+         "cookie",
+         "setCookie",
+      ].includes(name),
+);
+
+// Quoted value after `:` or `=`, e.g. "privateKey": "..." or privateKey='...'.
+//
+// Escape-aware in both quote styles, as redactPgSecrets is for single quotes. A
+// naive `"[^"]*"` would end at an escaped quote INSIDE the value and leak the
+// tail: `"password":"ab\"TAIL"` would keep `TAIL"`.
+function secretQuotedPattern(names: readonly string[]): RegExp {
+   return new RegExp(
+      String.raw`(["']?(?:${nameAlternation(names)})["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')`,
+      "gi",
+   );
+}
+
+// Bare value after `=` only. The value class stops at the separators that end a
+// field in libpq keyword form and in ordinary prose, so a match cannot run past
+// the field it started in.
+//
+// `&` is NOT a terminator: a URL-valued field carries its credential in a query
+// parameter (an Azure SAS URL's secret IS the `sig=` parameter after an `&`).
+// The cost is that a bare `a=1&b=2` following a secret-named field is swallowed
+// whole, which is the safe direction.
+function secretBarePattern(names: readonly string[]): RegExp {
+   return new RegExp(
+      String.raw`(["']?(?:${nameAlternation(names)})["']?\s*=\s*)(?:[^,;\s}"']+)`,
+      "gi",
+   );
+}
+
+// An unquoted value after a quoted key's `:` (`"password": 12345`), and after
+// a bare key's `:` for the names that do not read as prose
+// (`secretAccessKey: AKIA…`, `X-Peaka-Key: …`).
+const SECRET_JSON_UNQUOTED_PATTERN = new RegExp(
+   String.raw`(["'](?:${nameAlternation(SHAPE_FIELD_NAMES)})["']\s*:\s*)(?!["'])[^,;\s}\]"']+`,
+   "gi",
+);
+const SECRET_COLON_PATTERN = new RegExp(
+   String.raw`((?<![A-Za-z0-9])(?:${nameAlternation(SECRET_COLON_NAMES)})\s*:\s*)(?!["'\s])[^,;\s}"']+`,
+   "gi",
+);
+
+// An HTTP credential a driver echoes: an `Authorization:` header's whole
+// value (whatever its scheme), and a bare `Bearer <token>`. Linear: each
+// character class stops at whitespace or a quote.
+const AUTHORIZATION_HEADER_PATTERN =
+   /(["']?\bAuthorization["']?\s*[:=]\s*["']?)(?:[A-Za-z]+\s+)?[^\s"',;}]+/gi;
+const BEARER_TOKEN_PATTERN = /(\bBearer\s+)[A-Za-z0-9._~+/=-]+/gi;
+
+/** A bare JWT: a proxy's token, quoted without its header. */
+const JWT_PATTERN =
+   /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g;
+
+// A PEM block is the one secret shape with no field name in front of it: a
+// driver reporting "could not parse key: -----BEGIN RSA PRIVATE KEY----- ..."
+// carries the whole key as prose. Matched by its own delimiters instead.
+//
+// Two patterns rather than one with an alternation. A single pattern offering
+// "terminated OR run to the end" lets the engine retry the same input down two
+// branches, which is polynomial on a message carrying many BEGIN markers and is
+// what CodeQL's js/polynomial-redos flags. Applied in order, each is linear.
+//
+// The terminated form forbids a further BEGIN inside its body, so two keys
+// match as two blocks and the lazy body has nothing to backtrack through
+// (20,000 BEGIN markers: 3ms, against 404ms without the guard).
+const PEM_TERMINATED_PATTERN =
+   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S])*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+
+// Whatever BEGIN marker survives the pass above is unterminated: the driver
+// truncated the value. A truncated key still contains most of the key, so the
+// tail goes with it.
+const PEM_UNTERMINATED_PATTERN =
+   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/;
+
+/**
+ * A DuckDB statement that carries credentials as bare options rather than
+ * `name=value` pairs: `CREATE [OR REPLACE] [PERSISTENT|TEMPORARY] SECRET …
+ * (KEY_ID '…', SECRET '…')` and `ATTACH '…' (…, PASSWORD '…')`. Its text
+ * reaches a finding's `detail` when an extract's query is quoted as sent.
+ */
+const CREDENTIAL_STATEMENT =
+   /\b(?:CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:PERSISTENT|TEMPORARY|TEMP)\s+)?SECRET|ATTACH)\b/i;
+
+/**
+ * A credential option of such a statement and its quoted value, as an
+ * option written first in the list or after a comma, never a word inside
+ * another literal (`'secret' AS kind`): either
+ * quote style, a doubled quote inside it included, written with or without
+ * a space after the option (`SECRET'x'`), or an escape string (`E'a\'b'`),
+ * whose backslash escapes the quote after it.
+ */
+const CREDENTIAL_OPTION =
+   /(?<=[(,]\s*)(KEY_ID|SECRET|SESSION_TOKEN|TOKEN|PASSWORD|ACCOUNT_KEY|CONNECTION_STRING|CLIENT_SECRET|ACCESS_TOKEN|SERVICE_ACCOUNT_KEY)(\s*)(?:[Ee]'(?:\\[\s\S]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*")/gi;
+
+/**
+ * `s` with each credential option's value masked, from the first
+ * `CREATE SECRET` or `ATTACH` on: over-redaction past the statement is the
+ * safe direction.
+ */
+function redactCredentialStatements(s: string): string {
+   const at = CREDENTIAL_STATEMENT.exec(s)?.index;
+   if (at === undefined) return s;
+   return s.slice(0, at) + s.slice(at).replace(CREDENTIAL_OPTION, "$1$2'***'");
+}
+
+/**
+ * Redact every connection credential this server can be handed, from a string
+ * that is about to reach a caller or a log, by the SHAPE the credential takes.
+ *
+ * The value-based counterpart is
+ * {@code materialization_service.redactConnectionSecrets}, which removes the
+ * exact strings of the config in hand; prefer it where the config is available,
+ * since it cannot miss a field the schema gains. This is the backstop for an
+ * echo that is base64- or URL-encoded, or a secret that came from elsewhere.
+ *
+ * Drivers build error messages by quoting the configuration back.
+ * {@link redactPgSecrets} covers the Postgres shapes; this adds every other
+ * connection type's credentials (SSH keys and passphrases, service-account
+ * JSON, bearer tokens, storage secret keys), then defers to it.
+ *
+ * Over-redaction is preferred to a leak: a field merely named `token` is masked
+ * whether or not it held a credential.
+ */
+function redactConnectionSecretShapes(s: string): string {
+   return redactPgSecrets(
+      redactCredentialStatements(s)
+         .replace(AUTHORIZATION_HEADER_PATTERN, "$1***")
+         .replace(BEARER_TOKEN_PATTERN, "$1***")
+         .replace(JWT_PATTERN, "***")
+         .replace(PEM_TERMINATED_PATTERN, "***")
+         .replace(PEM_UNTERMINATED_PATTERN, "***")
+         .replace(SECRET_QUOTED, "$1***")
+         .replace(SECRET_BARE, "$1***")
+         .replace(SECRET_JSON_UNQUOTED_PATTERN, "$1***")
+         .replace(SECRET_COLON_PATTERN, "$1***"),
+   );
+}
+
+const SECRET_QUOTED = secretQuotedPattern(SHAPE_FIELD_NAMES);
+const SECRET_BARE = secretBarePattern(SHAPE_FIELD_NAMES);
+const DIGEST_QUOTED = secretQuotedPattern(DIGEST_FIELD_NAMES);
+const DIGEST_BARE = secretBarePattern(DIGEST_FIELD_NAMES);
+
+/**
+ * The shape pass a connection digest's inputs take: the passes, and the
+ * names, as they stood when digests were first computed (no bare JWT, no
+ * unquoted `:` values, {@link DIGEST_FIELD_NAMES}), so that no stored
+ * table's address moves when a pass is added for output.
+ */
+function digestSecretShapes(s: string): string {
+   return redactPgSecrets(
+      redactCredentialStatements(s)
+         .replace(AUTHORIZATION_HEADER_PATTERN, "$1***")
+         .replace(BEARER_TOKEN_PATTERN, "$1***")
+         .replace(PEM_TERMINATED_PATTERN, "***")
+         .replace(PEM_UNTERMINATED_PATTERN, "***")
+         .replace(DIGEST_QUOTED, "$1***")
+         .replace(DIGEST_BARE, "$1***"),
+   );
+}
+
+/**
+ * Object-store and HTTP URLs, the scheme through to the first quote,
+ * whitespace or closing bracket. An httpfs read error quotes the object it
+ * read, bucket and path included (`https://storage.googleapis.com/<bucket>/
+ * <org>/<database>/…`), and DuckDB echoes the statement, the same URL in it.
+ * An HTTP URL is a storage location only by {@link isStorageHttpUrl}.
+ */
+const STORAGE_URL_PATTERN =
+   /\b(?:gs|gcs|s3|s3a|s3n|r2|az|azure|abfss|hf|https?):\/\/[^\s'"`)\]}>]+/gi;
+
+/** The placeholder a redacted storage URL becomes. */
+const REDACTED_STORAGE_URL = "<storage path>";
+
+/** The host suffixes of an object store's HTTP endpoint: GCS, Azure Blob and Data Lake, R2, Spaces, Hugging Face. */
+const STORAGE_HOST_SUFFIXES = [
+   "storage.googleapis.com",
+   "storage.cloud.google.com",
+   "blob.core.windows.net",
+   "dfs.core.windows.net",
+   "r2.cloudflarestorage.com",
+   "digitaloceanspaces.com",
+   "huggingface.co",
+];
+
+/** The query parameters that carry a credential in a signed or token-bearing URL: AWS SigV4 and GCS V4 signatures, credentials and session tokens, Azure SAS signatures (`sig`) and expiries (`se`), and bearer tokens. */
+const SIGNED_URL_PARAM_NAMES =
+   "x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|sig|se|token|access_token";
+
+/**
+ * The query parameters that make an HTTP URL a storage location: every
+ * credential-bearing parameter of a signed or token URL, and a SAS URL's
+ * service version.
+ */
+const PRESIGNED_PARAMS = new Set([...SIGNED_URL_PARAM_NAMES.split("|"), "sv"]);
+
+/** Whether `host` is an object store's: one of the suffixes, or an `amazonaws.com` host with an `s3` label. */
+function isStorageHost(host: string): boolean {
+   const labels = host.split(".");
+   if (host.endsWith(".amazonaws.com") || host.endsWith(".amazonaws.com.cn")) {
+      return labels.some((l) => l === "s3" || l.startsWith("s3-"));
+   }
+   return STORAGE_HOST_SUFFIXES.some(
+      (suffix) => host === suffix || host.endsWith(`.${suffix}`),
+   );
+}
+
+/**
+ * Whether an `http(s)` URL names a storage location: an object store's host,
+ * or a presigned or SAS query, as `new URL` parses it. Any other HTTP URL (a
+ * docs link, a service endpoint) is not one; a URL that does not parse is
+ * treated as one.
+ */
+function isStorageHttpUrl(url: string): boolean {
+   let parsed: URL;
+   try {
+      parsed = new URL(url);
+   } catch {
+      return true;
+   }
+   if (isStorageHost(parsed.hostname.toLowerCase())) return true;
+   for (const name of parsed.searchParams.keys()) {
+      if (PRESIGNED_PARAMS.has(name.toLowerCase())) return true;
+   }
+   return false;
+}
+
+/**
+ * `s` with every storage location replaced by {@link REDACTED_STORAGE_URL}:
+ * driver text that reaches a response body must not name a bucket, an
+ * organization's or a database's storage path. Every `gs://`, `s3://`,
+ * `az://`, `abfss://` (and like) URL is one; an HTTP URL is one by
+ * {@link isStorageHttpUrl}, so a documentation link survives.
+ */
+function redactStorageUrls(s: string): string {
+   // Sentence punctuation after a URL stays: `gs://b/p.zip;` keeps its `;`.
+   return s.replace(STORAGE_URL_PATTERN, (url) => {
+      if (/^https?:/i.test(url) && !isStorageHttpUrl(url)) return url;
+      const trailing = /[.,;:!?]+$/.exec(url)?.[0] ?? "";
+      return REDACTED_STORAGE_URL + trailing;
+   });
+}
+
+/**
+ * A credential parameter after a separator as written: `?`, `&`, `;` (which
+ * also ends `&amp;`), or a JSON-escaped `&` (`&`). Its value runs to the
+ * next written separator, quote, bracket or backslash; a percent-encoded
+ * `%26` inside it is part of the value (`?token=abc%26def`).
+ */
+const SIGNED_URL_PARAM_RAW = new RegExp(
+   String.raw`((?:[?&;]|\\u0026)(?:${SIGNED_URL_PARAM_NAMES})(?:=|\\u003[dD]))[^&;\s'"` +
+      "`" +
+      String.raw`)\]}>#<\\]*`,
+   "gi",
+);
+
+/**
+ * The same after a percent-encoded separator, once or more (`%3F`, `%26`,
+ * `%253F`, `%25253F`: a signed URL quoted inside another URL, an access log's
+ * request line). Its value ends at the next encoded separator too.
+ */
+const SIGNED_URL_PARAM_ENCODED_HEAD = new RegExp(
+   String.raw`%(?:25)*(?:3F|26|3B)(?:${SIGNED_URL_PARAM_NAMES})%(?:25)*3D`,
+   "gi",
+);
+
+/** A character that ends an encoded parameter's value as written. */
+const SIGNED_URL_VALUE_STOP = new Set([..."&;'\"`)]}>#<\\"]);
+
+/** An encoded separator that ends the value too, at the index it is read from. */
+const ENCODED_SEPARATOR = /%(?:25)*(?:26|23|3B)/iy;
+
+/**
+ * The encoded form's values masked, in one left-to-right scan: a value runs
+ * to the first written stop character, whitespace or encoded separator.
+ */
+function redactEncodedSignedParams(s: string): string {
+   let out = "";
+   let copied = 0;
+   SIGNED_URL_PARAM_ENCODED_HEAD.lastIndex = 0;
+   let head: RegExpExecArray | null;
+   while ((head = SIGNED_URL_PARAM_ENCODED_HEAD.exec(s)) !== null) {
+      const valueStart = head.index + head[0].length;
+      let end = valueStart;
+      while (end < s.length) {
+         const c = s[end];
+         if (SIGNED_URL_VALUE_STOP.has(c) || /\s/.test(c)) break;
+         if (c === "%") {
+            ENCODED_SEPARATOR.lastIndex = end;
+            if (ENCODED_SEPARATOR.test(s)) break;
+         }
+         end++;
+      }
+      out += s.slice(copied, valueStart) + "***";
+      copied = end;
+      SIGNED_URL_PARAM_ENCODED_HEAD.lastIndex = Math.max(end, valueStart);
+   }
+   return out + s.slice(copied);
+}
+
+/** S3's echo of the signature a request carried, in its error body. */
+const S3_SIGNATURE_PROVIDED =
+   /(<SignatureProvided>)[^<]*(<\/SignatureProvided>)/gi;
+
+/**
+ * `s` with the value of every credential-bearing query parameter of a signed
+ * URL masked (`X-Amz-Signature=***`), whichever way its separators are written
+ * (as is, `&amp;`, JSON-escaped, or percent-encoded once or more), and S3's
+ * `<SignatureProvided>` echo masked: the log may keep a URL's bucket and path,
+ * never a signature or token that grants access to it. Linear in `s`.
+ */
+function redactSignedUrlParams(s: string): string {
+   return redactEncodedSignedParams(s)
+      .replace(SIGNED_URL_PARAM_RAW, "$1***")
+      .replace(S3_SIGNATURE_PROVIDED, "$1***$2");
+}
+
+/**
+ * Who reads a redacted text.
+ *
+ * - `caller`: a response body, an MCP answer, check mode's output (which shows
+ *   on a pull request). Every credential, and every storage location.
+ * - `operator`: a log line, a stderr line. Every credential, a signed URL's
+ *   credential parameters included; the URL itself is kept, so an operator
+ *   sees which object failed and the startup lines keep their addresses.
+ * - `digest`: a connection digest's input. As `operator`, with the passes and
+ *   names frozen when digests were first computed ({@link digestSecretShapes}).
+ */
+export type RedactionAudience = "caller" | "operator" | "digest";
+
+/**
+ * Whether a text can hold anything {@link redactSecrets} masks. Every pass
+ * needs one of these: a `=` or `:` (a keyword, a JSON field, a header, a
+ * URI), a percent-encoded or JSON-escaped separator, S3's `<SignatureProvided>`,
+ * a bare `Bearer` or JWT, a PEM marker, or a `CREATE SECRET` / `ATTACH` statement.
+ */
+const MAY_HOLD_SECRET = /[=:%<]|\\u00|bearer|eyJ|-----BEGIN|secret|attach/i;
+
+/**
+ * `s` with every credential a connection, a URL or a driver's echo can carry
+ * masked: URI and libpq passwords, secret-named fields in JSON, keyword and
+ * quoted form, `Authorization` headers and bearer tokens, PEM private keys,
+ * the credential options of a DuckDB `CREATE SECRET` or `ATTACH`, and a
+ * signed URL's credential parameters. For the `caller` audience, every
+ * storage location is replaced too. Over-redaction is the safe
+ * direction. Linear in `s`.
+ */
+export function redactSecrets(
+   s: string,
+   audience: RedactionAudience = "caller",
+): string {
+   if (!MAY_HOLD_SECRET.test(s)) return s;
+   const shapes =
+      audience === "digest"
+         ? digestSecretShapes(s)
+         : redactConnectionSecretShapes(s);
+   return redactSignedUrlParams(
+      audience === "caller" ? redactStorageUrls(shapes) : shapes,
+   );
+}
+
+/**
+ * `value` with every string in it, keys included, passed through
+ * {@link redactSecrets}: a JSON response body. Only arrays and plain objects
+ * are walked. The original is returned when nothing changes.
+ */
+export function redactSecretsDeep<T>(
+   value: T,
+   audience: RedactionAudience = "caller",
+): T {
+   if (typeof value === "string") return redactSecrets(value, audience) as T;
+   if (Array.isArray(value)) {
+      const items = value.map((v: unknown) => redactSecretsDeep(v, audience));
+      return (items.some((v, i) => v !== value[i]) ? items : value) as T;
+   }
+   if (value === null || typeof value !== "object") return value;
+   if (Object.getPrototypeOf(value) !== Object.prototype) return value;
+   let changed = false;
+   const out: Record<string, unknown> = {};
+   for (const [k, v] of Object.entries(value)) {
+      const key = redactSecrets(k, audience);
+      const item = redactSecretsDeep(v, audience);
+      if (key !== k || item !== v) changed = true;
+      out[key] = item;
+   }
+   return (changed ? out : value) as T;
+}
+
+/**
+ * The `PUBLISHER_INIT_FAILED` stderr line for `message`, redacted for the
+ * operator: a startup failure can quote a credential, and stderr is read by
+ * scripts and kept by process supervisors.
+ */
+export function initFailedLine(message: string): string {
+   return `PUBLISHER_INIT_FAILED error=${JSON.stringify(
+      redactSecrets(message, "operator"),
+   )}\n`;
+}
+
+/** The passes {@link redactSecrets} composes, for their specs only. */
+export const REDACTION_PASSES_FOR_TESTS = {
+   redactPgSecrets,
+   redactConnectionSecretShapes,
+   redactStorageUrls,
+   redactSignedUrlParams,
+   REDACTED_STORAGE_URL,
+};

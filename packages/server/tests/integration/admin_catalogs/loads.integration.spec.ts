@@ -985,8 +985,10 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             const b = await rowsObject("b");
             await merge("rd_count", [a]);
             const noop = await lockReads(() => outcome("rd_count", [a]));
-            // The load's own reads (one asks whether a define made the table) and the fence's query, which has nothing to end.
-            expect(noop).toBe(5);
+            // The load's own reads (one asks whether a define made the table, one for the table's ownership mark) and the fence's query, which has nothing to end.
+            expect(noop).toBe(6);
+            // A replay and a refused key never reach the write, so they make no ownership read.
+            const unmarked = noop - 1;
             expect(await lockReads(() => outcome("rd_count", [b]))).toBe(
                noop + 1,
             );
@@ -995,14 +997,14 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             );
             // A replay asks nothing of a define, but reads the next load's and the oldest compaction's snapshots, to bound the check, and the files its load wrote.
             expect(await lockReads(() => outcome("rd_count", [a], "k"))).toBe(
-               noop + 3,
+               unmarked + 3,
             );
             expect(await lockReads(() => outcome("rd_count", [a], "j"))).toBe(
                noop + 1,
             );
             expect(
                await lockReads(() => refusal(outcome("rd_count", [b], "k"))),
-            ).toBe(noop - 1);
+            ).toBe(unmarked - 1);
             // On the success path the fence ends nothing.
             expect(fenced.length).toBeGreaterThan(0);
             expect(fenced).toEqual(fenced.map(() => ({ ended: 0, stuck: [] })));
@@ -1223,6 +1225,325 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          );
          expect(error.reason).toBe("LOAD_DELETE_LIMIT_EXCEEDED");
          expect(await rowsOf("rep_empty")).toHaveLength(5);
+      });
+   });
+
+   describe("the table read's rowCount", () => {
+      const countOf = async (table: string) =>
+         (await admin.getTable(CATALOG, "s", table)).rowCount;
+
+      it("counts the rows a keyed merge left, not the rows it wrote", async () => {
+         await merge("rc_merge", [
+            await parquet(
+               "SELECT i AS id, 'v' || i AS v FROM range(1, 6) t(i)",
+            ),
+         ]);
+         expect(await countOf("rc_merge")).toBe(5);
+         // Two rows rewritten, two inserted.
+         const merged = await merge("rc_merge", [
+            await parquet(
+               "SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (6, 'c'), (7, 'd')) t(id, v)",
+            ),
+         ]);
+         expect(await rowsOf("rc_merge")).toHaveLength(7);
+         expect(merged.rowCount).toBe(7);
+         // The read answers from the catalog's metadata, never by scanning the table.
+         const warn = spyOn(logger, "warn");
+         const read = await recorded(() => countOf("rc_merge"));
+         const warned = warn.mock.calls.map((c) => String(c[0]));
+         warn.mockRestore();
+         // No failed statement inside the read's transaction: the last modification still reads.
+         expect(warned.filter((w) => w.includes("last modification"))).toEqual(
+            [],
+         );
+         expect(read.value).toBe(7);
+         // One reader pass: the files' totals are read once.
+         expect(
+            read.seen.filter((t) => t.includes("uncounted_files")),
+         ).toHaveLength(1);
+         expect(read.seen.some((t) => t.includes("ducklake_data_file"))).toBe(
+            true,
+         );
+         expect(
+            read.seen.filter((t) =>
+               /count\(\*\) AS n FROM "lake"\."s"\."rc_merge"/.test(t),
+            ),
+         ).toEqual([]);
+      });
+
+      it("counts the rows a replace left after it deleted some", async () => {
+         await merge("rc_replace", [
+            await parquet(
+               "SELECT i AS id, 'v' || i AS v FROM range(1, 6) t(i)",
+            ),
+         ]);
+         const replaced = await load("rc_replace", {
+            mode: "replace",
+            key: ["id"],
+            maxDeletedRows: 3,
+            objects: [
+               await parquet(
+                  "SELECT * FROM (VALUES (2, 'v2'), (3, 'v3'), (6, 'v6')) t(id, v)",
+               ),
+            ],
+         });
+         expect(await rowsOf("rc_replace")).toHaveLength(3);
+         expect(replaced.rowCount).toBe(3);
+         expect(await countOf("rc_replace")).toBe(3);
+      });
+
+      it("counts the rows in the table a PUT answers with", async () => {
+         await merge("rc_put", [
+            await parquet(
+               "SELECT i AS id, 'v' || i AS v FROM range(1, 6) t(i)",
+            ),
+         ]);
+         await merge("rc_put", [
+            await parquet("SELECT 1 AS id, 'changed' AS v"),
+         ]);
+         const put = await admin.putTable(
+            CATALOG,
+            "s",
+            "rc_put",
+            {
+               source: {
+                  uri: await parquet(
+                     "SELECT i AS id, 'w' || i AS v FROM range(1, 5) t(i)",
+                  ),
+                  format: "parquet",
+               },
+            },
+            false,
+         );
+         expect(await rowsOf("rc_put")).toHaveLength(4);
+         expect(put.table.rowCount).toBe(4);
+         expect(await countOf("rc_put")).toBe(4);
+      });
+
+      it("counts the live rows of inlined data after a delete", async () => {
+         await sql(
+            writer,
+            `CREATE TABLE ${CATALOG}.s.rc_inlined (id INTEGER, v VARCHAR)`,
+         );
+         await sql(
+            writer,
+            `INSERT INTO ${CATALOG}.s.rc_inlined VALUES (1, 'a'), (2, 'b'), (3, 'c')`,
+         );
+         await sql(writer, `DELETE FROM ${CATALOG}.s.rc_inlined WHERE id = 2`);
+         expect(await countOf("rc_inlined")).toBe(2);
+      });
+
+      it("reports 0 for an empty table", async () => {
+         await sql(
+            writer,
+            `CREATE TABLE ${CATALOG}.s.rc_empty (id INTEGER, v VARCHAR)`,
+         );
+         expect(await countOf("rc_empty")).toBe(0);
+      });
+
+      /** Five rows, two of them rewritten. */
+      async function seeded(table: string): Promise<void> {
+         await merge(table, [
+            await parquet(
+               "SELECT i AS id, 'v' || i AS v FROM range(1, 6) t(i)",
+            ),
+         ]);
+         await merge(table, [
+            await parquet("SELECT * FROM (VALUES (1, 'a'), (2, 'b')) t(id, v)"),
+         ]);
+      }
+
+      /** Runs `run`, `onStatement` called before each DuckDB statement, and with `failing` the catalog's file totals unreadable so the metadata gives no count; the statements it ran come back. */
+      async function unreadable<T>(
+         run: () => Promise<T>,
+         onStatement: (sql: string) => void | Promise<void> = () => undefined,
+         failing = true,
+      ) {
+         const original = DuckDBConnection.prototype.runSQL;
+         const seen: string[] = [];
+         const spy = spyOn(
+            DuckDBConnection.prototype,
+            "runSQL",
+         ).mockImplementation(async function (
+            this: DuckDBConnection,
+            ...args: Parameters<typeof original>
+         ) {
+            seen.push(args[0]);
+            await onStatement(args[0]);
+            if (failing && args[0].includes("uncounted_files")) {
+               throw new Error("metadata unreadable");
+            }
+            return original.apply(this, args);
+         });
+         try {
+            return { value: await run(), seen };
+         } finally {
+            spy.mockRestore();
+         }
+      }
+
+      it("answers while the one load slot is held, since a read takes no slot", async () => {
+         await seeded("rc_slot_free");
+         expect(await admin.withLoadSlot(() => countOf("rc_slot_free"))).toBe(
+            5,
+         );
+      });
+
+      describe("when the metadata gives no exact count", () => {
+         const SCAN = (table: string, catalog = CATALOG) =>
+            new RegExp(
+               `count\\(\\*\\) AS n FROM "${catalog}"\\."s"\\."${table}"`,
+            );
+
+         /** The read answers the columns and the partition spec, no rowCount, and counts nothing. */
+         async function answersWithoutCount(table: string, failing: boolean) {
+            const read = await unreadable(
+               () => admin.getTable(CATALOG, "s", table),
+               undefined,
+               failing,
+            );
+            expect(read.value.columns.map((c) => c.name)).toEqual(["id", "v"]);
+            expect(read.value.partitionedBy).toEqual([]);
+            expect(read.value).not.toHaveProperty("rowCount");
+            expect(read.seen.filter((t) => SCAN(table).test(t))).toEqual([]);
+         }
+
+         it("answers 200 without a rowCount when the file totals do not read", async () => {
+            await seeded("rc_unread");
+            await answersWithoutCount("rc_unread", true);
+         });
+
+         it("answers 200 without a rowCount when a live delete file records no delete_count", async () => {
+            await seeded("rc_null_delete");
+            const nulled = await superuser(
+               `update ${CATALOG}.ducklake_delete_file set delete_count = null where end_snapshot is null ` +
+                  `and table_id = (select table_id from ${CATALOG}.ducklake_table where table_name = 'rc_null_delete' and end_snapshot is null) ` +
+                  "returning delete_file_id",
+               DB,
+            );
+            expect(nulled.length).toBeGreaterThan(0);
+            await answersWithoutCount("rc_null_delete", false);
+         });
+
+         it("answers a committed PUT with the rows its load counted, never reading the files' totals", async () => {
+            const uri = await parquet(
+               "SELECT i AS id, 'w' || i AS v FROM range(1, 5) t(i)",
+            );
+            const put = await unreadable(() =>
+               admin.putTable(
+                  CATALOG,
+                  "s",
+                  "rc_put_known",
+                  { source: { uri, format: "parquet" } },
+                  true,
+               ),
+            );
+            expect(put.value.table.rowCount).toBe(4);
+            expect(
+               put.seen.filter((t) => t.includes("uncounted_files")),
+            ).toEqual([]);
+         });
+
+         it("counts the rows when a flush of inlined rows lands while the metadata is read", async () => {
+            // A catalog that keeps small inserts as rows in the catalog database.
+            await admin.createCatalog({
+               name: "inl_rc",
+               dataPath: join(root, "inl_rc"),
+               encrypted: false,
+               dataInliningRowLimit: 100,
+               schemas: ["s"],
+            });
+            const inl = await attached("loads_inl_rc", "write", "inl_rc");
+            await sql(
+               inl,
+               "CREATE TABLE inl_rc.s.rc_race (id INTEGER, v VARCHAR)",
+            );
+            await sql(
+               inl,
+               "INSERT INTO inl_rc.s.rc_race VALUES (1, 'a'), (2, 'b'), (3, 'c')",
+            );
+            expect(await inlinedRows("inl_rc", "rc_race")).toBe(3);
+            // Between the read's file totals and its inlined rows: the rows move into a file.
+            let reads = 0;
+            const read = await unreadable(
+               async () =>
+                  (await admin.getTable("inl_rc", "s", "rc_race")).rowCount,
+               async (statement) => {
+                  if (
+                     statement.includes("ducklake_inlined_data_tables") &&
+                     ++reads === 1
+                  ) {
+                     await sql(
+                        inl,
+                        "CALL ducklake_flush_inlined_data('inl_rc', schema_name => 's', table_name => 'rc_race')",
+                     );
+                  }
+               },
+               false,
+            );
+            expect(reads).toBe(1);
+            expect(read.value).toBe(3);
+            expect(
+               read.seen.filter((t) => SCAN("rc_race", "inl_rc").test(t)),
+            ).toEqual([]);
+            // One pass of the reader.
+            expect(
+               read.seen.filter((t) => t.includes("uncounted_files")),
+            ).toHaveLength(1);
+         });
+
+         it("counts the rows when inlined deletes are flushed into a delete file while the metadata is read", async () => {
+            await admin.createCatalog({
+               name: "inl_del",
+               dataPath: join(root, "inl_del"),
+               encrypted: false,
+               dataInliningRowLimit: 100,
+               schemas: ["s"],
+            });
+            const w = await attached("loads_inl_del", "write", "inl_del");
+            const flush =
+               "CALL ducklake_flush_inlined_data('inl_del', schema_name => 's', table_name => 't')";
+            await sql(w, "CREATE TABLE inl_del.s.t (id INTEGER, v VARCHAR)");
+            await sql(
+               w,
+               "INSERT INTO inl_del.s.t VALUES (1, 'a'), (2, 'b'), (3, 'c')",
+            );
+            // File A, then an inlined delete of one of its rows, then file B.
+            await sql(w, flush);
+            await sql(w, "DELETE FROM inl_del.s.t WHERE id = 1");
+            await sql(w, "SET ducklake_default_data_inlining_row_limit = 0");
+            await sql(w, "INSERT INTO inl_del.s.t VALUES (4, 'd'), (5, 'e')");
+            expect(
+               await superuser(
+                  "select table_name from information_schema.tables where table_schema = 'inl_del' and table_name like 'ducklake_inlined_delete_%'",
+                  DB,
+               ),
+            ).toHaveLength(1);
+            // At the read's inlined deletes: they become a delete file.
+            let reads = 0;
+            const read = await unreadable(
+               async () => (await admin.getTable("inl_del", "s", "t")).rowCount,
+               async (statement) => {
+                  if (
+                     /FROM\s+"inl_del"\."ducklake_inlined_delete_\d+"/.test(
+                        statement,
+                     ) &&
+                     ++reads === 1
+                  ) {
+                     await sql(w, flush);
+                  }
+               },
+               false,
+            );
+            expect(reads).toBe(1);
+            expect(read.value).toBe(4);
+            expect(
+               read.seen.filter((t) => SCAN("t", "inl_del").test(t)),
+            ).toEqual([]);
+            expect(
+               read.seen.filter((t) => t.includes("uncounted_files")),
+            ).toHaveLength(1);
+         });
       });
    });
 

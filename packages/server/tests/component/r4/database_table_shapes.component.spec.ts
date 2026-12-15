@@ -19,7 +19,7 @@
  *    once its build checked the key unique.
  * 4. A rollup over a source in its own time zone is built only where the join
  *    leg reads it: joined from a source in the same zone. Otherwise it is
- *    refused at plan (`preaggregate-time-zone`).
+ *    refused at plan (`rollup-not-built`, `time_zone`).
  * 5. An incremental pair table in a warehouse that cannot refresh it in
  *    place is planned as a full rebuild with the package warning
  *    `materialize-pair-full-refresh`, not rebuilt silently; it serves as live

@@ -157,7 +157,7 @@ it("shows neither section when the server could not read the package's skill set
    );
    warnings = [
       {
-         code: "skill-sets-unavailable",
+         code: "skill-sets-not-served",
          severity: "warn",
          message:
             "Skill sets and workflows could not be read: skill set directory 'skill_sets/a' cannot be read. None is served until the package reloads.",

@@ -23,6 +23,7 @@ import { callerKeyOf, lockedSourcesFor } from "../index/values_index";
 import {
    searchAnswer,
    searchFailure,
+   type RetrievalReason,
    type PackageIndex,
    type ResolvedRequest,
    type SearchResult,
@@ -214,7 +215,7 @@ function unreadyAnswer(
          {
             sources: [],
             retrieval: "error",
-            retrieval_reason: "unavailable",
+            retrieval_reason: "unavailable" satisfies RetrievalReason,
          },
       );
    }

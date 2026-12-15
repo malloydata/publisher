@@ -15,16 +15,23 @@ export function init(s, render) {
   state = s
   draw = render
   history.replaceState(null, '', S.toHash(state))
+  // A link drawn as an <a> (linkTo) arrives here, not through go(): it records where it came from the same way, and
+  // the browser has already written the address.
   window.addEventListener('popstate', () => {
-    state = S.fromHash(location.hash)
+    arrive(S.fromHash(location.hash))
     draw({ toTop: true })
   })
 }
 
-export function go(next, { push = false, toTop = push } = {}) {
+/** Make `next` the state, noting the page it left for an entity page's breadcrumb. */
+function arrive(next) {
   if (state && !next.id && next.page !== state.page) cameFrom = null
   if (state && state.id === null) cameFrom = state.page
   state = next
+}
+
+export function go(next, { push = false, toTop = push } = {}) {
+  arrive(next)
   const hash = S.toHash(state)
   if (hash !== location.hash) history[push ? 'pushState' : 'replaceState'](null, '', hash)
   draw({ toTop })

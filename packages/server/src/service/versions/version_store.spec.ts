@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -9,6 +9,7 @@ import {
    PackageVersionError,
    type PackageVersionErrorReason,
 } from "../../errors";
+import { withPackageLoadDeadline } from "../package_load_deadline";
 import { hashPackageTree } from "./package_content_hash";
 import { uuidV7, VersionStore } from "./version_store";
 
@@ -88,23 +89,23 @@ describe("VersionStore.stage", () => {
    it("refuses a tree without a version, or with one that is not semver, and cleans up", async () => {
       await expectReason(
          store.stage("sales", writes(null)),
-         "MANIFEST_VERSION_MISSING",
+         "PACKAGE_VERSION_MISSING",
       );
       await expectReason(
          store.stage("sales", writes({ description: "no version" })),
-         "MANIFEST_VERSION_MISSING",
+         "PACKAGE_VERSION_MISSING",
       );
       await expectReason(
          store.stage("sales", writes({ version: "v1" })),
-         "MANIFEST_VERSION_INVALID",
+         "PACKAGE_VERSION_INVALID",
       );
       await expectReason(
          store.stage("sales", writes({ version: 1 })),
-         "MANIFEST_VERSION_INVALID",
+         "PACKAGE_VERSION_INVALID",
       );
       await expectReason(
          store.stage("sales", writes("{ not json")),
-         "MANIFEST_VERSION_INVALID",
+         "PACKAGE_VERSION_INVALID",
       );
       expect(stagingEntries()).toEqual([]);
    });
@@ -567,5 +568,34 @@ describe("VersionStore path containment", () => {
          }),
       ).rejects.toThrow(/Not a path under/);
       expect(fs.readdirSync(outside)).toEqual(["keep"]);
+   });
+});
+
+describe("a staging that fails", () => {
+   it("answers its own failure, not a cancel that lands during its cleanup", async () => {
+      const disconnect = new AbortController();
+      const cloneFailed = new Error("the clone failed");
+      // The client goes while the failed staging is removed.
+      const realRm = fs.promises.rm;
+      const rm = spyOn(fs.promises, "rm").mockImplementation((async (
+         ...args: Parameters<typeof fs.promises.rm>
+      ) => {
+         disconnect.abort(new Error("client disconnected"));
+         return realRm(...args);
+      }) as typeof fs.promises.rm);
+      try {
+         const failure = await withPackageLoadDeadline(
+            "sales",
+            () =>
+               store.stage("sales", async () => {
+                  throw cloneFailed;
+               }),
+            { disconnect: disconnect.signal, startedAt: performance.now() },
+         ).catch((error: unknown) => error);
+         expect(disconnect.signal.aborted).toBe(true);
+         expect(failure).toBe(cloneFailed);
+      } finally {
+         rm.mockRestore();
+      }
    });
 });

@@ -62,6 +62,35 @@ class LoadEstimate(unittest.TestCase):
         self.assertEqual(domains.load_ms(tiles, s), 700.0)   # 3 waves of 50 ms beside one of 700
 
 
+class SurfacesAsPages(unittest.TestCase):
+    """A workload line names its `surface` and no `report`; a replay row
+    carries `surfaces`. Either is the page a query loads on."""
+
+    def test_a_surface_counts_where_report_is_absent(self):
+        self.assertEqual(domains.reports_of({"surfaces": {"dashboard": 40, "drill": 2}}, set()),
+                         ["dashboard (surface)", "drill (surface)"])
+        self.assertEqual(domains.reports_of({"surface": "dashboard", "count": 5}, set()),
+                         ["dashboard (surface)"])
+        self.assertEqual(domains.reports_of({"surface": "dashboard", "report": "r.malloy"}, set()),
+                         ["r.malloy"])
+        self.assertEqual(domains.surfaces_of({"surface": "dashboard", "count": 5}), {"dashboard": 5})
+
+    def test_a_slow_tile_on_a_surface_misses_its_target(self):
+        rows = [{**tile("t1", 300, max_ms=900), "modelPath": "index.malloy", "surfaces": {"dashboard": 10}}]
+        [r] = domains.check(rows, [pred("t1", 300)], [], SETTINGS, set())
+        self.assertEqual(r["why_not"], "domain orders: tile t1 of report dashboard (surface) takes 900 ms at "
+                                       "its slowest, over tail_ms 800 ms")
+
+    def test_on_duckdb_a_pages_tiles_add_up(self):
+        s = {**SETTINGS, "warehouse_serial": True}
+        tiles = [(300.0, "warehouse")] * 4 + [(50.0, "lake")] * 2
+        self.assertEqual(domains.load_ms(tiles, s), 1200.0)
+        self.assertEqual(domains.load_ms(tiles, SETTINGS), 300.0)
+        rows = [{**tile(f"t{i}", 300), "surfaces": {"dashboard": 10}} for i in range(4)]
+        [r] = domains.check(rows, [pred(f"t{i}", 300) for i in range(4)], [], s, set())
+        self.assertIn("report dashboard (surface) loads in about 1.2 s (4 tiles loading together", r["why_not"])
+
+
 class Check(unittest.TestCase):
     def test_a_domain_meets_its_targets_only_when_p95_every_tile_and_the_load_are_under_tail(self):
         rows = [tile(f"t{i}", 300, max_ms=500) for i in range(8)]

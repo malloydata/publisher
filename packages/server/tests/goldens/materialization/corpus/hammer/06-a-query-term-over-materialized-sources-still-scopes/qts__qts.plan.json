@@ -4,20 +4,20 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"orders_all\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"orders_all\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "qts.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"qts_orders_all\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"qts_orders_all\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "orders_all"
       },
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"vis_all\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
+        "message": "#@ persist source \"vis_all\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
         "model": "qts.malloy",
         "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"qts_vis_all\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "rewrite": "write `#(materialize) name=\"qts_vis_all\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
         "route": "@",
         "subject": "vis_all"
       }
@@ -36,10 +36,220 @@
       }
     ],
     "kinds": {
-      "orders_all@<hammer>/qts/qts.malloy": "persist",
-      "vis_all@<hammer>/qts/qts.malloy": "persist"
+      "orders_all@<hammer>/qts/qts.malloy": "materialize",
+      "vis_all@<hammer>/qts/qts.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "orders_all@<hammer>/qts/qts.malloy": {
+        "buildSourceName": "orders_all__mat",
+        "columns": [
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "list_id",
+            "computed": false,
+            "dimension": "list_id"
+          },
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "org_id",
+            "computed": false,
+            "dimension": "org_id"
+          }
+        ],
+        "declaration": {
+          "range": {
+            "end": {
+              "character": 1,
+              "line": 13
+            },
+            "start": {
+              "character": 8,
+              "line": 11
+            }
+          },
+          "url": "<hammer>/qts/qts.malloy"
+        },
+        "givenDeclarations": [
+          {
+            "name": "ORG_ID",
+            "url": "<hammer>/qts/qts.malloy"
+          }
+        ],
+        "persist": {
+          "name": "qts_orders_all"
+        },
+        "persistSynonym": true,
+        "readTimeTerms": [
+          {
+            "at": [
+              {
+                "range": {
+                  "end": {
+                    "character": 15,
+                    "line": 12
+                  },
+                  "start": {
+                    "character": 9,
+                    "line": 12
+                  }
+                },
+                "url": "<hammer>/qts/qts.malloy"
+              },
+              {
+                "range": {
+                  "end": {
+                    "character": 25,
+                    "line": 12
+                  },
+                  "start": {
+                    "character": 18,
+                    "line": 12
+                  }
+                },
+                "url": "<hammer>/qts/qts.malloy"
+              }
+            ],
+            "code": "org_id = $ORG_ID",
+            "columns": [
+              "org_id"
+            ],
+            "givens": [
+              "ORG_ID"
+            ],
+            "kind": "given"
+          }
+        ],
+        "sourceID": "orders_all@<hammer>/qts/qts.malloy",
+        "sourceName": "orders_all",
+        "storedColumns": [
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "list_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "org_id",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "vis_all@<hammer>/qts/qts.malloy": {
+        "buildSourceName": "vis_all__mat",
+        "columns": [
+          {
+            "column": "list_id",
+            "computed": false,
+            "dimension": "list_id"
+          },
+          {
+            "column": "org_id",
+            "computed": false,
+            "dimension": "org_id"
+          },
+          {
+            "column": "user_id",
+            "computed": false,
+            "dimension": "user_id"
+          }
+        ],
+        "declaration": {
+          "range": {
+            "end": {
+              "character": 1,
+              "line": 18
+            },
+            "start": {
+              "character": 8,
+              "line": 16
+            }
+          },
+          "url": "<hammer>/qts/qts.malloy"
+        },
+        "givenDeclarations": [
+          {
+            "name": "ORG_ID",
+            "url": "<hammer>/qts/qts.malloy"
+          }
+        ],
+        "persist": {
+          "name": "qts_vis_all"
+        },
+        "persistSynonym": true,
+        "readTimeTerms": [
+          {
+            "at": [
+              {
+                "range": {
+                  "end": {
+                    "character": 15,
+                    "line": 17
+                  },
+                  "start": {
+                    "character": 9,
+                    "line": 17
+                  }
+                },
+                "url": "<hammer>/qts/qts.malloy"
+              },
+              {
+                "range": {
+                  "end": {
+                    "character": 25,
+                    "line": 17
+                  },
+                  "start": {
+                    "character": 18,
+                    "line": 17
+                  }
+                },
+                "url": "<hammer>/qts/qts.malloy"
+              }
+            ],
+            "code": "org_id = $ORG_ID",
+            "columns": [
+              "org_id"
+            ],
+            "givens": [
+              "ORG_ID"
+            ],
+            "kind": "given"
+          }
+        ],
+        "sourceID": "vis_all@<hammer>/qts/qts.malloy",
+        "sourceName": "vis_all",
+        "storedColumns": [
+          {
+            "name": "list_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "org_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "user_id",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "orders_all@<hammer>/qts/qts.malloy": {
@@ -106,7 +316,7 @@
         "freshness": null,
         "modelPath": "qts.malloy",
         "name": "orders_all",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
@@ -145,7 +355,7 @@
         "freshness": null,
         "modelPath": "qts.malloy",
         "name": "vis_all",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,

@@ -60,6 +60,12 @@ export interface CheckedModel {
    sourceInfos: Malloy.SourceInfo[];
    /** Non-fatal gate findings: the model still serves, the caller reports them. */
    warnings: GateLoadWarning[];
+   /**
+    * Each gated entry point's gate field paths, from its row-level probe:
+    * the gate compiled as a synthetic `where:`, so the columns it reads are
+    * exact (docs/inputs.md, §2). Read by the version's inferred contract.
+    */
+   gateUsage: Map<string, string[][]>;
 }
 
 /**
@@ -67,13 +73,15 @@ export interface CheckedModel {
  * `row-level-gate-unexpressible`, an inherited gate this entry point cannot
  * express, so it denies every request; `row-level-gate-reads-no-given`, a
  * gate that reads no given, a fixed predicate rather than an access rule;
- * `row-level-gate-negated-membership`, a gate that negates a membership test
- * (or nests too deeply to tell), which an empty given turns into match-all.
+ * `row-level-gate-negated-membership`, a gate that negates a membership test,
+ * which an empty given turns into match-all; `row-level-gate-unchecked`, a
+ * gate nested too deeply for that check to finish, so it was not made.
  */
 export const GATE_LOAD_WARNING_CODES = {
    entry_point_unexpressible: "row-level-gate-unexpressible",
    source_line_gate_no_given_reference: "row-level-gate-reads-no-given",
    source_line_gate_negated_membership: "row-level-gate-negated-membership",
+   source_line_gate_unchecked: "row-level-gate-unchecked",
 } as const;
 
 /** One non-fatal gate finding at load, as the package's warnings carry it. */
@@ -95,7 +103,11 @@ export async function extractCheckedModel(
    materializer: ModelMaterializer,
    compiled: MalloyModel,
    onFilterParseError?: (sourceName: string, err: unknown) => void,
+   /** `false` for a check that loads nothing (a compile), so the load's gate metrics count loads only. */
+   { recordMetrics = true }: { recordMetrics?: boolean } = {},
 ): Promise<CheckedModel> {
+   const rejected = recordMetrics ? recordRowLevelGateRejected : () => {};
+   const admitAll = recordMetrics ? recordAuthorizeAdmitAllGate : () => {};
    const modelDef = compiled._modelDef;
    // Malloy's `Model.givens` already collapses import inheritance.
    const malloyGivens = Array.from(compiled.givens.values());
@@ -104,10 +116,13 @@ export async function extractCheckedModel(
          ? malloyGivens.map((given) => malloyGivenToApi(given as MalloyGiven))
          : undefined;
 
+   // The model's `##` notes at every level of its import lineage.
+   const modelNotes = compiled.modelAnnotations.texts();
    const extracted = extractSourcesFromModelDef(
       modelDef,
       givens,
       onFilterParseError,
+      modelNotes,
    );
    const { sources, authorizeMap, authorizeOwnNotes } = extracted;
    // Now that each source's EFFECTIVE gate is known, say which givens each
@@ -124,7 +139,9 @@ export async function extractCheckedModel(
       extractQueriesFromModelDef(modelDef);
 
    // A retired route marker (e.g. `#(partition)`) is enforced by nothing.
-   assertNoRetiredRouteMarkers(collectRetiredRouteMarkers(modelDef));
+   assertNoRetiredRouteMarkers(
+      collectRetiredRouteMarkers(modelDef, modelNotes),
+   );
    // A misplaced `#(authorize)` (on a `query:` or a field) is enforced by
    // nothing and would fail OPEN.
    assertNoMisplacedAuthorizeAnnotations([
@@ -134,16 +151,14 @@ export async function extractCheckedModel(
    // Presence-based `authorizeOwnNotes`, not the attributed map: a refusal
    // must not narrow (see `extractSourcesFromModelDef`).
    const legacyStringGates = findLegacyStringGates(authorizeOwnNotes);
-   legacyStringGates.forEach(() =>
-      recordRowLevelGateRejected("legacy_string_gate"),
-   );
+   legacyStringGates.forEach(() => rejected("legacy_string_gate"));
    assertNoLegacyStringGate(legacyStringGates);
    assertAuthorizeGrammarValid(
       modelDef,
       authorizeMap,
       authorizeOwnNotes,
       computeGivenDeclaredTypes(givens),
-      (_sourceName, route) => recordAuthorizeAdmitAllGate(route),
+      (_sourceName, route) => admitAll(route),
       extracted.attributedAuthorizeOwnNotes,
    );
    // A `sql()` that embeds a gated source reads it with no gate enforced.
@@ -151,13 +166,14 @@ export async function extractCheckedModel(
    assertNoSqlEmbedsOfGatedSources(modelDef);
 
    const warnings: CheckedModel["warnings"] = [];
+   const gateUsage: CheckedModel["gateUsage"] = new Map();
    // Probe-compiles every entry point's gate, so an unknown given or field
    // fails at load, not on first request. An inherited gate this entry point
    // cannot express only warns: every query against it is denied.
    await validateAuthorizeProbes(materializer, {
       authorizeMap,
       authorizeOwnNotes: extracted.attributedAuthorizeOwnNotes,
-      onRowLevelGateRejected: recordRowLevelGateRejected,
+      onRowLevelGateRejected: rejected,
       onRowLevelGateUnexpressible: (sourceName, detail) => {
          warnings.push({
             sourceName,
@@ -169,6 +185,10 @@ export async function extractCheckedModel(
       // an inheritor; `modelDef.contents[sourceName]` is the struct the probe
       // was grafted onto.
       onOwnRowLevelConditionCompiled: (sourceName, condition, route) => {
+         gateUsage.set(sourceName, [
+            ...(gateUsage.get(sourceName) ?? []),
+            ...gateFieldPaths(condition.refSummary),
+         ]);
          const struct = modelDef.contents[sourceName];
          if (!struct || !isSourceDef(struct)) return;
          validateSourceLineGateGivenUsage(
@@ -177,9 +197,10 @@ export async function extractCheckedModel(
             struct,
             condition.refSummary as ExpandableRefSummary | undefined,
             condition.e,
+            compiled.givens,
             modelDef,
             (cause, detail) => {
-               recordRowLevelGateRejected(cause);
+               rejected(cause);
                warnings.push({
                   sourceName,
                   code: GATE_LOAD_WARNING_CODES[cause],
@@ -200,5 +221,21 @@ export async function extractCheckedModel(
       givens,
       sourceInfos: collectSourceInfos(modelDef),
       warnings,
+      gateUsage,
    };
+}
+
+/** The field paths a compiled gate condition's reference summary names. */
+function gateFieldPaths(refSummary: unknown): string[][] {
+   const usage = (refSummary as { fieldUsage?: unknown } | undefined)
+      ?.fieldUsage;
+   if (!Array.isArray(usage)) return [];
+   return usage
+      .map((u) => (u as { path?: unknown }).path)
+      .filter(
+         (p): p is string[] =>
+            Array.isArray(p) &&
+            p.length > 0 &&
+            p.every((s) => typeof s === "string"),
+      );
 }

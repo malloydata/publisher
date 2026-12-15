@@ -245,7 +245,12 @@ describe("access record goldens, one per decision path", () => {
       const { error, ...rest } = record;
       // A refused query compiled nothing for the caller: no source, gates,
       // decision or fieldsRead, only what the request named and the outcome.
-      expect(rest).toEqual({ ...RECORD, outcome: "denied_lock", status: 403 });
+      expect(rest).toEqual({
+         ...RECORD,
+         outcome: "denied_lock",
+         status: 403,
+         errorCode: "access_denied",
+      });
       expect(typeof error).toBe("string");
    });
 
@@ -256,6 +261,7 @@ describe("access record goldens, one per decision path", () => {
          ...RECORD,
          outcome: "denied_filter",
          status: 403,
+         errorCode: "access_denied",
       });
       expect(typeof error).toBe("string");
    });

@@ -7,9 +7,14 @@
  * A store is built (one configured package, one published over the API) and
  * stopped. Each case damages a copy of it, restarts without
  * `--initialize-storage`, and checks the boot refuses with DuckDB's own
- * reason instead of rebuilding over the file: PUBLISHER_INIT_FAILED, the
- * reason in /status `initError`, readiness 503, liveness 200, the process
- * still up, and publisher.db and its WAL byte-identical afterwards.
+ * reason instead of rebuilding over the file: PUBLISHER_INIT_FAILED with the
+ * reason and the ways to recover, the reason in /status `initError`,
+ * readiness 503, liveness 200, the process still up, and publisher.db and its
+ * WAL byte-identical afterwards.
+ *
+ * With `store.onUnusable: recreate` the same damage is set aside whole under
+ * `.unusable/` and the boot reaches ready on an empty store, loaded from the
+ * config as a first boot is.
  *
  * A missing or torn (truncated) WAL is not a case here, because it is not
  * refused: the boot applies the migrations again and reaches ready on an
@@ -44,6 +49,51 @@ const pkgFiles = (name: string, n: number) => ({
    "publisher.json": JSON.stringify({ name, version: "1.0.0" }),
    "model.malloy": `source: base is duckdb.sql("SELECT ${n} as n")\n`,
 });
+
+/** The header DuckDB writes before a WAL's first entry. */
+const WAL_HEADER_BYTES = 8;
+
+/**
+ * The entries of a DuckDB WAL: after its header, each is a `uint64` payload
+ * size, a `uint64` checksum of the payload, then the payload. Throws when
+ * the file does not read as that chain end to end, so a change to DuckDB's
+ * format fails here rather than damaging something else.
+ */
+function walEntries(
+   file: string,
+): { start: number; payload: number; size: number }[] {
+   const data = fs.readFileSync(file);
+   const entries: { start: number; payload: number; size: number }[] = [];
+   let at = WAL_HEADER_BYTES;
+   while (at < data.length) {
+      if (at + 16 > data.length) {
+         throw new Error(`${file}: a partial entry header at ${at}`);
+      }
+      const size = Number(data.readBigUInt64LE(at));
+      if (size === 0 || at + 16 + size > data.length) {
+         throw new Error(
+            `${file}: an entry at ${at} of ${size} bytes overruns the file`,
+         );
+      }
+      entries.push({ start: at, payload: at + 16, size });
+      at += 16 + size;
+   }
+   return entries;
+}
+
+/** The WAL entry nearest the middle of the file whose payload holds 32 bytes or more. */
+function middleEntry(file: string): {
+   start: number;
+   payload: number;
+   size: number;
+} {
+   const middle = fs.statSync(file).size / 2;
+   const candidates = walEntries(file).filter((e) => e.size >= 32);
+   if (candidates.length === 0) throw new Error(`${file}: no entry to damage`);
+   return candidates.reduce((best, e) =>
+      Math.abs(e.start - middle) < Math.abs(best.start - middle) ? e : best,
+   );
+}
 
 /** XOR `length` bytes of `file` at `offset`, so the bytes certainly change. */
 function flip(file: string, offset: number, length = 32): void {
@@ -96,8 +146,15 @@ const DAMAGES: Damage[] = [
    {
       name: "the WAL flipped mid-entry",
       reason: /Failure while replaying WAL file .*Corrupt WAL file/s,
-      apply: (db) =>
-         flip(wal(db), Math.floor(fs.statSync(wal(db)).size / 2), 64),
+      // Inside an entry's payload, which its checksum covers. Not at a fixed
+      // offset: one that lands on an entry's size field reads as a WAL torn
+      // there, which DuckDB replays up to and serves (the torn-WAL case
+      // above, not this one), and where the middle of the file falls moves
+      // with every byte the store writes, its paths included.
+      apply: (db) => {
+         const entry = middleEntry(wal(db));
+         flip(wal(db), entry.payload, 32);
+      },
    },
 ];
 
@@ -187,6 +244,10 @@ describe.skipIf(process.platform === "win32")(
                expect(outcome.state).toBe("init-failed");
                const line = (outcome as { line: string }).line;
                expect(line).toMatch(damage.reason);
+               expect(line).toContain("DuckDB cannot read it");
+               expect(line).toContain(
+                  "To recover: restore the whole backup set",
+               );
 
                const status = await get(server, "/api/v0/status");
                expect(status.status).toBe(200);
@@ -202,6 +263,78 @@ describe.skipIf(process.platform === "win32")(
             }
             // Not repaired, not reset, not replaced.
             expect(snapshot(root)).toEqual(damaged);
+         }, 200_000);
+      }
+
+      for (const damage of DAMAGES) {
+         it(`with store.onUnusable=recreate, says why, sets it aside and boots on an empty store: ${damage.name}`, async () => {
+            fs.rmSync(root, { recursive: true, force: true });
+            fs.cpSync(pristine, root, { recursive: true });
+            const db = path.join(root, "publisher.db");
+            await damage.prepare?.(db);
+            damage.apply(db);
+            const damagedDb = sha(db);
+            // The case that damages the log is only proven kept if the log is.
+            const damagedWal = fs.existsSync(wal(db))
+               ? sha(wal(db))
+               : undefined;
+
+            const server = await boot(root, {
+               env: { PUBLISHER_STORE_ON_UNUSABLE: "recreate" },
+            });
+            try {
+               expect((await settle(server)).state).toBe("ready");
+               const status = await get(server, "/api/v0/status");
+               expect(status.body.initError ?? null).toBeNull();
+               expect(server.output()).toContain("store_recreated");
+               expect(server.output()).toContain("DuckDB cannot read it");
+               expect(server.output()).toContain("Recreating it: set aside in");
+               // An empty store boots from the config: the configured package
+               // serves again, the one published over the API is gone.
+               expect(
+                  (
+                     await query(
+                        server,
+                        ENV,
+                        "cfgpkg",
+                        "model.malloy",
+                        "run: base -> { select: n }",
+                     )
+                  ).body,
+               ).toEqual([{ n: 1 }]);
+               const listing = await get(
+                  server,
+                  `/api/v0/environments/${ENV}/packages`,
+               );
+               expect(
+                  listing.body.map((p: { name: string }) => p.name),
+               ).toEqual(["cfgpkg"]);
+            } finally {
+               await server.stop();
+            }
+            // The damaged store is kept, whole, for an operator to look at.
+            const [moved] = fs.readdirSync(path.join(root, ".unusable"));
+            expect(
+               sha(path.join(root, ".unusable", moved, "publisher.db")),
+            ).toBe(damagedDb);
+            if (damagedWal !== undefined) {
+               expect(
+                  sha(path.join(root, ".unusable", moved, "publisher.db.wal")),
+               ).toBe(damagedWal);
+            }
+            // The package published over the API went with it, files and all.
+            expect(
+               fs.existsSync(
+                  path.join(
+                     root,
+                     ".unusable",
+                     moved,
+                     "publisher_data",
+                     ENV,
+                     "apipkg",
+                  ),
+               ),
+            ).toBe(true);
          }, 200_000);
       }
    },

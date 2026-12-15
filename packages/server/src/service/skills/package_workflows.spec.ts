@@ -37,7 +37,7 @@ import {
    SKILL_FILE_SKIPPED,
    SKILL_FINDING,
    SKILL_SET_NOT_SERVED,
-   SKILL_SETS_UNAVAILABLE,
+   SKILL_SETS_NOT_SERVED,
    SKILL_SHADOWED,
    WORKFLOW_NOT_SERVED,
    type PackageWorkflows,
@@ -448,7 +448,7 @@ describe("readPackageWorkflows", () => {
             expect(subjects(result, SKILL_SET_NOT_SERVED)).toHaveLength(100);
             expect(result.warnings).toHaveLength(101);
             expect(result.warnings[100]).toEqual({
-               code: SKILL_SETS_UNAVAILABLE,
+               code: SKILL_SETS_NOT_SERVED,
                message: result.declarationRefusal!,
                severity: "warn",
             });
@@ -474,7 +474,7 @@ describe("readPackageWorkflows", () => {
                const result = run();
                expect(result.warnings).toEqual([
                   {
-                     code: SKILL_SETS_UNAVAILABLE,
+                     code: SKILL_SETS_NOT_SERVED,
                      message: result.declarationRefusal!,
                      severity: "warn",
                   },
@@ -1239,7 +1239,7 @@ describe("readPackageWorkflows", () => {
          expect(result.warnings).toHaveLength(1);
          expectWarning(
             result.warnings,
-            SKILL_SETS_UNAVAILABLE,
+            SKILL_SETS_NOT_SERVED,
             undefined,
             reason,
          );
@@ -1339,7 +1339,7 @@ describe("readPackageWorkflows", () => {
          expect(result.warnings).toHaveLength(1);
          expectWarning(
             result.warnings,
-            SKILL_SETS_UNAVAILABLE,
+            SKILL_SETS_NOT_SERVED,
             undefined,
             "injected walk failure",
          );
@@ -3167,7 +3167,7 @@ describe("readPackageWorkflows", () => {
             expect(result.workflows.size).toBe(0);
             expect(result.sets.size).toBe(0);
             expect(result.warnings).toEqual([
-               { code: SKILL_SETS_UNAVAILABLE, severity: "warn", message },
+               { code: SKILL_SETS_NOT_SERVED, severity: "warn", message },
             ]);
             expect(result.declarationRefusal).toBe(message);
          },

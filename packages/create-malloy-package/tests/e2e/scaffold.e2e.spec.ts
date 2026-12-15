@@ -297,12 +297,12 @@ describe("generated project serves against a real server", () => {
          const status = await getJson<{
             materializationSummary?: {
                mode?: string;
-               counts?: { built?: number };
+               counts?: { bound?: number };
             };
          }>(`${pkgBase()}/status`);
-         // Simulated: counted built, with no table written.
+         // Simulated: counted bound, with no table written.
          expect(status.materializationSummary?.mode).toBe("simulated");
-         expect(status.materializationSummary?.counts?.built).toBe(1);
+         expect(status.materializationSummary?.counts?.bound).toBe(1);
       } finally {
          fs.writeFileSync(model, original);
          await getJson(`${pkgBase()}?reload=true`);

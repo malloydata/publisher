@@ -114,40 +114,47 @@ source: d2 is dbase extend {
 `;
    {
       const packages = planPackages({});
-      it("is refused at plan, upstream_table_unusable, as v1 refused it", async () => {
+      it("is planned over the base's table, its gate kept at read, as over any #(materialize) base", async () => {
+         // `#@ persist` on sbase and dbase is `#(materialize)`'s synonym: each
+         // rollup is planned over its base's table and its gate classified,
+         // as a rollup over a `#(materialize)` base's extension is.
          const { c } = await packages.plan(MODEL);
-         const plan = derivePackagePlan(c, null).plan;
+         const derived = derivePackagePlan(c, null);
+         const plan = derived.plan;
          const baseOf = (name: string) => name.split("__rollup__")[0];
-         // The ungated extension with only its own where: still plans.
          expect(
             Object.values(plan?.sources ?? {})
                .filter((s) => s.origin === "rollup")
-               .map((s) => baseOf(s.name)),
-         ).toEqual(["s1"]);
-         const refused = Object.values(plan?.refusedSources ?? {}).filter((r) =>
-            /__rollup__/.test(r.name),
-         );
-         expect(refused.map((r) => [baseOf(r.name), r.reason]).sort()).toEqual([
-            ["d2", "upstream_table_unusable"],
-            ["s2", "upstream_table_unusable"],
-            ["s3", "upstream_table_unusable"],
-            ["s4", "upstream_table_unusable"],
-         ]);
-         for (const r of refused) {
-            expect(r.message).toContain(
-               "its base reads a persisted upstream, and no build over its upstream",
-            );
-         }
-         // The warning v1 gave, once per refused rollup.
-         expect(
-            (c.annotationFindings ?? [])
-               .filter(
-                  (f) =>
-                     f.code === "rollup-not-built" &&
-                     f.refused?.reason === "upstream_table_unusable",
-               )
-               .map((f) => baseOf(f.subject ?? ""))
+               .map((s) => baseOf(s.name))
                .sort(),
+         ).toEqual(["d2", "s1", "s2", "s3", "s4"]);
+         expect(
+            Object.values(plan?.refusedSources ?? {}).filter((r) =>
+               /__rollup__/.test(r.name),
+            ),
+         ).toEqual([]);
+         // Each over its base's table, and each gated one keeping its gate
+         // at read (the ungated s1 has none to keep).
+         const nameOf = (id: string) => id.split("@")[0] as string;
+         expect(
+            Object.values(c.tables)
+               .filter((t) => t.kind === "rollup")
+               .map((t) => [
+                  baseOf(t.source.name),
+                  (
+                     t as { overStoredBase?: { upstreamSourceIDs?: string[] } }
+                  ).overStoredBase?.upstreamSourceIDs?.map(nameOf),
+               ])
+               .sort(),
+         ).toEqual([
+            ["d2", ["dbase"]],
+            ["s1", ["sbase"]],
+            ["s2", ["sbase"]],
+            ["s3", ["sbase"]],
+            ["s4", ["sbase"]],
+         ]);
+         expect(
+            derived.rollupsKeepingGates.map((id) => baseOf(nameOf(id))).sort(),
          ).toEqual(["d2", "s2", "s3", "s4"]);
       });
    }

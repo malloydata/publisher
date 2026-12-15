@@ -1,0 +1,5139 @@
+[
+  {
+    "text": "run: orders -> by_month",
+    "view": {
+      "source": "orders",
+      "view": "by_month",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "by_month",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "RUN: orders -> by_month",
+    "view": {
+      "source": "orders",
+      "view": "by_month",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "RUN"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "RUN",
+        "by_month"
+      ]
+    }
+  },
+  {
+    "text": "Run: q1",
+    "view": null,
+    "query": {
+      "query": "q1",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "Run"
+      ]
+    }
+  },
+  {
+    "text": "run: q1",
+    "view": null,
+    "query": {
+      "query": "q1",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: orders -> by_month;",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: q1;",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run:orders->by_month",
+    "view": {
+      "source": "orders",
+      "view": "by_month",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "by_month",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run:  orders -> by_month",
+    "view": {
+      "source": "orders",
+      "view": "by_month",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "by_month",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: orders  -> by_month",
+    "view": {
+      "source": "orders",
+      "view": "by_month",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "by_month",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run:\n  orders\n  ->\n  by_month\n",
+    "view": {
+      "source": "orders",
+      "view": "by_month",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "by_month",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: orders -> by_month\n",
+    "view": {
+      "source": "orders",
+      "view": "by_month",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "by_month",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": " run: orders -> by_month",
+    "view": {
+      "source": "orders",
+      "view": "by_month",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "by_month",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "# bar_chart\nrun: orders -> by_month",
+    "view": {
+      "source": "orders",
+      "view": "by_month",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "by_month",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "# bar_chart\nrun: q1",
+    "view": null,
+    "query": {
+      "query": "q1",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "##! experimental\nrun: orders -> by_month",
+    "view": {
+      "source": "orders",
+      "view": "by_month",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "by_month",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "-- c\nrun: orders -> v // x\n",
+    "view": {
+      "source": "orders",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: orders -> v -- c",
+    "view": {
+      "source": "orders",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "/* c */ run: q1",
+    "view": null,
+    "query": {
+      "query": "q1",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `orders` -> `by month`",
+    "view": {
+      "source": "orders",
+      "view": "by month",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "by month",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `orders` -> by_month",
+    "view": {
+      "source": "orders",
+      "view": "by_month",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "by_month",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\`b` -> `v`",
+    "view": {
+      "source": "a`b",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a`b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: ünï -> çødé",
+    "view": {
+      "source": "ünï",
+      "view": "çødé",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "ünï",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "çødé"
+      ]
+    }
+  },
+  {
+    "text": "run: `ünï` -> `çødé`",
+    "view": {
+      "source": "ünï",
+      "view": "çødé",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "ünï",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "çødé"
+      ]
+    }
+  },
+  {
+    "text": "run: orders.x -> v",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: orders -> j.v",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: j.q1",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: orders(p is 1) -> v",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: q1(p is 1)",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: q1()",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: orders -> by_month + { where: x = 1 }",
+    "view": {
+      "source": "orders",
+      "view": "by_month",
+      "refined": true,
+      "laterStages": 0,
+      "otherNames": [
+        "1",
+        "run",
+        "where",
+        "x"
+      ]
+    },
+    "query": null
+  },
+  {
+    "text": "run: orders -> by_month + { where: x ~ f'US' }",
+    "view": {
+      "source": "orders",
+      "view": "by_month",
+      "refined": true,
+      "laterStages": 0,
+      "otherNames": [
+        "f",
+        "run",
+        "where",
+        "x"
+      ]
+    },
+    "query": null
+  },
+  {
+    "text": "run: orders -> by_month + { where: x > 1 }",
+    "view": {
+      "source": "orders",
+      "view": "by_month",
+      "refined": true,
+      "laterStages": 0,
+      "otherNames": [
+        "1",
+        "run",
+        "where",
+        "x"
+      ]
+    },
+    "query": null
+  },
+  {
+    "text": "run: orders -> by_month -> { select: * }",
+    "view": {
+      "source": "orders",
+      "view": "by_month",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "select"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 2,
+      "otherNames": [
+        "by_month",
+        "run",
+        "select"
+      ]
+    }
+  },
+  {
+    "text": "run: orders -> by_month -> other",
+    "view": {
+      "source": "orders",
+      "view": "by_month",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "other",
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 2,
+      "otherNames": [
+        "by_month",
+        "other",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: q1 + { where: x = 1 }",
+    "view": null,
+    "query": {
+      "query": "q1",
+      "refined": true,
+      "laterStages": 0,
+      "otherNames": [
+        "1",
+        "run",
+        "where",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "run: q1 + { limit: 3 }",
+    "view": null,
+    "query": {
+      "query": "q1",
+      "refined": true,
+      "laterStages": 0,
+      "otherNames": [
+        "3",
+        "limit",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: q1 -> { select: * }",
+    "view": null,
+    "query": {
+      "query": "q1",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "select"
+      ]
+    }
+  },
+  {
+    "text": "run: q1 -> v",
+    "view": {
+      "source": "q1",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "q1",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "orders -> v",
+    "view": {
+      "source": "orders",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": []
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "q1",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: run -> v",
+    "view": {
+      "source": "run",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "run",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: run",
+    "view": null,
+    "query": {
+      "query": "run",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> run",
+    "view": {
+      "source": "s",
+      "view": "run",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: select -> index",
+    "view": {
+      "source": "select",
+      "view": "index",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "select",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "index",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `select` -> `index`",
+    "view": {
+      "source": "select",
+      "view": "index",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "select",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "index",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: source -> v",
+    "view": {
+      "source": "source",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "source",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: `source` -> v",
+    "view": {
+      "source": "source",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "source",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: `count` -> `all`",
+    "view": {
+      "source": "count",
+      "view": "all",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "count",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "all",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: a -> v\nrun: b -> w",
+    "view": {
+      "source": "b",
+      "view": "w",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "a",
+        "run",
+        "v"
+      ]
+    },
+    "query": {
+      "query": "b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a",
+        "run",
+        "v",
+        "w"
+      ]
+    }
+  },
+  {
+    "text": "run: q1\nrun: q2",
+    "view": null,
+    "query": {
+      "query": "q2",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "q1",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "source: x is locked\nrun: x -> v",
+    "view": {
+      "source": "x",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "is",
+        "locked",
+        "run",
+        "source",
+        "x"
+      ]
+    },
+    "query": {
+      "query": "x",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "is",
+        "locked",
+        "run",
+        "source",
+        "v",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "import 'x.malloy'\nrun: x -> v",
+    "view": {
+      "source": "x",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "import",
+        "run"
+      ]
+    },
+    "query": {
+      "query": "x",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "import",
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "query: q is a -> v\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "a",
+        "is",
+        "q",
+        "query",
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: orders -> by_month\n;",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: (q1)",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: (orders -> by_month)",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: orders -> { group_by: x }",
+    "view": null,
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "group_by",
+        "run",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "run: orders -> by_month + by_x",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: q1 + q2",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: duckdb.table('x') -> { select: * }",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: orders extend { dimension: y is 1 } -> by_month",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: orders -> `by_month`",
+    "view": {
+      "source": "orders",
+      "view": "by_month",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "by_month",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: 1abc -> v",
+    "view": {
+      "source": "1abc",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "1abc",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: `1abc` -> v",
+    "view": {
+      "source": "1abc",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "1abc",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: orders -> v\n-- trailing",
+    "view": {
+      "source": "orders",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: orders -> v; run: b -> w",
+    "view": {
+      "source": "b",
+      "view": "w",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "orders",
+        "run",
+        "v"
+      ]
+    },
+    "query": {
+      "query": "b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "orders",
+        "run",
+        "v",
+        "w"
+      ]
+    }
+  },
+  {
+    "text": "",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run:",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: ",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "select: 1",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: orders -> v\n# a\n",
+    "view": {
+      "source": "orders",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run:\torders\t->\tv",
+    "view": {
+      "source": "orders",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: orders -> v ",
+    "view": {
+      "source": "orders",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: orders - > v",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: orders -> v + {}",
+    "view": {
+      "source": "orders",
+      "view": "v",
+      "refined": true,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": null
+  },
+  {
+    "text": "run: q1 + {}",
+    "view": null,
+    "query": {
+      "query": "q1",
+      "refined": true,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: orders -> v {}",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "run: `orders` -> v + {}",
+    "view": {
+      "source": "orders",
+      "view": "v",
+      "refined": true,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": null
+  },
+  {
+    "text": "run: o -> v\nsource: s is o",
+    "view": {
+      "source": "o",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "is",
+        "o",
+        "run",
+        "s",
+        "source"
+      ]
+    },
+    "query": {
+      "query": "o",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "is",
+        "o",
+        "run",
+        "s",
+        "source",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "source: s is o\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "is",
+        "o",
+        "run",
+        "s",
+        "source"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "is",
+        "o",
+        "run",
+        "s",
+        "source",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: orders",
+    "view": null,
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: orders -> v",
+    "view": {
+      "source": "orders",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> orders",
+    "view": {
+      "source": "s",
+      "view": "orders",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "orders",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: orders -> orders",
+    "view": {
+      "source": "orders",
+      "view": "orders",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "orders",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "orders",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: select",
+    "view": null,
+    "query": {
+      "query": "select",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: select -> v",
+    "view": {
+      "source": "select",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "select",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> select",
+    "view": {
+      "source": "s",
+      "view": "select",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "select"
+      ]
+    }
+  },
+  {
+    "text": "run: select -> select",
+    "view": {
+      "source": "select",
+      "view": "select",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "select",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "select"
+      ]
+    }
+  },
+  {
+    "text": "run: index",
+    "view": null,
+    "query": {
+      "query": "index",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: index -> v",
+    "view": {
+      "source": "index",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "index",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> index",
+    "view": {
+      "source": "s",
+      "view": "index",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "index",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: index -> index",
+    "view": {
+      "source": "index",
+      "view": "index",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "index",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "index",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: run -> run",
+    "view": {
+      "source": "run",
+      "view": "run",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "run",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `source`",
+    "view": null,
+    "query": {
+      "query": "source",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `source`",
+    "view": {
+      "source": "s",
+      "view": "source",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "source"
+      ]
+    }
+  },
+  {
+    "text": "run: `source` -> `source`",
+    "view": {
+      "source": "source",
+      "view": "source",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "source",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "source"
+      ]
+    }
+  },
+  {
+    "text": "run: `count`",
+    "view": null,
+    "query": {
+      "query": "count",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `count` -> v",
+    "view": {
+      "source": "count",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "count",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `count`",
+    "view": {
+      "source": "s",
+      "view": "count",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "count",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `count` -> `count`",
+    "view": {
+      "source": "count",
+      "view": "count",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "count",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "count",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `all`",
+    "view": null,
+    "query": {
+      "query": "all",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `all` -> v",
+    "view": {
+      "source": "all",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "all",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `all`",
+    "view": {
+      "source": "s",
+      "view": "all",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "all",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `all` -> `all`",
+    "view": {
+      "source": "all",
+      "view": "all",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "all",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "all",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `Date`",
+    "view": null,
+    "query": {
+      "query": "Date",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `Date` -> v",
+    "view": {
+      "source": "Date",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "Date",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `Date`",
+    "view": {
+      "source": "s",
+      "view": "Date",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "Date",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `Date` -> `Date`",
+    "view": {
+      "source": "Date",
+      "view": "Date",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "Date",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "Date",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `my col`",
+    "view": null,
+    "query": {
+      "query": "my col",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `my col` -> v",
+    "view": {
+      "source": "my col",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "my col",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `my col`",
+    "view": {
+      "source": "s",
+      "view": "my col",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "my col",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `my col` -> `my col`",
+    "view": {
+      "source": "my col",
+      "view": "my col",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "my col",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "my col",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `gated-source`",
+    "view": null,
+    "query": {
+      "query": "gated-source",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `gated-source` -> v",
+    "view": {
+      "source": "gated-source",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "gated-source",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `gated-source`",
+    "view": {
+      "source": "s",
+      "view": "gated-source",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "gated-source",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `gated-source` -> `gated-source`",
+    "view": {
+      "source": "gated-source",
+      "view": "gated-source",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "gated-source",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "gated-source",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\`b`",
+    "view": null,
+    "query": {
+      "query": "a`b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\`b` -> v",
+    "view": {
+      "source": "a`b",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a`b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `a\\`b`",
+    "view": {
+      "source": "s",
+      "view": "a`b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a`b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\`b` -> `a\\`b`",
+    "view": {
+      "source": "a`b",
+      "view": "a`b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a`b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a`b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\\\`",
+    "view": null,
+    "query": {
+      "query": "a\\",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\\\` -> v",
+    "view": {
+      "source": "a\\",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a\\",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `a\\\\`",
+    "view": {
+      "source": "s",
+      "view": "a\\",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a\\",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\\\` -> `a\\\\`",
+    "view": {
+      "source": "a\\",
+      "view": "a\\",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a\\",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a\\",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\\\nb`",
+    "view": null,
+    "query": {
+      "query": "a\\nb",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\\\nb` -> v",
+    "view": {
+      "source": "a\\nb",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a\\nb",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `a\\\\nb`",
+    "view": {
+      "source": "s",
+      "view": "a\\nb",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a\\nb",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\\\nb` -> `a\\\\nb`",
+    "view": {
+      "source": "a\\nb",
+      "view": "a\\nb",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a\\nb",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a\\nb",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `çødé`",
+    "view": null,
+    "query": {
+      "query": "çødé",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `çødé` -> v",
+    "view": {
+      "source": "çødé",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "çødé",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `çødé`",
+    "view": {
+      "source": "s",
+      "view": "çødé",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "çødé"
+      ]
+    }
+  },
+  {
+    "text": "run: `çødé` -> `çødé`",
+    "view": {
+      "source": "çødé",
+      "view": "çødé",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "çødé",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "çødé"
+      ]
+    }
+  },
+  {
+    "text": "run: `注文`",
+    "view": null,
+    "query": {
+      "query": "注文",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `注文` -> v",
+    "view": {
+      "source": "注文",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "注文",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `注文`",
+    "view": {
+      "source": "s",
+      "view": "注文",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "注文"
+      ]
+    }
+  },
+  {
+    "text": "run: `注文` -> `注文`",
+    "view": {
+      "source": "注文",
+      "view": "注文",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "注文",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "注文"
+      ]
+    }
+  },
+  {
+    "text": "run: `1st`",
+    "view": null,
+    "query": {
+      "query": "1st",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `1st` -> v",
+    "view": {
+      "source": "1st",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "1st",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `1st`",
+    "view": {
+      "source": "s",
+      "view": "1st",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "1st",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `1st` -> `1st`",
+    "view": {
+      "source": "1st",
+      "view": "1st",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "1st",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "1st",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\nb`",
+    "view": null,
+    "query": {
+      "query": "a\nb",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\nb` -> v",
+    "view": {
+      "source": "a\nb",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a\nb",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `a\\nb`",
+    "view": {
+      "source": "s",
+      "view": "a\nb",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a\nb",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\nb` -> `a\\nb`",
+    "view": {
+      "source": "a\nb",
+      "view": "a\nb",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a\nb",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a\nb",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\tb`",
+    "view": null,
+    "query": {
+      "query": "a\tb",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\tb` -> v",
+    "view": {
+      "source": "a\tb",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a\tb",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `a\\tb`",
+    "view": {
+      "source": "s",
+      "view": "a\tb",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a\tb",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\tb` -> `a\\tb`",
+    "view": {
+      "source": "a\tb",
+      "view": "a\tb",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a\tb",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a\tb",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\rb`",
+    "view": null,
+    "query": {
+      "query": "a\rb",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\rb` -> v",
+    "view": {
+      "source": "a\rb",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a\rb",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `a\\rb`",
+    "view": {
+      "source": "s",
+      "view": "a\rb",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a\rb",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\rb` -> `a\\rb`",
+    "view": {
+      "source": "a\rb",
+      "view": "a\rb",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a\rb",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a\rb",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\u0001b`",
+    "view": null,
+    "query": {
+      "query": "a\u0001b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\u0001b` -> v",
+    "view": {
+      "source": "a\u0001b",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a\u0001b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `a\\u0001b`",
+    "view": {
+      "source": "s",
+      "view": "a\u0001b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a\u0001b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\\u0001b` -> `a\\u0001b`",
+    "view": {
+      "source": "a\u0001b",
+      "view": "a\u0001b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a\u0001b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a\u0001b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a b`",
+    "view": null,
+    "query": {
+      "query": "a b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a b` -> v",
+    "view": {
+      "source": "a b",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `a b`",
+    "view": {
+      "source": "s",
+      "view": "a b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a b` -> `a b`",
+    "view": {
+      "source": "a b",
+      "view": "a b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a b`",
+    "view": null,
+    "query": {
+      "query": "a b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a b` -> v",
+    "view": {
+      "source": "a b",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `a b`",
+    "view": {
+      "source": "s",
+      "view": "a b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a b` -> `a b`",
+    "view": {
+      "source": "a b",
+      "view": "a b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a -- b`",
+    "view": null,
+    "query": {
+      "query": "a -- b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a -- b` -> v",
+    "view": {
+      "source": "a -- b",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a -- b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `a -- b`",
+    "view": {
+      "source": "s",
+      "view": "a -- b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a -- b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a -- b` -> `a -- b`",
+    "view": {
+      "source": "a -- b",
+      "view": "a -- b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a -- b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a -- b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a // b`",
+    "view": null,
+    "query": {
+      "query": "a // b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a // b` -> v",
+    "view": {
+      "source": "a // b",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a // b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `a // b`",
+    "view": {
+      "source": "s",
+      "view": "a // b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a // b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a // b` -> `a // b`",
+    "view": {
+      "source": "a // b",
+      "view": "a // b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a // b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a // b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a /* b`",
+    "view": null,
+    "query": {
+      "query": "a /* b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a /* b` -> v",
+    "view": {
+      "source": "a /* b",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a /* b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `a /* b`",
+    "view": {
+      "source": "s",
+      "view": "a /* b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a /* b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a /* b` -> `a /* b`",
+    "view": {
+      "source": "a /* b",
+      "view": "a /* b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a /* b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a /* b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a # b`",
+    "view": null,
+    "query": {
+      "query": "a # b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a # b` -> v",
+    "view": {
+      "source": "a # b",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a # b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `a # b`",
+    "view": {
+      "source": "s",
+      "view": "a # b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a # b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a # b` -> `a # b`",
+    "view": {
+      "source": "a # b",
+      "view": "a # b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a # b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a # b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a'b`",
+    "view": null,
+    "query": {
+      "query": "a'b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a'b` -> v",
+    "view": {
+      "source": "a'b",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a'b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `a'b`",
+    "view": {
+      "source": "s",
+      "view": "a'b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a'b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a'b` -> `a'b`",
+    "view": {
+      "source": "a'b",
+      "view": "a'b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a'b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a'b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\"b`",
+    "view": null,
+    "query": {
+      "query": "a\"b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\"b` -> v",
+    "view": {
+      "source": "a\"b",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a\"b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `a\"b`",
+    "view": {
+      "source": "s",
+      "view": "a\"b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a\"b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a\"b` -> `a\"b`",
+    "view": {
+      "source": "a\"b",
+      "view": "a\"b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a\"b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a\"b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a{b`",
+    "view": null,
+    "query": {
+      "query": "a{b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a{b` -> v",
+    "view": {
+      "source": "a{b",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a{b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `a{b`",
+    "view": {
+      "source": "s",
+      "view": "a{b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a{b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a{b` -> `a{b`",
+    "view": {
+      "source": "a{b",
+      "view": "a{b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a{b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a{b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a;b`",
+    "view": null,
+    "query": {
+      "query": "a;b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a;b` -> v",
+    "view": {
+      "source": "a;b",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a;b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `a;b`",
+    "view": {
+      "source": "s",
+      "view": "a;b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a;b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a;b` -> `a;b`",
+    "view": {
+      "source": "a;b",
+      "view": "a;b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a;b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a;b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `run:`",
+    "view": null,
+    "query": {
+      "query": "run:",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `run:` -> v",
+    "view": {
+      "source": "run:",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "run:",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `run:`",
+    "view": {
+      "source": "s",
+      "view": "run:",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "run:"
+      ]
+    }
+  },
+  {
+    "text": "run: `run:` -> `run:`",
+    "view": {
+      "source": "run:",
+      "view": "run:",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "run:",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "run:"
+      ]
+    }
+  },
+  {
+    "text": "run: `a -> b`",
+    "view": null,
+    "query": {
+      "query": "a -> b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a -> b` -> v",
+    "view": {
+      "source": "a -> b",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a -> b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> `a -> b`",
+    "view": {
+      "source": "s",
+      "view": "a -> b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a -> b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `a -> b` -> `a -> b`",
+    "view": {
+      "source": "a -> b",
+      "view": "a -> b",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "a -> b",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a -> b",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: ``",
+    "view": null,
+    "query": {
+      "query": "",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `` -> v",
+    "view": {
+      "source": "",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> ``",
+    "view": {
+      "source": "s",
+      "view": "",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: `` -> ``",
+    "view": {
+      "source": "",
+      "view": "",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: ` `",
+    "view": null,
+    "query": {
+      "query": " ",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: ` ` -> v",
+    "view": {
+      "source": " ",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": " ",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "run",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "run: s -> ` `",
+    "view": {
+      "source": "s",
+      "view": " ",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        " ",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "run: ` ` -> ` `",
+    "view": {
+      "source": " ",
+      "view": " ",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "run"
+      ]
+    },
+    "query": {
+      "query": " ",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        " ",
+        "run"
+      ]
+    }
+  },
+  {
+    "text": "source: orders is t extend { dimension: x is 1 }",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: orders is t extend { dimension: x is 1 }\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "1",
+        "dimension",
+        "extend",
+        "is",
+        "orders",
+        "run",
+        "source",
+        "t",
+        "x"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "1",
+        "dimension",
+        "extend",
+        "is",
+        "orders",
+        "run",
+        "source",
+        "t",
+        "v",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "source: orders is t extend { dimension: x is 1 }\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "1",
+        "dimension",
+        "extend",
+        "is",
+        "orders",
+        "run",
+        "source",
+        "t",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "source: café is t extend { measure: n is count() }",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: café is t extend { measure: n is count() }\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "café",
+        "count",
+        "extend",
+        "is",
+        "measure",
+        "n",
+        "run",
+        "source",
+        "t"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "café",
+        "count",
+        "extend",
+        "is",
+        "measure",
+        "n",
+        "run",
+        "source",
+        "t",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "source: café is t extend { measure: n is count() }\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "café",
+        "count",
+        "extend",
+        "is",
+        "measure",
+        "n",
+        "run",
+        "source",
+        "t"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { dimension: größe is size }\nsource: u is s",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: s is t extend { dimension: größe is size }\nsource: u is s\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "dimension",
+        "extend",
+        "größe",
+        "is",
+        "run",
+        "s",
+        "size",
+        "source",
+        "t",
+        "u"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "dimension",
+        "extend",
+        "größe",
+        "is",
+        "run",
+        "s",
+        "size",
+        "source",
+        "t",
+        "u",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { dimension: größe is size }\nsource: u is s\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "dimension",
+        "extend",
+        "größe",
+        "is",
+        "run",
+        "s",
+        "size",
+        "source",
+        "t",
+        "u"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { dimension: aé: is 1 }",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: s is t extend { dimension: aé: is 1 }\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "1",
+        "aé",
+        "dimension",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "1",
+        "aé",
+        "dimension",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { dimension: aé: is 1 }\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "1",
+        "aé",
+        "dimension",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t"
+      ]
+    }
+  },
+  {
+    "text": "source: 注文 is t extend { measure: 件数 is count() }",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: 注文 is t extend { measure: 件数 is count() }\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "count",
+        "extend",
+        "is",
+        "measure",
+        "run",
+        "source",
+        "t",
+        "件数",
+        "注文"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "count",
+        "extend",
+        "is",
+        "measure",
+        "run",
+        "source",
+        "t",
+        "v",
+        "件数",
+        "注文"
+      ]
+    }
+  },
+  {
+    "text": "source: 注文 is t extend { measure: 件数 is count() }\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "count",
+        "extend",
+        "is",
+        "measure",
+        "run",
+        "source",
+        "t",
+        "件数",
+        "注文"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { where: x = 'a\nb' }\nsource: u is s",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: s is t extend { where: x = 'a\nb' }\nsource: u is s\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "a",
+        "b",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u",
+        "where",
+        "x"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a",
+        "b",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u",
+        "v",
+        "where",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { where: x = 'a\nb' }\nsource: u is s\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "a",
+        "b",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u",
+        "where",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { where: x = \"a\nb\" }\nsource: u is s",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: s is t extend { where: x = \"a\nb\" }\nsource: u is s\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "a",
+        "b",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u",
+        "where",
+        "x"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a",
+        "b",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u",
+        "v",
+        "where",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { where: x = \"a\nb\" }\nsource: u is s\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "a",
+        "b",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u",
+        "where",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "source: s is duckdb.sql(\"\"\"select 1 as x\"\"\")\nsource: u is s",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: s is duckdb.sql(\"\"\"select 1 as x\"\"\")\nsource: u is s\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "duckdb",
+        "is",
+        "run",
+        "s",
+        "source",
+        "sql",
+        "u"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "duckdb",
+        "is",
+        "run",
+        "s",
+        "source",
+        "sql",
+        "u",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "source: s is duckdb.sql(\"\"\"select 1 as x\"\"\")\nsource: u is s\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "duckdb",
+        "is",
+        "run",
+        "s",
+        "source",
+        "sql",
+        "u"
+      ]
+    }
+  },
+  {
+    "text": "source: s is duckdb.sql(\"\"\"select * from %{ t -> { select: x } } where 1 = 1\"\"\")\nsource: u is s",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: s is duckdb.sql(\"\"\"select * from %{ t -> { select: x } } where 1 = 1\"\"\")\nsource: u is s\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "duckdb",
+        "is",
+        "run",
+        "s",
+        "select",
+        "source",
+        "sql",
+        "t",
+        "u",
+        "x"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "duckdb",
+        "is",
+        "run",
+        "s",
+        "select",
+        "source",
+        "sql",
+        "t",
+        "u",
+        "v",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "source: s is duckdb.sql(\"\"\"select * from %{ t -> { select: x } } where 1 = 1\"\"\")\nsource: u is s\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "duckdb",
+        "is",
+        "run",
+        "s",
+        "select",
+        "source",
+        "sql",
+        "t",
+        "u",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "source: s is duckdb.sql(\"\"\"select '{' as x\"\"\")\nsource: u is s",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: s is duckdb.sql(\"\"\"select '{' as x\"\"\")\nsource: u is s\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "duckdb",
+        "is",
+        "run",
+        "s",
+        "source",
+        "sql",
+        "u"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "duckdb",
+        "is",
+        "run",
+        "s",
+        "source",
+        "sql",
+        "u",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "source: s is duckdb.sql(\"\"\"select '{' as x\"\"\")\nsource: u is s\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "duckdb",
+        "is",
+        "run",
+        "s",
+        "source",
+        "sql",
+        "u"
+      ]
+    }
+  },
+  {
+    "text": "source: `my-src` is t extend { dimension: `a b` is 1 }",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: `my-src` is t extend { dimension: `a b` is 1 }\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "1",
+        "a b",
+        "dimension",
+        "extend",
+        "is",
+        "my-src",
+        "run",
+        "source",
+        "t"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "1",
+        "a b",
+        "dimension",
+        "extend",
+        "is",
+        "my-src",
+        "run",
+        "source",
+        "t",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "source: `my-src` is t extend { dimension: `a b` is 1 }\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "1",
+        "a b",
+        "dimension",
+        "extend",
+        "is",
+        "my-src",
+        "run",
+        "source",
+        "t"
+      ]
+    }
+  },
+  {
+    "text": "source: `a\\`b` is t extend { dimension: `c\\`d` is 1 }\nsource: u is `a\\`b`",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: `a\\`b` is t extend { dimension: `c\\`d` is 1 }\nsource: u is `a\\`b`\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "1",
+        "a`b",
+        "c`d",
+        "dimension",
+        "extend",
+        "is",
+        "run",
+        "source",
+        "t",
+        "u"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "1",
+        "a`b",
+        "c`d",
+        "dimension",
+        "extend",
+        "is",
+        "run",
+        "source",
+        "t",
+        "u",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "source: `a\\`b` is t extend { dimension: `c\\`d` is 1 }\nsource: u is `a\\`b`\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "1",
+        "a`b",
+        "c`d",
+        "dimension",
+        "extend",
+        "is",
+        "run",
+        "source",
+        "t",
+        "u"
+      ]
+    }
+  },
+  {
+    "text": "source: `a\nb` is t\nsource: u is t",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: `a\nb` is t\nsource: u is t\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "a",
+        "b",
+        "is",
+        "run",
+        "source",
+        "t",
+        "u"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a",
+        "b",
+        "is",
+        "run",
+        "source",
+        "t",
+        "u",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "source: `a\nb` is t\nsource: u is t\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "a",
+        "b",
+        "is",
+        "run",
+        "source",
+        "t",
+        "u"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { where: x ~ f'a,b' }\nsource: u is s",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: s is t extend { where: x ~ f'a,b' }\nsource: u is s\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "extend",
+        "f",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u",
+        "where",
+        "x"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "extend",
+        "f",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u",
+        "v",
+        "where",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { where: x ~ f'a,b' }\nsource: u is s\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "extend",
+        "f",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u",
+        "where",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { where: x ~ r'a+' }\nsource: u is s",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: s is t extend { where: x ~ r'a+' }\nsource: u is s\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "extend",
+        "is",
+        "r",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u",
+        "where",
+        "x"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "extend",
+        "is",
+        "r",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u",
+        "v",
+        "where",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { where: x ~ r'a+' }\nsource: u is s\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "extend",
+        "is",
+        "r",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u",
+        "where",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "-- c\n// d\nsource: s is t // e\nsource: u is s -- f",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "-- c\n// d\nsource: s is t // e\nsource: u is s -- f\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "-- c\n// d\nsource: s is t // e\nsource: u is s -- f\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u"
+      ]
+    }
+  },
+  {
+    "text": "/* a\nb */ source: s is t\nsource: u is s",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "/* a\nb */ source: s is t\nsource: u is s\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "/* a\nb */ source: s is t\nsource: u is s\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t /* never closed\nsource: u is s",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: s is t /* never closed\nsource: u is s\nrun: s -> v",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: s is t /* never closed\nsource: u is s\nrun: q",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "#(doc) a doc\n# label\nsource: s is t\n## model\nsource: u is s",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "#(doc) a doc\n# label\nsource: s is t\n## model\nsource: u is s\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "#(doc) a doc\n# label\nsource: s is t\n## model\nsource: u is s\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { dimension: x is (1 }",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: s is t extend { dimension: x is (1 }\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "1",
+        "dimension",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "x"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "1",
+        "dimension",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "v",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { dimension: x is (1 }\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "1",
+        "dimension",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { dimension: x is 1 } }",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: s is t extend { dimension: x is 1 } }\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "1",
+        "dimension",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "x"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "1",
+        "dimension",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "v",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { dimension: x is 1 } }\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "1",
+        "dimension",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { where: x = 'a }",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: s is t extend { where: x = 'a }\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "a",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "where",
+        "x"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "a",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "v",
+        "where",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { where: x = 'a }\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "a",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "where",
+        "x"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { where: ts > @2021-01-01 10:00 }",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "source: s is t extend { where: ts > @2021-01-01 10:00 }\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "00",
+        "01",
+        "10",
+        "2021",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "ts",
+        "where"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "00",
+        "01",
+        "10",
+        "2021",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "ts",
+        "v",
+        "where"
+      ]
+    }
+  },
+  {
+    "text": "source: s is t extend { where: ts > @2021-01-01 10:00 }\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "00",
+        "01",
+        "10",
+        "2021",
+        "extend",
+        "is",
+        "run",
+        "s",
+        "source",
+        "t",
+        "ts",
+        "where"
+      ]
+    }
+  },
+  {
+    "text": "query: q is t -> { limit: 10 }",
+    "view": null,
+    "query": null
+  },
+  {
+    "text": "query: q is t -> { limit: 10 }\nrun: s -> v",
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "10",
+        "is",
+        "limit",
+        "q",
+        "query",
+        "run",
+        "t"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "10",
+        "is",
+        "limit",
+        "q",
+        "query",
+        "run",
+        "t",
+        "v"
+      ]
+    }
+  },
+  {
+    "text": "query: q is t -> { limit: 10 }\nrun: q",
+    "view": null,
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "10",
+        "is",
+        "limit",
+        "q",
+        "query",
+        "run",
+        "t"
+      ]
+    }
+  }
+]

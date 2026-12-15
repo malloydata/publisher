@@ -9,10 +9,7 @@ import type {
    Materialization,
    ResourceRepository,
 } from "../../storage/DatabaseInterface";
-import {
-   isLegacyFailedEntry,
-   type ManifestEntry,
-} from "../materialization/domain/types";
+import { type ManifestEntry } from "../materialization/domain/types";
 import { readRunHistory } from "./run_history";
 
 /**
@@ -230,7 +227,6 @@ export function newestIncrementalEntries(
       );
       const recorded: string[] = [];
       for (const [address, entry] of Object.entries(m.manifest!.entries!)) {
-         if (isLegacyFailedEntry(entry)) continue;
          const table = recordedTable(entry);
          recorded.push(table);
          if (
@@ -294,7 +290,7 @@ export function runStoreBindingResolverFor(
          packageName,
          reader.owned !== undefined ? { version: reader.owned } : undefined,
       );
-      const entries = storedServingEntries(runs, reader);
+      const entries = newestServingEntries(runs, reader);
       return runs.some((run) => isActiveRun(run.status))
          ? withoutPassedKeyChecks(entries)
          : entries;
@@ -317,25 +313,6 @@ function withoutPassedKeyChecks(
                  ) as ManifestEntry["contract"],
               },
       ]),
-   );
-}
-
-/**
- * The entries `reader` serves from the store: {@link newestServingEntries},
- * less any that records a failed source. Legacy tolerance, removable with
- * `ManifestEntry.error`: manifests from 0.0.245-0.0.246 record failed sources
- * among their entries, naming a table that was never created. Every read of
- * the store for serving or reuse goes through this one.
- */
-export function storedServingEntries(
-   runs: Materialization[],
-   reader: ServingReader,
-   excludeId?: string,
-): Record<string, ManifestEntry> {
-   return Object.fromEntries(
-      Object.entries(newestServingEntries(runs, reader, excludeId)).filter(
-         ([, entry]) => !isLegacyFailedEntry(entry),
-      ),
    );
 }
 

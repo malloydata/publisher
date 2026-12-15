@@ -14,6 +14,8 @@ import type {
 import type { BuildPlan } from "../domain/types";
 import {
    computeRootReaches,
+   indexedDataIdentity,
+   fieldsReadAny,
    indexReaches,
    indexReachesYielding,
    planStoresNothing,
@@ -166,6 +168,21 @@ describe("renderIndexes", () => {
       ).toBeNull();
    });
 
+   it("finds the declaring file of a source whose name holds @", () => {
+      // A backquoted name: `a@b` declared in m.malloy.
+      const atName = testSourceID("a@b", "p", "m.malloy");
+      expect(
+         render(
+            entry({ bound: [], reachable: [atName] }),
+            plan({
+               omittedFiles: [
+                  { file: testFileURL("p", "m.malloy"), reason: "x" },
+               ],
+            }),
+         ),
+      ).toBeNull();
+   });
+
    it("lists a reachable planned source (a #(materialize) table) and every rollup over the reach", () => {
       const e = entry({
          bound: [],
@@ -191,6 +208,40 @@ describe("renderIndexes", () => {
             rollupBases: { [R]: null },
          }),
       ).toEqual(["r1"]);
+   });
+
+   it("lists each planned extract whose address is a table the reach reads, and drops a refused one", () => {
+      const X = testSourceID("orders_q", "p", "m.malloy");
+      const Y = testSourceID("other_q", "p", "m.malloy");
+      const extract = (sourceID: string, address: string) => ({
+         ...planned({ [sourceID]: address })[sourceID],
+         connectionName: "pg",
+         extract: { address } as never,
+      });
+      const e = entry({
+         bound: [],
+         reachable: [],
+         tables: ["orders__x0123456789abcdef", "public_orders"],
+      });
+      const sources = {
+         [X]: extract(X, "orders__x0123456789abcdef"),
+         [Y]: extract(Y, "other__xfedcba9876543210"),
+         // A persist source whose address equals a table name is not an extract.
+         ...planned({ [A]: "public_orders" }),
+      };
+      expect(render(e, plan({ sources }))).toEqual([
+         "orders__x0123456789abcdef",
+      ]);
+      // Refused: no table, so no run changes the index through it.
+      expect(
+         render(
+            e,
+            plan({
+               sources: {},
+               refusedSources: { [X]: { reason: "extract_finding" } as never },
+            }),
+         ),
+      ).toEqual([]);
    });
 
    it("is null for an unknown reach, and sorts the entries by model, source and field", () => {
@@ -458,15 +509,16 @@ describe("the reach of each indexed source", () => {
 
 describe("planStoresNothing", () => {
    it("is true only for a derived plan with no stored source of any kind", () => {
-      expect(planStoresNothing(true, null, [], {})).toBe(true);
-      expect(planStoresNothing(true, plan(), [], {})).toBe(true);
-      expect(planStoresNothing(false, null, [], {})).toBe(false);
+      expect(planStoresNothing(true, null, [], {}, false)).toBe(true);
+      expect(planStoresNothing(true, plan(), [], {}, false)).toBe(true);
+      expect(planStoresNothing(false, null, [], {}, false)).toBe(false);
       expect(
          planStoresNothing(
             true,
             plan({ sources: planned({ [A]: "x" }) }),
             [],
             {},
+            false,
          ),
       ).toBe(false);
       expect(
@@ -475,6 +527,7 @@ describe("planStoresNothing", () => {
             plan({ refusedSources: { [A]: { reason: "x" } as never } }),
             [],
             {},
+            false,
          ),
       ).toBe(false);
       expect(
@@ -483,6 +536,7 @@ describe("planStoresNothing", () => {
             plan({ omittedSources: [{ sourceID: A } as never] }),
             [],
             {},
+            false,
          ),
       ).toBe(false);
       expect(
@@ -491,10 +545,117 @@ describe("planStoresNothing", () => {
             plan({ omittedFiles: [{ file: "m.malloy" } as never] }),
             [],
             {},
+            false,
          ),
       ).toBe(false);
       // A source skipped because its connection did not resolve.
-      expect(planStoresNothing(true, null, ["warehouse"], {})).toBe(false);
-      expect(planStoresNothing(true, null, [], { [R]: A })).toBe(false);
+      expect(planStoresNothing(true, null, ["warehouse"], {}, false)).toBe(
+         false,
+      );
+      expect(planStoresNothing(true, null, [], { [R]: A }, false)).toBe(false);
+      // An extract, planned or refused: an index reading it must be walked.
+      expect(planStoresNothing(true, null, [], {}, true)).toBe(false);
+   });
+});
+
+describe("the bound data an index reads", () => {
+   const wire = (
+      sourceName: string,
+      fieldName: string,
+      reads: string[] | null,
+   ) => ({
+      modelPath: "m.malloy",
+      sourceName,
+      fieldName,
+      sqlHash: "h",
+      requiredFilterDimensions: [],
+      readsSourceEntityIds: reads,
+   });
+   const field = (sourceName: string, fieldName: string) => ({
+      modelPath: "m.malloy",
+      sourceName,
+      fieldName,
+   });
+   const indexes = [
+      wire("orders_live", "region", ["orders__x1"]),
+      wire("cities", "name", []),
+      wire("blind", "f", null),
+   ];
+   const identities = new Map([
+      ["orders__x1", "g1"],
+      ["other__x2", "t1"],
+   ]);
+
+   it("is the identity of each bound table a dimension's entry lists, and empty for one that lists none", () => {
+      const live = indexedDataIdentity(
+         indexes,
+         identities,
+         field("orders_live", "region"),
+      );
+      expect(live).toBe(JSON.stringify([["orders__x1", "g1"]]));
+      expect(
+         indexedDataIdentity(
+            indexes,
+            new Map([...identities, ["orders__x1", "g2"]]),
+            field("orders_live", "region"),
+         ),
+      ).not.toBe(live);
+      // Another table's new data leaves it as it was.
+      expect(
+         indexedDataIdentity(
+            indexes,
+            new Map([...identities, ["other__x2", "t2"]]),
+            field("orders_live", "region"),
+         ),
+      ).toBe(live);
+      expect(
+         indexedDataIdentity(indexes, identities, field("cities", "name")),
+      ).toBe("");
+   });
+
+   it("is every bound table's for a dimension whose reach is not known: null, not listed, or no plan", () => {
+      const all = JSON.stringify([
+         ["orders__x1", "g1"],
+         ["other__x2", "t1"],
+      ]);
+      expect(
+         indexedDataIdentity(indexes, identities, field("blind", "f")),
+      ).toBe(all);
+      expect(indexedDataIdentity(indexes, identities, field("gone", "f"))).toBe(
+         all,
+      );
+      expect(
+         indexedDataIdentity(undefined, identities, field("cities", "name")),
+      ).toBe(all);
+      // A field the plan does not list reads what its source's entries do.
+      expect(
+         indexedDataIdentity(
+            indexes,
+            identities,
+            field("orders_live", "other"),
+         ),
+      ).toBe(JSON.stringify([["orders__x1", "g1"]]));
+   });
+
+   it("says whether new data reaches any field, by the rule its values are keyed on", () => {
+      const live = [field("orders_live", "region")];
+      const changed = (id: string) => new Set([id]);
+      expect(fieldsReadAny(indexes, live, changed("orders__x1"))).toBe(true);
+      expect(fieldsReadAny(indexes, live, changed("other__x2"))).toBe(false);
+      expect(
+         fieldsReadAny(
+            indexes,
+            [field("cities", "name")],
+            changed("orders__x1"),
+         ),
+      ).toBe(false);
+      // Unknown reach: a null entry, no entry (a fingerprint that did not
+      // compile), or no plan, reads every bound table.
+      for (const f of [field("blind", "f"), field("unlisted", "f")]) {
+         expect(fieldsReadAny(indexes, [f], changed("other__x2"))).toBe(true);
+      }
+      expect(fieldsReadAny(undefined, live, changed("other__x2"))).toBe(true);
+      expect(fieldsReadAny(indexes, [], changed("orders__x1"))).toBe(false);
+      expect(fieldsReadAny(indexes, live, new Set())).toBe(false);
    });
 });

@@ -252,8 +252,14 @@ describe("R4 harness drift: database tables agree with a real run", () => {
             `SELECT table_name FROM information_schema.tables WHERE table_name LIKE '${prefix}%' ORDER BY table_name`,
          )
       ).rows as { table_name: string }[];
-      expect(found.map((t) => t.table_name).length).toBe(1);
-      return found[0].table_name;
+      // The harness names a table `<prefix><index>`, and LIKE reads `_` as
+      // any one character: `r4_by_cat__` also matches `r4_by_cat_v1_1`.
+      const stem = prefix.replace(/_+$/, "");
+      const named = found
+         .map((t) => t.table_name)
+         .filter((n) => new RegExp(`^${stem}_\\d+$`).test(n));
+      expect(named.length).toBe(1);
+      return named[0];
    }
 
    async function serviceRows(table: string): Promise<Row[]> {

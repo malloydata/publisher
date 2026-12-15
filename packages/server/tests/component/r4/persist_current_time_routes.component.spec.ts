@@ -5,8 +5,9 @@
  * Which stored relations that read the current time build as of their
  * build, and which are still refused (`current_time`), through the real
  * package path with PUBLISHER_MATERIALIZE on. Ungated v1 `#@ persist`
- * sources, persisted views and persisted named queries build, serve from
- * their tables and carry a `persist-reads-current-time` warning. A source
+ * sources (read as `#(materialize)`), persisted views and persisted named
+ * queries build, serve from their tables and carry a `*-reads-current-time`
+ * warning. A source
  * with its own row-level gate, a persisted view over a gated source, and a
  * grant table a gated source joins are refused, and answer live.
  */
@@ -124,10 +125,17 @@ describe("stored relations that read the current time, by route", () => {
       Object.values(fixture.pkg.getBuildPlan()?.refusedSources ?? {}).find(
          (r) => r.name === name,
       )?.reason;
+   // A source's `#@ persist` is `#(materialize)`'s synonym, and warns as
+   // `#(materialize)` does; a view or query's keeps its own code.
+   const SOURCES = new Set(["recent", "gated_recent"]);
    const asOfBuild = (subject: string) =>
       fixture.warnings.find(
          (w) =>
-            w.subject === subject && w.code === "persist-reads-current-time",
+            w.subject === subject &&
+            w.code ===
+               (SOURCES.has(subject)
+                  ? "materialize-reads-current-time"
+                  : "persist-reads-current-time"),
       );
 
    it("builds an ungated source, view and query, each with a warning", () => {
@@ -250,7 +258,7 @@ describe("stored relations that read the current time, by route", () => {
    it("refuses a grant table a gated source joins as current_time", () => {
       expect(refusedReason("grants")).toBe("current_time");
       const warning = fixture.warnings.find(
-         (w) => w.subject === "grants" && w.code === "persist-not-built",
+         (w) => w.subject === "grants" && w.code === "materialize-not-built",
       );
       expect(warning?.message).toContain("feed an access decision");
    });

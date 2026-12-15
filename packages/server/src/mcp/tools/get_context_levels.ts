@@ -35,6 +35,7 @@ import {
    readPackageCatalog,
    type CatalogEnvironment,
 } from "../../retrieval/model/package_catalog";
+import { isBuiltinEnvironment } from "../../service/logs/builtin_environment";
 
 export type LevelOutcome =
    /** A listing of environments or packages, answered here. */
@@ -531,9 +532,17 @@ export async function resolveLevel(
    }
 
    const withPackages = catalog.filter((e) => served(e).length > 0);
-   const total = withPackages.reduce((n, e) => n + served(e).length, 0);
+   // The built-in logs environment is the server's record of itself, not
+   // data it was set up to serve, so it never stops the one environment or
+   // package that is from being entered. It is still listed.
+   const dataEnvironments = withPackages.filter(
+      (e) => !isBuiltinEnvironment(e.name),
+   );
+   const choices =
+      dataEnvironments.length > 0 ? dataEnvironments : withPackages;
+   const total = choices.reduce((n, e) => n + served(e).length, 0);
    if (total === 1) {
-      return enter(withPackages[0], "This server serves one package", catalog);
+      return enter(choices[0], "This server serves one package", catalog);
    }
    if (searching) {
       if (total === 0) {
@@ -546,8 +555,8 @@ export async function resolveLevel(
       }
       return listPackages(withPackages, catalog, { unscopedSearch: true });
    }
-   if (withPackages.length === 1) {
-      const env = withPackages[0];
+   if (choices.length === 1) {
+      const env = choices[0];
       return listPackages([env], catalog, {
          entered: `Only environment ${env.name} has packages that loaded, so this lists its packages. Name it in environment from now on.`,
       });

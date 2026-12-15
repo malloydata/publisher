@@ -69,6 +69,10 @@ export interface MetricsHarness {
     * fired for this gauge yet.
     */
    collectGauge(name: string): Promise<number | undefined>;
+   /** Force a collection cycle and return each data point of the named gauge with its attributes. */
+   collectGaugePoints(
+      name: string,
+   ): Promise<{ attributes: Record<string, unknown>; value: number }[]>;
    /**
     * Force a collection cycle and return the aggregate `count`/`sum` across all
     * data points for the named histogram (optionally scoped to one label set).
@@ -80,6 +84,8 @@ export interface MetricsHarness {
    ): Promise<{ count: number; sum: number; boundaries: number[] }>;
    /** The attribute set of every data point recorded for the named metric. */
    collectAttributes(name: string): Promise<Record<string, unknown>[]>;
+   /** The help text (OTel description) of the named metric, once it has recorded a point. */
+   collectDescription(name: string): Promise<string | undefined>;
    /**
     * Every counter's sum and every histogram's count recorded so far, by
     * `<name>{<attributes as JSON>}`: a snapshot of the whole registry, for a
@@ -167,6 +173,17 @@ export async function startMetricsHarness(): Promise<MetricsHarness> {
                ),
          );
       },
+      async collectDescription(name: string) {
+         const result = await reader.collect();
+         for (const scope of result.resourceMetrics.scopeMetrics) {
+            for (const metric of scope.metrics) {
+               if (metric.descriptor.name === name) {
+                  return metric.descriptor.description;
+               }
+            }
+         }
+         return undefined;
+      },
       async collectAll(): Promise<Record<string, number>> {
          const result = await reader.collect();
          const out: Record<string, number> = {};
@@ -202,6 +219,22 @@ export async function startMetricsHarness(): Promise<MetricsHarness> {
             }
          }
          return undefined;
+      },
+      async collectGaugePoints(name: string) {
+         const result = await reader.collect();
+         return result.resourceMetrics.scopeMetrics.flatMap((scope) =>
+            scope.metrics
+               .filter((metric) => metric.descriptor.name === name)
+               .flatMap((metric) =>
+                  metric.dataPoints.map((dp) => ({
+                     attributes: (dp.attributes ?? {}) as Record<
+                        string,
+                        unknown
+                     >,
+                     value: dp.value as number,
+                  })),
+               ),
+         );
       },
       async shutdown(): Promise<void> {
          await reader.shutdown();

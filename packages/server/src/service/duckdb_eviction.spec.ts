@@ -672,7 +672,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
             (error.mock.calls as unknown[][]).map(
                ([, meta]) => (meta as { code?: string } | undefined)?.code,
             ),
-         ).not.toContain("duckdb_connection_unrecoverable");
+         ).not.toContain("duckdb_instance_unrecoverable");
       } finally {
          setup.restore();
          error.mockRestore();
@@ -1225,7 +1225,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
             ),
          ).toHaveLength(1);
          expect(codes.map((meta) => meta?.code)).not.toContain(
-            "duckdb_connection_unrecoverable",
+            "duckdb_instance_unrecoverable",
          );
 
          // Later requests of the generation build no instance and rerun nothing.

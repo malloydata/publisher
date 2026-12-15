@@ -70,7 +70,6 @@ export const DRIVELESS_FILE_URL_BASELINE = [
    "packages/server/src/service/malloy_text.spec.ts",
    "packages/server/src/service/managed_catalog_scope_postgres.spec.ts",
    "packages/server/src/service/materialization/admission_parity.spec.ts",
-   "packages/server/src/service/materialization/database_table_unread.spec.ts",
    "packages/server/src/service/materialization/dialect_capabilities_characterization.spec.ts",
    "packages/server/src/service/materialization/domain/column_contract.spec.ts",
    "packages/server/src/service/materialization/domain/same_catalog_build.spec.ts",

@@ -21,7 +21,7 @@ import {
 } from "../../../errors";
 import { classifyRunFailure, failedRunManifestOf } from "./build_failure_class";
 import { logger } from "../../../logger";
-import { redactPgSecrets, redactStorageUrls } from "../../../pg_helpers";
+import { redactSecrets } from "../../../redaction";
 import {
    Materialization,
    MaterializationUpdate,
@@ -350,6 +350,19 @@ export class RunLifecycle {
       );
    }
 
+   /**
+    * Runs this process is running now, each from the moment it is handed to
+    * {@link runInBackground} until it settles: what the memory governor's
+    * stuck rule reads, so an extract-only run and a run still claiming its
+    * tables count too.
+    */
+   get runsInFlight(): number {
+      // A create counts from its registration, before its first await, too.
+      // One handed off and not yet `done` is counted twice for a moment,
+      // which the governor's "anything in flight" test does not mind.
+      return this.runningAbortControllers.size + this.creating.size;
+   }
+
    runInBackground(
       id: string,
       run: (signal: AbortSignal) => Promise<void>,
@@ -367,10 +380,9 @@ export class RunLifecycle {
          .catch(async (err) => {
             // Per-source failures arrive already redacted. A whole-run throw has
             // no connection to redact against but can still echo a DSN, so
-            // redactPgSecrets (which needs none) is the floor for log and record.
-            // No storage path (a bucket, an organization's data path) on the
-            // record either: it is read back by callers.
-            const message = redactStorageUrls(redactPgSecrets(errMessage(err)));
+            // redactSecrets (which needs none) is the floor for log and record,
+            // storage paths included: the record is read back by callers.
+            const message = redactSecrets(errMessage(err));
             const cancelled = abortController.signal.aborted;
             const next = cancelled ? "CANCELLED" : "FAILED";
             const code = errorCodeOf(err);

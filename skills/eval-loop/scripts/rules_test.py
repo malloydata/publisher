@@ -131,6 +131,37 @@ class TableAnnotations(unittest.TestCase):
             "`#(preaggregate)` on measure `n`: it is retired, and fails the load. "
             "Fix: `#(rollup) grain=[...]`."])
 
+    def test_every_preaggregate_spelling_is_retired_and_clears_nothing(self):
+        model = ("source: m is bq.table('g') extend {\n  #@ preaggregate grain=[\"d\"]\n"
+                 "  #@ -preaggregate\n  measure: n is count()\n  #@ - preaggregate\n"
+                 "  measure: k is count()\n}\n")
+        got = [(a["tag"], a["line"], a["name"]) for a in rules.table_annotations(model)]
+        self.assertEqual(got, [("#@ preaggregate", 2, "n"), ("#@ preaggregate", 3, "n"),
+                               ("#@ preaggregate", 5, "k")])
+        self.assertEqual(len(rules.check_annotations("", model)["refused"]), 3)
+
+    def test_preaggregate_as_a_value_is_no_key(self):
+        model = ("source: s is bq.table('s')\n#@ name=preaggregate tags=[a, preaggregate]\n"
+                 "query: q is s -> { select: * }\n#@ x.preaggregate=1\nquery: r is s -> { select: * }\n")
+        got = [(a["tag"], a["name"]) for a in rules.table_annotations(model)]
+        self.assertEqual(got, [("#@ preaggregate", "r")])
+
+    def test_a_closer_with_trailing_text_ends_the_block(self):
+        model = ('#|(materialize)\n  name="t"\n|# // end\nsource: s is bq.table(\'s\')\n'
+                 '  #|(materialize)\n  name="u"\n|# not at the column\n  |#\n  source: t is bq.table(\'t\')\n')
+        got = [(a["tag"], a["name"], a["payload"]) for a in rules.table_annotations(model)]
+        self.assertEqual(got, [("#(materialize)", "s", 'name="t"'),
+                               ("#(materialize)", "t", 'name="u"\n|# not at the column')])
+
+    def test_a_setting_added_inside_a_block_note_is_added(self):
+        before = '#|(materialize)\n  name="t"\n|#\nsource: s is bq.table(\'s\')\n'
+        after = '#|(materialize)\n  name="t"\n  storage="lake"\n|#\nsource: s is bq.table(\'s\')\n'
+        got = rules.check_annotations(before, after)
+        self.assertEqual([a["tag"] for a in got["added"]], ["#(materialize)"])
+        self.assertEqual(len(got["refused"]), 1)
+        self.assertIn("`storage=`", got["refused"][0])
+        self.assertEqual(rules.check_annotations(after, after)["refused"], [])
+
     def test_storage_in_doc_prose_is_not_a_setting(self):
         got = rules.check_annotations("", '#(materialize)\n#(doc) we dropped storage="lake"\n'
                                           "source: s is t\n")

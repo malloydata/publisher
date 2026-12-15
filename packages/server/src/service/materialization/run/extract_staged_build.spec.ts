@@ -24,7 +24,8 @@ import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import type { ManifestEntry } from "../domain/types";
 import { SUBSELECTS, type SqlSubselect } from "../subselect";
-import { buildExtracts, type ExtractBuildContext } from "./extract_build";
+import { type ExtractBuildContext } from "./extract_build";
+import { buildExtracts } from "../../../test_helpers/extract_builds";
 
 let lake: FileLake;
 let duck: DuckDBConnection;
@@ -81,6 +82,7 @@ function planned(name: string, type: string): PlannedExtract {
       sourceID: `${name}@a.malloy`,
       target: `credible.${name}`,
       connection: "credible",
+      table: `${name}`,
       address,
       queryName: name,
       modelPath: "a.malloy",
@@ -121,7 +123,7 @@ async function build(
                   ? {
                        mode: "incremental" as const,
                        base: {
-                          generation: base.extract!.generation,
+                          generation: base.generation!,
                           entry: base,
                        },
                     }
@@ -235,7 +237,8 @@ describe("a staged build's check columns", () => {
          ),
       );
       expect(failed.failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          reason: "chk holds 2",
       });
    });
@@ -487,7 +490,8 @@ describe("a staged build of a DuckDB origin, with its exact read", () => {
          originReads: undefined,
       });
       expect(failed.failure).toMatchObject({
-         code: "extract-precision-lost",
+         code: "extract_finding",
+         extractFinding: { code: "extract-precision-lost" },
          reason:
             "days.d holds infinity on duck, a DATE that is infinite; the extract stores finite dates and timestamps",
          retryable: false,

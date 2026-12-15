@@ -73,6 +73,8 @@ there for the primitive, then follow the application you need.
 | [security-posture.md](security-posture.md)         | Understand what Publisher does and does not defend against, before deploying it or adding a feature.   |
 | [annotation-rules.md](annotation-rules.md)         | The rules every annotation Publisher reads follows: prefix, casing, keys and values, what a code's suffix means, line base, placement. |
 | [check-format.md](check-format.md)                 | The one format every checker (`publisher --check`, and the proposed dbt and test commands) reports findings in. |
+| [inputs.md](inputs.md)                             | Proposed: how a source's data is supplied. Interfaces, providers (fixtures, dbt, ingest, extracts, environment bindings) and one resolution order. |
+| [ingest-design.md](ingest-design.md)               | Proposed: pull a dlt stream into one table with `#(pipeline) dlt=`, built by a dlt child Publisher starts; the `dlt-sync` skill writes the same table. |
 
 ## Deploy & operate
 
@@ -82,11 +84,15 @@ there for the primitive, then follow the application you need.
 | [local-state.md](local-state.md)                           | What a server keeps on disk, and what a crash or restart does.                                                                                                                                           |
 | [connections.md](connections.md)                           | Connect BigQuery, Snowflake, Postgres, DuckDB, and more.                                                                                                                                                 |
 | [materialization.md](materialization.md)                   | Persist Malloy sources into tables — the publish-gate rules, on-demand + scheduled builds, the `malloy-pub` CLI, and standalone-vs-hosted behavior.                                                      |
-| [extracts.md](extracts.md)                                 | In development: a query's rows copied into a managed database and read in place of the origin, never live; how readers bind and how tables are named.                                                    |
+| [extracts.md](extracts.md)                                 | A query's rows copied into a managed database and read in place of the origin, never live; how readers bind and how tables are named.                                                                    |
 | [materialization-v2-plan.md](materialization-v2-plan.md)   | The implementation plan for materialization v2 — `#(materialize)`, `#(rollup)`, routed views, the path report, telemetry and consistency — by phase.                                               |
+| [upgrading-to-0.23.md](upgrading-to-0.23.md) | Upgrade to 0.23.0: what fails the load or warns, which API values changed, and what operators do, by who has to act. |
+| [upgrading-to-0.24.md](upgrading-to-0.24.md) | Upgrade to 0.24.0: which requests now answer 400, which response fields changed, and which configurations fail at startup, by who has to act. |
+| [upgrading-to-0.25.md](upgrading-to-0.25.md) | Upgrading to 0.25 (0.25.0 and the 0.25.1 patch): `#@ persist` on a source read as `#(materialize)`; what a model now builds, refuses or warns, which statuses, materialization values and response fields changed, which configurations fail at load, the DuckDB memory defaults, and what operators do, by who has to act. |
 | [materialization-migration.md](materialization-migration.md) | Moving from `#@ persist` and the retired `#@ preaggregate` to v2's `#(materialize)` and `#(rollup)`: each v1 form, its v2 form, and which work today (v2 is always on). |
 | [preaggregation.md](preaggregation.md)                     | Roll a measure up to a coarse grain with `#(rollup)` so covered queries read a small table — what can be pre-aggregated, what routes, and what it costs.                                                |
 | [query-metadata.md](query-metadata.md)                     | Tag the statements Publisher sends so the backend's own reporting can attribute them — layers, the contract, and correlating an API call with a backend query. Off unless `PUBLISHER_QUERY_METADATA_ENABLED=on`. |
+| [database-sessions.md](database-sessions.md) | Partly built, in review: one session budget per database, reused sessions, login-rate limits, admission by lane, and retries that back off under pressure. |
 | [ducklake.md](ducklake.md)                                 | Attach a DuckLake catalog (read-only), understand catalog-format compatibility, and run offline / air-gapped.                                                                                            |
 | [theming.md](theming.md)                                   | Customize colors, fonts, and light/dark mode.                                                                                                                                                            |
 | [configuration.md](configuration.md)                       | Look up an env var / CLI flag, or tune the OOM guards.                                                                                                                                                   |
@@ -106,6 +112,21 @@ there for the primitive, then follow the application you need.
 | [dashboard-builder-plan.md](dashboard-builder-plan.md)         | _Plan:_ reports and their builder — what is built, how the builder is put together, how it compares with the state of the art, and the improvements still to make, in order. |
 | [reports-design.md](reports-design.md)                         | _Design doc:_ dashboards and notebooks as one document type, the report, with a linear or grid layout, anywhere in a package.                                                |
 | [bi-direct-access.md](bi-direct-access.md)                     | _Design proposal, nothing shipped:_ letting BI tools (Power BI, Tableau, Looker, Omni) read the tables in Publisher's managed DuckLake storage through a read-only Postgres-wire sidecar that enforces each table's gates inside DuckDB: options, enforcement, the storage boundary, the policy document, naming, phases. |
+| [testing-design.md](testing-design.md)                         | _Design proposal, nothing shipped:_ testing a Malloy package at parity with dbt — hermetic fixture tests, `#(test)` queries, field data tests, contracts — and how it lines up with the dbt roadmap and extracts. |
+
+## Design (proposed)
+
+Skeletons, nothing shipped: each records what is decided elsewhere and lists the open decisions.
+
+| Doc | Read it when you want to… |
+| --- | --- |
+| [freshness.md](freshness.md) | Freshness and scheduling: what 0.25.0 does, the planned freshness design v1, and where they differ. |
+| [build-runner.md](build-runner.md) | See the proposed build runner: a Publisher started for exactly one build, which never serves queries. |
+| [materialization-architecture.md](materialization-architecture.md) | See the runtime contracts every built table shares (plan, instruction, run, manifest, status, serve verdict) and where today's code departs from them. |
+| [binding-unification-design.md](binding-unification-design.md) | See how stored tables and extracts converge on one binding decision at the query pin and one relation map at SQL generation, and the PR that removes each remaining duplicate. |
+| [semantic-interop.md](semantic-interop.md) | See how other semantic layers (MetricFlow, Apache Ossie, Snowflake semantic views, Databricks metric views) import into Malloy, reconcile, and export back. |
+| [external-pipelines.md](external-pipelines.md) | See the contract every pipeline Publisher runs out of process shares (dlt ingest and dbt): one child process per run, its framing, secrets, identity and cancel. |
+| [dbt.md](dbt.md) | See how Publisher runs dbt-core as a pipeline origin beside dlt, or accepts an external dbt run: in place by default, generations opt-in. |
 
 ## Full public docs
 

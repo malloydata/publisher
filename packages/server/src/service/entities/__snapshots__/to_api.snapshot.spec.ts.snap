@@ -89,6 +89,7 @@ exports[`the rich package's entities 1`] = `
           ],
           "sqlHash": "1453f39c88a6b5c983b92efc53393d35d2c858e512288f6e56301ebc0427283c",
         },
+        "indexPolicy": {},
         "kind": "dimension",
         "name": "channel_upper",
         "source": "orders",
@@ -112,6 +113,7 @@ exports[`the rich package's entities 1`] = `
           ],
           "sqlHash": "a709202a4bd666be894ba414cee171d2a55241162b97eb4f3bd4010dfa4941c7",
         },
+        "indexPolicy": {},
         "kind": "dimension",
         "name": "region_label",
         "source": "orders",
@@ -867,7 +869,7 @@ exports[`the surface package's entities 1`] = `
     ],
     "sources": [
       {
-        "agentHidden": true,
+        "agentHidden": false,
         "authorize": [
           {
             "expression": "false",
@@ -881,7 +883,7 @@ exports[`the surface package's entities 1`] = `
         "queryable": false,
       },
       {
-        "agentHidden": true,
+        "agentHidden": false,
         "joinOnly": false,
         "modelPath": "base.malloy",
         "name": "open_orders",

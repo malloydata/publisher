@@ -26,6 +26,11 @@ before measuring, and say which and why:
 
   `count` comes out as runs a day, from the rows' timestamps; rows with no
   time need `--days <the window>`.
+  On a Publisher on this machine with the logs store, `workload_from_logs.py
+  --package <target> --publisher http://localhost:<port>` reads its `logs`
+  package instead. The store keeps no query text, so only named queries and
+  views come through; for ad-hoc queries read its log at debug level with
+  `--publisher-log`.
 
   The window is chosen as in `sample-logs` step 2.
 - **A written workload**: `workload.jsonl` in the history package, written by a
@@ -49,17 +54,19 @@ set's `eval.toml` records their yes (`[performance] replay_approved =
 true`). A smaller written workload (`R measure --workload <file>`) runs
 fewer.
 
-**Locally, a speed loop predicts and proposes; it never accepts.** The
-measured effect of a table comes only from a confirm replay on the host,
-after a person publishes it.
-
-**On a local server, every time is live.** A local server cannot build a
-table, so it times the warehouse, never a stored table. Label each local
-number `live`, and say which connection timed it: a direct one (laptop to
-warehouse), or a proxy to a host (`type: "publisher"`), whose time includes
-the hop through the host. A table's time is measured only by a confirm
-replay on the host after it is published. `../reference/optimizing-locally.md`,
-"Latency, measured locally", has the rule and its sources.
+**A table's effect is measured only over the built table.** Each replayed
+query says what answered it (`servedFrom` and its path): label each number
+`live` or by the table that answered it, or `unknown` when the server sent
+no path report (older than 0.13), never `live` by default. A time whose `measuredOn` is
+`live` is the warehouse's, even when a table is named (under simulated
+materialization the table is planned, not built). Say which connection timed it: a
+direct one (laptop to warehouse, or local DuckDB), or a proxy to a host
+(`type: "publisher"`), whose time includes the hop through the host. On a
+direct connection a local server builds tables for real, so a candidate
+can be confirmed here (`improve-latency.md`, step 3.7). Over a proxy, its
+tables are the host's, and only a confirm replay on the host after a person
+publishes measures them. `../reference/optimizing-locally.md`, "Latency,
+measured locally", has the rule and its sources.
 
 ## Steps
 
@@ -77,6 +84,8 @@ replay on the host after it is published. `../reference/optimizing-locally.md`,
    demo's: never read the measured saving as "not worth the build".
    A confirm replay that no stored table answered, or that failed on every
    call, leaves the candidate `undecided`: it measured the model as it was.
+   So does a replay whose comparison file cannot be read: an unread
+   comparison is not a pass.
    R names the likely causes; fix the one that applies and confirm again.
    The latest confirm replay's outcome is the candidate's status.
    When the candidate is published as a separate test package or version
@@ -104,10 +113,17 @@ replay on the host after it is published. `../reference/optimizing-locally.md`,
    **A query an extract answered** is recorded as answered by `extract`,
    with `dataAsOf`, how old its data is. Say that age beside its time.
    **A query an extract refused** failed. It was not slow, and it did not
-   run live: an extract never falls back. The replay names its reason.
-   `EXTRACT_AWAITING_BUILD` (no copy built yet) and `EXTRACT_EXPIRED` (the
-   copy is older than its `freshness.max`) were each retried once and
-   still refused. `EXTRACT_REFUSED` (refused when the package loaded),
+   run live: an extract never falls back. The replay names its reason: on
+   Publisher 0.25.0 the refusal is `SOURCE_REFUSED` with an `extract` object,
+   and the reason below is named from its `finding.code` (`load-table-unbuilt`,
+   `load-table-expired`, or an `extract-*` code for `EXTRACT_REFUSED`), not
+   from `detail.legacyReason`, which the server keeps for one minor only.
+   `EXTRACT_AWAITING_BUILD` (`load-table-unbuilt` with an `extract` object: no
+   copy built here yet) was retried once and still refused; it is the only
+   refusal retried, and a stored `refuse` table's `load-table-unbuilt`, which
+   carries no `extract` object, is not. `EXTRACT_EXPIRED` (the copy is past
+   its bound: its `freshness.max`, or twice its window; only a newer build
+   clears it), `EXTRACT_REFUSED` (refused when the package loaded),
    `EXTRACT_REFINEMENT_REFUSED` and `EXTRACT_TIMEZONE_REFUSED` (the copy
    cannot answer this query) are never retried. On a confirm replay, any
    of them means the extract does not answer the workload: say which

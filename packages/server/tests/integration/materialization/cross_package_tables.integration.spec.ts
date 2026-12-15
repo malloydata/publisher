@@ -198,7 +198,7 @@ describe.skipIf(!url)("tables of packages that share a schema", () => {
          const reasons = Object.values(builds[key].manifest?.failures ?? {})
             .map((f) => f.reason)
             .join(" ");
-         expect(reasons).toContain("table-owned-elsewhere");
+         expect(reasons).toContain("table_owned_elsewhere");
          const [env, pkg] = key.split("/");
          expect((await query(env, pkg, "named")).servedBy).not.toBe(
             "materialized",

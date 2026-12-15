@@ -254,7 +254,7 @@ describe("Environment loading of published versions", () => {
       const env = await newEnvironment();
       await publish(env, source("1.0.0", 1));
       await publish(env, source("2.0.0", 2));
-      await repo.setVersionArchiveStatus(ENV_ID, PKG, "1.0.0", "archive");
+      await repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true);
 
       expect(
          await refusal(
@@ -663,7 +663,10 @@ describe("Environment loading: races, listings and bookkeeping", () => {
          expect(
             (await env.listVersionEntries({ includeLoading: true })).size,
          ).toBe(0);
-         const [listed] = await env.listPackages({ includeLoading: true });
+         const [listed] = await env.listPackages({
+            includeLoading: true,
+            operational: true,
+         });
          expect(listed.status).toMatchObject({ serving: true, loading: true });
          held.release();
          await publishing;
@@ -848,14 +851,14 @@ describe("a version's serving state", () => {
       const env = await newEnvironment();
       await publish(env, source("1.0.0", 1));
       await publish(env, source("2.0.0", 2));
-      await repo.setVersionArchiveStatus(ENV_ID, PKG, "1.0.0", "archive");
+      await repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true);
 
       const latest = await env.describeServingState(PKG);
       expect(latest).toMatchObject({
          name: PKG,
          versionId: "2.0.0",
          loaded: true,
-         archiveStatus: "unarchive",
+         archived: false,
          status: { serving: true, loading: false },
       });
       expect(latest.servedRevision).toBeString();
@@ -868,7 +871,7 @@ describe("a version's serving state", () => {
       );
       expect(archived).toMatchObject({
          versionId: "1.0.0",
-         archiveStatus: "archive",
+         archived: true,
       });
 
       expect(
@@ -896,7 +899,7 @@ describe("a version's serving state", () => {
             const [entry] = (await env.listVersionEntries()).get(PKG)!;
             expect(Object.keys(entry).sort()).toEqual(
                [
-                  "archiveStatus",
+                  "archived",
                   "boundManifestDigest",
                   "boundManifestUri",
                   "latestVersion",

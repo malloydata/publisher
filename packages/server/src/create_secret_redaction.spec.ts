@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { redactCredentials, redactDriverText } from "./pg_helpers";
+import { redactSecrets } from "./redaction";
 
 /**
  * A `CREATE SECRET` or `ATTACH` statement carries its credentials as bare
@@ -43,15 +43,16 @@ describe("a credential statement's option values", () => {
 
    for (const [text, masked] of CASES) {
       it(text.slice(0, 60), () => {
-         expect(redactCredentials(text)).toBe(masked);
-         expect(redactDriverText(text)).toBe(masked);
+         expect(redactSecrets(text, "operator")).toBe(masked);
+         expect(redactSecrets(text)).toBe(masked);
       });
    }
 
    it("masks only an option's own value, never another literal after the statement", () => {
       expect(
-         redactCredentials(
+         redactSecrets(
             "ATTACH 'x' AS pg (TYPE postgres, PASSWORD 'pw'); SELECT 'secret' AS kind, 'Token''s' AS t",
+            "operator",
          ),
       ).toBe(
          "ATTACH 'x' AS pg (TYPE postgres, PASSWORD '***'); SELECT 'secret' AS kind, 'Token''s' AS t",
@@ -60,6 +61,6 @@ describe("a credential statement's option values", () => {
 
    it("leaves a word that only reads like an option alone outside such a statement", () => {
       const prose = "could not find secret 'my_secret' for the scope";
-      expect(redactCredentials(prose)).toBe(prose);
+      expect(redactSecrets(prose, "operator")).toBe(prose);
    });
 });

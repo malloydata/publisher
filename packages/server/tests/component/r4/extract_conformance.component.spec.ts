@@ -526,7 +526,17 @@ for (const origin of ORIGINS) {
             problems.push(`run ${run.status}: ${run.error}`);
          }
          for (const [id, f] of Object.entries(run.manifest?.failures ?? {})) {
-            const { code, reason } = f as { code?: string; reason?: string };
+            const {
+               code: failureCode,
+               extractFinding,
+               reason,
+            } = f as {
+               code?: string;
+               extractFinding?: { code?: string };
+               reason?: string;
+            };
+            // An extract's own finding is its code under `extract_finding`.
+            const code = extractFinding?.code ?? failureCode;
             problems.push(`${id}: ${code ? `[${code}] ` : ""}${reason}`);
          }
          return problems;

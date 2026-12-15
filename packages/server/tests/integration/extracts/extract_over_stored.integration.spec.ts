@@ -40,6 +40,15 @@ import {
    type SpawnedServer,
 } from "../../harness/spawn_server";
 
+/**
+ * A 409's reason as 0.24.x named it: an extract's refusal answers
+ * SOURCE_REFUSED since 0.25.0, its old reason kept on detail.legacyReason.
+ */
+function legacyOr(body: unknown): unknown {
+   const b = body as { reason?: unknown; detail?: { legacyReason?: unknown } };
+   return b?.detail?.legacyReason ?? b?.reason;
+}
+
 setDefaultTimeout(600_000);
 
 const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
@@ -911,7 +920,7 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       expect(refusal?.extractFinding?.code).toBe("extract-upstream-refused");
       const answer = await query("refused", "run: e_gone -> { aggregate: n }");
       expect(answer.status).toBe(409);
-      expect((answer as { body: Record<string, unknown> }).body.reason).toBe(
+      expect(legacyOr((answer as { body: Record<string, unknown> }).body)).toBe(
          "EXTRACT_REFUSED",
       );
       expect(

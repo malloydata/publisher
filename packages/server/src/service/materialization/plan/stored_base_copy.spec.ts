@@ -6,7 +6,7 @@
  * source builds from that source's stored table (stored_base_copy.ts): its
  * plan entry re-roots the base on its generated build source and depends on
  * the base's table, never recomputing it from raw. A downstream that reaches
- * several such sources has no one table to build from, and is refused.
+ * several such sources re-roots each, and depends on every one's table.
  * The other reasons a base does not qualify are pinned in
  * downstream_refusals.spec.ts and persisted_view_over_stored.spec.ts.
  */
@@ -14,7 +14,6 @@
 import { describe, expect, it } from "bun:test";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { derivePackagePlan } from "./build_plan";
-import { UPSTREAM_TABLE_UNUSABLE_REASON } from "./downstream_upstreams";
 
 const RAW = `##! experimental { persistence }
 source: raw is duckdb.sql("""
@@ -96,8 +95,8 @@ source: base is raw extend {
       });
    }
 
-   it("is refused when it reaches several, naming them", async () => {
-      const { refused, table } = await planOf(`${RAW}
+   it("builds over every one it reaches, re-rooting each", async () => {
+      const { refused, table, edges } = await planOf(`${RAW}
 #(materialize)
 source: m1 is raw extend { dimension: k is 1 }
 
@@ -111,13 +110,26 @@ source: both is m1 extend {
   view: by_cat is { group_by: cat, r.label; aggregate: total }
 }
 `);
-      expect(table("both__by_cat__view")).toBeUndefined();
-      const ours = refused.filter((r) => r.name === "both__by_cat__view");
-      expect(ours.map((r) => r.reason)).toEqual([
-         UPSTREAM_TABLE_UNUSABLE_REASON,
-      ]);
-      expect(ours[0].message).toContain(
-         "it reaches several #(materialize) sources ('m1', 'm2'), and its build reads one upstream's table",
-      );
+      expect(refused).toEqual([]);
+      const over = (
+         table("both__by_cat__view") as
+            | {
+                 overStoredBase?: {
+                    rerootedSourceID?: string;
+                    alsoOver?: readonly { rerootedSourceID: string }[];
+                    upstreamSourceIDs?: readonly string[];
+                 };
+              }
+            | undefined
+      )?.overStoredBase;
+      const name = (id: string) => id.split("@")[0];
+      expect(over?.upstreamSourceIDs?.map(name)).toEqual(["m1", "m2"]);
+      expect(
+         [
+            over?.rerootedSourceID,
+            ...(over?.alsoOver ?? []).map((b) => b.rerootedSourceID),
+         ].map((id) => name(id ?? "")),
+      ).toEqual(["m1", "m2"]);
+      expect(edges["both__by_cat__view"]).toEqual(["m1", "m2"]);
    });
 });

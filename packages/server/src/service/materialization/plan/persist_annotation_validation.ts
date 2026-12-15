@@ -51,8 +51,6 @@ const UNQUOTED_NAME_PATTERN = /(?<![.\w])name\s*=\s*(?!["'])/;
 const QUOTED_NAME_VALUE_PATTERN =
    /(?<![.\w])name\s*=\s*(["'])((?:\\.|(?!\1)[^\\])*)\1/g;
 
-/** One `#@ persist name=` mistake: its load-failure line, and an unsafe value. */
-
 /**
  * The `#@ persist name=<value>` annotations of one model whose name is
  * unusable or unsafe, one coded `persist-invalid` line each; the package

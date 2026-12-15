@@ -57,7 +57,7 @@ reason: VERSION_CONFLICT
 source: answer is orders_pg.sql("SELECT 6 as n")
 ```
 
-reason: MANIFEST_VERSION_INVALID
+reason: PACKAGE_VERSION_INVALID
 
 ## Query latest
 

@@ -157,9 +157,6 @@ export function catalogReportLine(report: CatalogReport): string {
       (report.joinPathsCapped > 0
          ? `; ${report.joinPathsCapped} join paths stopped at the guard (${JOIN_WALK_MAX_HOPS} joins, or ${JOIN_WALK_MAX_PATHS} paths from one source)`
          : "") +
-      (report.hiddenSources > 0
-         ? `; ${report.hiddenSources} #(agent-hidden) sources left out (reached only through joins)`
-         : "") +
       (report.unservedCopiesAdded > 0 || report.unservedCopiesCapped > 0
          ? `; ${report.unservedCopiesAdded} joined copies of unserved fields added beyond the entity index, ${report.unservedCopiesCapped} left out by the per-field cap, ${report.unservedWalkCapped} join paths stopped at the guard`
          : "")

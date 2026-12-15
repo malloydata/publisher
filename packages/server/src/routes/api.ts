@@ -8,8 +8,17 @@
  * overlap (the `models/*?` routes), so keep it.
  */
 
+import { requestContractLocation } from "../service/inputs/contract_location";
+import {
+   loadLabelOf,
+   withRequestLoadDeadline,
+} from "../service/package_load_deadline";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
+import {
+   liveReloadEventData,
+   type WatchedChange,
+} from "../controller/watch-mode.controller";
 import type { GivenValue } from "@malloydata/malloy";
 import type express from "express";
 import { readBypassAuthorize } from "../authorize_bypass_header";
@@ -19,10 +28,7 @@ import { setPackagePatchDeprecationHeaders } from "../controller/package.control
 import { BadRequestError, ServiceUnavailableError } from "../errors";
 import { setFilterDeprecationHeaders } from "../filter_deprecation";
 import { logger, redactSensitive } from "../logger";
-import {
-   normalizeQueryArray,
-   parseNonNegativeIntParam,
-} from "../query_param_utils";
+import { normalizeQueryArray } from "../query_param_utils";
 import { timeReportRead } from "../report_metrics";
 import {
    includeParam,
@@ -34,6 +40,7 @@ import {
    assertNoCollectionReload,
    assertNoDropTables,
    limitParam,
+   offsetParam,
    versionRefOf,
 } from "../route_params";
 import { processStorageDestinationsOrThrow } from "../service/connection_config";
@@ -56,6 +63,7 @@ import {
    parsePackageRef,
    VersionRef,
 } from "../service/identity";
+import { requestTimeoutMs } from "../query_request_timeout";
 
 // Caps long-lived SSE streams so they cannot exhaust sockets or memory.
 // Generous: legitimate use is one stream per open dashboard tab.
@@ -96,7 +104,7 @@ function registerStatusAndThemeRoutes(
          // a listed package has always meant one that can serve here, and only a
          // caller that reads `Package.status` can tell the two apart.
          const status = await environmentStore.getStatus({
-            includeLoading: req.query.includeLoading === "true",
+            includeLoading: booleanParam(req, "includeLoading"),
          });
          // The theme rides along to save the SDK a round trip; `{}` means no
          // overrides. Before storage is ready (themeStore.get() throws) it
@@ -189,10 +197,10 @@ function registerWatchModeRoutes(
       }
 
       if (sseConnectionCount >= MAX_SSE_CONNECTIONS) {
-         res.status(503).json({
-            code: 503,
-            message: "Too many live-reload connections; try again shortly.",
-         });
+         const full = new ServiceUnavailableError(
+            "Too many live-reload connections; try again shortly.",
+         );
+         sendRouteError(res, full, logRefusal(req, full));
          return;
       }
       sseConnectionCount++;
@@ -207,12 +215,19 @@ function registerWatchModeRoutes(
       res.flushHeaders();
 
       const watching = watchModeController.isWatching(envName);
-      res.write("event: hello\ndata: connected\n\n");
+      const key = `${envName}/${pkgName}`;
+      // Every event's id is the package's change count after it, so a page
+      // that reconnects can tell whether a change was sent while it had no
+      // stream open.
+      res.write(
+         `event: hello\nid: ${watchModeController.changeCount(key)}\ndata: connected\n\n`,
+      );
       res.write(`event: mode\ndata: ${watching ? "enabled" : "disabled"}\n\n`);
 
-      const key = `${envName}/${pkgName}`;
-      const send = () => {
-         res.write("event: changed\ndata: changed\n\n");
+      const send = (change: WatchedChange) => {
+         res.write(
+            `event: changed\nid: ${watchModeController.changeCount(key)}\ndata: ${liveReloadEventData(change)}\n\n`,
+         );
       };
       watchModeController.events.on(key, send);
       // Keep the connection alive through idle proxies.
@@ -456,18 +471,38 @@ function registerConnectionRoutes(
          req: express.Request,
          packageName: string | undefined,
          versionId: VersionRef,
+         signal: AbortSignal,
       ) => Promise<unknown>,
    ) => {
+      // A client that goes away cancels the statement it started, where the
+      // driver allows. A statement the driver cannot stop keeps the slot until
+      // it settles (holdQuerySlotUntil, through raceStatementAbort).
       app.post(
          `${conn}${suffix}`,
          querySlots.middleware,
-         apiRoute((req) => handler(req, undefined, VersionRef.LATEST)),
+         querySlots.guard(
+            apiRoute((req, res) =>
+               handler(
+                  req,
+                  undefined,
+                  VersionRef.LATEST,
+                  disconnectSignal(res),
+               ),
+            ),
+         ),
       );
       app.post(
          `${pkgConn}${suffix}`,
          querySlots.middleware,
-         apiRoute((req) =>
-            handler(req, req.params.packageName, versionRefOf(req)),
+         querySlots.guard(
+            apiRoute((req, res) =>
+               handler(
+                  req,
+                  req.params.packageName,
+                  versionRefOf(req),
+                  disconnectSignal(res),
+               ),
+            ),
          ),
       );
    };
@@ -477,24 +512,27 @@ function registerConnectionRoutes(
    app.post(
       `${conn}/extractDescribe`,
       querySlots.middleware,
-      apiRoute((req) =>
-         connectionController.describeExtract(
-            req.params.environmentName,
-            req.params.connectionName,
-            req.body,
+      querySlots.guard(
+         apiRoute((req) =>
+            connectionController.describeExtract(
+               req.params.environmentName,
+               req.params.connectionName,
+               req.body,
+            ),
          ),
       ),
    );
-   bothScopes("/sqlSource", (req, packageName, versionId) =>
+   bothScopes("/sqlSource", (req, packageName, versionId, signal) =>
       connectionController.getConnectionSqlSource(
          req.params.environmentName,
          req.params.connectionName,
          req.body.sqlStatement as string,
          packageName,
          versionId,
+         signal,
       ),
    );
-   bothScopes("/sqlQuery", (req, packageName, versionId) =>
+   bothScopes("/sqlQuery", (req, packageName, versionId, signal) =>
       connectionController.getConnectionQueryData(
          req.params.environmentName,
          req.params.connectionName,
@@ -507,9 +545,10 @@ function registerConnectionRoutes(
          },
          versionId,
          accessIdentityOf(req.headers),
+         signal,
       ),
    );
-   bothScopes("/sqlTemporaryTable", (req, packageName, versionId) =>
+   bothScopes("/sqlTemporaryTable", (req, packageName, versionId, signal) =>
       connectionController.getConnectionTemporaryTable(
          req.params.environmentName,
          req.params.connectionName,
@@ -517,6 +556,7 @@ function registerConnectionRoutes(
          packageName,
          versionId,
          accessIdentityOf(req.headers),
+         signal,
       ),
    );
 }
@@ -585,41 +625,92 @@ function registerPackageRoutes(
    );
    app.post(
       `${env}/packages`,
-      apiRoute(async (req) => {
-         const dryRun = booleanParam(req, "dryRun");
-         if (dryRun) {
-            return packageController.dryRunPackage(
-               req.params.environmentName,
-               req.body,
+      apiRoute(
+         async (req, _res, disconnect) => {
+            // One deadline from the request's arrival to the commit, which
+            // the client's going away also cancels (package_load_deadline.ts).
+            const startedAt = performance.now();
+            const dryRun = booleanParam(req, "dryRun");
+            // Only a label for the load's messages: the controller validates
+            // the name itself, so a body that is not a string answers 400.
+            const packageName = loadLabelOf(req.body?.name);
+            const load = <T>(fn: () => Promise<T>) =>
+               withRequestLoadDeadline(packageName, disconnect, fn, startedAt);
+            if (dryRun) {
+               return load(() =>
+                  packageController.dryRunPackage(
+                     req.params.environmentName,
+                     req.body,
+                     optionalBooleanParam(req, "strict"),
+                  ),
+               );
+            }
+            const added = await load(() =>
+               packageController.addPackage(
+                  req.params.environmentName,
+                  req.body,
+                  optionalBooleanParam(req, "strict"),
+               ),
             );
-         }
-         const added = await packageController.addPackage(
-            req.params.environmentName,
-            req.body,
-         );
-         // The same metadata as before for a package with no versions; a
-         // published version also carries the package's current `latest`.
-         if (!added) return undefined;
-         const environment = await environmentStore.getEnvironment(
-            parseEnvironmentName(req.params.environmentName),
-            false,
-         );
-         return environment.describePackage(added);
-      }),
+            // The same metadata as before for a package with no versions; a
+            // published version also carries the package's current `latest`.
+            if (!added) return undefined;
+            const environment = await environmentStore.getEnvironment(
+               parseEnvironmentName(req.params.environmentName),
+               false,
+            );
+            // A publish also answers what the version reads and the contract
+            // it captured (docs/inputs.md, §2).
+            return {
+               ...(await environment.describePackage(added)),
+               ...added.inputsAnswer(),
+            };
+         },
+         { cancelOnDisconnect: true },
+      ),
    );
    // A package's published versions, their lifecycle and its `latest`.
    registerVersionRoutes(app, pkg, versionController);
    app.get(
       pkg,
-      apiRoute((req) => {
-         const reload = booleanParam(req, "reload");
-         return packageController.getPackage(
-            req.params.environmentName,
-            req.params.packageName,
-            reload,
-            versionRefOf(req),
-         );
-      }),
+      apiRoute(
+         (req, _res, disconnect) => {
+            const startedAt = performance.now();
+            const reload = booleanParam(req, "reload");
+            // A reload's input-contract requests (docs/inputs.md, §2), passed
+            // only when asked for.
+            const strict = booleanParam(req, "strict");
+            const contractLocation = requestContractLocation(
+               req.query.contractLocation,
+            );
+            const get = () =>
+               strict || contractLocation
+                  ? packageController.getPackage(
+                       req.params.environmentName,
+                       req.params.packageName,
+                       reload,
+                       versionRefOf(req),
+                       { strict, contractLocation },
+                    )
+                  : packageController.getPackage(
+                       req.params.environmentName,
+                       req.params.packageName,
+                       reload,
+                       versionRefOf(req),
+                    );
+            // A reload is a load: one deadline from the request's arrival,
+            // which the client's going away also cancels.
+            return reload
+               ? withRequestLoadDeadline(
+                    req.params.packageName,
+                    disconnect,
+                    get,
+                    startedAt,
+                 )
+               : get();
+         },
+         { cancelOnDisconnect: true },
+      ),
    );
    // Deprecated (see setPackagePatchDeprecationHeaders), and kept working.
    app.patch(
@@ -818,7 +909,7 @@ function registerPackageRoutes(
       // one /compile. Ungated it would also convoy: slot-holding compiles on
       // the package would pile up behind a save holding the mutex.
       querySlots.middleware,
-      reportWriteRoute(reportController),
+      querySlots.guard(reportWriteRoute(reportController)),
    );
    app.get(
       `${pkg}/reports`,
@@ -867,12 +958,14 @@ function registerQueryRoutes(
    app.post(
       `${pkg}/models/*?/query`,
       querySlots.middleware,
-      async (req: express.Request, res: express.Response) => {
+      querySlots.guard(async (req: express.Request, res: express.Response) => {
          let includeHiddenFilesAndSources: boolean;
+         let timeoutMs: number | undefined;
          try {
             includeHiddenFilesAndSources =
                optionalBooleanParam(req, "includeHiddenFilesAndSources") ??
                false;
+            timeoutMs = requestTimeoutMs(req.body?.timeoutMs);
          } catch (error) {
             await recordRefusal(req, error as Error);
             sendRouteError(
@@ -920,6 +1013,7 @@ function registerQueryRoutes(
                bypassAuthorize: readBypassAuthorize(req),
                includeHiddenFilesAndSources,
                clientSignal: disconnected.signal,
+               ...(timeoutMs !== undefined ? { timeoutMs } : {}),
                // For the access record: who the gateway says is asking, and the
                // trace this request belongs to. See docs/access-record.md.
                identity: accessIdentityOf(req.headers),
@@ -927,15 +1021,19 @@ function registerQueryRoutes(
             setFilterDeprecationHeaders(res, { filterParams, bypassFilters });
             res.status(200).json(result);
          } catch (error) {
-            // Nobody is waiting for the answer: not worth a log line.
-            if (disconnected.signal.aborted) return;
+            // Nobody is waiting for the answer: not worth a log line. Ended
+            // all the same, so the query stops counting as running.
+            if (disconnected.signal.aborted) {
+               res.end();
+               return;
+            }
             sendRouteError(
                res,
                error as Error,
                logRefusal(req, error as Error),
             );
          }
-      },
+      }),
       recordGateRefusal(recordRefusal),
    );
 
@@ -955,18 +1053,20 @@ function registerQueryRoutes(
       // Compile runs real Malloy compilation (and resolves source schemas
       // against the connection), so it is admission-controlled like a query.
       querySlots.middleware,
-      apiRoute((req) =>
-         compileController.compile(
-            req.params.environmentName,
-            req.params.packageName,
-            wildcardParam(req),
-            req.body.source,
-            req.body.includeSql === true,
-            req.body.givens as Record<string, GivenValue> | undefined,
-            // compileSource rejects an invalid scope with a 400.
-            req.body.scope ?? "append",
-            versionRefOf(req),
-            req.body.files,
+      querySlots.guard(
+         apiRoute((req) =>
+            compileController.compile(
+               req.params.environmentName,
+               req.params.packageName,
+               wildcardParam(req),
+               req.body.source,
+               req.body.includeSql === true,
+               req.body.givens as Record<string, GivenValue> | undefined,
+               // compileSource rejects an invalid scope with a 400.
+               req.body.scope ?? "append",
+               versionRefOf(req),
+               req.body.files,
+            ),
          ),
       ),
    );
@@ -1002,7 +1102,7 @@ function registerMaterializationRoutes(
             req.params.packageName,
             {
                limit: limitParam(req),
-               offset: parseNonNegativeIntParam(req.query.offset),
+               offset: offsetParam(req),
                versionId: versionRefOf(req),
             },
          ),
@@ -1023,9 +1123,9 @@ function registerMaterializationRoutes(
       materialization,
       apiRoute((req) => {
          const action = req.query.action;
-         if (action !== "stop") {
+         if (action !== "cancel") {
             throw new BadRequestError(
-               `Unsupported action '${String(action ?? "")}'. Expected 'stop'.`,
+               `Unsupported action '${String(action ?? "")}'. Expected 'cancel'.`,
             );
          }
          return materializationController.stopMaterialization(

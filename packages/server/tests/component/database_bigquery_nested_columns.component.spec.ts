@@ -152,6 +152,8 @@ afterEach(() => {
  * warehouse types), and run `query`.
  */
 async function bindAndRun(args: {
+   /** The model, when not the default for its connection. */
+   model?: string;
    /** Absent on DuckDB, whose table is created and described. */
    stored?: { name: string; type: string }[];
    schema?: { name: string; type: string }[];
@@ -163,7 +165,7 @@ async function bindAndRun(args: {
    const dir = path.join(work, "pkg");
    writePackageFiles(
       dir,
-      { "m.malloy": args.duckdb ? DUCKDB_MODEL : MODEL },
+      { "m.malloy": args.model ?? (args.duckdb ? DUCKDB_MODEL : MODEL) },
       { manifest: { name: "pkg", description: "fixture" } },
    );
    const connections = new Map<string, Connection>([
@@ -279,18 +281,29 @@ describe("a BigQuery database table holding a list and a record column", () => {
       },
    );
 
-   it("answers a list held as JSON live, naming the type the table holds", async () => {
-      const { servedBy, considered, sql } = await bindAndRun({
-         stored: [NATIVE[0], { name: "v", type: "JSON" }, NATIVE[2]],
-         schema: [{ name: "k", type: "VARCHAR" }],
-         query: "run: t -> { select: k, v }",
+   for (const [spelling, model] of [
+      ["#@ persist", MODEL],
+      [
+         "#(materialize)",
+         MODEL.replace(
+            '#@ persist name="scratch.t"',
+            '#(materialize) name="scratch.t"',
+         ),
+      ],
+   ] as const)
+      it(`answers a list held as JSON live, naming the type the table holds (${spelling})`, async () => {
+         const { servedBy, considered, sql } = await bindAndRun({
+            model,
+            stored: [NATIVE[0], { name: "v", type: "JSON" }, NATIVE[2]],
+            schema: [{ name: "k", type: "VARCHAR" }],
+            query: "run: t -> { select: k, v }",
+         });
+         expect(servedBy?.kind).toBe("live");
+         expect(sql).not.toContain(TABLE);
+         const declined = considered.find((c) => c.reason === "MISSING_FIELD");
+         expect(declined?.detail).toContain(
+            "column `v` (declared `string[]`, stored as JSON) has no declaration that reads it back as live answers it",
+         );
+         expect(declined?.detail).not.toContain("is not in the stored table");
       });
-      expect(servedBy?.kind).toBe("live");
-      expect(sql).not.toContain(TABLE);
-      const declined = considered.find((c) => c.reason === "MISSING_FIELD");
-      expect(declined?.detail).toContain(
-         "column `v` (declared `string[]`, stored as JSON) has no declaration that reads it back as live answers it",
-      );
-      expect(declined?.detail).not.toContain("is not in the stored table");
-   });
 });

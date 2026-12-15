@@ -117,7 +117,7 @@ const MOTHERDUCK: PublicShape = { database: "scalar" };
 const PUBLISHER: PublicShape = { connectionUri: "scalar" };
 
 // Object-store credentials. Key IDs are identifiers, not secrets, matching what
-// `SENSITIVE_KEY_NAMES` in logger.ts treats as safe to log; the paired secrets
+// `SECRET_FIELD_NAMES` in redaction.ts treats as safe to log; the paired secrets
 // (secretAccessKey, sessionToken, secret) are omitted. provider and chain say
 // HOW the credential is obtained (an enum and a list of provider names).
 const S3: PublicShape = {
@@ -191,6 +191,9 @@ const PUBLIC_CONNECTION: PublicShape = {
    // reported tag against the one it would send, so a dropped tag reads as
    // divergence on every poll.
    configEtag: "scalar",
+   sessionLimit: "scalar",
+   pooler: "scalar",
+   buildStatementTimeoutMs: "scalar",
    // Free-form property bags the contract documents as non-secret and
    // round-tripped verbatim, so they cannot be enumerated field by field.
    queryMetadata: "any",

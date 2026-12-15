@@ -48,15 +48,15 @@ type RollupContainer =
         /** The `name=`'s leaf: the readable prefix of the table's name. */
         prefix?: string;
      }
-   | { invalid: string };
+   | { invalid: string }
+   /** The retired `namespace=`, with what to write instead. */
+   | { retiredKey: string };
 
 /**
  * Where one rollup line places its table and what its name starts with,
- * from its `name=` (its container, if any, and its leaf, the readable
- * prefix); or why the line is invalid: a `name=` whose container is not
- * plain names, an empty leaf, or a leaf ending the way Publisher's own names
- * do; or the retired `namespace=`, with the `name=` to write for `grain`.
- * Neither key: nothing of its own.
+ * from its `name=`; or why the line is invalid; or the retired `namespace=`
+ * (`retiredKey`), with the `name=` to write for `grain`. Neither key: nothing
+ * of its own.
  */
 export function readRollupContainer(keys: {
    name?: string;
@@ -67,7 +67,7 @@ export function readRollupContainer(keys: {
    const { name, namespace } = keys;
    if (namespace !== undefined) {
       return {
-         invalid:
+         retiredKey:
             name !== undefined
                ? `has namespace="${namespace}", which is retired: remove it, since name= places the table`
                : `has namespace="${namespace}", which is retired: ${namespaceRewrite(namespace, keys.grain ?? [])}`,

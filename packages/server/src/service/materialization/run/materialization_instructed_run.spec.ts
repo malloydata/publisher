@@ -354,17 +354,8 @@ describe("executeInstructedBuild", () => {
          failed?.physicalTableName,
          "the failure names the table the source was headed for",
       ).toBe("bad_v1");
-
-      // Mirrored into `entries` carrying `error`, for the deprecation window only.
-      // A consumer built against 0.0.245-0.0.246 reads the failure from there, and
-      // would otherwise see this source as merely ABSENT -- indistinguishable from
-      // a source nobody asked about, which is the fail-dangerous reading. Delete
-      // this assertion with the field.
-      const mirrored = entries["bbadbbbbbbbbbbb"] as { error?: string };
-      expect(
-         mirrored?.error,
-         "the deprecated entry must carry the same reason while it exists",
-      ).toContain("Permission denied while writing to dataset analytics");
+      // Reported in failures only: no entry names the table it never built.
+      expect(entries["bbadbbbbbbbbbbb"]).toBeUndefined();
    });
 
    describe("classifying a failure as retryable", () => {
@@ -702,10 +693,7 @@ describe("executeInstructedBuild", () => {
       // The build returned normally, so the run is a partial success rather than a
       // total failure -- that is what keeps the healthy table's manifest committed
       // and therefore reachable, instead of reclaimed as an orphan.
-      expect(Object.keys(entries).sort()).toEqual([
-         "dbadbbbbbbbbbbb",
-         "dgoodaaaaaaaaaa",
-      ]);
+      expect(Object.keys(entries)).toEqual(["dgoodaaaaaaaaaa"]);
       expect(Object.keys(failures)).toEqual(["dbadbbbbbbbbbbb"]);
    });
 
@@ -769,18 +757,10 @@ describe("executeInstructedBuild", () => {
       );
 
       expect(failures["bsameaaaaaaaaaa"]?.reason).toContain("boom");
-      const entry = entries["bsameaaaaaaaaaa"] as {
-         error?: string;
-         physicalTableName?: string;
-      };
       expect(
-         entry?.error,
-         "the seeded entry must be replaced by the failure, not left beside it",
-      ).toContain("boom");
-      expect(
-         entry?.physicalTableName,
-         "the prior generation's table name must not survive on the entry",
-      ).not.toBe("bad_v1_prior_generation");
+         entries["bsameaaaaaaaaaa"],
+         "the seeded entry, naming the prior generation's table, must not survive the failure",
+      ).toBeUndefined();
    });
 
    it("fails the build when every source fails", async () => {
@@ -1608,11 +1588,10 @@ describe("executeInstructedBuild", () => {
          ).toBe(false);
       });
 
-      // A failed or refused upstream's entry is mirrored into the run's
-      // entries (the `ManifestEntry.error` deprecation window), replacing the
-      // one the host supplied: a downstream that reads it fails as its
-      // upstream having failed in this run, never as a host-supplied wrong
-      // tier.
+      // A failed or refused upstream's entry is removed from the run's
+      // entries, the one the host supplied with it: a downstream that reads
+      // it fails as its upstream having failed in this run, never as a
+      // host-supplied wrong tier.
       it("fails a host-instructed downstream of an upstream that failed in this run as that failure, not the wrong tier", async () => {
          const connection = {
             runSQL: sinon.stub().callsFake(async (sql: string) => {
@@ -2077,9 +2056,7 @@ describe("executeInstructedBuild", () => {
                refused: true,
                sourceName: "ext",
             });
-            expect(result.entries["bpair7078aaaaaaa"]).toMatchObject({
-               sourceName: "ext",
-            });
+            expect(result.entries["bpair7078aaaaaaa"]).toBeUndefined();
             expect(result.refusalsInFailures).toBe(1);
             expect(runSQL.called).toBe(false);
          });

@@ -70,6 +70,7 @@ describe("annotation routes outside the compiler", () => {
     ).toEqual(COMPILER);
   });
 
+  const PYTHON_TIMEOUT_MS = 30_000;
   const python = spawnSync("python3", ["--version"]);
   it.skipIf(python.status !== 0)(
     "the eval-loop's Python reads every prefix as Malloy does",
@@ -83,15 +84,36 @@ describe("annotation routes outside the compiler", () => {
         [
           "-c",
           "import json, sys, rules\n" +
-            "print(json.dumps([list(rules.route_of(t)) for t in json.load(sys.stdin)]))",
+            "corpus = json.loads(sys.stdin.buffer.read().decode('utf-8'))\n" +
+            "print(json.dumps([list(rules.route_of(t)) for t in corpus]))",
         ],
-        { cwd: scripts, input: JSON.stringify(CORPUS), encoding: "utf8" },
+        {
+          cwd: scripts,
+          input: JSON.stringify(CORPUS),
+          encoding: "utf8",
+          // Python decodes sys.stdin with the locale's code page, which is
+          // cp1252 on a Windows runner and UTF-8 almost everywhere else, so
+          // a text read of stdin turns the corpus's non-ASCII into mojibake
+          // on Windows only. Forcing that code page here makes every OS run
+          // the Windows path; the script above reads stdin's bytes as UTF-8.
+          // Its output needs no such care: json.dumps escapes non-ASCII.
+          env: { ...process.env, PYTHONIOENCODING: "cp1252" },
+          // Ends a Python that hangs before the test's own limit, so the
+          // failure names the cause (run.error) and not a JSON parse of "".
+          timeout: PYTHON_TIMEOUT_MS - 5_000,
+        },
       );
+      expect(run.error).toBeUndefined();
       expect(run.stderr).toBe("");
       const got = (JSON.parse(run.stdout) as [string | null, string][]).map(
         ([route, payload]) => ({ route: route ?? undefined, payload }),
       );
       expect(got).toEqual(COMPILER);
     },
+    // This checks what Python prints, not how fast it starts. On a Windows
+    // runner one Python start has taken from 0.3 s to about 8 s on the same
+    // image, and the default 5 s limit then failed the release gate. The
+    // limit is about three times the slowest start seen.
+    PYTHON_TIMEOUT_MS,
   );
 });

@@ -41,13 +41,28 @@ flowchart TD
     F -- "yes: extras from a newer release are fine" --> G["Ready"]
 ```
 
-A refusal stops startup with `PUBLISHER_INIT_FAILED` and the code in its message; readiness never turns
-`200`, and `publisher.db` is not changed by the refusal. The server stays up, not ready, with `publisher.db`
-closed, until it is restarted.
+A refusal stops startup with `PUBLISHER_INIT_FAILED`: its message names the code, says in words why the store
+cannot be used, and lists the ways to recover for that reason. Readiness never turns `200`, and `publisher.db`
+is not changed by the refusal. The server stays up, not ready, with `publisher.db` closed, until it is
+restarted. A store DuckDB cannot read at all is refused the same way, with `PUBLISHER_STORE_UNREADABLE`.
+
+That is the default, `store.onUnusable: refuse`. The refusal writes nothing, but a
+`PUBLISHER_STORE_SCHEMA_MISMATCH` comes after this release has applied the migrations the store lacked, which
+stay applied. A deployment whose store is a projection an orchestrator rebuilds (a worker pool whose control
+plane places packages again) can set `store.onUnusable: recreate` (`PUBLISHER_STORE_ON_UNUSABLE`). A store too
+new for this release (a rollback), or one DuckDB cannot read, is then set aside under `<root>/.unusable/<time>/`
+(`publisher.db`, its `.wal` and the entries of `publisher_data/`), and the boot starts on an empty store. It
+logs why the store was unusable and where it was set aside (`store_recreated`), and counts
+`publisher_store_recreations_total{reason}`. The move is journalled, so a boot that stops partway is finished by
+the next. A changed migration or a schema mismatch are refused under either setting: they mean this release
+disagrees with the store, and recreating would hide a broken release. A store another process holds or has
+replaced is never set aside (`store_recreate_refused`), and the boot refuses. What was created through the API
+is gone from the running server, so a standalone server keeps `refuse` ([configuration.md](configuration.md)).
 
 | Code | Means | What to do |
 |---|---|---|
-| `PUBLISHER_STORE_TOO_NEW` | A newer release migrated the store in a way this one cannot read. It names the migrations. | Run that release or a newer one. |
+| `PUBLISHER_STORE_TOO_NEW` | A newer release migrated the store in a way this one cannot read. It names the migrations. | Run that release or a newer one. Or set `store.onUnusable: recreate`, or start once with `--initialize-storage`; both discard what was created through the API. |
+| `PUBLISHER_STORE_UNREADABLE` | DuckDB cannot read `publisher.db`: not a database file, cut short, or a block or log entry that fails its check. It quotes DuckDB's reason. | Restore the whole backup set, taken together at the same path: `publisher.db`, its `.wal` and `publisher_data/` ([local-state.md](local-state.md#what-a-backup-must-include)). Or set `store.onUnusable: recreate`, or move `publisher.db` and its `.wal` out of the root and start again on an empty store. `--initialize-storage` cannot help: it must open the store to rebuild it. |
 | `PUBLISHER_STORE_MIGRATION_CHANGED` | A migration the store applied was edited or renamed afterwards, so its current form never ran here. It names each, with the recorded and current checksums in full. | Run the release that migrated the store, or restore a backup. The fix for the edit is a new migration and the edited one put back. If the change was deliberate and the store matches, [repair the checksum](#repairing-a-checksum). `--initialize-storage` rebuilds the store from the config and discards what was created through the API. |
 | `PUBLISHER_STORE_SCHEMA_MISMATCH` | The store differs from the schema the migrations declare, and no migration explains it: changed by hand, by an unreleased build, or by an older release's `--init` that kept the ledger. | Restore a backup of `publisher.db`, or start with `--initialize-storage`, which rebuilds the store from the config and discards what was created through the API. |
 
@@ -141,6 +156,7 @@ which rewrites a `run` step's source. It reads the committed `checksums.ts`, so 
 hash. `bun run generate-migration-checksums` adds the line of each new migration and never changes a recorded one:
 for a file that changed after its checksum was recorded it leaves the checksum as it was, names the migration and
 exits 1. `--rewrite <label>` replaces one, and is for a migration that has not shipped in a release.
+`--accept-previous <label>` is for a shipped migration rewritten on purpose (below).
 `migrations.spec.ts` fails while `checksums.ts` disagrees with the files.
 
 `guards.ts` is frozen. Its text is part of the checksums of 0001, 0009, 0010 and 0011, so any edit there, a new
@@ -168,6 +184,23 @@ Editing a migration that has not shipped (still on a branch, or on `main` with n
 stores a build from that branch migrated: a developer's local `publisher.db`. Delete it, or start once with
 `--initialize-storage`.
 
+### Rewriting a shipped migration on purpose
+
+Sometimes a shipped migration has to change without changing what it does to a store: its SQL made to run on another
+database, say. Then the change is not a fix, so it does not belong in a new migration, and the stores that applied
+the old copy must keep opening. `bun run generate-migration-checksums --accept-previous <label>` takes the file's new
+checksum and records the old one in `MIGRATION_PREVIOUS_CHECKSUMS`, the migration's accepted earlier checksums. A
+store that recorded one of them opens; the boot logs `store_migration_earlier_copy` at `debug`, naming the migration. A checksum
+that is neither the current one nor a listed earlier one is still refused.
+
+Every store keeps the original checksum, the first one listed. A store that recorded it keeps it, and a store that
+applies the rewritten migration for the first time, a fresh one included, records the original rather than the new
+file's. So the release before this one, which has never seen the new checksum, still opens every store after a
+rollback, whichever copy migrated it, and no later release has to rewrite a recorded checksum.
+
+Use it only when the rewrite is equivalent: a store migrated by either copy holds the same schema and rows, which the
+shape check and the migration specs show. A change in what a migration does is still a new migration.
+
 ### Repairing a checksum
 
 There is no repair command: a checksum is fixed by hand, in the ledger, and only when the change behind it was
@@ -190,6 +223,11 @@ hand-edited, and this release's copy has 5a24aefea6c36e8a969874e017334ee34f963f9
    ```bash
    duckdb <root>/publisher.db "UPDATE schema_migrations SET checksum = '<this release's checksum>' WHERE version = 2"
    ```
+
+   For a migration rewritten on purpose (one `MIGRATION_PREVIOUS_CHECKSUMS` in
+   `packages/server/src/storage/migrations/checksums.ts` lists), set the row to its original checksum, the first one
+   listed, not the refusal's "this release's copy": every release since the migration shipped knows the original,
+   so the store still opens after a rollback, while the release before the rewrite would refuse the new one.
 
    If the refusal says the migration was renamed (`0005_old, which this release names 0005_new`), set `name` the
    same way. A server that refused the store stays up, not ready, and has closed `publisher.db`, so this works

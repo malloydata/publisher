@@ -27,6 +27,7 @@
  * persisted table.
  */
 
+import { parseSourceID } from "../../source_identity";
 import { modelDefOf } from "../../governance/ir/compiled_model";
 import type { ModelDef, ModelMaterializer } from "@malloydata/malloy";
 import * as path from "path";
@@ -36,7 +37,6 @@ import { collectEntryPointGates } from "../../gate_classification";
 import { doubleQuotedString, identifier } from "../../malloy_text";
 import type { ModelConnectionInput } from "../../model_runtime";
 import { overlayKey } from "../../overlay_key";
-import { splitSourceID } from "../domain/table_plans";
 import { applyEdits, importRewrites } from "../text/declaration_text";
 import { SourceMap } from "../text/source_map";
 import type { GeneratedFiles } from "../text/generated_files";
@@ -116,6 +116,12 @@ export async function compileDeclaringFileVariant(args: {
    alsoExported?: readonly string[];
    /** Appended to the declaring file's path to name its copy. */
    copySuffix: string;
+   /**
+    * The file that declares the named query the caller runs. When it is the
+    * author's model, that file keeps reading the overlay, so the query reads
+    * the redeclared source.
+    */
+   calledQueryURL?: string;
    /** The query model's URL, beside the author's model. */
    queryModelURL: URL;
    /** The `##!` line both generated files start with. */
@@ -197,6 +203,9 @@ export async function compileDeclaringFileVariant(args: {
       copyURL,
       overlay,
       authorFiles,
+      ...(args.calledQueryURL !== undefined
+         ? { calledQueryURL: args.calledQueryURL }
+         : {}),
    })) {
       written.add(overlayKey(importer));
    }
@@ -280,8 +289,11 @@ ${extra}`,
  * reads a column the stored table lacks) compiles as the author's model
  * does, and only the query model's run target reads the stored table. The
  * author's model is left alone when it exports a redeclared name: the query
- * model imports that name from it. Each retargeted file is set in
- * `overlay`; returns their URLs.
+ * model imports that name from it, and when it declares the named query the
+ * caller runs: the query model imports that query from it. A sibling
+ * declaration there that the stored table cannot serve then fails the
+ * variant's compile, and the query answers live. Each retargeted file is
+ * set in `overlay`; returns their URLs.
  */
 async function retargetImporters(args: {
    namesModel: ModelDef;
@@ -291,17 +303,26 @@ async function retargetImporters(args: {
    copyURL: URL;
    overlay: Map<string, string>;
    authorFiles: GeneratedFiles;
+   calledQueryURL?: string;
 }): Promise<URL[]> {
    const { namesModel, redeclared, declaringURL, copyURL, overlay } = args;
    const exported = new Set(
       (namesModel as { exports?: string[] }).exports ?? [],
    );
    const modelHref = overlayKey(pathToFileURL(args.modelFile));
+   const calledInModel =
+      args.calledQueryURL !== undefined &&
+      overlayKey(args.calledQueryURL) === modelHref;
    const retargetedURLs: URL[] = [];
    for (const importer of importersOf(namesModel, declaringURL)) {
+      // `importersOf` returns only the model file (its edges are the root
+      // file's own imports). Were it widened to follow the import tree, this
+      // exemption would have to cover every file on the caller's import path
+      // from the called query's file down to the declaring file, or a named
+      // query read through an intermediate file would answer live again.
       if (
          overlayKey(importer) === modelHref &&
-         [...redeclared].some((n) => exported.has(n))
+         (calledInModel || [...redeclared].some((n) => exported.has(n)))
       ) {
          continue;
       }
@@ -333,7 +354,7 @@ export function declaringFileOf(
    sourceID: string,
    copySuffix: string,
 ): DeclaringFile {
-   const declared = splitSourceID(sourceID);
+   const declared = parseSourceID(sourceID);
    if (!declared) return { error: "no declaring file" };
    return declaringFileAt(declared.name, declared.url, copySuffix);
 }

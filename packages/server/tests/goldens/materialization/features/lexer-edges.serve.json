@@ -3,7 +3,7 @@
     "buildErrors": {},
     "built": [
       {
-        "name": "注文",
+        "name": "via_sql",
         "tier": "database"
       },
       {
@@ -11,14 +11,14 @@
         "tier": "database"
       },
       {
-        "name": "via_sql",
+        "name": "注文",
         "tier": "database"
       }
     ],
     "verdicts": [
-      "注文:serves",
       "café:serves",
-      "via_sql:serves"
+      "via_sql:serves",
+      "注文:serves"
     ],
     "warnings": []
   },
@@ -66,7 +66,7 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "café",
             "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe"
@@ -97,7 +97,7 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
+          "origin": "materialize",
           "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe",
           "tableSql": "sha256:d8762ab122ded980",
           "tier": "database",
@@ -163,7 +163,7 @@
           {
             "built": true,
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "relationship": "sibling",
             "sourceName": "café",
             "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe"
@@ -239,7 +239,7 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "via_sql",
             "tableId": "2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede"
@@ -260,7 +260,7 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
+          "origin": "materialize",
           "tableId": "2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede",
           "tableSql": "sha256:2d02156255496fdd",
           "tier": "database",

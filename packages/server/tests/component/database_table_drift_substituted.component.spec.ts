@@ -438,12 +438,6 @@ for (const tier of tiers) {
             expect(v.table?.physicalTableName).toBeTruthy();
             expect(v.incompatibility?.columns.length).toBeGreaterThan(0);
          }
-         // The old drift warning, which cast or left a column out, is gone.
-         expect(
-            (f.pkg.getPackageMetadata().warnings ?? []).filter(
-               (w) => w.code === "database-column-type-mismatch",
-            ),
-         ).toEqual([]);
       });
    });
 }

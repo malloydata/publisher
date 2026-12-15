@@ -17,7 +17,7 @@ table. Before table ownership, the second build clobbered the first and `env1`
 silently served `env2`'s rows. Now every auto-run table at a `name=` carries an
 ownership mark (`malloy-publisher:table owner=<env>/<pkg>`), and a build whose
 `name=` another package holds is refused before anything is written
-(`table-owned-elsewhere`), so that package answers live from its own data. A name
+(`table_owned_elsewhere`), so that package answers live from its own data. A name
 the author did not choose carries the package instead (`<source>__p<hash>`) and
 never collides. One server serves both environments here; the `(env=…)` attribute
 selects which one each step runs against.
@@ -93,7 +93,7 @@ Expect:
 env2's build of the same `name="ce_daily"` is refused: the table is env1's, by its
 mark. Nothing is written, so env1's table still holds 150.
 
-cites: table-owned-elsewhere
+cites: table_owned_elsewhere
 
 ## Query e2 daily (env=prod)
 

@@ -1,0 +1,55 @@
+{
+ "qid": "feederwatch-carwre-states-2023",
+ "truthQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024' and s.american_english_name = 'Carolina Wren'; group_by: name is SUBNATIONAL1_CODE; aggregate: value is HOW_MANY.sum(); order_by: value desc, name; limit: 5 }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024' and SPECIES_CODE = 'carwre'; group_by: SUB_ID, st is SUBNATIONAL1_CODE; aggregate: n is HOW_MANY.sum() } -> { group_by: name is st; aggregate: value is n.sum(); order_by: value desc, name; limit: 5 }",
+ "truthRows": [
+  {
+   "name": "US-VA",
+   "value": 11430
+  },
+  {
+   "name": "US-PA",
+   "value": 6873
+  },
+  {
+   "name": "US-NC",
+   "value": 6757
+  },
+  {
+   "name": "US-TX",
+   "value": 4976
+  },
+  {
+   "name": "US-MD",
+   "value": 4550
+  }
+ ],
+ "verifyRows": [
+  {
+   "name": "US-VA",
+   "value": 11430
+  },
+  {
+   "name": "US-PA",
+   "value": 6873
+  },
+  {
+   "name": "US-NC",
+   "value": 6757
+  },
+  {
+   "name": "US-TX",
+   "value": 4976
+  },
+  {
+   "name": "US-MD",
+   "value": 4550
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on name, value"
+ },
+ "derivedAt": "2026-12-08",
+ "truthPackage": "feederwatch-truth"
+}

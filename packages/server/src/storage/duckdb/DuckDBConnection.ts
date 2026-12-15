@@ -19,6 +19,7 @@ import {
    getDuckDBTempDirectory,
    getDuckDBThreads,
 } from "../../config";
+import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 
 /**
  * The `memory_limit` / `temp_directory` / `threads` instance options, when
@@ -66,11 +67,7 @@ export function isUniqueViolation(err: unknown): boolean {
  * run on the transaction's connection without taking its mutex, which the
  * transaction already holds.
  */
-export interface TransactionQueries {
-   run(query: string, params?: unknown[]): Promise<void>;
-   all<T>(query: string, params?: unknown[]): Promise<T[]>;
-   get<T>(query: string, params?: unknown[]): Promise<T | null>;
-}
+export type TransactionQueries = CatalogQueries;
 
 /**
  * Embedded persistence layer for the publisher's own metadata (environments,
@@ -87,7 +84,19 @@ export interface TransactionQueries {
  * It wraps `@duckdb/node-api` (the same DuckDB engine Malloy pulls in), so the
  * repo carries a single DuckDB engine rather than a second, redundant driver.
  */
-export class DuckDBConnection {
+/**
+ * The handle closed, but the file may not hold every commit: the log
+ * (`.wal`) beside it still does, and the next open replays it. Shutdown
+ * reports it as `store_close_failed` with this class as the cause.
+ */
+export class StoreCloseIncompleteError extends Error {
+   constructor(reason: string, cause?: unknown) {
+      super(`publisher.db closed without a checkpoint: ${reason}`, { cause });
+      this.name = "StoreCloseIncompleteError";
+   }
+}
+
+export class DuckDBConnection implements CatalogDriver {
    private instance: DuckDBInstance | null = null;
    private connection: NeoConnection | null = null;
    private dbPath: string;
@@ -101,6 +110,11 @@ export class DuckDBConnection {
 
    constructor(dbPath?: string) {
       this.dbPath = dbPath || path.join(process.cwd(), "publisher.db");
+   }
+
+   /** The file this connection opens (`:memory:` for an in-memory database). */
+   get path(): string {
+      return this.dbPath;
    }
 
    async initialize(): Promise<void> {
@@ -151,11 +165,46 @@ export class DuckDBConnection {
     * refused as not initialized rather than run on a closed handle.
     */
    async close(): Promise<void> {
-      return this.mutex.runExclusive(() => {
+      return this.mutex.runExclusive(async () => {
+         // Why the file may not hold every commit once the handle is gone: a
+         // checkpoint that failed, or a handle no checkpoint could run on.
+         // Reported after the native cleanup, which runs either way.
+         let incomplete: StoreCloseIncompleteError | undefined;
          try {
             if (this.connection) {
+               // The native close is synchronous and checkpoints the file,
+               // blocking the thread, so a caller's timer could not bound it.
+               // The checkpoint runs here as a statement, which waits off the
+               // thread; the native close then has nothing left to apply. A
+               // handle a fatal error left runs no statement, and a checkpoint
+               // that fails leaves the work to the native close, as before.
+               if (this.dbPath !== ":memory:") {
+                  if (this.invalidatedBy === null && !this.unrecoverable) {
+                     await this.connection
+                        .run("CHECKPOINT")
+                        .catch((error: unknown) => {
+                           incomplete = new StoreCloseIncompleteError(
+                              "the checkpoint failed",
+                              error,
+                           );
+                        });
+                  } else {
+                     incomplete = new StoreCloseIncompleteError(
+                        "a fatal error left a handle no checkpoint can run on",
+                     );
+                  }
+               }
                this.connection.closeSync();
                this.connection = null;
+            } else if (
+               this.dbPath !== ":memory:" &&
+               (this.reopenPending || this.unrecoverable)
+            ) {
+               // Retired after a fatal error and never reopened: whatever the
+               // log holds was never checkpointed into the file.
+               incomplete = new StoreCloseIncompleteError(
+                  "a fatal error retired the store and it was never reopened",
+               );
             }
             if (this.instance) {
                this.instance.closeSync();
@@ -172,6 +221,7 @@ export class DuckDBConnection {
             const message = err instanceof Error ? err.message : String(err);
             throw new Error(`Failed to close DuckDB connection: ${message}`);
          }
+         if (incomplete) throw incomplete;
       });
    }
 
@@ -211,6 +261,15 @@ export class DuckDBConnection {
             await this.replaceIfInvalidated();
          }
       });
+   }
+
+   isUniqueViolation(err: unknown, column?: string): boolean {
+      // DuckDB names the key's value, not the index: `Duplicate key "col: v"`.
+      return (
+         isUniqueViolation(err) &&
+         (column === undefined ||
+            (err as Error).message.includes(`Duplicate key "${column}:`))
+      );
    }
 
    async get<T>(query: string, params?: unknown[]): Promise<T | null> {

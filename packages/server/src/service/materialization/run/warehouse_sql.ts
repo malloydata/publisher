@@ -25,7 +25,6 @@
 import { DUCKDB } from "../../dialects/duckdb";
 import { type RelationKind, relationKindWords } from "../../dialects/types";
 import { MOTHERDUCK } from "../../dialects/motherduck";
-import { sqlLiteral } from "../../introspection_sql";
 import { fromSubselect, plainSubselect, type SqlSubselect } from "../subselect";
 import { SQLSERVER } from "../../dialects/sqlserver";
 import {
@@ -34,10 +33,12 @@ import {
    type DeltaRange,
 } from "../domain/watermark";
 import {
-   foldUnquoted,
+   duckdbLiteral,
    quoteIdentifier,
-   quotePathParts,
-   quoteTablePath,
+   sqlString as dialectString,
+   sqlStringConstant,
+   TablePath,
+   UnquotableIdentifierError,
 } from "../../quoting";
 import {
    bigqueryColumnCollation,
@@ -57,6 +58,14 @@ import {
    registeredDialect,
    type DialectName,
 } from "../domain/dialect";
+import {
+   BACKSLASH,
+   BACKSLASH_LINE_BREAKS,
+   escapeStringBody,
+   QUOTE_DOUBLED,
+   QUOTE_DOUBLED_BACKSLASH,
+   stringLiteral,
+} from "../domain/sql_literal";
 
 /**
  * The `default` of a switch over a registered dialect, where `knownDialect` is
@@ -72,34 +81,17 @@ function unregistered(knownDialect: undefined): void {
 // ---------------------------------------------------------------------------
 
 /**
- * A SQL string for `dialect`, as the marks and their probes write one: a
- * literal, except a MySQL value holding a backslash, which is an expression
- * (see {@link mysqlString}). An unknown dialect doubles the quote.
+ * A SQL string for `dialect`, as the marks and their probes write one: the
+ * one owner's literal ({@link dialectString}; on MySQL an expression when
+ * the value holds a backslash), except Databricks, which keeps main's
+ * literal form, a backslash-escaped quote.
  */
 export function sqlString(value: string, dialect: string): string {
-   const knownDialect = registeredDialect(dialect);
-   switch (knownDialect) {
-      // Backslash is the escape character in these dialects' literals.
-      // A BigQuery quoted string cannot hold a raw newline.
-      case "standardsql":
-         return `'${bigQueryNewlines(value.replace(/\\/g, "\\\\").replace(/'/g, "\\'"))}'`;
+   switch (registeredDialect(dialect)) {
       case "databricks":
-         return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
-      // Snowflake reads backslash escapes and the doubled quote.
-      case "snowflake":
-         return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
-      case "mysql":
-         return mysqlString(value);
-      case "sqlserver":
-         return `N'${value.replace(/'/g, "''")}'`;
-      case "duckdb":
-      case "postgres":
-      case "trino":
-      case "presto":
-         return doubledQuoteString(value);
+         return stringLiteral(value, BACKSLASH);
       default:
-         unregistered(knownDialect);
-         return doubledQuoteString(value);
+         return dialectString(value, dialect);
    }
 }
 
@@ -116,43 +108,19 @@ export function sqlString(value: string, dialect: string): string {
  * cannot pair with that escape.
  */
 export function escapeSqlString(value: string, dialect?: string): string {
-   const knownDialect = registeredDialect(dialect);
-   if (knownDialect === "standardsql") {
-      return bigQueryNewlines(
-         value.replace(/\\/g, "\\\\").replace(/'/g, "\\'"),
-      );
+   switch (registeredDialect(dialect)) {
+      case "standardsql":
+         return escapeStringBody(value, BACKSLASH_LINE_BREAKS);
+      case "snowflake":
+      case "mysql":
+         // MySQL: every session reads `\` as an escape (MYSQL_SESSION_SETUP_SQL
+         // clears NO_BACKSLASH_ESCAPES, and a session that keeps it is
+         // refused), so a backslash is doubled, or a value ending in one
+         // swallows the closing quote.
+         return escapeStringBody(value, QUOTE_DOUBLED_BACKSLASH);
+      default:
+         return escapeStringBody(value, QUOTE_DOUBLED);
    }
-   const quoted = value.replace(/'/g, "''");
-   return knownDialect === "snowflake" ? quoted.replace(/\\/g, "\\\\") : quoted;
-}
-
-/**
- * A BigQuery string body with its line breaks escaped (`\n`, `\r`), which a
- * quoted BigQuery string cannot hold raw. Its backslashes are escaped first.
- */
-function bigQueryNewlines(escaped: string): string {
-   return escaped.replace(/\n/g, "\\n").replace(/\r/g, "\\r");
-}
-
-/**
- * A MySQL string that reads the same whatever the session's sql_mode. MySQL
- * reads `\` as an escape unless NO_BACKSLASH_ESCAPES is set, so no one
- * spelling of a backslash in a literal is right in both modes: `'a\\b'` is
- * `a\b` in one and `a\\b` in the other, and a probe written that way misses
- * the table it is looking for. A value holding one is therefore written as
- * `CONCAT('a', CHAR(92 USING utf8mb4), 'b')`, an expression, whose pieces hold
- * no backslash; any other value is a plain literal with its quotes doubled,
- * which both modes read alike.
- */
-function mysqlString(value: string): string {
-   if (!value.includes("\\")) return doubledQuoteString(value);
-   const pieces = value.split("\\").map(doubledQuoteString);
-   return `CONCAT(${pieces.join(", CHAR(92 USING utf8mb4), ")})`;
-}
-
-/** A SQL string literal with its single quotes doubled, in any dialect. */
-function doubledQuoteString(value: string): string {
-   return `'${value.replace(/'/g, "''")}'`;
 }
 
 /** A column of a result row, whatever case the driver reports it in; `key` is lower-case. */
@@ -170,7 +138,7 @@ export function field(row: Record<string, unknown>, key: string): unknown {
 class RelationProbeUnsupportedError extends Error {}
 
 function quotedPath(segments: string[], dialect: DialectName): string {
-   return quoteTablePath(segments.join("."), dialect);
+   return TablePath.render(segments, dialect);
 }
 
 /**
@@ -366,7 +334,7 @@ export function ownedTableProbeSql(
             : "current_schema";
       const from =
          segments.length === 3
-            ? `${quoteTablePath(segments[0], dialect)}.information_schema.tables`
+            ? `${quoteIdentifier(segments[0], dialect)}.information_schema.tables`
             : "information_schema.tables";
       return (
          `SELECT table_type AS kind, CAST(NULL AS varchar) AS comment, ` +
@@ -386,7 +354,7 @@ export function tableCommentSql(
    comment: string,
    dialect: string,
 ): string {
-   const table = quoteTablePath(segments.join("."), dialect);
+   const table = TablePath.render(segments, dialect);
    const literal = sqlString(comment, dialect);
    const commentOnTable = `COMMENT ON TABLE ${table} IS ${literal}`;
    const knownDialect = registeredDialect(dialect);
@@ -395,7 +363,7 @@ export function tableCommentSql(
          return `ALTER TABLE ${table} SET OPTIONS(description = ${literal})`;
       case "mysql":
          // The table option takes a literal, not the CONCAT a backslash needs
-         // (see mysqlString). Publisher's marks are percent-encoded, so none
+         // (see quoting.ts mysqlString). Publisher's marks are percent-encoded, so none
          // holds one.
          if (comment.includes("\\")) {
             throw new Error(
@@ -408,9 +376,12 @@ export function tableCommentSql(
             segments.length === 2
                ? sqlString(segments[0], dialect)
                : "SCHEMA_NAME()";
-         const name = sqlString(segments[segments.length - 1], dialect);
+         // An EXEC argument takes a constant, not the expression a line
+         // break makes of a SQL Server string.
+         const name = sqlStringConstant(segments[segments.length - 1], dialect);
+         const value = sqlStringConstant(comment, dialect);
          const property =
-            `@name = N'MS_Description', @value = ${literal}, @level0type = N'SCHEMA', ` +
+            `@name = N'MS_Description', @value = ${value}, @level0type = N'SCHEMA', ` +
             `@level0name = @schema, @level1type = N'TABLE', @level1name = ${name}`;
          return [
             `DECLARE @schema sysname = ${schema};`,
@@ -1086,6 +1057,20 @@ function informationSchemaType(row: Record<string, unknown>): string {
 }
 
 /**
+ * A table name's parts as the manifest reads them, so a quoted path finds the
+ * table its build wrote. A name the manifest cannot parse keeps its plain
+ * `.` split; every part is quoted either way.
+ */
+function catalogPathParts(name: string, dialect: string): string[] {
+   try {
+      return TablePath.manifestParts(name, dialect);
+   } catch (error) {
+      if (error instanceof UnquotableIdentifierError) return name.split(".");
+      throw error;
+   }
+}
+
+/**
  * The catalog query for a table's columns, how to read its rows, and, for a
  * read that can match more than one table, which table a row describes.
  * DuckDB's `DESCRIBE`, Postgres's `format_type`, and
@@ -1105,9 +1090,9 @@ export function nativeTypeCatalogRead(
    | undefined {
    const parts =
       typeof physicalTableName === "string"
-         ? physicalTableName.split(".")
+         ? catalogPathParts(physicalTableName, dialect)
          : [...physicalTableName];
-   const quoted = quotePathParts(parts, dialect);
+   const quoted = TablePath.render(parts, dialect);
    const table = parts[parts.length - 1];
    const knownDialect = registeredDialect(dialect);
    switch (knownDialect) {
@@ -1135,7 +1120,7 @@ export function nativeTypeCatalogRead(
          };
       case "standardsql": {
          if (parts.length < 2) return undefined;
-         const dataset = quotePathParts(parts.slice(0, -1), dialect);
+         const dataset = TablePath.render(parts.slice(0, -1), dialect);
          return {
             sql:
                `SELECT column_name, data_type FROM ${dataset}.INFORMATION_SCHEMA.COLUMNS ` +
@@ -1212,7 +1197,9 @@ function informationSchemaCatalogRead(
    // unqualified, the view is the session's, where a table of the same
    // schema and name would be read instead.
    const catalog =
-      parts.length > 2 ? `${quotePathParts(parts.slice(0, -2), dialect)}.` : "";
+      parts.length > 2
+         ? `${TablePath.render(parts.slice(0, -2), dialect)}.`
+         : "";
    const precision = informationSchemaPrecision(knownDialect);
    const schemaFilter = schema
       ? ` AND ${catalogNameEquals("table_schema", schema, dialect)}`
@@ -1318,7 +1305,7 @@ function groupBy<T>(items: readonly T[], keyOf: (t: T) => string): T[][] {
  * (`information_schema.columns ... table_name IN (...)` and the like), one
  * for every Postgres table, and DuckDB's in-process `DESCRIBE` per table.
  * Each literal is escaped for the dialect ({@link sqlString}) and each
- * identifier quoted ({@link quotePathParts}). A table the dialect cannot read
+ * identifier quoted ({@link TablePath.render}). A table the dialect cannot read
  * (an unqualified BigQuery name) is in no batch.
  *
  * The same reads, row for row, as {@link nativeTypeCatalogRead}'s.
@@ -1352,7 +1339,7 @@ export function nativeTypeCatalogBatches(
                `FROM (VALUES ${batch
                   .map(
                      (t) =>
-                        `(${lit(t.key)}, to_regclass(${lit(quotePathParts(t.parts, dialect))}))`,
+                        `(${lit(t.key)}, to_regclass(${lit(TablePath.render(t.parts, dialect))}))`,
                   )
                   .join(", ")}) AS r(k, oid) ` +
                "JOIN pg_attribute a ON a.attrelid = r.oid " +
@@ -1381,7 +1368,7 @@ export function nativeTypeCatalogBatches(
             chunks(group).map((batch) => ({
                sql:
                   "SELECT table_name, column_name, data_type FROM " +
-                  `${quotePathParts(batch[0].parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.COLUMNS ` +
+                  `${TablePath.render(batch[0].parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.COLUMNS ` +
                   `WHERE table_name IN (${batch.map((t) => lit(tableOf(t))).join(", ")}) ` +
                   "ORDER BY table_name, ordinal_position",
                keys: batch.map((t) => t.key),
@@ -1428,7 +1415,7 @@ export function nativeTypeCatalogBatches(
  * refuses as too much data.
  */
 function foldsNames(dialect: string): boolean {
-   return foldUnquoted("aZ", dialect) !== "aZ";
+   return TablePath.foldUnquoted("aZ", dialect) !== "aZ";
 }
 
 /**
@@ -1470,7 +1457,9 @@ function informationSchemaBatch(
 ): CatalogBatch {
    const parts = batch[0].parts;
    const catalog =
-      parts.length > 2 ? `${quotePathParts(parts.slice(0, -2), dialect)}.` : "";
+      parts.length > 2
+         ? `${TablePath.render(parts.slice(0, -2), dialect)}.`
+         : "";
    const precision = informationSchemaPrecision(knownDialect);
    const named = batch.map((t) => ({
       key: t.key,
@@ -1588,7 +1577,7 @@ function snowflakeDatabaseQualifier(
  *   exclude it, and a text filter would misfire on a source that models
  *   Snowflake's query history.
  * - Aliases are QUOTED: Snowflake folds bare aliases to uppercase.
- * - The tag is escaped with `sqlLiteral`, not quote-doubling: it is JSON,
+ * - The tag is Snowflake's own literal, not quote-doubling: it is JSON,
  *   so backslashes arrive doubled and Snowflake consumes one as an escape.
  * - Always database-qualified: a database-less connection has no CURRENT
  *   database, so the unqualified form fails with `002004 (42601)`. The
@@ -1609,7 +1598,7 @@ export function snowflakeCostSQL(
              ROWS_PRODUCED  AS "rows_produced"
       FROM TABLE(${qualifier}.QUERY_HISTORY_BY_SESSION(
                  RESULT_LIMIT => ${SNOWFLAKE_HISTORY_LIMIT}))
-      WHERE QUERY_TAG = '${sqlLiteral(queryTag, "snowflake")}'
+      WHERE QUERY_TAG = ${sqlString(queryTag, "snowflake")}
         AND EXECUTION_STATUS = 'SUCCESS'`;
 }
 
@@ -1621,7 +1610,7 @@ export function snowflakeCostSQL(
  * Snowflake: the statement that sets `tag` as the `QUERY_TAG` of the build's
  * session, sent through the DuckDB passthrough on the secret `secretName`.
  *
- * <b>Escaped with `sqlLiteral` for the snowflake dialect, not by doubling
+ * <b>Written as Snowflake's own literal (`sqlString`), not by doubling
  * quotes.</b> A property value may contain a backslash — the contract admits
  * printable ASCII except `"` — and JSON renders one as `\\`. Snowflake treats
  * backslash as an escape inside a single-quoted literal, so quote-doubling alone
@@ -1633,10 +1622,9 @@ export function snowflakeSetQueryTagStatement(
    tag: string,
    secretName: string,
 ): string {
-   const inner = `ALTER SESSION SET QUERY_TAG = '${sqlLiteral(tag, "snowflake")}'`;
-   // The outer literal is parsed by DuckDB, which has no backslash escape, so
-   // the passthrough's own quote-doubling is the correct level here.
-   return `SELECT * FROM snowflake_query('${inner.replace(/'/g, "''")}', '${secretName.replace(/'/g, "''")}')`;
+   const inner = `ALTER SESSION SET QUERY_TAG = ${sqlString(tag, "snowflake")}`;
+   // The outer literal is parsed by DuckDB, so it is DuckDB's literal.
+   return `SELECT * FROM snowflake_query(${duckdbLiteral(inner)}, ${duckdbLiteral(secretName)})`;
 }
 
 /**
@@ -1722,7 +1710,7 @@ export function collationCatalogBatches(
                `FROM (VALUES ${batch
                   .map(
                      (t) =>
-                        `(${lit(t.key)}, to_regclass(${lit(quotePathParts(t.parts, dialect))}))`,
+                        `(${lit(t.key)}, to_regclass(${lit(TablePath.render(t.parts, dialect))}))`,
                   )
                   .join(", ")}) AS r(k, oid) ` +
                "JOIN pg_attribute a ON a.attrelid = r.oid " +
@@ -1767,7 +1755,7 @@ export function collationCatalogBatches(
             chunks(group).map((batch) => ({
                sql:
                   "SELECT table_name, column_name, collation_name FROM " +
-                  `${quotePathParts(batch[0].parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.COLUMNS ` +
+                  `${TablePath.render(batch[0].parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.COLUMNS ` +
                   `WHERE table_name IN (${batch.map((t) => lit(tableOf(t))).join(", ")})`,
                keys: batch.map((t) => t.key),
                collationsOf: (rows) => {
@@ -2075,7 +2063,7 @@ export function relationKindRead(
          return {
             sql:
                "SELECT row_to_json(x) AS row FROM (SELECT c.relkind::text AS kind " +
-               `FROM pg_class c WHERE c.oid = to_regclass(${sqlString(quotePathParts(parts, dialect), dialect)})) x`,
+               `FROM pg_class c WHERE c.oid = to_regclass(${sqlString(TablePath.render(parts, dialect), dialect)})) x`,
             read: ([row]) => {
                const kind = row ? field(row, "kind") : undefined;
                if (typeof kind !== "string") return "not_found";
@@ -2142,7 +2130,7 @@ export function defaultCollationRead(
          if (parts.length < 2) return undefined;
          return {
             sql:
-               `SELECT option_value FROM ${quotePathParts(parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.TABLE_OPTIONS ` +
+               `SELECT option_value FROM ${TablePath.render(parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.TABLE_OPTIONS ` +
                `WHERE table_name = ${sqlString(parts[parts.length - 1], dialect)} ` +
                "AND option_name = 'default_collation_name'",
             // The option's value is a string literal, quotes and all.
@@ -2213,14 +2201,14 @@ export function catalogInstant(value: unknown): string | null {
  * as the warehouse's catalog stores them), or undefined when its dialect's
  * are not read or its name gives nothing to read (an unqualified BigQuery
  * name). Each literal is escaped ({@link sqlString}) and each identifier
- * quoted ({@link quotePathParts}). Every statement reads the catalog, but
+ * quoted ({@link TablePath.render}). Every statement reads the catalog, but
  * DuckDB's, which counts: its catalog keeps an estimate, not a count.
  */
 export function tableStatsRead(
    dialect: string,
    parts: readonly string[],
 ): StatsRead | undefined {
-   const quoted = quotePathParts(parts, dialect);
+   const quoted = TablePath.render(parts, dialect);
    switch (registeredDialect(dialect)) {
       case "postgres":
          return postgresStatsRead(sqlString(quoted, dialect));
@@ -2394,7 +2382,7 @@ function bigqueryStatsRead(
    return {
       sql:
          "SELECT row_count, size_bytes, last_modified_time, type " +
-         `FROM ${quotePathParts(parts.slice(0, -1), dialect)}.__TABLES__ ` +
+         `FROM ${TablePath.render(parts.slice(0, -1), dialect)}.__TABLES__ ` +
          `WHERE table_id = ${sqlString(table, dialect)}`,
       method: "catalog",
       read: ([row]) => {
@@ -2431,7 +2419,9 @@ function snowflakeStatsRead(
    const table = parts[parts.length - 1];
    const schema = parts.length > 1 ? parts[parts.length - 2] : undefined;
    const catalog =
-      parts.length > 2 ? `${quotePathParts(parts.slice(0, -2), dialect)}.` : "";
+      parts.length > 2
+         ? `${TablePath.render(parts.slice(0, -2), dialect)}.`
+         : "";
    return {
       sql:
          'SELECT row_count AS "row_count", bytes AS "bytes", last_altered AS "last_altered", table_type AS "table_type" ' +
@@ -2545,6 +2535,11 @@ export function nonFiniteWatermarkSql(
             ? `${column}::FLOAT IN ('NaN'::FLOAT, 'inf'::FLOAT, '-inf'::FLOAT)`
             : undefined;
       case "databricks":
+         // A DOUBLE or FLOAT may hold them; a decimal casts to a finite
+         // double. Dates and timestamps are always finite.
+         return numeric
+            ? `(isnan(CAST(${column} AS DOUBLE)) OR abs(CAST(${column} AS DOUBLE)) = double('Infinity'))`
+            : undefined;
       case "trino":
       case "presto":
       case "mysql":

@@ -125,6 +125,8 @@ async function reclaim(
       host: {
          getEnvironment: async () =>
             ({
+               getLoadedPackages: () => [],
+               getVersionService: () => null,
                // Each configured destination its own DuckLake, on its own
                // catalog database and data path: the reclaim never reads
                // a config to decide whether two places are one.
@@ -454,7 +456,7 @@ describe("nothing else is dropped", () => {
          "now",
       );
       expect(r.dropped).toEqual([]);
-      expect(guards).toEqual(["replacement-not-committed"]);
+      expect(guards).toEqual(["replacement_not_committed"]);
       expect(r.renamedOn("now")).toHaveLength(1);
    });
 
@@ -468,7 +470,7 @@ describe("nothing else is dropped", () => {
          "now",
       );
       expect(r.dropped).toEqual([]);
-      expect(guards).toEqual(["not-serving-replacement"]);
+      expect(guards).toEqual(["not_serving_replacement"]);
       expect(r.renamedOn("now")).toHaveLength(1);
    });
 
@@ -503,7 +505,7 @@ describe("nothing else is dropped", () => {
          "now",
       );
       expect(r.dropped).toEqual([]);
-      expect(guards).toEqual(["not-in-package-records"]);
+      expect(guards).toEqual(["not_in_package_records"]);
       // The host owns it, so it is not listed as kept either.
       expect(r.kept).toEqual([]);
    });
@@ -526,7 +528,7 @@ describe("nothing else is dropped", () => {
          "now",
       );
       expect(r.dropped).toEqual([]);
-      expect(guards).toEqual(["not-in-package-records"]);
+      expect(guards).toEqual(["not_in_package_records"]);
    });
 
    it("a table another source of the package now serves", async () => {
@@ -538,7 +540,7 @@ describe("nothing else is dropped", () => {
          "now",
       );
       expect(r.dropped).toEqual([]);
-      expect(guards).toEqual(["still-served"]);
+      expect(guards).toEqual(["still_served"]);
    });
 
    it("a table the replacement may be, under a name that meets it", async () => {
@@ -557,7 +559,7 @@ describe("nothing else is dropped", () => {
          "now",
       );
       expect(r.dropped).toEqual([]);
-      expect(guards).toEqual(["still-served"]);
+      expect(guards).toEqual(["still_served"]);
    });
 });
 
@@ -851,7 +853,7 @@ describe("an active run outside the serving line", () => {
       ];
       const r = await reclaim(runs, "now", { reader: { versionId: "2.0.0" } });
       expect(r.dropped).toEqual([]);
-      expect(guards).toEqual(["still-referenced"]);
+      expect(guards).toEqual(["still_referenced"]);
       expect(r.renamedOn("now")).toHaveLength(1);
    });
 });

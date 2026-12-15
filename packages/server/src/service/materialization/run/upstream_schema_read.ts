@@ -19,26 +19,35 @@
  * table again. A read whose catalog query or connection failed is retried
  * with backoff, within one read's timeout. A read that still fails keeps the
  * table's last reading, so a transient failure never moves an address; with
- * none, the table reads `read_failed`, and the plan refuses each source that
+ * none, the table reads what failed (`connection_failed`, `timed_out`,
+ * `catalog_query_failed`, `not_read`), and the plan refuses each source that
  * reads it (`upstream_unread`) rather than address it, until a read
- * succeeds. A table the dialect gives no catalog to read reads `no_catalog`,
+ * succeeds. A table the dialect gives no catalog to read reads `unparseable`,
  * one the catalog does not hold `not_found`, and an unqualified name it holds
  * in more than one schema `ambiguous`: each a stable fold. Never throws.
  */
 
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
-import { redactDriverText } from "../../../pg_helpers";
+import { redactSecrets } from "../../../redaction";
+import { isDuckDBRelationMissing } from "../../../relation_errors";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
+import { isFailedRead } from "../domain/types";
 import {
    type UpstreamSchemaReading,
    type UpstreamTable,
    upstreamTableKey,
    type UpstreamReadConnection,
 } from "../domain/upstream_schemas";
-import { readTableColumns } from "./database_column_read";
+import {
+   brokerRetryUntil,
+   isBrokerRefusedRead,
+   readTableColumns,
+} from "./database_column_read";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { relationDescribeSQL } from "./warehouse_sql";
+import { inMetadataLane, withStatementDeadline } from "../../sessions/scope";
+import { packageLoadDeadlineEpochMs } from "../../package_load_deadline";
 
 /**
  * How long a `DESCRIBE` or a catalog read may take before it reads as
@@ -82,18 +91,45 @@ export async function readUpstreamSchemas(args: {
    /** Overrides the catalog read's timeout (a test's). */
    timeoutMs?: number;
    /**
-    * False reads a table whose read still fails as `read_failed` even when
+    * False reads a table whose read still fails as failed even when
     * an earlier reading of it is known, for a caller that must tell a table
-    * it read from one it could not (`Package.withdrawChangedUpstreams`).
+    * it read from one it could not (the binding check's read).
     * Default true: the last reading stands in, so no address moves.
     */
    keepLastOnFailure?: boolean;
    /**
-    * Filled with each table that reads `read_failed`, by key: whether the
+    * False reads without recording: a table's last reading still answers,
+    * but a reading this call makes is not kept as the table's last one, so
+    * a read a plan does not consume (the binding check's, a capture's)
+    * never moves what a later plan reads. Default true.
+    */
+   recordReading?: boolean;
+   /**
+    * Readings an earlier unrecorded call made, by `upstreamTableKey`, to keep
+    * now as those tables' last readings, read again for nothing: a plan that
+    * consumes a capture's reading records it as its own read would have: a
+    * table that has a last reading keeps it, unless `refresh`.
+    */
+   remember?: Readonly<Record<string, UpstreamSchemaReading>>;
+   /**
+    * The digest of the connection each {@link remember} reading was made
+    * on, by key. A reading made on a connection since replaced (its digest
+    * differs) is not kept: the table is read as if nothing were remembered.
+    */
+   rememberDigests?: Readonly<Record<string, string>>;
+   /**
+    * Filled with the digest of each connection this call read through, by
+    * connection name, for a caller that remembers a reading later.
+    */
+   digestsRead?: Map<string, string>;
+   /**
+    * Filled with each table whose read failed, by key: whether the
     * failure was a transient database error, and the driver's message
     * (redacted), for a caller that treats the two apart.
     */
    failures?: Map<string, UpstreamReadFailure>;
+   /** See {@link UpstreamSchemaReader}'s; absent, the current load's. */
+   deadline?: number;
 }): Promise<Record<string, UpstreamSchemaReading>> {
    const keepLast = args.keepLastOnFailure ?? true;
    const out: Record<string, UpstreamSchemaReading> = {};
@@ -105,11 +141,12 @@ export async function readUpstreamSchemas(args: {
          const connection = await args.connection(name);
          connections.set(name, connection);
          digests.set(name, String((await connection.getDigest?.()) ?? ""));
+         args.digestsRead?.set(name, digests.get(name)!);
       } catch (err) {
          connections.set(name, undefined);
          connectionFailures.set(name, {
             transient: isTransientDatabaseError(err),
-            detail: redactDriverText(
+            detail: redactSecrets(
                err instanceof Error ? err.message : String(err),
             ),
          });
@@ -121,7 +158,7 @@ export async function readUpstreamSchemas(args: {
       if (!connections.get(table.connectionName)) {
          const failure = connectionFailures.get(table.connectionName);
          out[key] = {
-            unread: "read_failed",
+            unread: "connection_failed",
             ...(failure?.detail !== undefined
                ? { detail: failure.detail }
                : {}),
@@ -133,6 +170,37 @@ export async function readUpstreamSchemas(args: {
       const last = readingsOf(connections.get(table.connectionName)!).get(
          cached,
       );
+      const remembered = args.remember?.[key];
+      const rememberedOn = args.rememberDigests?.[key];
+      // A reading made on a connection since replaced is not this
+      // connection's: the table is read as if nothing were remembered.
+      if (
+         remembered &&
+         (rememberedOn === undefined ||
+            rememberedOn === digests.get(table.connectionName))
+      ) {
+         if ("columns" in remembered) {
+            // As the read it stands for would: kept when the table has no
+            // last reading, or under a refresh, which replaces it.
+            const keep = !last || args.refresh;
+            if (keep) {
+               readingsOf(connections.get(table.connectionName)!).set(
+                  cached,
+                  remembered,
+               );
+            }
+            out[key] = keep ? remembered : (last ?? remembered);
+         } else if (!isFailedRead(remembered.unread)) {
+            // What the catalog holds (a table gone, `not_found`): answered
+            // as itself, never the table's last columns, refresh or not.
+            out[key] = remembered;
+         } else {
+            // A failed read: the last reading stands in, as for a read,
+            // a refreshing one included.
+            out[key] = keepLast && last ? last : remembered;
+         }
+         continue;
+      }
       if (last && !args.refresh) {
          out[key] = last;
          continue;
@@ -142,6 +210,11 @@ export async function readUpstreamSchemas(args: {
    if (toRead.length === 0) return out;
    const timeoutMs = args.timeoutMs ?? DESCRIBE_TIMEOUT_MS;
    const started = Date.now();
+   // A read the session broker turned away says nothing of the table: it
+   // is sent again until the load's deadline, not only within its budget.
+   const load = args.deadline ?? packageLoadDeadlineEpochMs();
+   const brokerUntil = brokerRetryUntil(timeoutMs, undefined, started, load);
+   let budgetEnd = started + timeoutMs;
    let pending = toRead;
    for (let attempt = 0; ; attempt++) {
       // One budget for the whole read, retries included: each attempt gets
@@ -149,23 +222,22 @@ export async function readUpstreamSchemas(args: {
       const read = await readOnce(
          pending,
          connections,
-         Math.max(1, timeoutMs - (Date.now() - started)),
+         Math.max(1, Math.min(timeoutMs, budgetEnd - Date.now())),
+         budgetEnd,
       );
       // A read that failed for a reason a retry may clear (the catalog query
       // or the connection failed, not a timeout, which spent the budget, nor
       // a table not found) is read again, after a backoff, while time is
-      // left in the budget.
-      const delay = RETRY_DELAYS_MS[attempt];
+      // left in the budget. Reads the session broker alone turned away
+      // keep being read until the request's deadline.
       const retry = pending.filter(({ key }) => read.get(key)!.retryable);
-      if (
-         retry.length > 0 &&
-         delay !== undefined &&
-         Date.now() - started + delay < timeoutMs
-      ) {
+      const delay = retryDelay(retry, read, attempt);
+      if (delay?.brokerOnly) budgetEnd = Math.max(budgetEnd, brokerUntil);
+      if (delay !== undefined && Date.now() + delay.ms < budgetEnd) {
          for (const t of pending) {
             if (!read.get(t.key)!.retryable) settle(t, read.get(t.key)!, out);
          }
-         await new Promise((resolve) => setTimeout(resolve, delay));
+         await new Promise((resolve) => setTimeout(resolve, delay.ms));
          pending = retry;
          continue;
       }
@@ -176,10 +248,10 @@ export async function readUpstreamSchemas(args: {
    /** Record `t`'s reading, keeping its last reading in place of a failure. */
    function settle(
       t: (typeof toRead)[number],
-      { reading: read, reason, transient, detail }: TableRead,
+      { reading: read, reason, transient, detail, brokerRefused }: TableRead,
       into: Record<string, UpstreamSchemaReading>,
    ): void {
-      if ("unread" in read && read.unread === "read_failed") {
+      if ("unread" in read && isFailedRead(read.unread)) {
          args.failures?.set(t.key, {
             transient: transient === true,
             ...(detail !== undefined ? { detail } : {}),
@@ -192,27 +264,69 @@ export async function readUpstreamSchemas(args: {
             ...reading,
             dialect: connections.get(t.table.connectionName)!.dialectName,
          };
-         readings.set(t.cached, reading);
-      } else if (reading.unread === "read_failed") {
+         if (args.recordReading !== false) readings.set(t.cached, reading);
+      } else if (isFailedRead(reading.unread)) {
          const last = keepLast ? readings.get(t.cached) : undefined;
-         logger.warn(
-            last
-               ? "Upstream table's columns could not be read; keeping its last reading"
-               : keepLast
-                 ? "Upstream table's columns could not be read; the sources that read it are refused until a read succeeds"
-                 : "Upstream table's columns could not be read; it reads as unread",
-            {
-               connectionName: t.table.connectionName,
-               table: t.table.table,
-               reason,
-               ...(detail !== undefined ? { detail } : {}),
-            },
-         );
+         warnUnread(t.table, { last, keepLast, brokerRefused, reason, detail });
          if (last) reading = last;
-         else if (detail !== undefined) reading = { ...reading, detail };
+         else {
+            if (detail !== undefined) reading = { ...reading, detail };
+            if (brokerRefused) reading = { ...reading, brokerRefused };
+         }
       }
       into[t.key] = reading;
    }
+}
+
+/**
+ * The pause before reading `retry` again, or undefined for none: the fixed
+ * backoff, and, past it, the last pause again while every read left was
+ * turned away by the session broker alone (`brokerOnly`: retried until the
+ * request's deadline).
+ */
+function retryDelay(
+   retry: readonly { key: string }[],
+   read: ReadonlyMap<string, TableRead>,
+   attempt: number,
+): { ms: number; brokerOnly: boolean } | undefined {
+   if (retry.length === 0) return undefined;
+   const brokerOnly = retry.every(
+      ({ key }) => read.get(key)!.brokerRefused === true,
+   );
+   const ms =
+      RETRY_DELAYS_MS[attempt] ??
+      (brokerOnly ? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1] : undefined);
+   return ms === undefined ? undefined : { ms, brokerOnly };
+}
+
+/** The warning a failed upstream read logs, by what its sources do next. */
+function warnUnread(
+   table: UpstreamTable,
+   why: {
+      last: unknown;
+      keepLast: boolean;
+      brokerRefused: true | undefined;
+      reason: string | undefined;
+      detail: string | undefined;
+   },
+): void {
+   const { last, keepLast, brokerRefused, reason, detail } = why;
+   logger.warn(
+      last
+         ? "Upstream table's columns could not be read; keeping its last reading"
+         : !keepLast
+           ? "Upstream table's columns could not be read; it reads as unread"
+           : brokerRefused
+             ? "Upstream table's columns could not be read: this server had no free database session; the sources that read it are left out of the plan, check incomplete, until a read succeeds"
+             : "Upstream table's columns could not be read; the sources that read it are refused until a read succeeds",
+      {
+         connectionName: table.connectionName,
+         table: table.table,
+         reason,
+         ...(brokerRefused ? { brokerRefused } : {}),
+         ...(detail !== undefined ? { detail } : {}),
+      },
+   );
 }
 
 /** The pause before each retry of a failed catalog read, in order. */
@@ -227,9 +341,11 @@ interface TableRead {
    transient?: boolean;
    /** A failed read's driver message, redacted. */
    detail?: string;
+   /** A failed read this server's session broker turned away ({@link isBrokerRefusedRead}). */
+   brokerRefused?: true;
 }
 
-/** Why a table read `read_failed` ({@link readUpstreamSchemas}'s `failures`). */
+/** Why a table's read failed ({@link readUpstreamSchemas}'s `failures`). */
 export interface UpstreamReadFailure {
    transient: boolean;
    detail?: string;
@@ -240,6 +356,8 @@ async function readOnce(
    tables: readonly { key: string; table: UpstreamTable }[],
    connections: ReadonlyMap<string, UpstreamReadConnection | undefined>,
    timeoutMs: number,
+   /** When the whole read must end (epoch ms). */
+   deadline: number,
 ): Promise<Map<string, TableRead>> {
    // A dialect that reads any relation as Malloy reads its schema (DuckDB's
    // DESCRIBE, in process) reads every table so; the rest read the catalog.
@@ -248,34 +366,41 @@ async function readOnce(
          table.table,
          connections.get(table.connectionName)!.dialectName,
       );
-   const catalog = await readTableColumns({
-      tables: tables
-         .filter(({ table }) => describeOf(table) === undefined)
-         .map(({ key, table }) => ({
-            key,
-            connectionName: table.connectionName,
-            tableName: table.table,
-         })),
-      connection: async (name) => connections.get(name)!,
-      // A model's `connection.table('...')` path, resolved as SQL resolves it.
-      foldUnquoted: true,
-      timeoutMs,
-   });
+   const catalog = await inMetadataLane("upstream", () =>
+      readTableColumns({
+         tables: tables
+            .filter(({ table }) => describeOf(table) === undefined)
+            .map(({ key, table }) => ({
+               key,
+               connectionName: table.connectionName,
+               tableName: table.table,
+            })),
+         connection: async (name) => connections.get(name)!,
+         // A model's `connection.table('...')` path, resolved as SQL resolves it.
+         foldUnquoted: true,
+         timeoutMs,
+         // One deadline for every batch: a batch that waited for a worker
+         // or a session gets what is left, not the whole budget again.
+         deadline,
+      }),
+   );
    const out = new Map<string, TableRead>();
    for (const { key, table } of tables) {
       const describe = describeOf(table);
       if (describe !== undefined) {
-         const { reading, transient, detail } = await describeRelation(
-            connections.get(table.connectionName)!,
-            describe,
-            timeoutMs,
-         );
+         const { reading, transient, detail, brokerRefused } =
+            await describeRelation(
+               connections.get(table.connectionName)!,
+               describe,
+               timeoutMs,
+            );
          out.set(key, {
             reading,
             ...("unread" in reading ? { reason: "describe_failed" } : {}),
-            retryable: "unread" in reading && reading.unread === "read_failed",
+            retryable: "unread" in reading && isFailedRead(reading.unread),
             ...(transient ? { transient } : {}),
             ...(detail !== undefined ? { detail } : {}),
+            ...(brokerRefused ? { brokerRefused } : {}),
          });
          continue;
       }
@@ -291,7 +416,7 @@ async function readOnce(
             retryable: false,
          });
       } else if (observed?.unread === "unparseable") {
-         out.set(key, { reading: { unread: "no_catalog" }, retryable: false });
+         out.set(key, { reading: { unread: "unparseable" }, retryable: false });
       } else if (
          observed?.unread === "not_found" ||
          observed?.unread === "ambiguous"
@@ -304,7 +429,7 @@ async function readOnce(
       } else {
          const reason = observed?.unread ?? "not_read";
          out.set(key, {
-            reading: { unread: "read_failed" },
+            reading: { unread: reason },
             reason,
             ...(observed && "transient" in observed && observed.transient
                ? { transient: true }
@@ -312,9 +437,19 @@ async function readOnce(
             ...(observed?.detail !== undefined
                ? { detail: observed.detail }
                : {}),
+            ...(observed &&
+            "brokerRefused" in observed &&
+            observed.brokerRefused
+               ? { brokerRefused: true as const }
+               : {}),
+            // A read the session broker turned away is retried even past
+            // its statement bound: it never reached the database.
             retryable:
                reason === "catalog_query_failed" ||
-               reason === "connection_failed",
+               reason === "connection_failed" ||
+               (observed !== undefined &&
+                  "brokerRefused" in observed &&
+                  observed.brokerRefused === true),
          });
       }
    }
@@ -334,18 +469,25 @@ async function describeRelation(
    reading: UpstreamSchemaReading;
    transient?: boolean;
    detail?: string;
+   brokerRefused?: true;
 }> {
-   let timer: ReturnType<typeof setTimeout> | undefined;
+   let timedOut = false;
+   let waitingForSession = false;
    try {
-      const result = await Promise.race([
-         connection.runSQL(describe, { rowLimit: NATIVE_SCHEMA_ROW_LIMIT }),
-         new Promise<never>((_, reject) => {
-            timer = setTimeout(
-               () => reject(new Error("the describe timed out")),
-               timeoutMs,
-            );
-         }),
-      ]);
+      const result = await withStatementDeadline(
+         timeoutMs,
+         () =>
+            inMetadataLane("upstream", () =>
+               connection.runSQL(describe, {
+                  rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+               }),
+            ),
+         (waiting) => {
+            timedOut = true;
+            waitingForSession = waiting;
+            return new Error("the describe timed out");
+         },
+      );
       const columns = (result.rows as Record<string, unknown>[])
          .map((r) => ({
             name: String(r.column_name ?? ""),
@@ -353,23 +495,26 @@ async function describeRelation(
          }))
          .filter((c) => c.name !== "" && c.nativeType !== "");
       return {
-         reading: columns.length > 0 ? { columns } : { unread: "read_failed" },
+         reading:
+            columns.length > 0
+               ? { columns }
+               : { unread: "catalog_query_failed" },
       };
    } catch (err) {
       // DuckDB's answer for a relation that does not exist ("Catalog Error:
       // Table with name t does not exist!"): what it holds, not a failure.
-      if (/\bdoes not exist\b/i.test(err instanceof Error ? err.message : "")) {
+      if (isDuckDBRelationMissing(err)) {
          return { reading: { unread: "not_found" } };
       }
       logger.warn("Upstream relation could not be described", {
          code: errorCodeOf(err),
       });
+      const brokerRefused = waitingForSession || isBrokerRefusedRead(err);
       return {
-         reading: { unread: "read_failed" },
-         transient: isTransientDatabaseError(err),
+         reading: { unread: timedOut ? "timed_out" : "catalog_query_failed" },
+         transient: brokerRefused || isTransientDatabaseError(err),
          detail: err instanceof Error ? err.message : String(err),
+         ...(brokerRefused ? { brokerRefused: true as const } : {}),
       };
-   } finally {
-      clearTimeout(timer);
    }
 }

@@ -62,7 +62,6 @@ const AS_TEXT =
 interface Entry {
    sourceName?: string;
    upstreamReuse?: string;
-   upstreamRecomputeReason?: string;
 }
 
 describe("a persisted view or query over a persisted source reads its table", () => {
@@ -178,7 +177,6 @@ describe("a persisted view or query over a persisted source reads its table", ()
       expect(entries).toHaveLength(2);
       for (const e of entries) {
          expect(e.upstreamReuse).toBe("reused");
-         expect(e.upstreamRecomputeReason).toBeUndefined();
       }
    });
 

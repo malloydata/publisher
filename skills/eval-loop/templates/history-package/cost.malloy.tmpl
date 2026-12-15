@@ -41,13 +41,13 @@ source: timing_costs is timings extend {
   }
 }
 
-#(doc) Each simulated option, priced at its target's prices (`price_basis` says whether a price card or public list prices) when the warehouse bills by bytes: a day of the warehouse's reads with it, one refresh of its tables, and its stored tables a month at the warehouse's storage price (per 10^9 bytes). The simulator's own `usd_per_day` already prices every billing mode; these are the parts in bytes.
+#(doc) Each simulated option, priced at its target's prices (`priced_with` says whether a price card or public list prices) when the warehouse bills by bytes: a day of the warehouse's bytes with it (`reads_usd_per_day`: its queries' reads and the day's refreshes of its tables, together, so do not add `build_usd` to it), one refresh of its tables (`build_usd`), and its stored tables a month at the warehouse's storage price (per 10^9 bytes). The simulator's own `usd_per_day` already prices every billing mode; these are the parts in bytes.
 source: option_costs is options extend {
-  // An option also stores the basis the simulator priced it at; here the basis is the prices these views use.
-  except: price_basis
+  // An option also stores `price_basis`, the basis the simulator priced it at. `priced_with` is the basis of the
+  // prices these views use: a new name, because freeing a name and declaring it again is refused.
   join_one: price is prices on price.target = target
   dimension:
-    price_basis is price.basis
+    priced_with is price.basis
     usd_per_byte is coalesce(price.usd_per_tib_scanned / 1099511627776.0, price.usd_per_tb_scanned / 1000000000000.0)
     bytes_billed is price.warehouse_billing = 'bytes'
     reads_usd_per_day is pick warehouse_bytes_per_day * usd_per_byte when bytes_billed else null
@@ -55,7 +55,7 @@ source: option_costs is options extend {
     storage_usd_per_month is stored_bytes / 1000000000.0 * price.usd_per_gb_month
   #(doc) Every option's estimate, the newest simulation first. Filter by target.
   view: at_card_prices is {
-    select: target, simulation_id, `option`, kind, `source`, price_basis, reads_usd_per_day, build_usd,
+    select: target, simulation_id, `option`, kind, `source`, priced_with, reads_usd_per_day, build_usd,
       storage_usd_per_month, usd_per_day, simulated_at
     order_by: simulated_at desc
   }

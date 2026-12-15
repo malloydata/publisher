@@ -72,6 +72,8 @@ import {
    type StatementTiming,
    wallClockMs,
 } from "./statement_timing";
+import { sqlString } from "./quoting";
+import { assertTestSeam } from "../test_seam";
 
 /** The `storageRead` block of an access record. */
 export interface StorageRead {
@@ -133,6 +135,7 @@ let logMaxRows = STORAGE_READ_LOG_MAX_ROWS;
 
 /** Lower the row cap; for tests. Pass nothing to restore it. */
 export function setStorageReadLogMaxRowsForTesting(rows?: number): void {
+   assertTestSeam("setStorageReadLogMaxRowsForTesting");
    logMaxRows = rows ?? STORAGE_READ_LOG_MAX_ROWS;
 }
 
@@ -263,6 +266,7 @@ const emptyingWaiters: Array<() => void> = [];
  * truncation is.
  */
 export function nextStorageReadLogEmptyingForTesting(): Promise<void> {
+   assertTestSeam("nextStorageReadLogEmptyingForTesting");
    return new Promise((resolve) => emptyingWaiters.push(resolve));
 }
 
@@ -459,9 +463,9 @@ export function beginStorageRead(): StorageReadTicket {
 const HTTP_GET_OK = "'type': GET,";
 const HTTP_OK_STATUS = "'status': (OK_200|PartialContent_206)";
 
-/** A SQL string literal. */
+/** A DuckDB string literal. */
 function lit(value: string): string {
-   return `'${value.replace(/'/g, "''")}'`;
+   return sqlString(value, "duckdb");
 }
 
 /**

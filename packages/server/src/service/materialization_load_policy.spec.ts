@@ -90,7 +90,8 @@ const MISTAKES: Mistake[] = [
    {
       name: "a key that names nothing",
       lines: {
-         persist: ['#@ persist name="t" storage=""', "persist-invalid"],
+         // On a source `#@ persist` is `#(materialize)`'s synonym.
+         persist: ['#@ persist name="t" storage=""', "materialize-invalid"],
          materialize: ['#(materialize) storage=""', "materialize-invalid"],
          // A rollup drops its storage= with a warning: its empty name= is the
          // same mistake.
@@ -144,7 +145,7 @@ const MISTAKES: Mistake[] = [
       name: "an @env. reference",
       lines: {
          // An unquoted name=@env. is the same mistake, not a quoting one.
-         persist: ["#@ persist name=@env.TABLE", "persist-invalid"],
+         persist: ["#@ persist name=@env.TABLE", "materialize-invalid"],
          materialize: ["#(materialize) name=@env.TABLE", "materialize-invalid"],
          rollup: [
             '#(rollup) grain=["category"] name=@env.TABLE',
@@ -157,7 +158,7 @@ const MISTAKES: Mistake[] = [
    {
       name: "a name= Publisher reserves for its own tables",
       lines: {
-         persist: ['#@ persist name="t__p0123abcd"', "persist-invalid"],
+         persist: ['#@ persist name="t__p0123abcd"', "materialize-invalid"],
          materialize: [
             '#(materialize) name="t__p0123abcd"',
             "materialize-invalid",
@@ -232,13 +233,13 @@ const ROUTE_MISTAKES: [
       "persist",
       "a lookback= without merge_key=",
       '#@ persist name="t" refresh="incremental" watermark="category" lookback="2d"',
-      "persist-invalid",
+      "materialize-invalid",
    ],
    [
       "persist",
       "a lookback= that is not a duration",
       '#@ persist name="t" refresh="incremental" watermark="category" merge_key="category" lookback="2 months"',
-      "persist-invalid",
+      "materialize-invalid",
    ],
    [
       "materialize",

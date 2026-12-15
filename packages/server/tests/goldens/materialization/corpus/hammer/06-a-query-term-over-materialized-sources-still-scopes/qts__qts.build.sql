@@ -31,7 +31,6 @@ FROM (SELECT org_id, user_id, list_id FROM public.qts_visibility) as base
 
 -- ==== <hammer>/qts/qts.malloy
 ##! experimental.persistence
-##! experimental.persistence
 ##! experimental.givens
 
 given:
@@ -56,8 +55,70 @@ source: visible_orders is orders_all extend {
   where: vis.user_id = $USER_ID
 }
 
+-- ==== <hammer>/qts/qts.malloy.0.materialize-build.malloy
+##! experimental.persistence
+##! experimental.givens
+
+given:
+  ORG_ID  :: number is 1
+  USER_ID :: number is 7
+
+source: raw_orders is orders_pg.sql('SELECT order_id, org_id, list_id, amount FROM public.qts_orders')
+source: raw_vis is orders_pg.sql('SELECT org_id, user_id, list_id FROM public.qts_visibility')
+
+                                
+source: orders_all is raw_orders -> { select: * } extend {
+  where: true
+}
+
+                             
+source: vis_all is raw_vis -> { select: * } extend {
+  where: org_id = $ORG_ID
+}
+
+source: visible_orders is orders_all extend {
+  join_many: vis is vis_all on vis.list_id = list_id
+  where: vis.user_id = $USER_ID
+}
+
+-- ==== <hammer>/qts/qts.malloy.1.materialize-build.malloy
+##! experimental.persistence
+##! experimental.givens
+
+given:
+  ORG_ID  :: number is 1
+  USER_ID :: number is 7
+
+source: raw_orders is orders_pg.sql('SELECT order_id, org_id, list_id, amount FROM public.qts_orders')
+source: raw_vis is orders_pg.sql('SELECT org_id, user_id, list_id FROM public.qts_visibility')
+
+                                
+source: orders_all is raw_orders -> { select: * } extend {
+  where: org_id = $ORG_ID
+}
+
+                             
+source: vis_all is raw_vis -> { select: * } extend {
+  where: true
+}
+
+source: visible_orders is orders_all extend {
+  join_many: vis is vis_all on vis.list_id = list_id
+  where: vis.user_id = $USER_ID
+}
+
+-- ==== <hammer>/qts/qts.malloy.materialize.malloy
+##! experimental { persistence givens }
+import { orders_all__mat__base is orders_all } from 'qts.malloy.0.materialize-build.malloy'
+import { vis_all__mat__base is vis_all } from 'qts.malloy.1.materialize-build.malloy'
+import { ORG_ID } from 'qts.malloy'
+
 #@ persist name="qts_orders_all"
-source: orders_all__persist is orders_all
+source: orders_all__mat is orders_all__mat__base extend {
+  where: org_id = $ORG_ID
+}
 
 #@ persist name="qts_vis_all"
-source: vis_all__persist is vis_all
+source: vis_all__mat is vis_all__mat__base extend {
+  where: org_id = $ORG_ID
+}

@@ -27,7 +27,6 @@ ORDER BY 2 desc NULLS LAST
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -49,5 +48,9 @@ source: daily_r3 is daily_r2 extend {
   dimension: day_month is order_day.month
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { daily_r__mat__base is daily_r } from 'm.malloy'
+
 #@ persist name="daily_r"
-source: daily_r__persist is daily_r
+source: daily_r__mat is daily_r__mat__base

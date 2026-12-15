@@ -7,30 +7,73 @@ import type {
    MaterializationStatus,
 } from "../service/materialization/domain/types";
 import type { MarkRule } from "../service/materialization/domain/watermark";
-import type { TransactionQueries } from "./duckdb/DuckDBConnection";
+import type { CatalogQueries } from "./catalog_driver";
 
-// The materialization domain types moved to service/materialization/domain/types.ts;
-// re-exported here so the store and its repositories keep compiling unchanged.
+// The materialization domain types live in service/materialization/domain/types.ts;
+// the ones the store's callers import from here are re-exported.
 export type {
-   BuildInstruction,
-   BuildManifest,
-   BuildManifestEntry,
    BuildManifestResult,
-   BuildPlan,
-   FreshnessAwareManifestEntry,
-   FreshnessManifest,
    IncrementalStrategy,
-   LedgerEntry,
    ManifestEntry,
-   ManifestReference,
    MaterializationStatus,
-   Realization,
-   RefusedSource,
-   SourceFailure,
 } from "../service/materialization/domain/types";
-export { isLegacyFailedEntry } from "../service/materialization/domain/types";
 
-export interface ResourceRepository {
+/**
+ * A published version's input contract as `version_contracts` keeps it
+ * (docs/inputs.md, section 2): the contract a load captured, for the content
+ * it was captured from, and where the version's host keeps one.
+ */
+export interface StoredVersionContract {
+   contentHash: string | null;
+   /** The machine form, JSON. */
+   contract: string | null;
+   contractsMalloy: string | null;
+   capturedAt: string | null;
+   contractLocation: string | null;
+}
+
+/** A contract a version's publish load captured, as `version_contracts` keeps it. */
+export interface CapturedVersionContract {
+   /** The machine form, JSON. */
+   contract: string;
+   contractsMalloy: string;
+   capturedAt: string;
+}
+
+/** The version contract store; a repository without one keeps none. */
+export interface VersionContractStore {
+   getVersionContract(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<StoredVersionContract | null>;
+   putCapturedVersionContract(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      captured: {
+         contentHash: string | null;
+         contract: string;
+         contractsMalloy: string;
+         capturedAt: string;
+      },
+   ): Promise<void>;
+   setVersionContractLocation(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      location: string | null,
+      /** The version's content hash the location is for; null for any. */
+      contentHash: string | null,
+   ): Promise<void>;
+   deleteVersionContract(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<void>;
+}
+
+export interface ResourceRepository extends Partial<VersionContractStore> {
    // Environments
    listEnvironments(): Promise<EnvironmentRecord[]>;
    getEnvironmentById(id: string): Promise<EnvironmentRecord | null>;
@@ -50,7 +93,7 @@ export interface ResourceRepository {
     */
    deleteEnvironment(
       id: string,
-      within?: (tx: TransactionQueries) => Promise<void>,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<void>;
 
    // Packages
@@ -76,7 +119,7 @@ export interface ResourceRepository {
     */
    deletePackage(
       id: string,
-      within?: (tx: TransactionQueries) => Promise<void>,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<string[]>;
    /**
     * Set a package's own description (null clears it) on its existing row,
@@ -117,12 +160,23 @@ export interface ResourceRepository {
     * without the other. `packageDescription`, when given (null clears it),
     * is written to the package's row in the same transaction, so a crash
     * cannot keep the old description beside the new version; it never creates
-    * a row.
+    * a row. `contractLocation`, when given, is recorded as where the
+    * version's host keeps its input contract, in the same transaction: a
+    * placement that names one never commits without it (docs/inputs.md, §2).
+    * `capturedContract`, when given, is the contract the publish's load
+    * captured, for the version's content, written in the same transaction:
+    * a version never serves with no baseline, which its next load would
+    * capture from the warehouse as it is then.
     */
    commitPublish(
       version: NewVersion,
       promote: PromoteRule,
-      options?: { createPackage?: boolean; packageDescription?: string | null },
+      options?: {
+         createPackage?: boolean;
+         packageDescription?: string | null;
+         contractLocation?: string;
+         capturedContract?: CapturedVersionContract;
+      },
    ): Promise<{ version: Version; promoted: boolean }>;
    /**
     * Whether a publish of `versionId` would clear run records: the settled
@@ -151,11 +205,11 @@ export interface ResourceRepository {
     * (VERSION_IS_LATEST) and its last unarchived version
     * (VERSION_IS_LAST_ACTIVE), checked in the same transaction as the write.
     */
-   setVersionArchiveStatus(
+   setVersionArchived(
       environmentId: string,
       packageName: string,
       versionId: string,
-      status: VersionArchiveStatus,
+      archived: boolean,
    ): Promise<Version>;
    /**
     * Record the version's manifest. Leaves `hostOwned` as it is, except on
@@ -204,7 +258,7 @@ export interface ResourceRepository {
        * package row with no versions. `packageRemoved` then says so.
        */
       removePackageIfLast?: {
-         within?: (tx: TransactionQueries) => Promise<void>;
+         within?: (tx: CatalogQueries) => Promise<void>;
          /**
           * Asked right before the package's rows are deleted, inside the
           * transaction: false leaves them (a publish of the package started).
@@ -222,7 +276,7 @@ export interface ResourceRepository {
    deletePackageIfNoVersions(
       environmentId: string,
       packageName: string,
-      within?: (tx: TransactionQueries) => Promise<void>,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<boolean>;
 
    // Connections
@@ -378,8 +432,6 @@ export interface PackageRecord {
    latestVersion?: string | null;
 }
 
-export type VersionArchiveStatus = "archive" | "unarchive";
-
 /**
  * One published, immutable version of a package. Its files never change after
  * publish; its lifecycle state, `latest` stamps and manifest binding do.
@@ -414,7 +466,8 @@ export interface Version {
     * null otherwise.
     */
    restoreStatus?: VersionRestoreStatus | null;
-   archiveStatus: VersionArchiveStatus;
+   /** Taken out of service: never loaded or served. */
+   archived: boolean;
    archivedAt: Date | null;
    /** When it last became the package's `latest`. */
    promotedAt: Date | null;
@@ -590,13 +643,6 @@ export interface IncrementalLedgerEntry {
     */
    physicalTableName: string;
    connectionName: string;
-   /**
-    * The storage destination the table lives in, absent when it lives in
-    * `connectionName`'s own warehouse. Part of the table's identity: a
-    * destination and a connection are separate namespaces that may share a name,
-    * and a source keeps its physical name when it moves between them.
-    */
-   storageDestinationName?: string;
    /** Audit: which run last advanced this boundary, and when. */
    advancedByMaterializationId: string | null;
    advancedAt: Date;
@@ -604,16 +650,12 @@ export interface IncrementalLedgerEntry {
 }
 
 /**
- * Which physical table a boundary belongs to. Three fields rather than two
- * because where a table LIVES is not implied by the connection that computes it:
- * a `storage=` source is read from its warehouse and materialized into a
- * destination, so the pair (connection, table) does not identify it.
+ * Which physical table a boundary belongs to: a stored table lives only in
+ * the warehouse of the connection that computes it.
  */
 export interface LedgerTableIdentity {
    /** The connection whose SQL computes the table's rows. */
    connectionName: string;
-   /** The storage destination holding it, absent when database. */
-   storageDestinationName?: string;
    /** The table's logical (unquoted) name, as the manifest reports it. */
    physicalTableName: string;
 }

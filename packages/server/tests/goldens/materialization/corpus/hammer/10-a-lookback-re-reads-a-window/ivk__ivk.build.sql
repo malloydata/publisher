@@ -18,12 +18,15 @@ FROM public.ivk_events as base
 
 -- ==== <hammer>/ivk/ivk.malloy
 ##! experimental.persistence
-##! experimental.persistence
 
 source: ev is orders_pg.table('public.ivk_events')
 
                                                                                                    
 source: events is ev -> { select: id, amount, loaded_at }
 
-#@ persist name="ivk_rows" refresh="incremental" watermark="loaded_at" merge_key="id" lookback="3h"
-source: events__persist is events
+-- ==== <hammer>/ivk/ivk.malloy.materialize.malloy
+##! experimental.persistence
+import { events__mat__base is events } from 'ivk.malloy'
+
+#@ persist name="ivk_rows" refresh="incremental" watermark="loaded_at" merge_key=["id"] lookback="3h"
+source: events__mat is events__mat__base

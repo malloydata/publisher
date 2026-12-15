@@ -52,7 +52,8 @@ export async function noGeneratedNameOnAnySurface(
    const base = `${rest.baseUrl}/api/v0/environments/${rest.env}/packages/${PKG}`;
    const get = async (url: string) => (await fetch(url)).text();
    const surfaces: Record<string, string> = {
-      "package (build plan and warnings)": await get(base),
+      "package (warnings)": await get(base),
+      "build plan": await get(`${base}/build-plan`),
       "run records": withoutRequest(await rest.listMaterializations(PKG)),
       manifest: JSON.stringify(await rest.latestManifestEntries(PKG)),
       status: await get(`${rest.baseUrl}/api/v0/status`),
@@ -82,10 +83,10 @@ export async function noGeneratedNameOnAnySurface(
       );
    }
    // The plan entry is the author's source, by its own declaration's sourceID.
-   const plan = JSON.parse(surfaces["package (build plan and warnings)"]) as {
-      buildPlan?: { sources?: Record<string, { name?: string }> };
+   const plan = JSON.parse(surfaces["build plan"]) as {
+      sources?: Record<string, { name?: string }>;
    };
-   const sources = Object.entries(plan.buildPlan?.sources ?? {});
+   const sources = Object.entries(plan.sources ?? {});
    assert.eq(
       "one plan entry, the author's source",
       sources.map(([id, s]) => [id.split("@")[0], s.name]),

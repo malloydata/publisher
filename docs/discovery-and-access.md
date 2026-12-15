@@ -108,10 +108,18 @@ What the 404 says depends on whether a gate is in play. When the model that refu
 carries no `#(authorize)` and no `#(access_filter)` anywhere, the 404 says the target is off the surface, names the surface
 file, and gives the fix. A modeler who saves a new file and queries it would otherwise read a typo,
 and there is nothing to hide: `/compile` already answers a hidden file differently from a missing
-one. When the model carries a gate, every refusal is the plain `No queryable model "…"`,
-`No queryable source "…"` or `Query target is not queryable.`, worded exactly as for a name that
-does not exist, so a hidden gated name cannot be told from a missing one. A name that does not exist
-always gets the plain form.
+one. When the model carries a gate, every refusal is the plain form, worded exactly as for a name
+that does not exist, so a hidden gated name cannot be told from a missing one. A name that does not
+exist always gets the plain form.
+
+The plain form for a source the caller named, by `sourceName` or as a `run:` target, names that
+source and lists what the model publishes, for example `No published source named 'sites' in
+index.malloy. Published sources: observations, observations_coordinator. Fix: query one of those.`
+The list holds only what the model read already shows the caller: the published sources, less any
+locked with `#(authorize) false`, and less any whose `#(authorize)` the caller's secure givens cannot
+pass, as `GET …/models/{path}` with the same givens leaves them out. The other plain forms are `No queryable model "…"`, `No queryable query "…"`
+and, where the caller's text names no run target the boundary can read (a join, a source the text
+declares itself), `Query target is not queryable.`
 
 Ad-hoc query text that does not compile follows the same boundary. When every `run:` statement in
 the text targets a source on the surface, or one the text derives only from such sources
@@ -133,12 +141,14 @@ parameter and `GET …/models/{path}` a `givens` query parameter, each the calle
 trusted tier set them. A source whose lock cannot admit the caller on the `#(secure)` givens
 supplied, or whose lock reads a secure given the trusted tier did not supply, is omitted from the
 listing and the ranked results, with its fields, queries and source info, the way a source locked
-with `#(authorize) false` always is. The counts count only what is shown.
+with `#(authorize) false` always is. The counts count only what is shown. On
+`GET …/models/{path}` the omission covers the whole response, the file's `sourceText` included.
 
 Only a secure given takes part. A plain given is whatever the request supplies, so hiding on it
 would hide nothing from a caller who can send any value; a lock term on a plain given is not
 evaluated and the source stays listed. `#(access_filter)` row filters never hide anything: they
-scope rows, not schema. With no givens supplied, every published source is listed, as before.
+scope rows, not schema. With no givens supplied, every published source is listed but one locked
+with `#(authorize) false`, which no caller can enter.
 
 This is discovery, not enforcement. The query route's gates decide what is served, and they decide
 the same way whether or not the source was listed; what this buys is an agent that sees only what
@@ -172,6 +182,14 @@ surface the way `GET …/models/{path}` does: by default it reports only the pac
 surface, and it withholds a source locked with `#(authorize) false`. With
 `includeHiddenFilesAndSources=true` it returns every `.malloy` file and every source, for a host that
 indexes them; as with `/compile`, admit that flag at the gateway only for that host.
+
+The Console sends `includeHiddenFilesAndSources` on the model routes only for a package its reader can
+edit: one with no published versions, in the environment the server watches (`--watch-env`). There it
+lists the hidden files, shows their text in the Code view, and lets the Model view list a hidden file's
+sources and run its views, so the author can work on a file `index.malloy` does not export. The flag
+lifts curation, never a gate: `#(authorize)` and `#(access_filter)` apply to those queries as to any
+other. The Console's choice is not a server rule. The server honors the flag from any caller, on any
+package, so a deployment still decides at its gateway who may send it.
 
 The boundary checks the source a query **runs**. A query over an exported source that joins a
 hidden source still runs, and returns the joined fields.

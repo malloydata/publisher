@@ -502,7 +502,7 @@ describe("an empty versionId answers as no versionId", () => {
 
             const stop = async (q: string) =>
                answerOf(
-                  await fetch(`${run}?action=stop${q}`, { method: "POST" }),
+                  await fetch(`${run}?action=cancel${q}`, { method: "POST" }),
                );
             const stopNone = await stop("");
             expect(stopNone).toEqual({
@@ -524,7 +524,7 @@ describe("an empty versionId answers as no versionId", () => {
                expect(created.status).toBe(201);
                const res = await answerOf(
                   await fetch(
-                     `${pkgApi(kind.pkg)}/materializations/${created.run.id}?action=stop&versionId=`,
+                     `${pkgApi(kind.pkg)}/materializations/${created.run.id}?action=cancel&versionId=`,
                      { method: "POST" },
                   ),
                );

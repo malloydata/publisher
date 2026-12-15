@@ -110,7 +110,7 @@ export interface IncrementalDeclaration {
  * late-row check found below a delta (`LateRows`, domain/types.ts), raised
  * while the run that found them is bound.
  */
-export const INCREMENTAL_LATE_ROWS_CODE = "persist-incremental-late-rows";
+export const INCREMENTAL_LATE_ROWS_CODE = "incremental-late-rows";
 
 /**
  * The code on the warning for an incremental source whose `merge_key=` a
@@ -119,7 +119,7 @@ export const INCREMENTAL_LATE_ROWS_CODE = "persist-incremental-late-rows";
  * delta repeats a key.
  */
 export const INCREMENTAL_MERGE_KEY_NOT_UNIQUE_CODE =
-   "persist-incremental-merge-key-not-unique";
+   "incremental-merge-key-not-unique";
 
 /**
  * The code on the warning for an incremental source a check of its refresh
@@ -127,7 +127,7 @@ export const INCREMENTAL_MERGE_KEY_NOT_UNIQUE_CODE =
  * the repeated-key check after a merge source's full rebuild, or the read of
  * a delta's column types.
  */
-export const INCREMENTAL_CHECK_FAILED_CODE = "persist-incremental-check-failed";
+export const INCREMENTAL_CHECK_FAILED_CODE = "incremental-check-failed";
 
 /** A check an incremental refresh runs whose failure rebuilds in full. */
 export type IncrementalCheck = "merge_key" | "delta_types";

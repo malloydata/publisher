@@ -42,7 +42,6 @@ ORDER BY 2 desc NULLS LAST
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -66,8 +65,13 @@ source: reader is orders_raw extend {
   join_one: s is sets_zone on s.id = id
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { inherits_zone__mat__base is inherits_zone } from 'm.malloy'
+import { sets_zone__mat__base is sets_zone } from 'm.malloy'
+
 #@ persist name="inherits_zone"
-source: inherits_zone__persist is inherits_zone
+source: inherits_zone__mat is inherits_zone__mat__base
 
 #@ persist name="sets_zone"
-source: sets_zone__persist is sets_zone
+source: sets_zone__mat is sets_zone__mat__base

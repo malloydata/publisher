@@ -8,6 +8,7 @@ import type { PackageController } from "../../controller/package.controller";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import { jsonResource } from "../tool_response";
+import { withPackageLoadDeadline } from "../../service/package_load_deadline";
 
 const reloadShape = {
    environmentName: z
@@ -55,7 +56,7 @@ ${RELOAD_FAILURE_IS_SAFE} compile_model at scope "package" first is the faster w
 A package an earlier release installed from a location with versioning off is re-fetched, overwriting on-disk edits.
 
 ## Response
-A JSON object with status "reloaded", a mode, the package name, sourceContentSha and servedRevision, any render-tag warnings, any exploresWarnings (unresolved curated-discovery entries), and materializationSummary. Mode "in-place" recompiled your on-disk edits; "reinstalled" re-fetched over them; "unchanged" is a published version, with a message saying your edit was not applied. A hard compile error returns an error payload instead.`;
+A JSON object with a mode, the package name, sourceContentSha and servedRevision, any render-tag warnings, any exploresWarnings (unresolved curated-discovery entries), and materializationSummary. Mode "recompiled" recompiled your on-disk edits; "reinstalled" re-fetched over them; "unchanged" is a published version, with a message saying your edit was not applied. A hard compile error returns an error payload instead.`;
 
 /**
  * Registers reload_package: recompiles a package from disk so a saved edit is
@@ -86,25 +87,32 @@ export function registerReloadPackageTool(
          environmentName,
          packageName,
       }),
-      run: async ({ environmentName, packageName }, uri) => {
+      run: async ({ environmentName, packageName }, uri, extra) => {
+         const startedAt = performance.now();
          logger.debug("[MCP Tool reloadPackage] Reloading package", {
             environmentName,
             packageName,
          });
+         // One deadline from the call's arrival to the commit, which the
+         // client's cancelling the call (or going away) also cancels.
          const {
             metadata: pkg,
             operational,
             mode,
             materializationSummary,
-         } = await packageController.reloadPackage(
-            environmentName,
+         } = await withPackageLoadDeadline(
             packageName,
-            "mcp",
+            () =>
+               packageController.reloadPackage(
+                  environmentName,
+                  packageName,
+                  "mcp",
+               ),
+            { ...(extra?.signal && { disconnect: extra.signal }), startedAt },
          );
 
          const payload = {
-            status: "reloaded" as const,
-            // "in-place" recompiled the tree on disk; "reinstalled"
+            // "recompiled" recompiled the tree on disk; "reinstalled"
             // re-fetched it, so on-disk edits are gone. Only this says which.
             mode,
             // A version answers a reload as a success, so an agent that just

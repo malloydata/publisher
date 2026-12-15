@@ -16,7 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { AccessDeniedError } from "../../errors";
+import { AccessDeniedError, QueryCancelledError } from "../../errors";
 import { parseRetrievalConfig } from "../config";
 import { Model } from "../../service/model";
 import { indexValueFetcherFor } from "../index/values_index";
@@ -245,6 +245,7 @@ describe("the lookup query over a real model (gates are the query path's)", () =
    let dir: string;
    let duckdb: DuckDBConnection;
    let store: PackageLookup;
+   let realModel: Model;
 
    beforeAll(async () => {
       dir = fs.mkdtempSync(path.join(os.tmpdir(), "values-real-"));
@@ -259,16 +260,24 @@ describe("the lookup query over a real model (gates are the query path's)", () =
       expect(
          (model as unknown as { compilationError?: Error }).compilationError,
       ).toBeUndefined();
+      realModel = model;
       const pkg = {
          listModels: async () => [{ path: "m.malloy" }],
          getModel: (p: string) => (p === "m.malloy" ? model : undefined),
          getVersionId: () => undefined,
+         getDeclaredQueryMetadata: () => null,
       };
       store = fakeOf<PackageLookup>({
          getEnvironment: async () => ({
             assertCanAdmitQuery: () => undefined,
             getPackage: async () => pkg,
             getStaleCompileErrors: () => new Map(),
+            getApiConnection: (name: string) => ({
+               name,
+               type: "duckdb",
+               queryMetadataEnforced: { team: "analytics" },
+            }),
+            isConfiguredStorageUrl: () => false,
          }),
       });
    });
@@ -291,6 +300,58 @@ describe("the lookup query over a real model (gates are the query path's)", () =
          ...(givens ? { givens } : {}),
       });
    const sorted = (r: { values: string[] }) => [...r.values].sort();
+
+   it("runs through the query path: the connection's enforced query-metadata layer, and the caller's cancel", async () => {
+      const runQuery = realModel.runQuery.bind(realModel);
+      const seen: Array<{
+         queryMetadataInput?: unknown;
+         abortSignal?: AbortSignal;
+      }> = [];
+      realModel.runQuery = ((...args: Parameters<Model["runQuery"]>) => {
+         seen.push(
+            args[1] as {
+               queryMetadataInput?: unknown;
+               abortSignal?: AbortSignal;
+            },
+         );
+         return runQuery(...args);
+      }) as Model["runQuery"];
+      try {
+         await read("open_segments");
+         const input = seen[0]?.queryMetadataInput as
+            | {
+                 environment?: string;
+                 connectionMetadata?: (name: string) => unknown;
+              }
+            | undefined;
+         expect(input?.environment).toBe("env");
+         expect(input?.connectionMetadata?.("duckdb")).toEqual({
+            default: undefined,
+            enforced: { team: "analytics" },
+         });
+
+         const gone = new AbortController();
+         gone.abort(new Error("client went away"));
+         // Cancelled, not answered: the caller left before it ran.
+         await expect(
+            valueFetcherFor(new RetrievalRegistry())({
+               environmentStore: store,
+               environmentName: "env",
+               packageName: "pkg",
+               modelPath: "m.malloy",
+               source: "open_segments",
+               dimension: "segment",
+               limit: 100,
+               timeoutMs: 10_000,
+               clientSignal: gone.signal,
+            }),
+         ).rejects.toBeInstanceOf(QueryCancelledError);
+         // The caller's cancel reaches the query's own signal.
+         expect(seen[1]?.abortSignal?.aborted).toBe(true);
+      } finally {
+         realModel.runQuery = runQuery;
+      }
+   });
 
    it("reads an ungated source's values, without any givens", async () => {
       const read1 = await read("open_segments");

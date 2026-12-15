@@ -379,7 +379,7 @@ describe("kept base blocks: verdicts against what serves (package path)", () => 
    let dispose: () => Promise<void>;
    const live = new Map<string, Outcome>();
    beforeAll(async () => {
-      restore = withSwitch("on");
+      restore = withSwitch();
       await freshLoadPool();
       const loader = await loadFixture({
          ...DATA_FILES,

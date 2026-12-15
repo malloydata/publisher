@@ -18,7 +18,6 @@ FROM (SELECT order_id, org_id, amount FROM public.tsp_orders) as base
 
 -- ==== <hammer>/tsp/tsp.malloy
 ##! experimental.persistence
-##! experimental.persistence
 ##! experimental.givens
 
 given:
@@ -31,5 +30,26 @@ source: orders is raw -> { select: * } extend {
   where: org_id = $ORG_ID
 }
 
+-- ==== <hammer>/tsp/tsp.malloy.0.materialize-build.malloy
+##! experimental.persistence
+##! experimental.givens
+
+given:
+  ORG_ID :: number is 1
+
+source: raw is orders_pg.sql('SELECT order_id, org_id, amount FROM public.tsp_orders')
+
+                              
+source: orders is raw -> { select: * } extend {
+  where: true
+}
+
+-- ==== <hammer>/tsp/tsp.malloy.materialize.malloy
+##! experimental { persistence givens }
+import { orders__mat__base is orders } from 'tsp.malloy.0.materialize-build.malloy'
+import { ORG_ID } from 'tsp.malloy'
+
 #@ persist name="tsp_orders_t"
-source: orders__persist is orders
+source: orders__mat is orders__mat__base extend {
+  where: org_id = $ORG_ID
+}

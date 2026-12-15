@@ -102,9 +102,9 @@ told apart by `recorded_from`:
 | `storage_destination` | where it is stored | the source's own warehouse |
 | `started_at`, `ended_at` | timestamps of the build | not reported |
 | `build_ms` | ms to build this one table | not reported. The host reports one start and end per build, for all tables and search indexing together, and no per-table time |
-| `rows` | rows in the built table | not reported |
+| `rows` | rows in the built table: the build's report, else a stats read of the table after the replay | not reported, the table was gone, or the database gave only an estimate |
 | `scanned_bytes` | bytes the build read from the warehouse | not reported (DuckDB, a reused table) |
-| `stored_bytes` | bytes the table takes in storage | not reported. No host reports it today |
+| `stored_bytes` | bytes the table takes in storage, from a stats read of the table after the replay | not reported: the database's catalog does not record it, or the table was gone |
 | `status` | `built`, `failed`, `building` or `unknown` | |
 | `error` | why it failed, cut to 1,000 characters | it did not fail |
 | `refresh` | its refresh schedule, or `none` | not known |

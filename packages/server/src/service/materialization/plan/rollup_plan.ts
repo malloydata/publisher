@@ -74,6 +74,7 @@
  * readers are `governance/ir/source_graph.ts`'s single walk).
  */
 
+import { mkSourceID, parseSourceID } from "../../source_identity";
 import { refusalKey } from "./refusal_key";
 import { keyCheckPipeline } from "../text/key_check_text";
 import {
@@ -81,7 +82,7 @@ import {
    recordedTimezoneOf,
    timezoneOf,
 } from "../../governance/ir/compiled_model";
-import type { ModelDef, SourceDef } from "@malloydata/malloy";
+import type { DocumentLocation, ModelDef, SourceDef } from "@malloydata/malloy";
 import { tableKeepsGates } from "../domain/gate_policy";
 import {
    gateKindName,
@@ -110,8 +111,12 @@ import { stripMalloyCommentsAndLiterals } from "../../malloy_lexer_core";
 import {
    ROLLUP_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
+   ROLLUP_RETIRED_KEY_CODE,
+   noteOnlyDeletes,
+   routeDeclarations,
    routeOfNote,
    unreadRouteKeys,
+   writesPath,
    type PackageAnnotationFinding,
    type RefusalKey,
 } from "../../annotation_reader";
@@ -124,7 +129,10 @@ import {
 } from "./persist_source_fields";
 import { emptyStorageOf, readNotes, readRouteIfAny } from "./declaration";
 import { Annotations } from "@malloydata/malloy";
-import type { DeclaredFreshness } from "../domain/freshness";
+import {
+   maxShorterThanWindow,
+   type DeclaredFreshness,
+} from "../domain/freshness";
 import {
    mergeRollupFreshness,
    readFreshnessGroup,
@@ -157,7 +165,6 @@ import {
    type Reaggregate,
 } from "../domain/rollup_measures";
 import {
-   splitSourceID,
    type GrainJoinKeyCheck,
    type ParentKeyCheck,
    type RollupKeyCheck,
@@ -287,6 +294,8 @@ export type RollupRefusal = {
    /** The base source's name in the planning model. */
    sourceName: string;
    measure?: string;
+   /** Where the declaration is written, when it was read from a note. */
+   at?: DocumentLocation;
 } & ({ outcome: "malformed" } | { outcome: "unservable"; refused: RefusalKey });
 
 /**
@@ -304,13 +313,16 @@ export function measureRefusalKey(
    reason: RefusedReason,
    table?: { grain: readonly string[] },
 ): RefusalKey {
-   const url = splitSourceID(baseSourceID)?.url ?? "";
+   const url = parseSourceID(baseSourceID)?.url ?? "";
    const name = measure !== undefined ? `${baseName}.${measure}` : baseName;
    const at = table ? `[${[...table.grain].sort().join(",")}]` : "";
    // The tier its table would live in; a refusal of every rollup on a
    // source names no table, and reads as the database's.
    return refusalKey(
-      `${name}${at}@${rollupCompanionURLOf(url)?.href ?? `${url}${ROLLUP_COMPANION_SUFFIX}`}`,
+      mkSourceID(
+         `${name}${at}`,
+         rollupCompanionURLOf(url)?.href ?? `${url}${ROLLUP_COMPANION_SUFFIX}`,
+      ),
       name,
       reason,
       "database",
@@ -430,39 +442,44 @@ interface Declaration {
    namespace?: string;
    /** Its `name=`'s leaf, the readable prefix of its table's name. */
    prefix?: string;
+   /** Its `name=` exactly as written, when it writes one. */
+   authorTableName?: string;
    /** Its `freshness` group (freshness_declaration.ts). */
    freshness?: DeclaredFreshness;
 }
 
 /**
- * Read one note as a declaration, or a refusal. Unknown keys are malformed on
+ * Read one declaration (a note, with any notes that only delete its keys:
+ * `routeDeclarations`) as a declaration, or a refusal. Unknown keys are malformed on
  * this route (the key set is closed); so is a grain that is not a list of
  * names, a `name=` with no container to place its table in, and an `@env.`
  * reference,
  * which is never read from a route Publisher owns. Each fails the load.
  */
 function readDeclaration(
-   note: AnnotationNote,
+   notes: readonly AnnotationNote[],
    measure: string,
    sourceName: string,
 ): Declaration | RollupRefusal {
+   // Placed at the note that declares it, never a note before it that
+   // only deletes keys (routeDeclarations).
+   const at = (notes.find((note) => !noteOnlyDeletes(note.text)) ?? notes[0])
+      ?.at;
    const refuse = (code: string, why: string): RollupRefusal => ({
       outcome: "malformed",
       code,
       message: `#(rollup) on measure "${measure}" of source "${sourceName}" ${why}`,
       sourceName,
       measure,
+      ...(at ? { at } : {}),
    });
-   if (/@env\./.test(note.text)) {
+   if (notes.some((note) => /@env\./.test(note.text))) {
       return refuse(
          ROLLUP_INVALID_CODE,
          "reads the environment (`@env.`); write the value itself",
       );
    }
-   const { tag, log } = readNotes(
-      [note],
-      routeOfNote(note.text) ?? ROLLUP_ROUTE,
-   );
+   const { tag, log } = readNotes(notes, ROLLUP_ROUTE);
    const errors = log.filter((m) => m.severity === "error");
    if (errors.length > 0) {
       return refuse(
@@ -470,12 +487,14 @@ function readDeclaration(
          `does not parse (${errors.map((e) => e.message).join("; ")})`,
       );
    }
-   const keys = [...tag.entries()].map(([k]) => k);
+   // The keys it writes: a deleted key (`-name`) is not one.
+   const keys = [...tag.entries()]
+      .map(([k]) => k)
+      .filter((k) => writesPath(tag, k));
    // The retired `namespace=`, in any case, fails below with its rewrite.
    const namespaceKey = keys.find((k) => k.toLowerCase() === "namespace");
    // The `freshness` group is read below, by the freshness grammar.
    const unknown = unreadRouteKeys(tag, ROLLUP_ROUTE, {
-      countDeleted: true,
       countOldForms: true,
    })
       .filter((key) => key.group === undefined)
@@ -528,6 +547,9 @@ function readDeclaration(
             : (tag.text(namespaceKey) ?? ""),
       grain: grain as string[],
    });
+   if ("retiredKey" in placedIn) {
+      return refuse(ROLLUP_RETIRED_KEY_CODE, placedIn.retiredKey);
+   }
    if ("invalid" in placedIn) {
       return refuse(ROLLUP_INVALID_CODE, placedIn.invalid);
    }
@@ -539,6 +561,9 @@ function readDeclaration(
       ),
       ...(namespace !== undefined ? { namespace } : {}),
       ...(placedIn.prefix !== undefined ? { prefix: placedIn.prefix } : {}),
+      ...(keyText("name") !== undefined
+         ? { authorTableName: keyText("name") }
+         : {}),
       ...(fresh.freshness ? { freshness: fresh.freshness } : {}),
    };
 }
@@ -604,7 +629,7 @@ export function planSourceRollups(
    ctx: RollupPlanContext,
 ): { plans: RollupVariantPlan[]; refused: RollupRefusal[] } {
    const def = node.def as SourceLike;
-   const sourceName = node.name ?? splitSourceID(node.sourceID)?.name ?? "";
+   const sourceName = node.name ?? parseSourceID(node.sourceID)?.name ?? "";
    const fields = (def.fields ?? []) as FieldLike[];
    const byName = new Map<string, FieldLike>();
    for (const f of fields) {
@@ -690,6 +715,19 @@ export function planSourceRollups(
          continue;
       }
       const freshness = rollupSourceFreshness(merged.freshness, baseFreshness);
+      // The pair the table is held to, once its measures' declarations and
+      // its base's are merged: a max one declares under a window another
+      // gives would expire the table before it is ever stale.
+      const shorter = maxShorterThanWindow(freshness?.window, freshness?.max);
+      if (shorter !== undefined) {
+         refused.push({
+            outcome: "malformed",
+            code: ROLLUP_INVALID_CODE,
+            message: `rollups of source "${sourceName}" at the grain [${group.decl.grain.join(", ")}] ${shorter}; the window may come from another measure or the base`,
+            sourceName,
+         });
+         continue;
+      }
       plans.push({
          ...rollupPlanOf(group, node, facts, ctx),
          ...(freshness ? { freshness } : {}),
@@ -731,10 +769,7 @@ function rollupDeclarationsOf(
    const declarations: Declaration[] = [];
    // A grain with no container of its own is created beside its base's
    // database `name=`.
-   const inherited = basePersistNamespace(
-      { annotations: def.annotations },
-      { materialize: true },
-   );
+   const inherited = basePersistNamespace({ annotations: def.annotations });
    const placed = (decl: Declaration): Declaration =>
       decl.namespace === undefined && inherited !== undefined
          ? { ...decl, namespace: inherited }
@@ -748,8 +783,8 @@ function rollupDeclarationsOf(
          refused.push(notAMeasure(name, sourceName));
          continue;
       }
-      for (const note of notes) {
-         const read = readDeclaration(note, name, sourceName);
+      for (const declaration of routeDeclarations(notes, ROLLUP_ROUTE)) {
+         const read = readDeclaration(declaration, name, sourceName);
          if ("outcome" in read) refused.push(read);
          else declarations.push(placed(read));
       }
@@ -859,7 +894,7 @@ function rollupFactsOf(
 ): RollupFacts {
    const joins = new Map(map.joinsOf(node.sourceID).map((j) => [j.name, j]));
    const joinUsage = map.fieldJoinsOf(node.sourceID);
-   const declaredName = splitSourceID(node.sourceID)?.name ?? sourceName;
+   const declaredName = parseSourceID(node.sourceID)?.name ?? sourceName;
    const gate = gateFieldNames(
       def,
       byName,
@@ -1118,7 +1153,7 @@ function declarationRefusal(
          `the source reads a row-level gate (\`${gateKindName(gate.reason.base)}\`) declared on a composite source, which live refuses every caller, so no rollup of it is read`,
       );
    }
-   // Row 21: a gated base's rollup is built only where a query can read
+   // A gated base's rollup is built only where a query can read
    // it past the gate; elsewhere its table would cost a build no query
    // reads.
    if (
@@ -1562,6 +1597,9 @@ function rollupPlanOf(
       grainDimensions: decl.grain,
       ...(decl.namespace !== undefined ? { namespace: decl.namespace } : {}),
       ...(decl.prefix !== undefined ? { prefix: decl.prefix } : {}),
+      ...(decl.authorTableName !== undefined
+         ? { authorTableName: decl.authorTableName }
+         : {}),
       // The v1 shape the build plan's wire entry reads (measure names).
       measures: sorted.map((m) => ({
          name: m.name,
@@ -1921,7 +1959,7 @@ export function planModelRollups(
       byCodepoint(a.sourceID, b.sourceID),
    );
    for (const node of nodes) {
-      const declaredIn = splitSourceID(node.sourceID)?.url;
+      const declaredIn = parseSourceID(node.sourceID)?.url;
       if (declaredHere && declaredIn && !declaredHere(declaredIn)) continue;
       const planned = planSourceRollups(map, node, ctx);
       plans.push(...planned.plans);
@@ -1974,6 +2012,7 @@ export function rollupRefusalFinding(
          ? `${refusal.sourceName}.${refusal.measure}`
          : refusal.sourceName,
       model,
+      ...(refusal.at ? { at: refusal.at } : {}),
       ...(refusal.outcome === "unservable" ? { refused: refusal.refused } : {}),
    };
 }

@@ -24,16 +24,17 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 const WARNING_CODES = new Set([
   "deprecated-persist-keys",
   "storage-rewritten",
+  "annotation-deleted-key-reset",
   "reserved",
 ]);
 
 /** The code the server fails a bad freshness declaration with, by where it is written. */
 const FRESHNESS_CODES: Record<string, string> = {
   "#@ persist": "persist-invalid",
-  "#@ preaggregate": "rollup-invalid",
+  "#@ preaggregate": "preaggregate-retired",
   "#(materialize)": "materialize-invalid",
   "#(rollup)": "rollup-invalid",
-  "#(preaggregate)": "rollup-invalid",
+  "#(preaggregate)": "preaggregate-retired",
   "#(index)": "index-invalid",
   "model file ##": "materialize-invalid",
 };

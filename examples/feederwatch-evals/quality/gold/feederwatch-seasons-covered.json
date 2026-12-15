@@ -1,0 +1,39 @@
+{
+ "qid": "feederwatch-seasons-covered",
+ "truthQuery": "run: t_observations -> { group_by: name is concat(substr(cast(cast(substr(PROJ_PERIOD_ID, 5, 4) as number) - 1 as string), 1, 4), '-', substr(PROJ_PERIOD_ID, 7, 2)); order_by: name }",
+ "verifyQuery": "run: t_observations -> { group_by: y is `Year`, m is `Month` } -> { group_by: name is concat(cast(pick y when m >= 7 else y - 1 as string), '-', substr(cast(pick y + 1 when m >= 7 else y as string), 3, 2)); order_by: name }",
+ "truthRows": [
+  {
+   "name": "2020-21"
+  },
+  {
+   "name": "2021-22"
+  },
+  {
+   "name": "2022-23"
+  },
+  {
+   "name": "2023-24"
+  }
+ ],
+ "verifyRows": [
+  {
+   "name": "2020-21"
+  },
+  {
+   "name": "2021-22"
+  },
+  {
+   "name": "2022-23"
+  },
+  {
+   "name": "2023-24"
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on name"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

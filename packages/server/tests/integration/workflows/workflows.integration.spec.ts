@@ -578,11 +578,13 @@ describe("Package skills and workflows (E2E)", () => {
       });
    });
 
-   it("reports the served identity on the package itself, and no agents", async () => {
+   it("reports the served identity at the package's status, and no agents on the package", async () => {
+      const served = await get("/status");
+      expect(served.status).toBe(200);
+      expect(served.body.sourceContentSha).toMatch(/^[0-9a-f]{64}$/);
+      expect(served.body.servedRevision).toBeString();
       const { status, body } = await get("");
       expect(status).toBe(200);
-      expect(body.sourceContentSha).toMatch(/^[0-9a-f]{64}$/);
-      expect(body.servedRevision).toBeString();
       expect(body).not.toHaveProperty("agents");
       expect(body).not.toHaveProperty("workflows");
    });

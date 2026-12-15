@@ -34,7 +34,6 @@ import {
 
 import { type Refuse, throwRefusal } from "./dim_index_discovery";
 import { errMessage } from "../../utils";
-import { marksAgentHidden } from "../annotation_reader";
 import { extractCodeFromEntity } from "./model_text";
 import {
    parseGateAnnotation,
@@ -495,8 +494,7 @@ const extractDocsFromExplore = (explore: MalloyExplore): string | null => {
    // getDirectTaglines) — NOT the base's notes copied onto an extending source.
    // Malloy copies a base's annotation verbatim onto a child that adds none of
    // its own, so reading `structDef.annotations.blockNotes` blindly would make
-   // `source: child is base extend {}` inherit `base`'s `#(doc)`. This is the
-   // same guard `#(agent-hidden)` already uses (see getDirectTaglines).
+   // `source: child is base extend {}` inherit `base`'s `#(doc)`.
    //
    // Each doc note contributes a line: a single `#|(doc)` block carries its own
    // newlines; the legacy form repeated on consecutive lines arrives as separate
@@ -1049,7 +1047,7 @@ function resolveMetadataPlan(
    for (const explore of plan) {
       metadataEntries.push(...explore.leading);
       // Mark sources outside the package's declared query surface.
-      // `queryable` defaults true, so — like AGENT_HIDDEN — we only emit a
+      // `queryable` defaults true, so we only emit a
       // marker for the non-queryable case; an indexer reads it to skip
       // dimension indexing for these non-query-target sources. Keyed by
       // (modelFilePath, sourceName) so the same source can be
@@ -1122,7 +1120,6 @@ function resolveJoinMetadata(
 const extractMetadataFromExplores = (
    explores: MalloyExplore[],
    relativePath: string,
-   isModelFileAgentHidden = false,
    modelFileUrl?: string,
    modelGivens: ApiGiven[] = [],
    modelAuthorize: GateExpr[] = [],
@@ -1139,7 +1136,6 @@ const extractMetadataFromExplores = (
       planMetadataFromExplores(
          explores,
          relativePath,
-         isModelFileAgentHidden,
          modelFileUrl,
          modelGivens,
          modelAuthorize,
@@ -1162,7 +1158,6 @@ const extractMetadataFromExplores = (
 const planMetadataFromExplores = (
    explores: MalloyExplore[],
    relativePath: string,
-   isModelFileAgentHidden: boolean,
    modelFileUrl: string | undefined,
    modelGivens: ApiGiven[],
    modelAuthorize: GateExpr[],
@@ -1208,63 +1203,19 @@ const planMetadataFromExplores = (
       seenJoinSourceKeys.add(`${relativePath}::${explore.name}`);
    }
 
-   if (isModelFileAgentHidden) {
-      logger.debug(
-         `[agent-hidden] Model file level agent-hidden tag found on ${relativePath} — will be applied to all sources defined in this file. The tag will not be applied to sources imported from other model files.`,
-      );
-   }
    for (const explore of explores) {
       const leading: SourceMetadata[] = [];
       const trailing: SourceMetadata[] = [];
       const docsString = extractDocsFromExplore(explore);
-      // Source-level #(agent-hidden) is detected only on annotations that
-      // are directly attached to this explore. We deliberately do NOT use
-      // `explore.getTaglines()` here because that walks the
-      // `Annotation.inherits` chain, which would cause a source extending
-      // a hidden base (e.g. `source: a is base_a extend { ... }`) to be
-      // marked hidden too. The hidden status of the base should never
-      // carry through `extend`.
-      //
-      // Imported sources still carry their own #(agent-hidden) because
-      // the annotation is attached directly to the imported explore.
-      //
-      // Model-file-level ##(agent-hidden) only applies to sources
-      // actually defined in this model file, not to ones pulled in via
-      // import — enforced via the `definedInThisModelFile` check below.
-      // Every bracket pair Malloy routes, not just `(` -- `#[agent-hidden]`
-      // routes exactly as `#(agent-hidden)` does, and missing it leaves a
-      // source the author meant to hide visible to agents.
-      const sourceLevelAgentHidden = getDirectTaglines(explore).some((t) =>
-         marksAgentHidden(t, "source"),
-      );
       const definedInThisModelFile = modelFileUrl
          ? explore.location?.url === modelFileUrl
          : true;
-      const agentHidden =
-         sourceLevelAgentHidden ||
-         (isModelFileAgentHidden && definedInThisModelFile);
-      if (sourceLevelAgentHidden) {
-         logger.debug(
-            `[agent-hidden] Source-level agent-hidden found on source '${explore.name}' (defined in ${explore.location?.url ?? "unknown"}) - applied to metadata for model file ${relativePath}.`,
-         );
-      }
       if (docsString) {
          leading.push({
             modelFilePath: relativePath,
             sourceName: explore.name,
             metadata: docsString,
             metadataType: "DOCS",
-            agentHidden,
-         });
-      }
-
-      if (agentHidden) {
-         leading.push({
-            modelFilePath: relativePath,
-            sourceName: explore.name,
-            metadata: "",
-            metadataType: "AGENT_HIDDEN",
-            agentHidden,
          });
       }
 
@@ -1313,8 +1264,7 @@ const planMetadataFromExplores = (
       // Emit AUTHORIZE for every source carrying a gate. A file-level gate
       // (`##(authorize)`, passed in via `modelAuthorize`) is refused at load
       // and so gates nothing; it is still reported here, scoped to sources
-      // actually defined in this model file — same scoping as `agent-hidden`
-      // above via `definedInThisModelFile`: a file-level gate belongs to "the
+      // actually defined in this model file, via `definedInThisModelFile`: a file-level gate belongs to "the
       // model where the source is declared." Unlike GIVENS (a namespace property that
       // legitimately covers imported sources), a file-level gate is a property
       // of this file's text and must not leak onto sources imported from

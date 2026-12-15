@@ -105,6 +105,16 @@ Storage holds two kinds of rows:
   - Per candidate: `R candidate`'s `--title` (200) and `--what` (2,000).
     Write `--what` for the person who reviews the pull request: what the
     edit is and why, with no golden value in it.
+  - Per candidate, its change to the model's files (`model_edit`), when
+    eval.toml's `[model] repo` is in a git repository. `R candidate` notes
+    the commit and branch the edit starts from. `R decide`, `R predict` and
+    `R reject` store the unified diff of the model's files from there: to
+    the new commit when the edit is committed, else the working tree's, with
+    no commit. The set's own folder is left out. At most 200,000 bytes of the
+    diff are kept, cut at a line and marked `truncated`; the file and line
+    counts are for the whole diff. `R pr` adds the pull request. The history
+    app shows it on the candidate's page, added lines in green and removed
+    in red.
   - Per step: a label R writes ("Baseline, run a of check 1"). A command's
     label is its name, never its arguments or output.
 
@@ -114,6 +124,21 @@ Storage holds two kinds of rows:
   hold every split's answers, so you do not read them: not the `answer` CSVs
   in `<out>`, and not the history package's `answers` source
   (`../workflows/concepts.md`, "Who reads which key").
+
+**A caveat on a run.** When a reader must know something about a run
+before trusting it, say it with `R begin --caveat "..."`, or `R caveat
+--text "..."` while the run is open. For example: the flaw this run fixes
+was planted on purpose for a demo. The history app shows it on the run's
+page, on each of its candidates' pages, and beside their marks on the
+charts. Write it in plain words, and never put a key in it.
+
+**A change stored by hand.** `R model-edit` stores one change from the
+model repo (`--base` to `--commit`) or from a diff file (`--diff`). Use it
+for a candidate recorded before R stored changes (`--candidate <id>`), or
+for a change the run did not make that a reader must see, such as a flaw
+planted for a demo (`--planted --id <name>`, with the run's caveat). A
+candidate that undoes it names it with `--undoes <name>`, and its page then
+shows that change beside its own.
 
 **Blanking stored text.** `R redact --target T --qid Q` (or `--run R`)
 stores those answers again with their text blank (the final query, the
@@ -181,9 +206,20 @@ rows (a focus run, a confirm check), and the questions run a answered come back
 from its folder or its stored answer rows, so run b answers the same ones. One
 that cannot be finished is dropped with `R check --abandon`.
 
-A run that ends incomplete or aborted does not count. The next `R measure`
-moves its folder to `<workdir>/set-aside/` and runs it again under the same
-label, or `R check --abandon` drops the check.
+A measurement that must not count (it ended incomplete, or measured the
+wrong thing) is voided with `R void --run <run_id> --why "<text>"`. It adds a
+`measurement_void` row with the reason and changes no older row. `R void`
+refuses a run of the open check: `R check --abandon` drops that whole check
+instead. It also refuses a run the next decision reads (the base's runs, the
+open candidate's check, or an undecided confirm check and the baseline it
+compares with): decide or `R reject` the candidate first, or
+measure the model again as a new check. A voided rerun of the open candidate
+leaves its round, so `R measure --rerun` runs it again under the same label
+with a `-2` suffix (`-3` the time after), so no run id is used twice. A step
+that went wrong is voided with `R void --step <n> --why "<text>"`: it adds a
+`voided` row for that step and changes no older row. The open step is
+refused; `R end` it first. Never redo a run by hand under the label it
+already had, and never edit `state.json` to void one.
 
 `python3 record.py --help` lists every verb and flag.
 

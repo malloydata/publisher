@@ -33,6 +33,7 @@
  */
 
 import { isDuckLakeCatalogUnavailable } from "../../ducklake_catalog_unavailable";
+import { isMissingRelation } from "../../../relation_errors";
 import type { Leg as LegName } from "../domain/vocabulary";
 import type {
    GivenValue,
@@ -40,13 +41,16 @@ import type {
    VirtualMap,
 } from "@malloydata/malloy";
 import type { GraftScope } from "../../gate_classification";
+import { isRuntimeGivenError } from "../../governance/givens";
 import type { ConsideredVariant } from "../../query_router";
 import {
    type Binding,
    type KeyedTable,
    type Pinned,
+   storeFailureFallbackOfBinding,
    underCompilerKeys,
 } from "../domain/binding";
+import type { StoreFailureFallback } from "../domain/freshness";
 import type { BuildManifest } from "../domain/types";
 import type { TableRead } from "../domain/gate_policy";
 import { assertSameCompositeMember } from "./composite_member";
@@ -114,6 +118,12 @@ export interface LegAnswer {
    readonly graftScope: GraftScope | undefined;
    /** For a rollup answer: the rollup that answered. */
    readonly rollupMember?: string;
+   /**
+    * What a store failure under this answer does when it read no table
+    * through a virtual map (a database rollup, through the build manifest):
+    * `base` falls to the base source. Absent: the bindings decide.
+    */
+   readonly storeFailureFallback?: StoreFailureFallback;
    /** For a rollup answer: the `sourceID` of the source that declares it. */
    readonly rollupBaseSourceID?: string;
    /**
@@ -276,6 +286,10 @@ function rollupLeg(rollups: RollupVariantServe): Leg {
          return {
             runnable: answer.runnable,
             tablesRead: undefined,
+            // A rollup only accelerates: a store failure falls to its base
+            // (resolved, not read off the leg; a `refuse` base or rollup is
+            // refused before this is read: model_serving.ts).
+            storeFailureFallback: "base",
             // The rollup's table, for the gate policy and the row-scope and
             // collation checks: its binding when it is read through
             // `virtual()` (altered outside its build), else the table the
@@ -392,9 +406,10 @@ export function servedFromOf(
 function bindingsAllowDegradeToLive(bindings: readonly Binding[]): boolean {
    return (
       bindings.length > 0 &&
-      bindings.every(
-         (b) => b.kind === "rollup" || b.freshnessFallback === "live",
-      )
+      bindings.every((b) => {
+         const resolved = storeFailureFallbackOfBinding(b);
+         return resolved === "live" || resolved === "base";
+      })
    );
 }
 
@@ -415,43 +430,37 @@ function bindingsAllowDegradeToLive(bindings: readonly Binding[]): boolean {
 export function canDegradeToLive(
    answer: Answer,
    error: unknown,
-   opts: { hasLiveRunnable: boolean; aborted: boolean },
+   opts: {
+      hasLiveRunnable: boolean;
+      aborted: boolean;
+      /**
+       * The answer stands for a table, or a rollup's base, whose
+       * `freshness.fallback` refuses live (`refuse`): never retried on the
+       * warehouse, whatever the failure.
+       */
+      refusesLive?: boolean;
+   },
 ): answer is RoutedAnswer {
    if (
       answer.leg === "live" ||
       !opts.hasLiveRunnable ||
       opts.aborted ||
-      String((error as { code?: string })?.code ?? "").startsWith(
-         "runtime-given-",
-      )
+      opts.refusesLive === true ||
+      isRuntimeGivenError(error)
    ) {
       return false;
    }
    // A stored table that no longer holds what the query reads (a column or
    // the table gone since the bind): the table is the incompatible one, and
    // live answers, on every leg.
-   if (isStoredSchemaError(error)) return true;
-   if (!answer.answer.virtualMap) return answer.leg === "rollup";
+   if (isMissingRelation(error)) return true;
+   if (!answer.answer.virtualMap) {
+      return answer.answer.storeFailureFallback === "base";
+   }
    return (
       bindingsAllowDegradeToLive(answer.answer.shapeBindings) ||
       isStoredDecimalArithmeticError(error) ||
       isDestinationCatalogUnavailableError(error)
-   );
-}
-
-/**
- * Whether `error` is a stored read finding the table not as its bind found it:
- * a column or the table itself missing (DuckDB's binder and catalog errors,
- * Postgres 42703 and 42P01, BigQuery's unrecognized name and not-found
- * table, Snowflake's invalid identifier and missing object). The failed-read
- * trigger of the drift handler (`reportIncompatible`).
- */
-export function isStoredSchemaError(error: unknown): boolean {
-   const code = String((error as { code?: unknown })?.code ?? "");
-   if (code === "42703" || code === "42P01") return true;
-   const message = error instanceof Error ? error.message : String(error);
-   return /Binder Error: (Referenced column|Table)|Catalog Error: Table with name .* does not exist|column "[^"]+" does not exist|relation "[^"]+" does not exist|Unrecognized name:|Not found: Table|invalid identifier|does not exist or not authorized/i.test(
-      message,
    );
 }
 

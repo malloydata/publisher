@@ -1,6 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { compileFacts } from "./compile_facts";
+import type { InputVerdict } from "./inputs/refusal";
+import { parseSourceID } from "./source_identity";
 import {
    EMPTY_BUILD_MANIFEST,
    GivenValue,
@@ -13,6 +16,7 @@ import {
    QueryMaterializer,
 } from "@malloydata/malloy";
 import * as Malloy from "@malloydata/malloy-interfaces";
+import { indexedFieldsOf, type ModelAnnotationFacts } from "./annotation_facts";
 import { DataStyles } from "@malloydata/render";
 import { withSpan } from "../telemetry";
 import { recordServedCopyOutcome } from "../materialization_metrics";
@@ -35,14 +39,17 @@ import {
    INDEX_MODEL_NAME,
    NOTEBOOK_FILE_SUFFIX,
 } from "../constants";
+import { isUnconditionalDenyAuthorize } from "./entities/access_gates";
 import {
    BadRequestError,
    ExtractRefinementRefusedError,
    ModelCompilationError,
    ModelNotFoundError,
+   modelNotQueryableMessage,
    NotQueryableError,
    OffSurfaceError,
 } from "../errors";
+import { refusalForCaller, UnpublishedSourceError } from "./discovery_lock";
 import {
    renderTagFindingsCache,
    renderTagFindingsKey,
@@ -102,7 +109,8 @@ import {
    type InvalidFilterNote,
    parseFilterNotes,
 } from "./filter";
-import { assertFilterGivensParse, gateGivenSource } from "./given";
+import { gateGivenSource } from "./given";
+import { GivenBinder } from "./governance/givens";
 import { filterPublisherOwnedRenderLogs } from "./report_manifest";
 import {
    docCommentTitleAndDescription,
@@ -129,6 +137,7 @@ import {
    buildDerivationBaseMap,
    buildJoinBaseMap,
    extractRunTargetSourceNames,
+   extractRunTargets,
    lastRunStatementText,
    malloyIdentifiers,
    stripMalloyCommentsAndLiterals,
@@ -197,6 +206,7 @@ import {
    type QueryBoundaryPolicy,
 } from "./model_policy";
 import { QueryPrivileges, type QueryRequest } from "./model_query_request";
+import { type QueryTarget, queryTargetOf } from "./query_target";
 import {
    atFileLine,
    modelAnnotationFindings,
@@ -230,7 +240,7 @@ import {
    type ColumnContract,
    parseContract,
 } from "./materialization/domain/column_contract";
-import { type AnnotationFinding } from "./annotation_reader";
+import { type AnnotationFinding, routeGroup } from "./annotation_reader";
 export { QueryPrivileges } from "./model_query_request";
 export type { QueryRequest } from "./model_query_request";
 
@@ -431,8 +441,33 @@ export class Model {
               snapshot: Snapshot;
               lane?: ReturnType<ServedCopyServe["scopeLane"]>;
            },
-        ) => Promise<void>)
+        ) => Promise<{
+           readonly undecided?: readonly string[];
+           readonly failed?: readonly {
+              readonly source: string;
+              readonly code: string;
+           }[];
+        } | void>)
       | undefined;
+
+   /** The package copy's input verdicts (docs/inputs.md, §5), read as each query runs. */
+   private inputRefusals:
+      | (() => ReadonlyMap<string, InputVerdict> | undefined)
+      | undefined;
+
+   /** Read the package copy's input verdicts through `reader`. */
+   public setInputRefusals(
+      reader: () => ReadonlyMap<string, InputVerdict> | undefined,
+   ): void {
+      this.inputRefusals = reader;
+   }
+
+   /** What a query the warehouse rejects calls, to check the version's inputs again. */
+   private inputRecheck: (() => void) | undefined;
+
+   public setInputRecheck(recheck: () => void): void {
+      this.inputRecheck = recheck;
+   }
 
    /** Set what {@link recordScopeFactsOver} records through. */
    public setScopeFactsRecorder(
@@ -803,15 +838,6 @@ export class Model {
    }
 
    /**
-    * Whether the model declares any `#(authorize)` gate at all, on any
-    * source. Lets callers cheaply skip authorize work for ungated models
-    * without compiling a probe.
-    */
-   public hasAuthorize(): boolean {
-      return this.sources?.some((s) => (s.authorize?.length ?? 0) > 0) ?? false;
-   }
-
-   /**
     * This model's authorization: every gate a query passes after the query
     * boundary (see {@link QueryGovernor}). Built once in the constructor,
     * after the state it reads is set.
@@ -886,17 +912,24 @@ export class Model {
       return this.governor.assertAuthorized(...args);
    }
 
+   /** See {@link QueryGovernor.lockOutcome}. */
+   public lockOutcome(
+      ...args: Parameters<QueryGovernor["lockOutcome"]>
+   ): ReturnType<QueryGovernor["lockOutcome"]> {
+      return this.governor.lockOutcome(...args);
+   }
+
    /** See {@link QueryGovernor.assertAuthorizedForAllSources}. */
    public assertAuthorizedForAllSources(
       ...args: Parameters<QueryGovernor["assertAuthorizedForAllSources"]>
-   ): Promise<void> {
+   ): ReturnType<QueryGovernor["assertAuthorizedForAllSources"]> {
       return this.governor.assertAuthorizedForAllSources(...args);
    }
 
    /** See {@link QueryGovernor.assertAuthorizedFromCompiledRunnable}. */
    public assertAuthorizedFromCompiledRunnable(
       ...args: Parameters<QueryGovernor["assertAuthorizedFromCompiledRunnable"]>
-   ): Promise<void> {
+   ): ReturnType<QueryGovernor["assertAuthorizedFromCompiledRunnable"]> {
       return this.governor.assertAuthorizedFromCompiledRunnable(...args);
    }
 
@@ -927,7 +960,7 @@ export class Model {
    /** See {@link QueryGovernor.assertAuthorizedForRunnable}. */
    public assertAuthorizedForRunnable(
       ...args: Parameters<QueryGovernor["assertAuthorizedForRunnable"]>
-   ): Promise<void> {
+   ): ReturnType<QueryGovernor["assertAuthorizedForRunnable"]> {
       return this.governor.assertAuthorizedForRunnable(...args);
    }
 
@@ -1171,6 +1204,7 @@ export class Model {
          | AnnotationFinding[]
          | undefined;
       model.authorSql = data.authorSql as AuthorSqlInventory | undefined;
+      model.physicalReads = data.physicalTableReads;
       return model;
    }
 
@@ -1433,7 +1467,7 @@ export class Model {
       return this.authorSql;
    }
 
-   /** {@link physicalTableReads}'s memo; a model's IR never changes. */
+   /** {@link physicalTableReads}'s memo, or `SerializedModel.physicalTableReads`: the worker's read of this IR, which never changes. */
    private physicalReads: PhysicalTableRead[] | undefined;
 
    /** The reads this model makes of a Publisher-written table by its physical name; none when it did not compile. */
@@ -1540,11 +1574,11 @@ export class Model {
     * {@link getReportModelFacts} plus what each layout tile's compiled query
     * reads (`compiledTileGivens`), for the manifest discovery serves.
     *
-    * The static walk misses a given read through a joined source's `where:`, a
-    * dimension defined with `$X`, or a gate, and cannot resolve a refinement;
-    * Malloy's `givenUsage` has all of those. About a millisecond per tile, and
-    * cached for this Model's life. A tile that fails to compile keeps the
-    * static answer.
+    * What a view or a refinement reads is known only from its compile:
+    * Malloy's `PreparedQuery.givens` covers a given read through a joined
+    * source's `where:`, a dimension defined with `$X`, or a gate. About a
+    * millisecond per tile, and cached for this Model's life. A tile that fails
+    * to compile has no answer, so its report shows the whole control row.
     */
    public getCompiledReportModelFacts(): Promise<ReportModelFacts | undefined> {
       this.compiledReportFacts ??= this.compileReportModelFacts().then(
@@ -1568,11 +1602,8 @@ export class Model {
          // Discovery builds it again and reports the throw.
          return facts;
       }
-      const compiled = await compileTileGivens(
-         tiles,
-         materializer,
-         this.modelDef?.givens,
-         (source) => gateGivenSource(this.sources ?? [], source),
+      const compiled = await compileTileGivens(tiles, materializer, (source) =>
+         gateGivenSource(this.sources ?? [], source),
       );
       return { ...facts, compiledTileGivens: compiled };
    }
@@ -1607,7 +1638,7 @@ export class Model {
    public assertFileOnSurface(): void {
       if (!this.fileOnSurface()) {
          throw this.notQueryable(
-            `No queryable model "${this.modelPath}".`,
+            modelNotQueryableMessage(this.modelPath),
             true,
             "model",
          );
@@ -1622,6 +1653,10 @@ export class Model {
    }
 
    /** {@link assertFileOnSurface}'s test: no boundary, or this file is an entry point. */
+   public isFileOnSurface(): boolean {
+      return this.fileOnSurface();
+   }
+
    private fileOnSurface(): boolean {
       if (this.boundaryInert()) return true;
       return this.queryBoundary.isQueryEntryPoint || this.isNotebook();
@@ -1785,6 +1820,30 @@ export class Model {
    }
 
    /**
+    * What this compile's sources declare in their annotations, for
+    * `withAnnotationFacts`: computed on first read and kept with the
+    * compile, so a model read does not walk its sources again.
+    */
+   public annotationFacts(): ModelAnnotationFacts {
+      this.annotationFactsMemo ??= {
+         indexed: indexedFieldsOf(this.sourceInfos ?? []),
+         declarationOf: (name) => {
+            const def = this.modelDef?.contents?.[name] as
+               | { sourceID?: string; location?: { url?: string } }
+               | undefined;
+            // `<declared name>@<declaring file URL>`, whatever name an
+            // import gives the source here.
+            const id = parseSourceID(def?.sourceID);
+            if (!id) return undefined;
+            return { name: id.name, url: def?.location?.url ?? id.url };
+         },
+      };
+      return this.annotationFactsMemo;
+   }
+
+   private annotationFactsMemo: ModelAnnotationFacts | undefined;
+
+   /**
     * Stable identity of the definition `name` resolves to IN THIS MODEL's
     * namespace: declaring file plus position. This makes the package-wide
     * union safe: keyed on bare names, model A's exported `customers` would
@@ -1887,8 +1946,10 @@ export class Model {
       sourceName?: string,
       queryName?: string,
       query?: string,
-      /** More author text whose declarations count as derivation edges: the
-       *  notebook cells before this one. Never caller text. */
+      /** More text whose declarations count as derivation edges: the
+       *  notebook cells before this one, or a document's readable definition
+       *  cells on /compile. A name it declares only defers to the compiled
+       *  check; it never clears one. */
       derivationContext?: string,
    ): "cleared" | "deferred" {
       // No surface or "all": everything compiled stays queryable.
@@ -1921,14 +1982,7 @@ export class Model {
             return "deferred";
          }
          // The refusal names the caller's own words.
-         if (sourceName) {
-            throw this.notQueryable(
-               `No queryable source "${sourceName}".`,
-               this.declaresSource(sourceName),
-               "source",
-               sourceName,
-            );
-         }
+         if (sourceName) throw this.unpublishedSourceRefusal(sourceName);
          throw this.notQueryable(
             `No queryable query "${queryName}".`,
             (this.queries ?? []).some((q) => q.name === queryName),
@@ -1942,34 +1996,130 @@ export class Model {
          const admission = this.sourceAdmission(sourceName);
          if (admission === "curated") return "cleared";
          if (admission === "report") return "deferred";
-         throw this.notQueryable(
-            `No queryable source "${sourceName}".`,
-            this.declaresSource(sourceName),
-            "source",
-            sourceName,
-         );
+         throw this.unpublishedSourceRefusal(sourceName);
       }
 
-      // Ad-hoc text: deny a model-declared, non-curated target that does not
-      // derive from a curated one. Every `run:` is read, since Malloy compiles
-      // (and reports errors for) every statement. Anything else defers.
-      for (const target of query ? extractRunTargetSourceNames(query) : []) {
-         if (
-            !this.isCuratedSource(target) &&
-            !this.derivesFromCurated(target, query, derivationContext) &&
-            this.declaresSource(target)
-         ) {
-            // Not the name: in a gated model this must not reveal which hidden
-            // names are real.
-            throw this.notQueryable(
+      // Ad-hoc text: deny a run target that is off the surface, or that names
+      // nothing at all. Every `run:` is read, since Malloy compiles (and
+      // reports errors for) every statement. Anything else defers.
+      const refused = query
+         ? this.unpublishedRunTarget(query, derivationContext)
+         : undefined;
+      if (refused) {
+         if (refused.kind === "query") {
+            // Explained in an ungated model; otherwise worded as a missing name.
+            const explained = this.notQueryable(
                "Query target is not queryable.",
                true,
-               "source",
-               target,
+               "query",
+               refused.name,
             );
+            if (explained instanceof OffSurfaceError) throw explained;
          }
+         throw this.unpublishedSourceRefusal(
+            refused.name,
+            "Query target is not queryable.",
+         );
       }
       return "deferred";
+   }
+
+   /**
+    * The first `run:` target of ad-hoc `query` that the boundary refuses before
+    * compiling, or undefined when every target is admitted or left to the
+    * compiled check:
+    *
+    * - a source this model declares that is not curated and does not derive
+    *   from a curated one (`kind: "source"`);
+    * - a name this model declares as neither a source nor a query, and the
+    *   text does not declare either: it names nothing, so the compile would
+    *   fail and be refused with the same 404 (`kind: "missing"`);
+    * - a query this model declares, not exported, over a source the boundary
+    *   refuses: the compiled check would refuse it too (`kind: "query"`).
+    *
+    * Refusing a missing name here, with a hidden one, is what keeps the two
+    * answers identical: after this point the pre-compile lock scan can answer
+    * a text that mentions a locked name with its own sentence, which a hidden
+    * name would then get and a missing one would not.
+    */
+   private unpublishedRunTarget(
+      query: string,
+      derivationContext?: string,
+   ): { name: string; kind: "source" | "missing" | "query" } | undefined {
+      const callerDeclared = buildDerivationBaseMap(
+         derivationContext ? `${derivationContext}\n${query}` : query,
+      );
+      const admitted = (name: string) =>
+         this.isCuratedSource(name) ||
+         this.derivesFromCurated(name, query, derivationContext);
+      for (const { name: target, connectionCall } of extractRunTargets(query)) {
+         if (admitted(target)) continue;
+         if (this.declaresSource(target)) {
+            return { name: target, kind: "source" };
+         }
+         if (callerDeclared.has(target)) continue;
+         // `run: duckdb.table(…)` / `.sql(…)`: a connection, not a name; the
+         // compiled check refuses it. Read from the tokens after the target,
+         // so a comment spelling `name.table(` cannot skip this refusal for a
+         // missing name and tell it apart from a hidden one.
+         if (connectionCall) continue;
+         const modelQuery = this.queries?.find((q) => q.name === target);
+         if (modelQuery) {
+            const base = modelQuery.sourceName;
+            if (this.isCuratedQuery(target) || !base || admitted(base)) {
+               continue;
+            }
+            return { name: target, kind: "query" };
+         }
+         return { name: target, kind: "missing" };
+      }
+      return undefined;
+   }
+
+   /**
+    * The boundary's 404 for a source the caller named that is not published
+    * here: a hidden source and a name that does not exist read the same, and
+    * list only what the surface already shows. An ungated model explains a
+    * hidden source instead (see {@link notQueryable}), worded from `explained`.
+    * As thrown it lists nothing; {@link runQuery} writes in the list the
+    * caller's givens show ({@link refusalForCaller}).
+    */
+   private unpublishedSourceRefusal(
+      name: string,
+      explained = `No queryable source "${name}".`,
+   ): NotQueryableError {
+      const error = this.notQueryable(
+         explained,
+         this.declaresSource(name),
+         "source",
+         name,
+      );
+      if (error instanceof OffSurfaceError) return error;
+      return new UnpublishedSourceError(
+         name,
+         this.modelPath,
+         this.publishedSourceNames(),
+         this,
+      );
+   }
+
+   /**
+    * The sources any caller may query by name through this file, as the
+    * model read lists them with no givens: curated, and not locked outright
+    * with `#(authorize) false`, which discovery withholds.
+    */
+   private publishedSourceNames(): string[] {
+      // Every source this file sees, held to the package's surface by
+      // isCuratedSource: a report exports nothing of its own.
+      return (this.getSources(true) ?? [])
+         .filter(
+            (s): s is ApiSource & { name: string } =>
+               !!s.name &&
+               this.isCuratedSource(s.name) &&
+               !isUnconditionalDenyAuthorize(s),
+         )
+         .map((s) => s.name)
+         .sort((a, b) => a.localeCompare(b));
    }
 
    /**
@@ -2249,12 +2399,18 @@ export class Model {
    }): Promise<{ source?: string } | undefined> {
       const { mode, exploresDeclared } = this.queryBoundary;
       if (mode === "all" || !exploresDeclared) return undefined;
+      let target: QueryTarget;
+      try {
+         target = queryTargetOf(request);
+      } catch {
+         // Malformed, not off the surface: the query route's 400 is another finding.
+         return undefined;
+      }
       const text =
-         request.query ??
-         (request.queryName
-            ? `run: ${quotedIdentifier(request.queryName)}`
-            : undefined);
-      if (!text || !this.modelMaterializer) return undefined;
+         target.kind === "adhoc"
+            ? target.query
+            : `run: ${quotedIdentifier(target.queryName)}`;
+      if (!this.modelMaterializer) return undefined;
       let compiledSource: string | undefined;
       try {
          const runnable = this.modelMaterializer.loadRestrictedQuery(
@@ -2275,13 +2431,14 @@ export class Model {
          throw error;
       }
       try {
+         const query = target.kind === "adhoc" ? target.query : undefined;
          const early = this.assertQueryBoundaryEarly(
             undefined,
-            request.query ? undefined : request.queryName,
-            request.query,
+            target.kind === "named_query" ? target.queryName : undefined,
+            query,
          );
          if (early === "deferred") {
-            this.assertQueryBoundaryCompiled(compiledSource, request.query);
+            this.assertQueryBoundaryCompiled(compiledSource, query);
          }
          return undefined;
       } catch (error) {
@@ -2777,12 +2934,11 @@ export class Model {
       for (const target of targets) {
          await yielder.maybeYield();
          try {
-            const result = await mm
-               .loadQuery(target.queryString)
-               .getPreparedResult();
+            // Without its SQL, as the worker's: the tag check never reads it.
+            const facts = await compileFacts(mm.loadQuery(target.queryString));
             prepared.push({
                label: target.label,
-               result: result.toStableResult(),
+               result: facts.stableResult() as Malloy.Result,
             });
          } catch {
             continue;
@@ -2855,7 +3011,8 @@ export class Model {
       description?: string;
    } {
       const notes = this.modelDef ? ownModelNoteObjects(this.modelDef) : [];
-      const artifact = motlyTag(notes.map((note) => note.text))?.tag(
+      const artifact = routeGroup(
+         motlyTag(notes.map((note) => note.text)),
          "artifact",
       );
       const doc = docCommentTitleAndDescription(
@@ -3032,12 +3189,13 @@ export class Model {
             const materializer = this.modelMaterializer;
             if (!materializer) return undefined;
             return resultShapeOf(
-               await materializer
-                  .loadRestrictedQuery(queryString)
-                  .getPreparedResult({
+               await compileFacts(
+                  materializer.loadRestrictedQuery(queryString),
+                  {
                      buildManifest: EMPTY_BUILD_MANIFEST,
                      givens: givens as never,
-                  }),
+                  },
+               ),
             );
          },
          // The author's compile of a query: which source it runs against,
@@ -3083,9 +3241,7 @@ export class Model {
             override.bindings,
             pkg.entries,
             undefined,
-            undefined,
             contracts,
-            undefined,
             undefined,
             pkg.extracts,
          );
@@ -3296,11 +3452,32 @@ export class Model {
          return;
       }
       try {
-         await record(runtime, {
+         const out = await record(runtime, {
             modelDef,
             snapshot,
             ...(lane ? { lane } : {}),
          });
+         if (out?.failed?.length) {
+            logger.warn(
+               "Some sources' scope facts were not recorded: their IR could not be read",
+               {
+                  modelPath: this.modelPath,
+                  packageName: this.packageName,
+                  sources: out.failed.map((f) => f.source),
+                  codes: out.failed.map((f) => f.code),
+               },
+            );
+         }
+         if (out?.undecided?.length) {
+            logger.warn(
+               "Some sources' scope facts were not recorded: a walk was not decided by its answers",
+               {
+                  modelPath: this.modelPath,
+                  packageName: this.packageName,
+                  sources: out.undecided,
+               },
+            );
+         }
       } catch (err) {
          logger.warn("Could not record this model's scope facts", {
             modelPath: this.modelPath,
@@ -3527,7 +3704,7 @@ export class Model {
    public assertFilterGivens(
       givens: Record<string, GivenValue> | undefined,
    ): void {
-      assertFilterGivensParse(this.givens, givens);
+      GivenBinder.of(this.givens).assertBound(givens);
    }
 
    /**
@@ -3556,6 +3733,8 @@ export class Model {
          if (!error.declaredBy) throw error;
          refused = error;
       }
+      // A refusal that lists the published sources lists only those the
+      // caller's givens let discovery show.
       return withSpan(
          "publisher.query",
          {
@@ -3604,7 +3783,9 @@ export class Model {
                           ? await this.refinedQueryRefusal(request, error)
                           : error;
                     }),
-      );
+      ).catch(async (error: unknown) => {
+         throw await refusalForCaller(error, request.givens);
+      });
    }
 
    /**
@@ -3616,11 +3797,19 @@ export class Model {
     * this model is served: a reload makes a new model.
     */
    private viewCallLive(request: QueryRequest): Promise<LiveCall | undefined> {
+      let target: QueryTarget;
+      try {
+         target = queryTargetOf(request);
+      } catch {
+         // Malformed: the pipeline refuses it once it is admitted.
+         return Promise.resolve(undefined);
+      }
       const text =
-         request.query ??
-         (request.sourceName && request.queryName
-            ? `run: ${quotedIdentifier(request.sourceName)} -> ${quotedIdentifier(request.queryName)}`
-            : undefined);
+         target.kind === "adhoc"
+            ? target.query
+            : target.kind === "view"
+              ? `run: ${quotedIdentifier(target.sourceName)} -> ${quotedIdentifier(target.queryName)}`
+              : undefined;
       const model = this.modelMaterializer;
       if (text === undefined || !model) return Promise.resolve(undefined);
       return this.viewCallsLive.get(text, () => compiledLiveCall(model, text));
@@ -3702,10 +3891,14 @@ export class Model {
       return {
          extractQueryTargets: () =>
             extractBinderOf(this.servedCopyContext?.[1])?.queryTargets() ?? [],
+         inputVerdicts: () => this.inputRefusals?.(),
+         onWarehouseRejection: () => this.inputRecheck?.(),
+         sourceChainOf: (struct, modelDef) => sourceChain(struct, modelDef),
          packageName: this.packageName,
          modelPath: this.modelPath,
          governor: this.governor,
          compilationError: () => this.compilationError,
+         assertFileOnSurface: () => this.assertFileOnSurface(),
          modelMaterializer: () => this.modelMaterializer,
          modelDef: () => this.modelDef,
          modelInfo: () => this.modelInfo,
@@ -4053,19 +4246,28 @@ export class Model {
       // and `imports` are keyed by file, not by source, and are kept.
       const runsPublished = (query: unknown) =>
          runReadsPublished(query, published);
+      // Identities are `<declared name>@<file>`: an export renamed on import
+      // (`orders is internal_orders`) is published as the source it declares.
+      const publishedIds = new Set<string>();
+      for (const name of published) {
+         const id = (
+            this.modelDef.contents?.[name] as { sourceID?: unknown } | undefined
+         )?.sourceID;
+         if (typeof id === "string") publishedIds.add(id);
+      }
       return {
          ...this.modelDef,
          contents: Object.fromEntries(
             Object.entries(this.modelDef.contents ?? {})
                .filter(([name]) => published.has(name))
-               .map(([name, def]) => [name, scrubHiddenIds(def, published)]),
+               .map(([name, def]) => [name, scrubHiddenIds(def, publishedIds)]),
          ),
          exports: (this.modelDef.exports ?? []).filter((name) =>
             published.has(name),
          ),
          sourceRegistry: Object.fromEntries(
             Object.entries(this.modelDef.sourceRegistry ?? {}).filter(([key]) =>
-               published.has(key.split("@")[0]),
+               publishedIds.has(key),
             ),
          ),
          queryList: (this.modelDef.queryList ?? []).filter(runsPublished),

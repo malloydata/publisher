@@ -403,15 +403,14 @@ describe("groupBySource, a field through a join that passes a dropped source", (
    });
 });
 
-describe("groupBySource, a field through an #(agent-hidden) source", () => {
-   it("is offered: a hidden source is unlisted, not dropped, and its joins reach on", async () => {
+describe("groupBySource, a field through a joined source", () => {
+   it("is offered, and still offered when that source is dropped", async () => {
       const f = await buildFcjIndexFixture(DEFAULT_FCJ_SETTINGS, {
          "m.malloy": `
 source: c_src is duckdb.sql("select 1 as id, 'x' as colour_name") extend {
   primary_key: id
 }
 
-#(agent-hidden)
 source: d_src is duckdb.sql("select 1 as id, 1 as c_id") extend {
   join_one: cc is c_src on cc.id = c_id
 }

@@ -9,7 +9,6 @@
 
 import {
    findingSeverity,
-   MATERIALIZE_NOT_BUILT_CODE,
    ROLLUP_NOT_BUILT_CODE,
    type PackageAnnotationFinding,
 } from "../annotation_reader";
@@ -28,6 +27,7 @@ import { loadGateText, refusalCodeOf } from "./plan/load_gate_text";
 import { DUCKLAKE_DATA_INLINING_ON } from "../dialects/ducklake_inlining";
 import { CronEvaluator } from "./run/cron_evaluator";
 import type { Binding } from "./domain/binding";
+import type { PlannedExtract } from "./domain/extract_generation";
 import {
    INCREMENTAL_CHECK_FAILED_CODE,
    INCREMENTAL_LATE_ROWS_CODE,
@@ -108,6 +108,7 @@ export function loadVerdictOfPlan(
       | "materializePlans"
       | "modelGateLines"
       | "persistedViews"
+      | "persistedQueries"
    >,
    judgement: { versionScoped: boolean },
 ): { refusals: string[]; warnings: ApiPackageWarning[] } {
@@ -329,6 +330,36 @@ export type IncrementalCheckState = Partial<
    Record<IncrementalCheck, IncrementalCheckFinding>
 >;
 
+/**
+ * The incremental checks to warn of, by content address: a repeated merge
+ * key from the bound manifest's entries (`mergeKeyNotUnique`), which every
+ * replica binds and a restart binds again, and a check that could not run
+ * from this server's own record of its runs. A repeated key the record holds
+ * is left to the bound manifest, which names it once that run's manifest is
+ * bound, and clears it once a later run's check passes; a bound repeat
+ * stands over the record's merge-key finding.
+ */
+export function incrementalCheckStates(
+   noted: ReadonlyMap<string, IncrementalCheckState>,
+   boundNotUnique: ReadonlyMap<string, unknown>,
+): ReadonlyMap<string, IncrementalCheckState> {
+   const states = new Map<string, IncrementalCheckState>();
+   for (const [id, state] of noted) {
+      const kept: IncrementalCheckState = {};
+      for (const finding of Object.values(state)) {
+         if (finding?.outcome === "failed") kept[finding.check] = finding;
+      }
+      if (Object.keys(kept).length > 0) states.set(id, kept);
+   }
+   for (const id of boundNotUnique.keys()) {
+      states.set(id, {
+         ...states.get(id),
+         merge_key: { check: "merge_key", outcome: "not_unique" },
+      });
+   }
+   return states;
+}
+
 /** What a failed check could not do, for its warning. */
 const CHECK_DOES: Record<IncrementalCheck, string> = {
    merge_key:
@@ -341,12 +372,12 @@ const CHECK_DOES: Record<IncrementalCheck, string> = {
  * The warnings for incremental sources whose checks the newest refreshes
  * did not pass, each kept until that check passes:
  *
- *  - `persist-incremental-merge-key-not-unique`: a refresh read one
+ *  - `incremental-merge-key-not-unique`: a refresh read one
  *    `merge_key=` value on more than one row of the source. No merge leaves
  *    its table equal to live, so the source is rebuilt in full, as it is on
  *    every refresh that reads a repeated key. Every delta reads the rows
  *    whose watermark is NULL, so a key repeated among them fails each one.
- *  - `persist-incremental-check-failed`: a check could not run (named with
+ *  - `incremental-check-failed`: a check could not run (named with
  *    its error's code, never its message), so the source is rebuilt in full
  *    on every refresh until it can, which would otherwise show only as a
  *    `refresh: full` on each run.
@@ -533,10 +564,18 @@ export function persistRefusalWarnings(
    refusedRollups: Record<string, RefusedRollup>,
    materializePlans: Record<string, MaterializePlan>,
    notices: RefusalNotices = {},
-   /** Each persisted view's names, by its build source's sourceID. */
-   persistedViews: Readonly<
-      Record<string, { sourceName: string; viewName: string }>
-   > = {},
+   /** Each persisted view's and named query's names and spelling, by its build source's sourceID. */
+   names: {
+      persistedViews?: Readonly<
+         Record<
+            string,
+            { sourceName: string; viewName: string; spelling?: "materialize" }
+         >
+      >;
+      persistedQueries?: Readonly<
+         Record<string, { queryName: string; spelling?: "materialize" }>
+      >;
+   } = {},
    /** Only the records it keeps; every one when absent. */
    only: (sourceID: string) => boolean = () => true,
 ): ApiPackageWarning[] {
@@ -562,19 +601,21 @@ export function persistRefusalWarnings(
             },
          ];
       }
-      const preaggregate =
-         isRollupOrigin(source.origin) || source.tier === "preaggregate";
+      const preaggregate = isRollupOrigin(source.origin);
       const rollup = preaggregate
          ? (refusedRollups[sourceID] ?? plan?.sources?.[sourceID]?.preaggregate)
          : undefined;
       const subject = preaggregate
          ? rollup?.baseSourceName
-         : authoredSubject(sourceID, source.name, persistedViews);
+         : authoredSubject(sourceID, source.name, names.persistedViews ?? {});
       const code = preaggregate
          ? ROLLUP_NOT_BUILT_CODE
-         : materializePlans[sourceID]
-           ? MATERIALIZE_NOT_BUILT_CODE
-           : refusalCodeOf(sourceID, source.name);
+         : refusalCodeOf(
+              sourceID,
+              source.name,
+              names,
+              !!materializePlans[sourceID],
+           );
       const warning: ApiPackageWarning = {
          message: preaggregate
             ? (rollup ? rollupLabel(rollup) : "A #(rollup) rollup") +
@@ -690,6 +731,40 @@ export function asOfBuildWarnings(
             `or persist a finer source that keeps the time column and filter ` +
             `it at query time.`,
       };
+   });
+}
+
+/** The code on the warning for an extract refused at load. */
+export const EXTRACT_REFUSED_WARNING_CODE = "extract-refused";
+
+/**
+ * One warning per planned extract refused at load (`PlannedExtract.refusal`:
+ * a column its origin's type cannot be mapped, an origin that cannot
+ * describe it, an upstream refused): `/status` and the build plan say so,
+ * and a publish's answer says so here. `reason` is the refusal's code in
+ * snake_case; the message carries the code and the refusal's own message,
+ * which names the column and its type when one is the cause.
+ */
+export function extractRefusalWarnings(
+   extracts: readonly PlannedExtract[],
+): ApiPackageWarning[] {
+   return extracts.flatMap((e): ApiPackageWarning[] => {
+      const refusal = e.refusal;
+      if (!refusal) return [];
+      const why = refusal.why ? ` (${refusal.why})` : "";
+      return [
+         {
+            model: e.modelPath,
+            subject: e.label ?? e.queryName,
+            code: EXTRACT_REFUSED_WARNING_CODE,
+            reason: refusal.code.replaceAll("-", "_"),
+            severity: "warn",
+            message:
+               `${e.modelPath}:${e.line + 1}: [${EXTRACT_REFUSED_WARNING_CODE}] ` +
+               `${e.label ?? e.queryName} (into="${e.target}") is refused at load: ` +
+               `${refusal.code}: ${refusal.message}${why}`,
+         },
+      ];
    });
 }
 
@@ -982,9 +1057,9 @@ function servedCopyProblemMessage(problem: ServedCopyProblem): string {
 }
 
 /** The code of the warning for a bound database table the bind could not read. */
-const DATABASE_TABLE_UNREAD_CODE = "database-table-unread";
+const DATABASE_TABLE_UNREADABLE_CODE = "database-table-unreadable";
 
-/** What a `database-table-unread` warning says of each reason. */
+/** What a `database-table-unreadable` warning says of each reason. */
 const UNREAD_REASON_TEXT: Readonly<Record<UnreadReason, string>> = {
    connection_failed: "its connection could not be opened",
    timed_out: "the catalog read timed out",
@@ -997,7 +1072,7 @@ const UNREAD_REASON_TEXT: Readonly<Record<UnreadReason, string>> = {
 
 /**
  * One warning per bound table whose columns the bind could not read
- * (`database-table-unread`): its sources answer live until a read succeeds.
+ * (`database-table-unreadable`): its sources answer live until a read succeeds.
  * The reason is a fixed class, never the driver's text (the log has that).
  * Named by the table, and by the source a query names (a rollup's base), in
  * the model that declares it; `sourceEntityId` and `sourceName` name the
@@ -1025,7 +1100,7 @@ export function databaseTableUnreadWarnings(
       warnings.push({
          ...(source?.modelPath ? { model: source.modelPath } : {}),
          ...(name ? { subject: name } : {}),
-         code: DATABASE_TABLE_UNREAD_CODE,
+         code: DATABASE_TABLE_UNREADABLE_CODE,
          reason,
          // The unread table's own source, so a client routes it without
          // reading the message: `subject` is the source a query names (a

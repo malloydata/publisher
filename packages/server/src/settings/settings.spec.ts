@@ -40,6 +40,10 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    port: "PUBLISHER_PORT",
    host: "PUBLISHER_HOST",
    rateLimit: "PUBLISHER_RATE_LIMIT",
+   contractLargeColumns: "PUBLISHER_CONTRACT_LARGE_COLUMNS",
+   refuseOnDrift: "PUBLISHER_REFUSE_ON_DRIFT",
+   strictPublish: "PUBLISHER_STRICT_PUBLISH",
+   contractLocationRoots: "PUBLISHER_CONTRACT_LOCATION_ROOTS",
    frameAncestors: "PUBLISHER_FRAME_ANCESTORS",
    // Not in the design's tables: a setting added since takes its derived name
    // from the start, as the design asks of a new setting.
@@ -54,6 +58,10 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    watchEnvironments: "PUBLISHER_WATCH_ENVIRONMENTS",
    check: "PUBLISHER_CHECK",
    checkFailOnWarnings: "PUBLISHER_CHECK_FAIL_ON_WARNINGS",
+   "logs.enabled": "PUBLISHER_LOGS_ENABLED",
+   "logs.package.enabled": "PUBLISHER_LOGS_PACKAGE_ENABLED",
+   "logs.retentionDays": "PUBLISHER_LOGS_RETENTION_DAYS",
+   "logs.toolArguments.enabled": "PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED",
    "mcp.port": "PUBLISHER_MCP_PORT",
    "mcp.host": "PUBLISHER_MCP_HOST",
    "mcp.corsOrigins": "PUBLISHER_MCP_CORS_ORIGINS",
@@ -64,6 +72,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "mcp.trace": "PUBLISHER_MCP_TRACE",
    "admin.port": "PUBLISHER_ADMIN_PORT",
    "admin.host": "PUBLISHER_ADMIN_HOST",
+   "admin.allowedHosts": "PUBLISHER_ADMIN_ALLOWED_HOSTS",
    "admin.requestTimeoutMs": "PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS",
    "admin.loadSlots": "PUBLISHER_ADMIN_LOAD_SLOTS",
    "admin.memoryLimit": "PUBLISHER_ADMIN_MEMORY_LIMIT",
@@ -78,19 +87,40 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "query.maxResponseBytes": "PUBLISHER_QUERY_MAX_RESPONSE_BYTES",
    "query.defaultRowLimit": "PUBLISHER_QUERY_DEFAULT_ROW_LIMIT",
    "query.timeoutMs": "PUBLISHER_QUERY_TIMEOUT_MS",
+   "query.maxTimeoutMs": "PUBLISHER_QUERY_MAX_TIMEOUT_MS",
    "query.maxConcurrent": "PUBLISHER_QUERY_MAX_CONCURRENT",
    "query.metadataEnabled": "PUBLISHER_QUERY_METADATA_ENABLED",
-   "postgres.poolMax": "PUBLISHER_POSTGRES_POOL_MAX",
    "snowflake.applicationName": "PUBLISHER_SNOWFLAKE_APPLICATION_NAME",
    "memory.maxBytes": "PUBLISHER_MEMORY_MAX_BYTES",
    "memory.highWaterFraction": "PUBLISHER_MEMORY_HIGH_WATER_FRACTION",
    "memory.lowWaterFraction": "PUBLISHER_MEMORY_LOW_WATER_FRACTION",
    "memory.checkIntervalMs": "PUBLISHER_MEMORY_CHECK_INTERVAL_MS",
    "memory.backpressureEnabled": "PUBLISHER_MEMORY_BACKPRESSURE_ENABLED",
+   "memory.stuckReadinessAfterMs": "PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS",
+   "memory.stuckExitAfterMs": "PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS",
    "packageLoad.workers": "PUBLISHER_PACKAGE_LOAD_WORKERS",
    "packageLoad.jobTimeoutMs": "PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS",
+   "packageLoad.timeoutMs": "PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS",
    "packageLoad.schemaCacheBytes": "PUBLISHER_PACKAGE_LOAD_SCHEMA_CACHE_BYTES",
+   "sessions.perDatabase": "PUBLISHER_SESSIONS_PER_DATABASE",
+   "sessions.total": "PUBLISHER_SESSIONS_TOTAL",
+   "sessions.waitMs": "PUBLISHER_SESSIONS_WAIT_MS",
+   "sessions.queueMax": "PUBLISHER_SESSIONS_QUEUE_MAX",
+   "sessions.idleMs": "PUBLISHER_SESSIONS_IDLE_MS",
+   "sessions.maxLifetimeMs": "PUBLISHER_SESSIONS_MAX_LIFETIME_MS",
+   "sessions.loginsPerSecond": "PUBLISHER_SESSIONS_LOGINS_PER_SECOND",
+   "sessions.loginBurst": "PUBLISHER_SESSIONS_LOGIN_BURST",
+   "sessions.statementsPerDatabase":
+      "PUBLISHER_SESSIONS_STATEMENTS_PER_DATABASE",
+   "sessions.breaker": "PUBLISHER_SESSIONS_BREAKER",
+   "sessions.queryStatementTimeoutMs":
+      "PUBLISHER_SESSIONS_QUERY_STATEMENT_TIMEOUT_MS",
+   "sessions.buildStatementTimeoutMs":
+      "PUBLISHER_SESSIONS_BUILD_STATEMENT_TIMEOUT_MS",
+   "sessions.metadataStatementTimeoutMs":
+      "PUBLISHER_SESSIONS_METADATA_STATEMENT_TIMEOUT_MS",
    "duckdb.extensionFetchPolicy": "PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY",
+   "duckdb.memoryBudgetInstances": "PUBLISHER_DUCKDB_MEMORY_BUDGET_INSTANCES",
    "duckdb.memoryLimit": "PUBLISHER_DUCKDB_MEMORY_LIMIT",
    "duckdb.sessionsPerDestination": "PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION",
    "duckdb.destinationMemoryLimit": "PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT",
@@ -101,9 +131,11 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
       "PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD",
    "duckdb.threads": "PUBLISHER_DUCKDB_THREADS",
    "duckdb.tempDirectory": "PUBLISHER_DUCKDB_TEMP_DIRECTORY",
+   "store.onUnusable": "PUBLISHER_STORE_ON_UNUSABLE",
    "ducklake.rowGroupSizeBytes": "PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES",
    "ducklake.targetFileSizeBytes": "PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES",
    "duckdb.storageReadStats": "PUBLISHER_DUCKDB_STORAGE_READ_STATS",
+   "duckdb.streamStallTimeoutMs": "PUBLISHER_DUCKDB_STREAM_STALL_TIMEOUT_MS",
    "materialize.simulate": "PUBLISHER_MATERIALIZE_SIMULATE",
    "materialization.schedulerEnabled":
       "PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED",
@@ -171,6 +203,7 @@ const DESIGN_FLAGS: Partial<Record<SettingKey, string>> = {
    "mcp.configFileEnabled": "--mcp-config-file-enabled",
    "mcp.includeHiddenFilesAndSources": "--mcp-include-hidden-files-and-sources",
    "admin.port": "--admin-port",
+   "admin.allowedHosts": "--admin-allowed-hosts",
    "admin.requestTimeoutMs": "--admin-request-timeout-ms",
    "admin.storage.keyId": "--admin-storage-key-id",
    "query.maxRows": "--query-max-rows",
@@ -622,7 +655,7 @@ describe("flags", () => {
             cwd: dir,
          });
          const why = (key: string) =>
-            `is ignored: ${key} was removed, and Publisher keeps no local copy of the access records; they go to the log only (see the release notes).`;
+            `is ignored: ${key} was removed, and the access records are kept in the logs store, set by PUBLISHER_LOGS_ENABLED and PUBLISHER_LOGS_RETENTION_DAYS (see the release notes).`;
          expect(loaded.warnings.map((warning) => warning.message)).toEqual([
             `PUBLISHER_WORKLOAD_LOG_STORE ${why("workloadLog.store")}`,
             `"workloadLog.retentionDays" in ${file} ${why("workloadLog.retentionDays")}`,
@@ -932,7 +965,16 @@ describe("every setting, under each of its names", () => {
          const v = type.values[type.values.length - 1];
          return { good: v, value: v, bad: "no-such-value" };
       }
-      if (type instanceof ListType) return { good: "a,b", value: ["a", "b"] };
+      if (type instanceof ListType) {
+         // A list whose items take a pattern (`contractLocationRoots`) takes
+         // items it allows.
+         const items = type.allows(["a", "b"]) ? ["a", "b"] : ["/a", "/b"];
+         return {
+            good: items.join(","),
+            value: items,
+            ...(type.item ? { bad: "a" } : {}),
+         };
+      }
       // Any text is a string, so a string with no pattern has no sad case as
       // a variable; one with a pattern takes a value the pattern allows, and
       // refuses one it does not.
@@ -1041,8 +1083,10 @@ describe("step 2: the derived names", () => {
          const v = type.values[type.values.length - 1];
          return { raw: v, json: v, value: v };
       }
-      if (type instanceof ListType)
-         return { raw: "a,b", json: ["a", "b"], value: ["a", "b"] };
+      if (type instanceof ListType) {
+         const items = type.allows(["a", "b"]) ? ["a", "b"] : ["/a", "/b"];
+         return { raw: items.join(","), json: items, value: items };
+      }
       const text = ["x", "Acme_Publisher"].find((v) => type.allows(v))!;
       return { raw: text, json: text, value: text };
    }
@@ -1093,7 +1137,7 @@ describe("step 2: the derived names", () => {
       // No secrets, but the design gives them no flag: the flag their key
       // would derive is unknown, and the setting keeps its default.
       const noFlag: Array<[SettingKey, string, string, string]> = [
-         ["packageInlineFields", "--package-inline-fields", "off", "on"],
+         ["packageInlineFields", "--package-inline-fields", "on", "off"],
          ["modelPage", "--model-page", "viewer", "explorer"],
       ];
       for (const [key, flag, given, unchanged] of noFlag) {

@@ -66,7 +66,7 @@ import {
    SKILL_FILE_SKIPPED,
    SKILL_FINDING,
    SKILL_SHADOWED,
-   SKILL_SETS_UNAVAILABLE,
+   SKILL_SETS_NOT_SERVED,
    SKILLS_PER_SET_MAX,
    workflowFileServed,
    workflowsToWire,
@@ -732,7 +732,7 @@ describe("package workflows", () => {
             const warning = (pkg.getPackageMetadata().warnings ?? []).find(
                (w) => w.message.includes(text),
             );
-            expect(warning?.code).toBe(SKILL_SETS_UNAVAILABLE);
+            expect(warning?.code).toBe(SKILL_SETS_NOT_SERVED);
             expect(warning?.subject).toBeUndefined();
          },
       );
@@ -1390,10 +1390,8 @@ describe("package workflows", () => {
          try {
             const pending = pkg.getSkillSetFile(HOUSE, `${LISTED}/index.html`);
             await hold.reached;
-            write(
-               "model.malloy",
-               `source: t is duckdb.sql("select 2 as id")\n`,
-            );
+            // A skill file, which a reload installs as it reads it.
+            write(`${ASSETS}/other.html`, "<h1>new</h1>");
             await pkg.reloadAllModels({});
             expect(pkg.getSourceContentSha()).not.toBe(began.sourceContentSha);
             hold.release();
@@ -2843,7 +2841,7 @@ describe("package workflows", () => {
             ).rejects.toMatchObject({ reason: "SKILL_SET_NOT_DECLARED" });
             const unavailable = (
                pkg.getPackageMetadata().warnings ?? []
-            ).filter((w) => w.code === SKILL_SETS_UNAVAILABLE);
+            ).filter((w) => w.code === SKILL_SETS_NOT_SERVED);
             expect(unavailable).toHaveLength(1);
             expect(unavailable[0]!.subject).toBeUndefined();
          });

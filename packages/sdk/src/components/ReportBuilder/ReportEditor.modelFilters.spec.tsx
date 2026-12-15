@@ -8,7 +8,7 @@
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, mock } from "bun:test";
-import type { DashboardManifest } from "../../client";
+import type { CompiledReportManifest } from "../../client";
 import {
    clearCache,
    mockServerProvider,
@@ -17,7 +17,7 @@ import {
 } from "../../../test/serverProvider";
 
 let packageFile = "";
-let served: Partial<DashboardManifest> = {};
+let served: Partial<CompiledReportManifest> = {};
 
 const MANUFACTURER = {
    name: "manufacturer_filter",

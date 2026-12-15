@@ -388,7 +388,7 @@ describe("buildOneSource", () => {
          '"schema"."orders_base"',
       );
       // The logical (unquoted) name is what the CREATE was told to produce, and
-      // is exactly what quoteTablePath quoted for the DDL — read mirrors write.
+      // is exactly what quoteManifestTablePath quoted for the DDL — read mirrors write.
       const created = runSQL
          .getCalls()
          .map((c) => c.args[0] as string)
@@ -455,7 +455,6 @@ describe("buildOneSource reports upstreamReuse from the manifest it substituted 
          ctx.service.collaborators as unknown as {
             buildOneSource: (...args: unknown[]) => Promise<{
                upstreamReuse?: string;
-               upstreamRecomputeReason?: string;
             }>;
          }
       ).buildOneSource({
@@ -484,6 +483,5 @@ describe("buildOneSource reports upstreamReuse from the manifest it substituted 
          },
       });
       expect(entry.upstreamReuse).toBe("reused");
-      expect(entry.upstreamRecomputeReason).toBeUndefined();
    });
 });

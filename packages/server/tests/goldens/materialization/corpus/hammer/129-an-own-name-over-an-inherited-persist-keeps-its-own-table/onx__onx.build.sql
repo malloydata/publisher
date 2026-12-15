@@ -32,7 +32,6 @@ ORDER BY 1 desc NULLS LAST
 
 -- ==== <hammer>/onx/onx.malloy
 ##! experimental.persistence
-##! experimental.persistence
 
 source: orders is orders_pg.table('public.onx_orders')
 
@@ -51,9 +50,13 @@ source: named is z_daily extend {
   dimension: doubled is total * 2
 }
 
-#@ persist
-#@ name="onx_named"
-source: named__persist is named
+-- ==== <hammer>/onx/onx.malloy.materialize.malloy
+##! experimental.persistence
+import { named__mat__base is named } from 'onx.malloy'
+import { z_daily__mat__base is z_daily } from 'onx.malloy'
 
-#@ persist
-source: z_daily__persist is z_daily
+#@ persist name="onx_named"
+source: named__mat is named__mat__base
+
+#@ persist name="z_daily"
+source: z_daily__mat is z_daily__mat__base

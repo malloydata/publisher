@@ -200,7 +200,7 @@ describe("classifyToolError", () => {
       expect(details.message).toContain("has no free database session");
       expect(JSON.stringify(details.suggestions)).toContain("Retry");
       expect(JSON.stringify(details.suggestions)).toContain(
-         "PUBLISHER_POSTGRES_POOL_MAX",
+         "PUBLISHER_SESSIONS_PER_DATABASE",
       );
       expect(JSON.stringify(details.suggestions)).not.toContain("Malloy file");
    });
@@ -469,7 +469,11 @@ describe("getModelForQuery setup failures", () => {
       [
          "back-pressure",
          new ServiceUnavailableError("busy"),
-         { message: "busy", suggestions: [...BACK_PRESSURE_SUGGESTIONS] },
+         {
+            message: "busy",
+            reason: "ADMISSION_REFUSED",
+            suggestions: [...BACK_PRESSURE_SUGGESTIONS],
+         },
       ],
    ];
 

@@ -8,19 +8,15 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# Backstop: a `#@ persist` source Malloy drops fails the load, not silently ignored
+# A table-shaped `#@ persist` source builds, as `#(materialize)` does
 
 Malloy's `getBuildTargets()` does not plan a filtered pass-through source
-(`X is <table> extend { where … }`) — no target holds it, so the `#@ persist`
-annotation would otherwise be a **silent no-op**: no build, no error, served
-live. (The underlying fix belongs in Malloy; this scenario guards the
-publisher's backstop against the silent drop.)
-
-The publisher must instead fail loudly. A `#@ persist` on a shape Malloy does not
-plan is an invalid annotation (`persist-not-materializable`), so the publish and
-the load fail on every path. This is the "never a silent
-fallback" invariant — every `#@ persist` source is built, refused, or fails the
-load.
+(`X is <table> extend { where … }`). Before 0.25.0 Publisher failed the load
+for a `#@ persist` on one (`persist-not-materializable`) rather than serve it
+live silently. Since 0.25.0 `#@ persist` on a source is a synonym of
+`#(materialize)`, which stores a source as written, so the filtered
+pass-through is built and served from its table, and the code is removed.
+The "never a silent fallback" invariant holds: the source is built.
 
 ## Publisher
 
@@ -44,20 +40,28 @@ source: high_value is orders extend {
 }
 ```
 
-## Rejected pd
+## Build targets
 
-The package does not load, so it is not served, rather than silently serving
-live with no signal.
+Expect:
 
-## Build refused pd
+| source     | writes        |
+| ---------- | ------------- |
+| high_value | pd_high_value |
 
-Building the package fails loudly rather than reporting success with an empty
-manifest.
+## Publish (sources=high_value)
 
-cites: is not a source Malloy can materialize
+expect binding: high_value -> orders_pg
 
-## Build refused pd
+## Query high value
 
-Under the load-failure code.
+```malloy
+run: high_value -> { aggregate: n is count(), total is amount.sum() }
+```
 
-cites: [persist-not-materializable]
+servedFrom: database
+
+Expect:
+
+| n | total |
+| - | ----- |
+| 1 | 100   |

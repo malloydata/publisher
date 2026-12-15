@@ -32,7 +32,7 @@
  *   once ANY field in the package carries a class (`classificationWarnings`
  *   in ./classification_report.ts). Self-declaring: a package that
  *   classifies nothing is not warned about. A malformed annotation warns
- *   `classification-malformed` naming the field and the fix.
+ *   `classification-unread` naming the field and the fix.
  * - **Ceiling.** `#(carries)` on a source lists the classes a caller may
  *   reach from it. A field reachable from that source (own, inherited,
  *   inferred, or through a join) with any class off the list, or no class at
@@ -49,8 +49,10 @@
  * `#(doc)` and the gates, the other annotations an agent reads for meaning
  * and policy, and Malloy claims no interpretation of it. The one rule a route
  * imposes is that the tokens follow the closing parenthesis, since Malloy
- * ends a route at the first whitespace: `#(classification phi)` warns
- * `malformed-route` at compile; `#(classification) "phi"` is the form.
+ * ends a route at the first whitespace: `#(classification phi)` is
+ * Malloy's `malformed-route` at compile and the package's
+ * `annotation-malformed-route` warning at load, and declares nothing;
+ * `#(classification) "phi"` is the form.
  */
 
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
@@ -81,7 +83,7 @@ export type ApiPackageWarning = NonNullable<
 /** `PackageWarning.code` of a published source with unclassified fields. */
 export const CLASSIFICATION_COVERAGE = "classification-coverage";
 /** `PackageWarning.code` of a `#(classification)` or `#(carries)` annotation that names nothing usable. */
-export const CLASSIFICATION_MALFORMED = "classification-malformed";
+export const CLASSIFICATION_UNREAD = "classification-unread";
 /** `PackageWarning.code` of a computed field that declares a lower class than the fields it reads. */
 export const CLASSIFICATION_DOWNGRADE = "classification-downgrade";
 

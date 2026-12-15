@@ -188,7 +188,7 @@ async function everyRunResponse(
       expect(second.status).toBe(201);
       const { id } = await body(second);
       const stop = await fetch(
-         `${pkgApi(name)}/materializations/${id}?action=stop`,
+         `${pkgApi(name)}/materializations/${id}?action=cancel`,
          { method: "POST" },
       );
       if (stop.status === 200) stopped = await body(stop);

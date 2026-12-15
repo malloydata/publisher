@@ -14,6 +14,7 @@
  * reported as a coded package warning.
  */
 
+import { compileFacts } from "../../compile_facts";
 import type { AuthorReroot } from "./served_copy_columns";
 import { isDuckLakeCatalogUnavailable } from "../../ducklake_catalog_unavailable";
 import { CompiledCopyLanes } from "./served_copy_lanes";
@@ -133,12 +134,14 @@ import type { ScopeLane } from "./scope_facts";
 import { compileStarted } from "./compile_timing";
 import {
    bigIntegerOptionsOf,
+   asWrittenBinding,
    bigIntegerReadsOf,
    columnRefOf,
    leftOutDetail,
    leftOutPhrase,
    leftOutPhraseOf,
    liveTypesAsNative,
+   queryOutputNames,
    materializedColumnsOf,
    noCastPhrase,
    persistColumnsOf,
@@ -844,13 +847,13 @@ export class ServedCopyServe {
       const attempt = await this.beginAttempt(compiled, queryString, givens);
       const { runnable, virtualMap, prepared, decline } = attempt;
       await this.checkSourceDeclines(attempt, "chain");
-      const { sql, tablesRead } = await readsRerootedTables(attempt);
+      const { compiledSql, tablesRead } = await readsRerootedTables(attempt);
       await checkGateColumnsKept(attempt, tablesRead);
       await this.checkSourceDeclines(attempt, "zone");
       await this.checkResultShape(attempt, tablesRead);
       const pairsRead = await pairsReadPerTable(
          attempt,
-         sql,
+         compiledSql,
          (compiled.pairs ?? []).filter((p) =>
             tablesRead.some((b) => b.tablePath === p.tablePath),
          ),
@@ -1011,7 +1014,7 @@ export class ServedCopyServe {
          }
          const served = resultShapeOf(
             await compiling(() =>
-               runnable.getPreparedResult({
+               compileFacts(runnable, {
                   virtualMap,
                   givens: givens as never,
                }),
@@ -1110,7 +1113,7 @@ export class ServedCopyServe {
    /**
     * `decline` read again against the pin: a `served_copy_not_served` that
     * the pin caused, because a table on the queried source's chain is past
-    * its freshness window and was left out of the copy, is
+    * its freshness bound and was left out of the copy, is
     * `served_copy_stale`. Anything else is returned as it is.
     */
    async staleDeclineFor(
@@ -1141,7 +1144,8 @@ export class ServedCopyServe {
       }
       return staleOnChain(stale, chain)
          ? new LegDecline("served_copy_stale", undefined, {
-              message: "a table on the queried source's chain is stale",
+              message:
+                 "a table on the queried source's chain is past its freshness bound",
            })
          : decline;
    }
@@ -1170,7 +1174,7 @@ export class ServedCopyServe {
     * declares (directly or through an import), else undefined.
     */
    private rerootFor(
-      binding: Binding,
+      boundAs: Binding,
       map: SourceMap,
       problems: ServedCopyProblem[],
       reservedNames: readonly string[],
@@ -1184,19 +1188,20 @@ export class ServedCopyServe {
    ): AuthorReroot | undefined {
       // `#(materialize)`: the binding is the generated build source's; its
       // plan names the author's source, by sourceID.
-      const plan = binding.sourceIDs
+      const plan = boundAs.sourceIDs
          ?.map((id) => this.materializePlans[id])
          .find((p) => p !== undefined);
       const authorIDs = plan
          ? [plan.sourceID]
-         : (binding.sourceIDs ??
-           [map.sourceIDOf(binding.sourceName)].filter(
+         : (boundAs.sourceIDs ??
+           [map.sourceIDOf(boundAs.sourceName)].filter(
               (id): id is string => id !== undefined,
            ));
       const { node, declared } = this.authorNode(authorIDs, map);
       // Another model's source: not this served copy's to re-root.
       if (!node) return undefined;
-      const sourceName = plan?.sourceName ?? binding.sourceName;
+      const sourceName = plan?.sourceName ?? boundAs.sourceName;
+      const { asWritten, binding } = asWrittenBinding(boundAs, plan, node.def);
       const def = node.def as {
          fields?: unknown[];
          location?: { url?: string; range?: ServedCopyRange };
@@ -1239,11 +1244,11 @@ export class ServedCopyServe {
          fieldsByName,
          timeframeOf,
          problems,
-         storesOutputNames: !plan,
+         storesOutputNames: asWritten,
          columnRef: columnRefOf(plan, fieldsByName),
          leftOutWhy,
       };
-      if (plan) {
+      if (plan && !asWritten) {
          const stored = materializedColumnsOf(subject, plan);
          if (!stored) return undefined;
          ({ columns, columnsLeftOut, inlinedJoins, joinedLeftOut } = stored);
@@ -1331,7 +1336,7 @@ export class ServedCopyServe {
             : {}),
          columns,
          reservedNames,
-         ...(plan ? planDimensionsOf(plan, columnsLeftOut) : {}),
+         ...(plan && !asWritten ? planDimensionsOf(plan, columnsLeftOut) : {}),
          ...(zoned.restated.length > 0
             ? { restatedTruncations: zoned.restated }
             : {}),
@@ -1350,7 +1355,7 @@ export class ServedCopyServe {
          // An `except:` naming a column the table does not store has nothing
          // to exclude on any re-root, v1 or `#(materialize)`.
          dropsUnstoredExcepts: true as const,
-         ...(!plan
+         ...(asWritten
             ? {
                  keepsIncludes: true as const,
                  outputNames: queryOutputNames(def.fields),
@@ -1631,7 +1636,7 @@ export class ServedCopyServe {
     * declares; and for one whose bases declare a measure, view or join it
     * inherits, which the re-root would otherwise lose. Undefined when
     * the source is neither, or no such ancestor is on the walk: a source with
-    * none keeps only its own blocks (decision 2). A base's given-reading
+    * none keeps only its own blocks. A base's given-reading
     * `where:` or dimension is never left out of a build (it refuses the
     * source at plan), so no block is kept to re-apply one.
     */
@@ -2109,8 +2114,7 @@ export class ServedCopyServe {
             inline("inline", "compiled");
             return {
                materializer,
-               // eslint-disable-next-line @typescript-eslint/no-explicit-any
-               def: modelDefOf(model as any),
+               def: modelDefOf(model as Parameters<typeof modelDefOf>[0]),
                runtime: runtime as unknown as GraftRuntime,
             };
          } catch (err) {
@@ -2872,23 +2876,6 @@ function nestedDeclarationOf(
  * name it has before its `extend` renames it (`name`, beside `as`). A
  * dimension the `extend` computes (`e`) is none.
  */
-function queryOutputNames(fields: readonly unknown[] | undefined): string[] {
-   return (fields ?? []).flatMap((f) => {
-      const { name, e, join, type } = (f ?? {}) as {
-         name?: unknown;
-         e?: unknown;
-         join?: unknown;
-         type?: unknown;
-      };
-      return typeof name === "string" &&
-         e === undefined &&
-         join === undefined &&
-         type !== "turtle"
-         ? [name]
-         : [];
-   });
-}
-
 /** Whether a stale binding stores a source on `chain` (the queried source's). */
 export function staleOnChain(
    stale: readonly Binding[],

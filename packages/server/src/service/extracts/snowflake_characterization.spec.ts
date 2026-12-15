@@ -15,7 +15,6 @@ import {
    type SnowflakeDescribeSession,
    type SnowflakeResultColumn,
 } from "./snowflake_describe";
-import { snowflakeNameParts, snowflakeTablePath } from "./snowflake_table_path";
 
 /** A session that records each statement and answers the catalog reads from `catalog`. */
 function session(
@@ -148,32 +147,5 @@ describe("a projected column's name is matched by Snowflake's identifier rules a
          (await describeOne("A.B.T", "name", { Name: "utf8", nAME: "utf8" }))
             .text,
       ).toMatchObject({ kind: "unknown" });
-   });
-});
-
-describe("snowflakeNameParts and snowflakeTablePath (characterization)", () => {
-   it.each([
-      ["db.sch.t", ["DB", "SCH", "T"]],
-      [" db . sch . t ", ["DB", "SCH", "T"]],
-      ['"a.b".c', ["a.b", "C"]],
-      ['"a""b"', ['a"b']],
-      ["_x$1.y", ["_X$1", "Y"]],
-   ])("%s splits into %j", (path, literals) => {
-      expect(snowflakeNameParts(path)?.map((p) => p.literal)).toEqual(literals);
-   });
-
-   it.each(["my-db.s.t", "1db.s.t", '"".s.t', "a..b", "`a`.b.c", "", "a."])(
-      "%s is not a name",
-      (path) => {
-         expect(snowflakeNameParts(path)).toBeUndefined();
-      },
-   );
-
-   it("names at most three parts, from the right", () => {
-      expect(snowflakeTablePath("a.b.c.d")).toBeUndefined();
-      expect(snowflakeTablePath("s.t")).toMatchObject({
-         schema: { literal: "S" },
-         table: { literal: "T" },
-      });
    });
 });

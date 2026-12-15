@@ -238,7 +238,7 @@ describe.skipIf(!POSTGRES_URL)(
          expect(entryOf(delta).lateRows).toBeUndefined();
          expect(
             (await warnings()).filter(
-               (w) => w.code === "persist-incremental-late-rows",
+               (w) => w.code === "incremental-late-rows",
             ),
          ).toEqual([]);
       });
@@ -257,7 +257,7 @@ describe.skipIf(!POSTGRES_URL)(
          expect(entryOf(delta).refresh).toBe("delta");
          expect(entryOf(delta).lateRows?.count).toBe(1);
          const late = (await warnings()).filter(
-            (w) => w.code === "persist-incremental-late-rows",
+            (w) => w.code === "incremental-late-rows",
          );
          expect(late.length).toBe(1);
          expect(late[0].message).toContain("1 row");
@@ -273,9 +273,8 @@ describe.skipIf(!POSTGRES_URL)(
          expect(entryOf(again).refresh).toBe("delta");
          expect(entryOf(again).lateRows).toEqual(entryOf(delta).lateRows);
          expect(
-            (await warnings()).filter(
-               (w) => w.code === "persist-incremental-late-rows",
-            ).length,
+            (await warnings()).filter((w) => w.code === "incremental-late-rows")
+               .length,
          ).toBe(1);
 
          // A rebuild recovers the row and clears both.
@@ -284,7 +283,7 @@ describe.skipIf(!POSTGRES_URL)(
          expect(entryOf(rebuilt).lateRows).toBeUndefined();
          expect(
             (await warnings()).filter(
-               (w) => w.code === "persist-incremental-late-rows",
+               (w) => w.code === "incremental-late-rows",
             ),
          ).toEqual([]);
       });

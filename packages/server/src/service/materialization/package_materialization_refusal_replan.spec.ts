@@ -161,6 +161,20 @@ describe("a run's plan that plans what the package's plan refused", () => {
       }
    });
 
+   it("names a source the plan left out as upstream_check_incomplete that the run planned", async () => {
+      const m = await facade(
+         makeBuildPlan({
+            graphs: [],
+            sources: {},
+            omittedSources: [
+               { sourceID: X, reason: "upstream_check_incomplete" },
+            ],
+         }),
+      );
+      expect(m.refusalsPlannedBy(new Set([X]))).toEqual([X]);
+      expect(m.refusalsPlannedBy(new Set())).toEqual([]);
+   });
+
    it("names nothing when the run's plan refuses it too, or the refusal is not a warehouse reading", async () => {
       const m = await facade(refusingPlan("container_not_found"));
       expect(m.refusalsPlannedBy(new Set())).toEqual([]);
@@ -227,7 +241,7 @@ describe("a run's plan that plans what the package's plan refused", () => {
       // Derived, but not this package's plan: refused, and the plan stays.
       expect([derived, result]).toEqual([1, false]);
       expect(m.isBuildPlanUnavailable()).toBe(false);
-      expect(m.getBuildPlan()).toBe(plan);
+      expect(m.getBuildPlan({ mechanism: "stored" })).toBe(plan);
    });
 
    it("keeps the plan in force when the re-derivation fails", async () => {
@@ -239,6 +253,6 @@ describe("a run's plan that plans what the package's plan refused", () => {
       expect([derived, result]).toEqual([1, false]);
       expect(m.isBuildPlanUnavailable()).toBe(false);
       expect(m.isBuildPlanStale()).toBe(false);
-      expect(m.getBuildPlan()).toBe(plan);
+      expect(m.getBuildPlan({ mechanism: "stored" })).toBe(plan);
    });
 });

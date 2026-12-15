@@ -48,7 +48,10 @@ stands in front of Publisher and does all of the following:
      model gate applies. On a connection whose driver accepts more than one statement, or anything
      but a SELECT, that SQL can modify data or the schema as far as those credentials allow; only a
      DuckDB-backed connection and a managed database hold it to a single SELECT (below). Restrict
-     these routes to callers you would give the connection's credentials. These routes, and the
+     these routes to callers you would give the connection's credentials. They are the one
+     exception to the rule that every query reaching SQL goes through policy first
+     ([policy over data](materialization-architecture.md#policy-over-data-rule-k-1)): they
+     compile no model, so there is no gate for policy to apply. These routes, and the
      table and listing routes below, read whatever the connection reaches: for a managed DuckLake
      connection, its `main` schema, the schemas its `readableSchemas` lists, and the schema each
      storage destination over its catalog writes into (`destinationSchema`), read-only. Publisher's
@@ -69,6 +72,10 @@ stands in front of Publisher and does all of the following:
      the stats route does;
    - `/compile` at `file` or `package` scope, and the MCP `compile_model` tool at the same scopes;
    - the `x-publisher-bypass-authorize` header;
+   - the `includeHiddenFilesAndSources` query parameter on the model, query and entities routes,
+     which lifts a package's curation for one request: strip it, or allow it only for trusted
+     callers (the Console's editor sends it). The gates on the source a query enters through still
+     apply;
    - the operator write routes: creating, updating or deleting an environment or package, writing a
      model (`PUT …/models/{path}`), and managing connections. A caller who can write a package can
      publish an ungated source over the same connection. Block them at the gateway, or set
@@ -79,6 +86,13 @@ stands in front of Publisher and does all of the following:
      including ones the model marks private or internal, with its warehouse type. No row value is
      returned, but the names and types describe your warehouse, so restrict these routes to
      operators.
+   - the binding-record push (`PUT …/packages/{packageName}/versions/{versionId}/inputs`, from
+     0.25.0). It refuses a version's sources, or serves a refused one again, with no reload, so
+     it is a governance write: admit it on the host's path only, never from a client
+     ([who may rebind](inputs.md#who-may-rebind)). Publisher cannot tell a host's call from a
+     client's; it checks only that the record's generation is newer than the one applied. The
+     same record rides a publish and a manifest bind as `bindingRecord`: admit that field on the
+     host's path only, too.
    - the materialized-table drop
      (`DELETE …/packages/{packageName}/connections/{connectionName}/materializedTables/{tableName}`,
      from 0.16.0). It drops a table in the warehouse, so allow it only to the operator that owns
@@ -113,6 +127,9 @@ request at the gateway, so only an internal service behind the gateway (an index
 `/api/v1` spec states the same rule in its overview rather than as a parameter or a security scheme,
 so no generated client offers it.
 
+`includeHiddenFilesAndSources` is not a header but belongs beside it: it decides what a request may
+reach, past the package's curation. Strip it at the gateway, or allow it only for trusted callers.
+
 Without that tier the controls are advisory. Anyone who can reach the port can set their own givens
 and pass any gate. The rest of this page is the detail behind that rule.
 
@@ -132,6 +149,18 @@ Concretely:
   Anyone who can reach the port can list packages, compile Malloy, and run queries against every
   connected database. This is deliberate and documented — network isolation or an authenticating
   gateway is the intended control, not anything in the process.
+- **The admin listener refuses a page that reaches it by a name or an origin that is not its own.** It
+  answers only a `Host` that is loopback or in `PUBLISHER_ADMIN_ALLOWED_HOSTS`, and refuses a request
+  whose `Origin` is another origin or whose `Sec-Fetch-Site` is not `same-origin` or `none`, so a
+  DNS-rebinding page and a cross-origin page cannot drive it from a browser on the same machine or
+  network. A request with neither header (a script, `curl`, the control plane) passes: this is not
+  authentication. What stays readable to a request with neither header is `/health*`, with strict
+  readiness's package names, and, on an admin-only process, `/metrics`, but only on an IP-literal
+  `Host` (a probe or scrape by pod IP); on a name, loopback and listed names included, and on any
+  request with one of the headers, the listener's checks apply, because a rebinding page served
+  over plain http sends neither header and its `Host` is a name. The main API and MCP have no Host check, so a
+  rebinding page can still reach them. A proxy that rewrites `Host` owns the host check, and a
+  browser behind one is refused ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)).
 - **A query reaches the host, not just the warehouse.** DuckDB runs in-process with its own
   defaults, so a model can read and write local files and open network connections. That is what
   lets a package read the Parquet beside it, and on a single-tenant deployment it is ordinary. It
@@ -268,8 +297,8 @@ Concretely:
     `/compile`, so a save that declares a real `#(authorize)` or `#(access_filter)` gate outside
     prose is refused with 400; gates live in the model file.
 - **Error bodies name the server's own paths, deliberately.** A filesystem access the server
-  cannot make (`EACCES`, `EPERM`, `EROFS`) answers 500 naming the errno, the operation and the
-  path, and `/api/v0/status` names a server root it cannot write in `initError` and the failing
+  cannot make (`EACCES`, `EPERM`, `EROFS`), or a write that runs out of space (`ENOSPC`, `EDQUOT`),
+  answers 500 naming the errno, the operation and the path, and `/api/v0/status` names a server root it cannot write in `initError` and the failing
   path in a `loadErrors` entry. Those are the server's own paths -- a mount the operator has to fix -- and
   the message is composed from the errno's fields, never copied from a driver or an SDK. Every
   other 5xx keeps the generic body, because its message can carry a warehouse host, caller SQL
@@ -384,14 +413,21 @@ a source that should not answer schema questions to outsiders wants a lock as we
   ([materialization.md](materialization.md#the-served-copy-materialization-v2)). An extract's copy
   in a storage destination holds the rows of a query read for no caller, and its gates are enforced
   per caller over the copy ([extracts.md](extracts.md)). Tables are named predictably, by package
-  and source. Publisher hides none of its own tables: a `managed` connection over a destination's
-  catalog reads the destination's schema, and any connection that reaches a destination's
-  catalog, data path or DuckDB file reads its tables by name, every caller's rows, with no gate.
-  Gates apply only to reads through the model; a model that reads one of these tables by its
-  physical name loads with a `physical-table-read-by-name` warning, since the name changes on a
-  rebuild. So who may reach such a connection, through raw SQL, a table route or a package author
-  writing a model, is the gateway's and the operator's to decide, as it is for the destination's
-  own credentials. Publisher warns at environment load when a DuckLake connection other than a
+  and source. Gates apply only to reads through the model. Model text is held to its own package:
+  a `.table()` path, a `.sql()` source or a `sql_*` expression reads no table of a destination's
+  schema but its own package's extracts, through their targets, at the bound snapshot: never
+  another package's extract, a stored table there, or a table at a version its package does not
+  bind. Anything else fails the load, or the statement, `extract-read-out-of-scope`
+  ([extracts.md](extracts.md#what-model-text-reads-in-a-destinations-schema)). Model text cannot
+  read another package's extracts; to share them, read through the owning package's sources, over
+  its API, where its gates apply. That holds on a `managed` connection and on the connection a
+  package extracts into; a connection that reaches a destination's catalog any other way (a DuckLake
+  or DuckDB connection an operator configures over it, or a `setupSQL` that attaches it) reads its
+  tables as any reader of the database may, so keep such a connection away from packages. Raw SQL is not held so: a `managed` connection's raw SQL routes and table routes read
+  the destination's schema, and any connection that reaches a destination's catalog, data path or
+  DuckDB file reads its tables by name, every caller's rows, with no gate. So who may reach such a
+  connection through raw SQL or a table route is the gateway's and the operator's to decide, as it
+  is for the destination's own credentials. Publisher warns at environment load when a DuckLake connection other than a
   read-only `managed` view names the same catalog and metadata schema as a destination, or a data
   path that overlaps the destination's; that check is not exhaustive (a DuckDB connection attaching the
   destination in its `setupSQL` is not caught).
@@ -457,6 +493,13 @@ layout, or a legacy `.malloynb`) is Malloy, markdown and renderer tags. It is de
 is what makes them reviewable in a pull request and agent-authorable. Keeping them that way is a
 deliberate property, not an accident of scope. It is not absolute today: gap 3 below is where a
 declarative artifact still carries author-controlled HTML.
+
+**Ingest's dlt sources (proposed, not shipped; [ingest](ingest-design.md#7-execution-and-security)).** Once ingest lands,
+a dlt child runs Python, but never a package's: a sync names its source as `builtin:<name>`, inside the `-dlt`
+image, or as a file inside `sync.sourcesDir`. Every `sync.*` setting is a launch setting the operator sets by
+environment variable or flag, never by the config file, REST or a push. A path is refused when the sync is written, and with the setting unset
+only built-in sources run. So publishing a package never runs code on the server. Standalone, the child runs as
+Publisher's own user and is not a sandbox: install only sources you trust.
 
 **Process backstop.** An unhandled promise rejection, whether from a connection driver (a fire-and-forget cancel, for one) or from Publisher's own code, is logged at error and counted on `publisher_unhandled_rejection_total`, and the server keeps running, including a rejection inside a package-load worker. An uncaught synchronous exception still ends the process, because it can leave state half-written.
 
@@ -621,6 +664,34 @@ request that names an older version with `versionId` is answered under that vers
 until it is archived, and moving `latest` back rolls the rules back too. The MCP tools serve
 `latest` only. Archive a version whose rules must no longer apply
 ([package-versions.md](package-versions.md#limits-worth-knowing)).
+
+**8. The logs store, when on, is readable by anyone who can reach the server.** It is off by
+default. With `PUBLISHER_LOGS_ENABLED=true`, Publisher keeps its own events in
+`publisher_data/logs/logs.duckdb` and serves them through the built-in `logs` environment
+([local-state.md](local-state.md#the-logs-store)). That includes every environment's callers, the
+queries they ran (with the gates a refused query failed), and each MCP tool call's arguments,
+which hold what users searched for and the Malloy an agent wrote. `#(secure)` given values, the
+values of a tool call's `givens` and filter parameters, and error messages are not stored. A
+literal written into Malloy text, such as `where: region = 'West'` in an `execute_query` query, is
+kept as written, and so is the rest. The
+environment has no gate of its own, and a path rule at a gateway does not cover it: the legacy
+`/api/v0/projects/logs` routes reach it too, and the one `/mcp` endpoint takes the environment as a
+tool argument, so `execute_query` on `logs` answers there. Turn it on only where every caller may
+read every environment's activity, such as a server you run for yourself. To keep the history
+without serving it, leave the store off and send the events to a collector with
+`OTEL_EXPORTER_OTLP_ENDPOINT`: every event goes there whether the store is on or off, and with
+the store off a tool call's record carries no arguments. `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false`
+drops tool arguments only.
+
+**9. The main listener has no Host or Origin check, and still serves deprecated copies of admin
+operations.** The admin listener refuses a rebinding or cross-origin page (see [the trust
+boundary](#the-trust-boundary)); the main API and MCP do not, and the main API still serves
+`POST /watch-mode/start` and `/stop` (`routes/api.ts`) and a storage destination's `fileCleanups`
+(`routes/storage_destinations.ts`), both deprecated in favor of the admin API's resources. A page
+that rebinds a name to the main port can therefore reach them. The main listener is deliberately
+not guarded today: it serves a cross-origin development Console (`routes/main_app.ts`). The target
+is the same guard on every listener, each with its own allowed list, and those deprecated copies
+removed in v1, so the operations an operator uses exist only where the guard already is.
 
 ## If isolation gets built
 

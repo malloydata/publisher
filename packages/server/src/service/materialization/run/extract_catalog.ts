@@ -11,10 +11,11 @@
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
+import { AsyncLocalStorage } from "async_hooks";
 import type { components } from "../../../api";
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
-import { quoteIdentifier, quoteManifestTablePath } from "../../quoting";
+import { duckdbIdentifier, quoteIdentifier, TablePath } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { duckdbString } from "../domain/duckdb_sql";
 import {
@@ -87,7 +88,7 @@ export function siteOf(
 
 /** `table` in `schema` of the catalog attached as `alias`, quoted. */
 export const quoted = (alias: string, schema: string, table: string) =>
-   quoteManifestTablePath(
+   TablePath.renderManifest(
       storageTablePath(alias, table, schema),
       STORAGE_DIALECT,
    );
@@ -131,7 +132,7 @@ export function claimHeadSql(head: string, generation: number): string {
 
 /** `schema`.`table` as a snapshot's change may name it: each part bare or double-quoted. */
 function qualifiedNames(schema: string, table: string): string[] {
-   const forms = (part: string) => [part, `"${part.replace(/"/g, '""')}"`];
+   const forms = (part: string) => [part, duckdbIdentifier(part)];
    return forms(schema).flatMap((s) => forms(table).map((t) => `${s}.${t}`));
 }
 
@@ -325,8 +326,24 @@ export async function ensureAddressHead(
    );
 }
 
+/** The check a build runs before it claims its generation ({@link withClaimCheck}). */
+const claimCheck = new AsyncLocalStorage<() => Promise<void>>();
+
 /**
- * In a build's transaction, before it commits: refuse a generation already
+ * Run `build` with `check` run in its transaction just before it claims its
+ * generation ({@link claimGeneration}): a check that throws rolls the
+ * transaction back, so the generation's table is never written or tagged.
+ */
+export function withClaimCheck<T>(
+   check: () => Promise<void>,
+   build: () => Promise<T>,
+): Promise<T> {
+   return claimCheck.run(check, build);
+}
+
+/**
+ * In a build's transaction, before it commits: run the build's claim check
+ * ({@link withClaimCheck}), refuse a generation already
  * written, rewrite the address's head table, so a concurrent build of the
  * address cannot also commit, and tag the commit with the generation it
  * writes and this build's `nonce`. Write-once is decided inside the commit,
@@ -343,6 +360,7 @@ export async function claimGeneration(
    /** An incremental extract's boundary, recorded in the tag. */
    boundary?: string | null,
 ): Promise<void> {
+   await claimCheck.getStore()?.();
    const tagged = await taggedSnapshots(
       (sql) => rowsOf(session, sql),
       site.destinationName,

@@ -9,8 +9,8 @@ candidate and what became of it, and the pull requests. A person picks the
 target on the Overview (it stays in the address as `?target=<target>`), then
 can open any run, then a measurement in it, then one answer (the question,
 the verdict, the judge's reason, the answer and its final query), and any
-question or candidate from wherever it is named. Its Glossary page defines
-every word it uses. It is its own package so a target's model never reads its
+question or candidate from wherever it is named. Its "What the words mean"
+page defines the few terms it cannot avoid. It is its own package so a target's model never reads its
 own history.
 
 When every batch is merged into its keyed table, the model is the same after
@@ -84,7 +84,9 @@ run begins.
    `<W>` is this workflow run's id (`state.json`'s `workflow`); leave
    `--run` out when this workflow runs on its own. `--schema <name>` builds
    the same package over another schema's keyed tables, such as a copy of
-   the app over made-up rows; it then reads no batch table. It writes the model
+   the app over made-up rows; it then reads no batch table. `--recording` marks
+   a copy kept only to read, such as a worked example: every page then says
+   it is a recording and nothing runs live. Never pass it for a live install. It writes the model
    (`history.malloy`), puts the app in `public/` (the template's page,
    script, words and styles, and in `public/kit/` the data app kit they are
    built on, copied whole from the `malloy-html-data-apps` skill),
@@ -109,14 +111,14 @@ run begins.
    candidate, in one answer), `retrieval_points -> trend`, `quality_points -> trend`,
    `question_stability -> totals`,
    `measurements -> latency_trend`, `workflows -> work_by_kind`,
-   `attention -> needs_person`, `workflows -> run_row`, `workflows -> run_total`,
+   `attention -> needs_person`, `model_edits -> every`, `workflows -> run_row`, `workflows -> run_total`,
    `candidates -> candidate_row`, `candidates -> status_counts`, `questions -> by_question`,
-   `options -> by_option`, `set_events -> by_day`, `set_measured -> by_run`,
+   `options -> by_option`, `query_pairs -> by_query`, `set_events -> by_day`, `set_measured -> by_run`,
    `candidate_evidence -> story`, `recently_asked -> by_check`,
    `log_samples -> by_window`, `timings -> latest_replay`, `timings -> traffic_by_source`,
    `timings -> traffic_by_query`, `needs -> totals`, `needs -> by_source`,
    `needs -> by_entity`, `questions -> most_asked`, `domain_results -> by_domain`,
-   `domain_results -> by_option`. Each must compile and run, and
+   `domain_results -> by_option`, `set_audits -> latest`, `tool_calls -> by_mode`. Each must compile and run, and
    `workflows -> run_row` must list this workflow run. Then run what a
    run's page needs, filtered to this run: `workflows -> run_row`,
    `retrieval_points -> in_run`, `timeline -> by_time` and

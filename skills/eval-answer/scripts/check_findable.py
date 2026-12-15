@@ -445,10 +445,15 @@ def required_ids(cases: list[dict[str, Any]]) -> dict[str, list[str]]:
             t.get("expectedEntities") or {}
             for t in c.get("searchTargets") or [] if isinstance(t, dict)]
         ids: list[str] = []
+        # A shape the case schema refuses (check_set.py reports it) names no
+        # id here, rather than raising before that report is printed.
         for exp in keys:
-            ids += list(exp.get("required") or [])
-            for group in exp.get("requiredAnyOf") or []:
-                ids += list(group)
+            if not isinstance(exp, dict):
+                continue
+            req, any_of = exp.get("required") or [], exp.get("requiredAnyOf") or []
+            ids += [x for x in req if isinstance(x, str)] if isinstance(req, list) else []
+            for group in any_of if isinstance(any_of, list) else []:
+                ids += [x for x in group if isinstance(x, str)] if isinstance(group, list) else []
         for eid in dict.fromkeys(ids):
             out.setdefault(eid, []).append(c.get("qid", "?"))
     return out

@@ -7,17 +7,13 @@ import {
    refuseVersionDelete,
 } from "../../errors";
 import {
+   CapturedVersionContract,
    NewVersion,
    PromoteRule,
    Version,
-   VersionArchiveStatus,
    VersionRestoreStatus,
 } from "../DatabaseInterface";
-import {
-   DuckDBConnection,
-   isUniqueViolation,
-   TransactionQueries,
-} from "./DuckDBConnection";
+import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import { newId } from "./rows";
 
 type Row = Record<string, unknown>;
@@ -64,7 +60,7 @@ const CLEARED_BY_PUBLISH = `environment_id = ? AND package_name = ? AND version 
  * failure leaves nothing half-written.
  */
 export class VersionRepository {
-   constructor(private db: DuckDBConnection) {}
+   constructor(private db: CatalogDriver) {}
 
    async list(environmentId: string, packageName: string): Promise<Version[]> {
       const rows = await this.db.all<Row>(
@@ -122,6 +118,8 @@ export class VersionRepository {
       options: {
          createPackage?: boolean;
          packageDescription?: string | null;
+         contractLocation?: string;
+         capturedContract?: CapturedVersionContract;
       } = {},
    ): Promise<{ version: Version; promoted: boolean }> {
       const { environmentId, packageName, versionId } = version;
@@ -175,7 +173,7 @@ export class VersionRepository {
                ],
             );
          } catch (err) {
-            if (isUniqueViolation(err)) {
+            if (this.db.isUniqueViolation(err)) {
                throw new PackageVersionError(
                   "VERSION_CONFLICT",
                   `Version ${versionId} of package ${packageName} is already published.`,
@@ -194,6 +192,57 @@ export class VersionRepository {
             `DELETE FROM materializations WHERE ${CLEARED_BY_PUBLISH}`,
             [environmentId, packageName, versionId],
          );
+         // Where the version's host keeps its contract, with the row: a
+         // capture left for other content is forgotten with it.
+         if (options.contractLocation !== undefined) {
+            await tx.run(
+               `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract_location, updated_at)
+                VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP))
+                ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
+                   contract = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract END,
+                   contracts_malloy = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contracts_malloy END,
+                   captured_at = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.captured_at END,
+                   content_hash = excluded.content_hash,
+                   contract_location = excluded.contract_location,
+                   updated_at = excluded.updated_at`,
+               [
+                  environmentId,
+                  packageName,
+                  versionId,
+                  version.contentHash,
+                  options.contractLocation,
+                  now,
+               ],
+            );
+         }
+         // The contract the publish's load captured, with the row: a crash
+         // or a failed write after the commit would otherwise leave the
+         // version with none, and its next load would capture the warehouse
+         // as it is then as its baseline.
+         if (options.capturedContract !== undefined) {
+            const captured = options.capturedContract;
+            await tx.run(
+               `INSERT INTO version_contracts (environment_id, package_name, version_id, content_hash, contract, contracts_malloy, captured_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP))
+                ON CONFLICT (environment_id, package_name, version_id) DO UPDATE SET
+                   contract_location = CASE WHEN version_contracts.content_hash IS NOT DISTINCT FROM excluded.content_hash THEN version_contracts.contract_location END,
+                   content_hash = excluded.content_hash,
+                   contract = excluded.contract,
+                   contracts_malloy = excluded.contracts_malloy,
+                   captured_at = excluded.captured_at,
+                   updated_at = excluded.updated_at`,
+               [
+                  environmentId,
+                  packageName,
+                  versionId,
+                  version.contentHash,
+                  captured.contract,
+                  captured.contractsMalloy,
+                  captured.capturedAt,
+                  now,
+               ],
+            );
+         }
          if (promoted) {
             await movePointer(
                tx,
@@ -246,11 +295,11 @@ export class VersionRepository {
       });
    }
 
-   async setArchiveStatus(
+   async setArchived(
       environmentId: string,
       packageName: string,
       versionId: string,
-      status: VersionArchiveStatus,
+      archived: boolean,
    ): Promise<Version> {
       return this.db.transaction(async (tx) => {
          const target = await tx.get<Row>(
@@ -258,8 +307,10 @@ export class VersionRepository {
             [environmentId, packageName, versionId],
          );
          if (!target) throw versionNotFound(packageName, versionId);
-         if (target.archive_status === status) return mapRow(target);
-         if (status === "archive") {
+         if ((target.archive_status === "archive") === archived) {
+            return mapRow(target);
+         }
+         if (archived) {
             const current = await readLatest(tx, environmentId, packageName);
             if (current === versionId) {
                throw new PackageVersionError(
@@ -282,8 +333,8 @@ export class VersionRepository {
          const row = await tx.get<Row>(
             `UPDATE versions SET archive_status = ?, archived_at = ?, updated_at = ? WHERE ${KEY} RETURNING *`,
             [
-               status,
-               status === "archive" ? now : null,
+               archived ? "archive" : "unarchive",
+               archived ? now : null,
                now,
                environmentId,
                packageName,
@@ -311,7 +362,7 @@ export class VersionRepository {
       packageName: string,
       versionId: string,
       removePackageIfLast?: {
-         within?: (tx: TransactionQueries) => Promise<void>;
+         within?: (tx: CatalogQueries) => Promise<void>;
          allowed?: () => boolean;
       },
    ): Promise<{
@@ -347,6 +398,12 @@ export class VersionRepository {
             packageName,
             versionId,
          ]);
+         // Its input contract (migration 0022) goes in the same commit.
+         await tx.run(`DELETE FROM version_contracts WHERE ${KEY}`, [
+            environmentId,
+            packageName,
+            versionId,
+         ]);
          // `allowed` is asked last, after the version's row is gone and with
          // no statement between it and the package's: a publish that started
          // meanwhile keeps the package.
@@ -375,7 +432,7 @@ export class VersionRepository {
    async deletePackageIfNoVersions(
       environmentId: string,
       packageName: string,
-      within?: (tx: TransactionQueries) => Promise<void>,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<boolean> {
       return this.db.transaction(async (tx) => {
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
@@ -408,7 +465,7 @@ export class VersionRepository {
     */
    async deletePackage(
       id: string,
-      within?: (tx: TransactionQueries) => Promise<void>,
+      within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<string[]> {
       return this.db.transaction(async (tx) => {
          const pkg = await tx.get<{ environment_id: string; name: string }>(
@@ -419,6 +476,8 @@ export class VersionRepository {
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
          const key = [pkg.environment_id, pkg.name];
          await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, key);
+         // Its versions' input contracts (migration 0022) go in the same commit.
+         await tx.run(`DELETE FROM version_contracts ${byPackage}`, key);
          await tx.run(
             `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
             key,
@@ -504,7 +563,7 @@ export class VersionRepository {
  * gone, not a 500.
  */
 async function readLatest(
-   tx: TransactionQueries,
+   tx: CatalogQueries,
    environmentId: string,
    packageName: string,
 ): Promise<string | null> {
@@ -522,7 +581,7 @@ async function readLatest(
 
 /** Point `latest` at `next`, stamping when each side changed. */
 async function movePointer(
-   tx: TransactionQueries,
+   tx: CatalogQueries,
    environmentId: string,
    packageName: string,
    previous: string | null,
@@ -571,7 +630,8 @@ function mapRow(row: Row): Version {
          row.host_owned === true ||
          (row.host_owned == null && row.manifest_path != null),
       restoreStatus: text(row.restore_status) as VersionRestoreStatus | null,
-      archiveStatus: row.archive_status as VersionArchiveStatus,
+      // The column holds `archive` or `unarchive`.
+      archived: row.archive_status === "archive",
       archivedAt: date(row.archived_at),
       promotedAt: date(row.promoted_at),
       demotedAt: date(row.demoted_at),
@@ -588,11 +648,15 @@ function mapRow(row: Row): Version {
  * versions' own auto-runs and any run still going) and its row.
  */
 async function deletePackageRows(
-   tx: TransactionQueries,
+   tx: CatalogQueries,
    environmentId: string,
    packageName: string,
 ): Promise<void> {
    const byPackage = "WHERE environment_id = ? AND package_name = ?";
+   await tx.run(`DELETE FROM version_contracts ${byPackage}`, [
+      environmentId,
+      packageName,
+   ]);
    await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, [
       environmentId,
       packageName,

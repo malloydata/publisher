@@ -71,6 +71,8 @@ function harness(
       writeRefusal?: Error;
       /** The location the package was installed from, if any (its install record). */
       installedFrom?: string;
+      /** The package has published versions. */
+      versioned?: boolean;
    } = {},
 ) {
    const model = {
@@ -100,8 +102,9 @@ function harness(
       isWritableReport: () => options.loadedReport ?? true,
    };
    const environment = {
-      // No registry: no package here has published versions.
-      getVersionService: () => null,
+      // No registry unless the package has published versions.
+      getVersionService: () =>
+         options.versioned ? { isVersioned: async () => true } : null,
       getPackage: options.noPackage
          ? sinon.stub().rejects(new PackageNotFoundError("no package"))
          : sinon.stub().resolves(pkg),
@@ -789,6 +792,12 @@ describe("putReportSource: what it reports", () => {
       })
          .controller.putReportSource("env", "pkg", PATH, { source: AFTER })
          .catch(() => undefined);
+      await harness({ versioned: true })
+         .controller.putReportSource("env", "pkg", PATH, { source: AFTER })
+         .catch(() => undefined);
+      await harness({ installedFrom: "gs://bucket/pkg.zip" })
+         .controller.putReportSource("env", "pkg", PATH, { source: AFTER })
+         .catch(() => undefined);
 
       expect(await reasonCount("refused", "frozen_config")).toBe(1);
       expect(await reasonCount("refused", "invalid_path")).toBe(2);
@@ -798,7 +807,10 @@ describe("putReportSource: what it reports", () => {
       expect(await reasonCount("refused", "not_found")).toBe(1);
       expect(await reasonCount("conflict", "conflict")).toBe(1);
       expect(await reasonCount("compile_failed", "compile_failed")).toBe(1);
-      expect(await outcomeCount("refused")).toBe(7);
+      // A published version, and a package a reload fetches again: files a
+      // write cannot change in place.
+      expect(await reasonCount("refused", "versioned")).toBe(2);
+      expect(await outcomeCount("refused")).toBe(9);
    });
 
    it("labels a path the environment refuses as invalid_path, not bad_request", async () => {

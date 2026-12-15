@@ -198,6 +198,7 @@ KINDS_BY_TARGET = {
     # A model-level named query is a pre-built analysis, which is what the
     # published shape says a `view` target is for.
     "view": {"view", "query"},
+    "query": {"query"},
     "join": {"join"},
     "dimensional_value": {"dimension"},
 }

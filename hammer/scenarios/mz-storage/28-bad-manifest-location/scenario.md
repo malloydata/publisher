@@ -15,7 +15,7 @@ A host can name a `manifestLocation` the publisher cannot fetch in two ways, and
 the publisher answers them differently on purpose (#2020, #2025):
 
 1. **A PATCH naming it is refused.** The orchestrator binds a `file://` URI with
-   nothing at it. The PATCH answers 400 `MANIFEST_NOT_FOUND` and applies nothing:
+   nothing at it. The PATCH answers 400 `MANIFEST_UNAVAILABLE` and applies nothing:
    `manifestLocation` and `manifestBindingStatus` stay what they were, and the
    package keeps serving the snapshot it served. The host is told at once rather
    than finding out from the data.
@@ -88,7 +88,7 @@ Expect:
 ## Bind bml (bad)
 
 The orchestrator PATCHes an unreachable `manifestLocation` while the package is
-serving. The step asserts the refusal (400 `MANIFEST_NOT_FOUND`) and that the
+serving. The step asserts the refusal (400 `MANIFEST_UNAVAILABLE`) and that the
 package's `manifestLocation` and `manifestBindingStatus` are what they were
 before the PATCH.
 

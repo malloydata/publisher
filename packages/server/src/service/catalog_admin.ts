@@ -16,6 +16,7 @@
  * owned by the role that owns the catalog and its grants keep applying.
  */
 
+import { isDuckDBOutOfMemory } from "../driver_errors";
 import { settings } from "../settings";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { createHash, randomUUID } from "crypto";
@@ -23,6 +24,7 @@ import { Client, type QueryConfig } from "pg";
 import type { components } from "../api";
 import { BadRequestError, ConflictError } from "../errors";
 import { logger } from "../logger";
+import { isSafePackageName } from "../path_safety";
 import { countLoadRejection, LoadSlots } from "../query_concurrency";
 import {
    attachDuckLakeForCreate,
@@ -47,12 +49,15 @@ import type { LoadedEnvironmentsReader } from "./environment_ports";
 import {
    connectionStringWithApplicationName,
    connectPgClient,
+   capPostgresAttachPool,
    createPgAttachSecret,
    pgClientConfig,
 } from "./postgres_conninfo";
 import {
    CommitOutcomeUnknownError,
    createIsolatedBuildSession,
+   inTransaction,
+   type IsolatedSessionConnection,
 } from "./materialization/run/materialization_build_session";
 import {
    cleanupStorageFiles,
@@ -60,9 +65,9 @@ import {
 } from "./materialization/run/storage_admin";
 import { parseS3Endpoint } from "./gcs_s3_utils";
 import { canonicalSha } from "./package_revision";
-import { redactPgSecrets } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import { errMessage } from "../utils";
-import { quoteIdentifier } from "./quoting";
+import { quoteIdentifier, sqlString } from "./quoting";
 import { reservedCatalogNameRefusal } from "./reserved_catalog_names";
 import { refuseUnderSimulation } from "./simulation";
 import { containsStatementSeparator } from "./single_select";
@@ -96,6 +101,10 @@ import {
    tableFileMissing,
 } from "./materialization/run/storage_table_load";
 import { runSQLBounded } from "./bounded_sql";
+import {
+   parseOwnedTableComment,
+   readDuckLakeTableStats,
+} from "./materialization";
 
 type ApiConnection = components["schemas"]["Connection"];
 type DucklakeStorage = NonNullable<
@@ -138,6 +147,29 @@ const notFound = (name: string) =>
    );
 const badRequest = (message: string) =>
    new CatalogAdminError(400, "INVALID_REQUEST", message);
+/** A refusal to write a table a build marked as its own, with no `detail`: the message names the holder for the operator, as the serving API's refusal does not. */
+export const tableOwnedElsewhere = (
+   schema: string,
+   table: string,
+   owner: string,
+) => {
+   const [environment, pkg, ...extra] = owner.split("/");
+   // A mark can be forged through the catalog, so only two plain names make a URL.
+   const route =
+      extra.length === 0 &&
+      isSafePackageName(environment) &&
+      isSafePackageName(pkg)
+         ? ` (DELETE /api/v0/environments/${environment}/packages/${pkg}/connections/{connectionName}/materializedTables/{tableName})`
+         : "";
+   const named = owner.length > 200 ? `${owner.slice(0, 200)}…` : owner;
+   return new CatalogAdminError(
+      409,
+      "TABLE_OWNED_ELSEWHERE",
+      `Table '${schema}.${table}' is a table a materialization of '${named}' built, so it is not written. ` +
+         "Write another table. To drop it, use that package's drop route on the serving API" +
+         `${route}, which checks whether the package still serves the table; the admin API's table DELETE does not.`,
+   );
+};
 /** A refusal to start or finish a load (503 `LOAD_BUSY`), counted by what was busy. */
 const loadBusy = (
    cause: "slot" | "lock" | "lost" | "predecessor",
@@ -170,7 +202,7 @@ const loadFilesLost = (
       ...(lastGood === undefined ? {} : { lastGoodSnapshot: lastGood }),
       ...(cause === undefined
          ? {}
-         : { error: redactPgSecrets(errMessage(cause)) }),
+         : { error: redactSecrets(errMessage(cause), "operator") }),
    });
    const committed = !lost
       ? ""
@@ -459,10 +491,10 @@ export function connectionStringAsRole(
 }
 
 /** A Postgres string literal, for SQL sent through `postgres_query`. */
-const pgLiteral = (value: string) => `'${value.replace(/'/g, "''")}'`;
+const pgLiteral = (value: string) => sqlString(value, "postgres");
 
 /** Postgres's own identifier quoting, for SQL sent through `postgres_query`. */
-const pgIdent = (name: string) => `"${name.replace(/"/g, '""')}"`;
+const pgIdent = (name: string) => quoteIdentifier(name, "postgres");
 
 export class CatalogAdmin {
    /** This process's pool for heavy writes; specs hold a slot through it. */
@@ -477,6 +509,54 @@ export class CatalogAdmin {
          config.loadSlots ?? 1,
          config.loadSlotWaitMillis,
       );
+   }
+
+   /**
+    * The table's live row count from the catalog's metadata alone (the stats
+    * route's read), or undefined unless that gives it exactly. One transaction
+    * makes the reader's statements one snapshot of the catalog database, so a
+    * commit to the table in between cannot tear the count.
+    */
+   private async metadataRowCount(
+      session: IsolatedSessionConnection,
+      catalog: string,
+      schema: string,
+      table: string,
+   ): Promise<number | undefined> {
+      try {
+         const stats = await inTransaction(
+            session,
+            `${q(catalog)}.${q(schema)}.${q(table)}`,
+            () =>
+               readDuckLakeTableStats(
+                  (sql) => rows(session, sql),
+                  [catalog, schema, table],
+                  catalog,
+                  "duckdb",
+               ),
+            "Failed to roll back a table's row-count read",
+         );
+         if (
+            stats &&
+            "rowCount" in stats &&
+            stats.rowCount !== null &&
+            !stats.rowCountBand
+         ) {
+            return stats.rowCount;
+         }
+         logger.debug("The catalog's metadata gives no exact row count", {
+            table: `${catalog}.${schema}.${table}`,
+            reason:
+               stats && "unsupported" in stats
+                  ? stats.unsupported
+                  : "deletes the catalog does not account for",
+         });
+      } catch (error) {
+         logger.warn("The catalog's metadata gave no row count", {
+            error: redactSecrets(errMessage(error), "operator"),
+         });
+      }
+      return undefined;
    }
 
    /**
@@ -519,8 +599,9 @@ export class CatalogAdmin {
                   "Skipped a schema that does not read as a DuckLake catalog",
                   {
                      catalog: name,
-                     error: redactPgSecrets(
+                     error: redactSecrets(
                         error instanceof Error ? error.message : String(error),
+                        "operator",
                      ),
                   },
                );
@@ -763,23 +844,22 @@ export class CatalogAdmin {
       name: string,
       schema: string,
       table: string,
+      /** `rowCount`: the count a write just committed, answered as it is. */
+      options: { rowCount?: number } = {},
    ): Promise<CatalogTable> {
       identifier(schema, "schema");
       identifier(table, "table");
       return this.withAttached(name, "read", async (s) => {
-         const found = (await rows(
-            s,
-            `SELECT estimated_size FROM duckdb_tables() WHERE database_name = '${escapeSQL(name)}' ` +
-               `AND schema_name = '${escapeSQL(schema)}' AND table_name = '${escapeSQL(table)}'`,
-         )) as { estimated_size: unknown }[];
-         if (found.length === 0) throw noSuchTable(name, schema, table);
+         await requireTable(s, name, schema, table);
          const columns = (
             (await rows(s, `DESCRIBE ${q(name)}.${q(schema)}.${q(table)}`)) as {
                column_name: string;
                column_type: string;
             }[]
          ).map((c) => ({ name: c.column_name, type: c.column_type }));
-         const estimate = found[0].estimated_size;
+         const rowCount =
+            options.rowCount ??
+            (await this.metadataRowCount(s, name, schema, table));
          // Every catalog this API manages keeps its metadata in the schema
          // named after it (see `ducklake`).
          const partitionedBy = await tablePartitionKeys(
@@ -793,7 +873,7 @@ export class CatalogAdmin {
             schema,
             name: table,
             columns,
-            ...(estimate == null ? {} : { rowCount: Number(estimate) }),
+            ...(rowCount === undefined ? {} : { rowCount }),
             partitionedBy,
          };
       });
@@ -852,6 +932,8 @@ export class CatalogAdmin {
             return earlier.created;
          };
       };
+      /** The table's rows as the committed load counted them; unknown for a replay. */
+      let loadedRows: number | undefined;
       const created = await this.admitted(
          name,
          schema,
@@ -860,13 +942,21 @@ export class CatalogAdmin {
          async (lock) => {
             const { pg, tag, assertLockHeld } = lock;
             const owner = await this.schemaOwner(pg, name);
-            const exists = await liveTableExists(pg, name, schema, table);
+            const { exists, owner: marked } = await readLiveTable(
+               pg,
+               name,
+               schema,
+               table,
+            );
             if (exists && ifAbsent) {
                throw tableExistsRefusal(name, schema, table);
             }
+            if (marked !== undefined) {
+               throw tableOwnedElsewhere(schema, table, marked);
+            }
             const mode = ifAbsent ? "create" : "replace";
             try {
-               await withStatementUsage(
+               ({ rowCount: loadedRows } = await withStatementUsage(
                   {
                      environment: "",
                      connection: name,
@@ -898,7 +988,7 @@ export class CatalogAdmin {
                         assertLockHeld,
                      }),
                   (r) => r.rowCount,
-               );
+               ));
             } catch (error) {
                // Another create-only PUT won the race between the existence check
                // and the load: the same answer as if it had come first.
@@ -925,7 +1015,13 @@ export class CatalogAdmin {
             return !exists;
          },
       );
-      return { table: await this.getTable(name, schema, table), created };
+      // A committed write answers with the rows its load counted: no scan, so no slot to be refused.
+      return {
+         table: await this.getTable(name, schema, table, {
+            rowCount: loadedRows,
+         }),
+         created,
+      };
    }
 
    /**
@@ -1010,7 +1106,7 @@ export class CatalogAdmin {
          objects: definition.objects.length,
       });
       return {
-         table: await this.getTable(name, schema, table),
+         table: await this.getTable(name, schema, table, { rowCount: 0 }),
          created: true,
       };
    }
@@ -1213,7 +1309,7 @@ export class CatalogAdmin {
             lost = true;
             logger.warn("Could not take a keyed write's arrival lock", {
                table: key,
-               error: redactPgSecrets(errMessage(error)),
+               error: redactSecrets(errMessage(error), "operator"),
             });
             throw loadBusy(
                "lost",
@@ -1422,6 +1518,15 @@ export class CatalogAdmin {
          keyDigest ? { keyDigest, replayOf } : undefined,
          async (lock) => {
             const { pg, pgAfterCommit, assertLockHeld, fence, tag } = lock;
+            const { owner: marked } = await readLiveTable(
+               pg,
+               name,
+               schema,
+               table,
+            );
+            if (marked !== undefined) {
+               throw tableOwnedElsewhere(schema, table, marked);
+            }
             const destinationConnection = this.connection(
                name,
                await this.schemaOwner(pg, name),
@@ -1455,7 +1560,7 @@ export class CatalogAdmin {
                   schema,
                   table,
                   id: record.id,
-                  why: redactPgSecrets(why),
+                  why: redactSecrets(why, "operator"),
                });
             const confirmed = () => outcomeFinal(fence, unconfirmed);
             /** What a failed merge answers when its commit or flush may have gone through: the load by what committed, else the failure itself. */
@@ -1703,7 +1808,7 @@ export class CatalogAdmin {
                   catalog: name,
                   schema,
                   table,
-                  why: redactPgSecrets(why),
+                  why: redactSecrets(why, "operator"),
                },
             );
          /** A commit or flush in doubt answers 424 when its files are gone; otherwise the failure itself. */
@@ -1858,9 +1963,7 @@ export class CatalogAdmin {
       if (
          !(mapped instanceof Error) ||
          mapped instanceof CatalogAdminError ||
-         !/Out of Memory Error|failed to offload|failed to pin block|max_temp_directory_size/.test(
-            mapped.message,
-         )
+         !isDuckDBOutOfMemory(mapped.message)
       ) {
          return null;
       }
@@ -2096,7 +2199,7 @@ export class CatalogAdmin {
    private async withAttached<T>(
       name: string,
       mode: "read" | "write",
-      fn: (session: DuckDBConnection) => Promise<T>,
+      fn: (session: IsolatedSessionConnection) => Promise<T>,
    ): Promise<T> {
       attachableCatalogName(name, "catalog");
       const owner = await this.withCatalogDatabase(async (pg) => {
@@ -2141,6 +2244,8 @@ export class CatalogAdmin {
          await session.runSQL(
             `ATTACH '${escapeSQL(path)}' AS admin_pg (TYPE postgres, READ_ONLY${secret ? `, SECRET ${secret}` : ""})`,
          );
+         // One session of the catalog database (docs/database-sessions.md §3).
+         await capPostgresAttachPool(session, "admin_pg", 1);
          return await fn((sql) =>
             rows(
                session,
@@ -2250,7 +2355,7 @@ export class CatalogAdmin {
    private redacted(error: unknown): unknown {
       if (error instanceof CatalogAdminError) return error;
       const message = error instanceof Error ? error.message : String(error);
-      const safe = redactPgSecrets(message);
+      const safe = redactSecrets(message, "operator");
       if (error instanceof LoadRefusalError) {
          return new CatalogAdminError(422, error.reason, safe, error.detail);
       }
@@ -2600,6 +2705,21 @@ const noSuchSchema = (catalog: string, schema: string) =>
       `No schema '${schema}' in catalog '${catalog}'.`,
    );
 
+/** Refuses with 404 a table the attached catalog does not list. */
+async function requireTable(
+   session: DuckDBConnection,
+   catalog: string,
+   schema: string,
+   table: string,
+): Promise<void> {
+   const found = await rows(
+      session,
+      `SELECT 1 FROM duckdb_tables() WHERE database_name = '${escapeSQL(catalog)}' ` +
+         `AND schema_name = '${escapeSQL(schema)}' AND table_name = '${escapeSQL(table)}'`,
+   );
+   if (found.length === 0) throw noSuchTable(catalog, schema, table);
+}
+
 const noSuchTable = (catalog: string, schema: string, table: string) =>
    new CatalogAdminError(
       404,
@@ -2720,7 +2840,7 @@ async function readSnapshotHorizon(
    return Number(row?.id ?? 0);
 }
 
-/** A live table's `column` (a scalar subquery), found by its folded name in the catalog's own tables. */
+/** A live table's `column` (a scalar subquery), found by its folded schema and table names in the catalog's own tables. */
 const liveTable = (
    meta: string,
    schema: string,
@@ -2728,7 +2848,7 @@ const liveTable = (
    column: "table_id" | "begin_snapshot",
 ) =>
    `(SELECT t.${column} FROM ${meta}.ducklake_table t JOIN ${meta}.ducklake_schema sc ON t.schema_id = sc.schema_id ` +
-   `WHERE sc.schema_name = ${pgLiteral(schema)} AND lower(t.table_name) = ${pgLiteral(table.toLowerCase())} ` +
+   `WHERE lower(sc.schema_name) = lower(${pgLiteral(schema)}) AND lower(t.table_name) = ${pgLiteral(table.toLowerCase())} ` +
    "AND sc.end_snapshot IS NULL AND t.end_snapshot IS NULL)";
 
 /** Whether the catalog records a live table by this folded name. */
@@ -2742,6 +2862,25 @@ async function liveTableExists(
       `SELECT 1 WHERE ${liveTable(pgIdent(catalog), schema, table, "table_id")} IS NOT NULL`,
    );
    return found.length > 0;
+}
+
+/** Whether the catalog records a live table by this folded name, and the package a build's ownership mark on it names (`<environment>/<package>`), in one read. */
+async function readLiveTable(
+   pg: CatalogQuery,
+   catalog: string,
+   schema: string,
+   table: string,
+): Promise<{ exists: boolean; owner?: string }> {
+   const meta = pgIdent(catalog);
+   const [row] = await pg(
+      `SELECT tag.value FROM (SELECT ${liveTable(meta, schema, table, "table_id")} AS id) t ` +
+         `LEFT JOIN ${meta}.ducklake_tag tag ON tag.object_id = t.id AND tag.key = 'comment' AND tag.end_snapshot IS NULL ` +
+         "WHERE t.id IS NOT NULL ORDER BY tag.begin_snapshot DESC LIMIT 1",
+   );
+   return {
+      exists: row !== undefined,
+      owner: parseOwnedTableComment(row?.value),
+   };
 }
 
 /**

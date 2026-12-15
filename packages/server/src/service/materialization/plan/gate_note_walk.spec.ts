@@ -140,9 +140,9 @@ describe("gate-note walk", () => {
          expect([...gateRoutesOf({ _sourceDef: row.def })].sort()).toEqual(
             [...row.routes].sort(),
          );
-         expect(
-            isAuthorizeAttributedToEntryPoint({ _sourceDef: row.def }),
-         ).toBe(row.attributed);
+         expect(isAuthorizeAttributedToEntryPoint(row.def)).toBe(
+            row.attributed,
+         );
       });
    }
 });

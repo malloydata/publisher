@@ -85,7 +85,7 @@ describe("list_packages", () => {
       const payload = parse(result);
       expect(payload.environments).toEqual([]);
       expect(payload.error).toBe(
-         "An unexpected internal error occurred during listPackages.: store offline",
+         "An unexpected internal error occurred during listPackages.: Internal server error.",
       );
       expect(result.content[1]).toMatchObject({ type: "text" });
    });

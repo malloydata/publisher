@@ -38,6 +38,7 @@
  */
 
 import type { CatalogNode } from "../model/catalog";
+import type { SearchTargetType } from "../model/types";
 import type { FcjIndex } from "../index/index_build";
 import type { ValueAllow, ValueMatch } from "../index/values_index";
 import { bestFacet } from "../index/vectors";
@@ -48,13 +49,7 @@ const RRF_K = 60;
 /** How deep each list is read before fusing. */
 const LIST_DEPTH = 200;
 
-type TargetType =
-   | "source"
-   | "dimension"
-   | "measure"
-   | "view"
-   | "join"
-   | "dimensional_value";
+type TargetType = SearchTargetType;
 
 /** One search target of the Call, as the engine works on it. */
 export interface Target {
@@ -77,6 +72,7 @@ export const KINDS_BY_TARGET: Record<TargetType, readonly string[]> = {
    dimension: ["dimension"],
    measure: ["measure"],
    view: ["view", "query"],
+   query: ["query"],
    join: ["join"],
    dimensional_value: ["dimension"],
 };

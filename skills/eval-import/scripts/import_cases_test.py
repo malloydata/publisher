@@ -27,6 +27,22 @@ def review(c):
     return ic.check_case(c, "cases.jsonl:1")[1]
 
 
+class Tags(unittest.TestCase):
+    """`patterns` and `family`, which the set audit reads, are checked for shape."""
+
+    def test_good_tags_are_silent(self):
+        self.assertEqual(findings(case(patterns=["rank", "season"], family="top-species")), [])
+
+    def test_a_bad_patterns_value(self):
+        for bad in ("rank", [], [""], [1]):
+            [f] = findings(case(patterns=bad))
+            self.assertIn("`patterns` must be a non-empty list", f)
+
+    def test_an_empty_family(self):
+        [f] = findings(case(family=" "))
+        self.assertIn("`family` must be a name", f)
+
+
 class TheSeal(unittest.TestCase):
     def test_a_matching_stamp_is_silent(self):
         q = "How many orders shipped late?"

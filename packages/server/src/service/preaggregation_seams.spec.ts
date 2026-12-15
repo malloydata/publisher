@@ -246,8 +246,9 @@ source: orders is raw -> { group_by: category; aggregate: amount_sum is amount.s
          // sees `orders` too, and counting it twice would look like two plan
          // entries for one table (a persist-target collision).
          expect(sources).toHaveLength(2);
-         expect(byOrigin.get("persist")?.name).toBe("orders");
-         expect(byOrigin.get("persist")?.preaggregate ?? null).toBeNull();
+         // `#@ persist` on a source is `#(materialize)`'s synonym.
+         expect(byOrigin.get("materialize")?.name).toBe("orders");
+         expect(byOrigin.get("materialize")?.preaggregate ?? null).toBeNull();
          expect(byOrigin.get("rollup")?.preaggregate?.baseSourceName).toBe(
             "orders",
          );
@@ -275,7 +276,7 @@ source: orders is raw -> { group_by: category; aggregate: amount_sum is amount.s
 }
 `);
          const sources = planSources(pkg);
-         const authored = sources.find((s) => s.origin === "persist");
+         const authored = sources.find((s) => s.origin === "materialize");
          const synthesized = sources.find((s) => s.origin === "rollup");
          const ids = rollupEntityIds(pkg);
          expect(ids.size).toBe(1);

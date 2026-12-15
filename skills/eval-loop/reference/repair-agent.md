@@ -2,8 +2,8 @@
 
 # The repair agent
 
-Read `../workflows/concepts.md` first: "Who reads which key", "Set states"
-and "When something is stuck".
+Read `../workflows/concepts.md` first: "Who reads which key" and "When
+something is stuck". Then `set-states.md`.
 
 **Who runs this:** the repair agent, a fresh agent the conductor starts. You
 are not the conductor. You may read what the conductor may not: the keys
@@ -117,10 +117,11 @@ something to check, not a fact.
         rubric if one passes.
 
       Then `R repair --qid <qid> --golden <file> [--record <file>]
-      [--reading "..." --still-wrong ...] --reason "..."`.
+      [--reading "..." --still-wrong ...] --needs "<ids>" | --needs-unchanged
+      --reason "..."`.
    2. For a wrong question (never an ambiguous one): `R repair --qid <qid>
-      --question "<new wording>" --reason "..."`, with `--golden <file>`
-      when the rubric changes too.
+      --question "<new wording>" --needs "<ids>" | --needs-unchanged
+      --reason "..."`, with `--golden <file>` when the rubric changes too.
    3. When you cannot settle it (the evidence does not pick a reading, a key
       cannot be derived independently, or `R` refuses a repair):
       `R repair --qid <qid> --hold --reason "..."`. The question is not scored
@@ -138,6 +139,23 @@ something to check, not a fact.
    cannot get under its limit otherwise. Else hold the question. Do not load the rows yourself: the conductor's `R push` at
    the end of the run loads every batch in `<out>`, yours included.
 
+   A repair can change what the question needs: the fields, sources and
+   views its right answer uses (`expectedEntities` on the case). Search is
+   scored on whether it returned them. `R repair` prints the current needs
+   and refuses a change of key, rubric or wording that does not say which
+   applies: `--needs "<list>"` with the new list, or `--needs-unchanged`
+   when the repair leaves them right. A list is entity ids
+   (`kind:source:name`) joined by a comma; ` | ` joins alternatives within
+   one need; `--needs none` says the answer needs no field. Read the new
+   key's query to decide. Choosing is yours; `R` only refuses to guess.
+   A `--hold` or a `--retire` takes neither flag.
+
+   When `R decide` starts you on its own, it passes your reply's `needs`
+   field: as `--needs` when you name some, and as `--needs-unchanged` when
+   you name none, with a printed warning that the needs were kept as they
+   were and should be checked before the pull request. So name the needs
+   in your reply whenever the repair changes them.
+
    A repair is scored from the next measurement on, and a person approves it
    with the run's pull request, which lists each repair and its reason.
    A run scored on the old revision and not judged again sets the question
@@ -145,9 +163,13 @@ something to check, not a fact.
 
    A repair stored in an earlier workflow run carries into the next one.
    `R repair` writes the new revision into the set's `cases.jsonl` at once,
-   and `R push` stores it, so a set pulled again (`pull_set.py`) gets it as
-   the highest revision. The new run's baseline scores the question against
-   that revision, with status `repaired`, as it would a verified key. Its
+   numbered from the revisions storage already holds, and the conductor's
+   `R push` stores it. The next `R begin` compares the set on disk with the
+   newest stored keys. When the set is behind (a repair stored from another
+   folder or machine), it stops, names the questions, and offers the pull
+   (`pull_set.py`). Pulling, or going on with a written reason
+   (`R begin ... --stale-set "<why>"`), is the conductor's call. The new
+   run's baseline scores the question against that revision, with status `repaired`, as it would a verified key. Its
    baseline and its candidates then share one revision, so the keep rule
    counts the question again. It is set aside only when compared with a run
    scored before the repair. Until a person reviews it, `R check` also
@@ -160,6 +182,24 @@ something to check, not a fact.
    "..."`). A question held only because it reads two ways is neither: report
    the model finding, and leave it held until the model settles it. `--decide` is
    refused for a question that is not held, and records that the agent chose.
+
+**When R starts the repair agent itself.** With an agent set (`$R_AGENT`, a command
+in the environment; `eval.py optimize` always sets one),
+`R decide` starts the repair agent for each question the keep rule held for
+repair or halted on, as soon as the candidate is decided. Nobody waits for
+it. The agent replies with the new golden and three derivations: its own on
+the truth model, an independent agent's that saw only the question and the
+raw tables, and a direct query of the raw data. `R` stores the key as
+`repaired` only when all three return the same rows. Otherwise it holds the
+question for a person. Either way the run goes on. Each repair is still a
+person's to approve: it is listed in the run's pull request with its
+reason, and `R review --accept` or `--reject` settles it.
+
+**What a repair answers again.** A key or rubric repair answers nothing: it
+judges the stored answers to that one question again. A reworded question
+(`--question`) is answered again, that question alone, once for each base
+run, and the new answer replaces the old one in a copy of the run
+(`<run>-rq<n>`). No other question is answered again.
 
 **Reply to the conductor:** the question id; which parts you found wrong;
 what you stored (`repaired`, `reworded`, `held`) and why, in one sentence;

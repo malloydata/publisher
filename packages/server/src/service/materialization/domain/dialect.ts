@@ -102,7 +102,8 @@ export interface Capabilities {
    renamesCaseFoldedColumn: boolean;
    /**
     * A stored table can hold nested (array and record) columns that Malloy
-    * reads back as it built them.
+    * reads back as it built them. Not Malloy's `supportsNesting`, which says
+    * whether a query can nest (`dialect_malloy_limits.spec.ts`).
     */
    nestedColumns: boolean;
    /**
@@ -166,7 +167,7 @@ export interface Capabilities {
     * column as written (Postgres, DuckDB, and SQL Server, which has no
     * session time zone), BigQuery's TIMESTAMP is UTC by
     * definition, or the passthrough session's zone is pinned to UTC
-    * (Snowflake). Elsewhere such an extract is refused at load
+    * (Snowflake, MySQL). Elsewhere such an extract is refused at load
     * (`extract-watermark-unsupported`).
     */
    naiveWatermarkExact: boolean;
@@ -186,7 +187,9 @@ export interface Capabilities {
     * readability. 50 for Postgres (and Redshift, which connects as
     * `postgres`), MySQL, Trino and Presto (whose limit is the catalog's behind
     * it, 63 or 64 over Postgres or MySQL), and for a dialect this table does
-    * not name; 128 less 13 for SQL Server; 120 for the rest.
+    * not name; 128 less 13 for SQL Server; 120 for the rest. Not Malloy's
+    * `maxIdentifierLength`, which is Malloy's own limit, not the warehouse's
+    * (`dialect_malloy_limits.spec.ts`).
     */
    leafBudget: number;
    /**
@@ -456,6 +459,9 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       tableOwnership: true,
       castsToIntegerType: true,
       foldsTableNameCase: true,
+      // An extract's build reads on a session it pins to UTC and checks
+      // (extracts/databricks_build_session.ts).
+      naiveWatermarkExact: true,
       leafBudget: 120,
    }),
    trino: Object.freeze({
@@ -478,6 +484,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       caseBlindColumnNames: true,
       catalogHidesTables: true,
       tableOwnership: true,
+      naiveWatermarkExact: true,
    }),
    sqlserver: Object.freeze({
       ...NONE,

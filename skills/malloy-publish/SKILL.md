@@ -37,7 +37,7 @@ Two more facts about how a Publisher server sees the package, both easy to get w
 
 ## Step 1: Verify publisher.json
 
-Check if `publisher.json` exists in the package root. If it does and declares a `version`, proceed to Step 2. If it has no `version`, add one (`0.0.1` for a first publish, as below): a publish without one is refused with 400 `MANIFEST_VERSION_MISSING`, and outside watch mode a configured package without one fails to load.
+Check if `publisher.json` exists in the package root. If it does and declares a `version`, proceed to Step 2. If it has no `version`, add one (`0.0.1` for a first publish, as below): a publish without one is refused with 400 `PACKAGE_VERSION_MISSING`, and outside watch mode a configured package without one fails to load.
 
 If it doesn't exist, create one. Suggest a package name based on the model content, write a brief description, and default to version `0.0.1`.
 

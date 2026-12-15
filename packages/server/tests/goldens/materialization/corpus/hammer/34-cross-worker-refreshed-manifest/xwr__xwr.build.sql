@@ -40,8 +40,7 @@ FROM built.daily as base
 
 -- generated files
 
--- ==== <hammer>/xwr/xwr.malloy (text 1 of 2)
-##! experimental.persistence
+-- ==== <hammer>/xwr/xwr.malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.xwr_orders')
@@ -57,28 +56,35 @@ source: monthly is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="xwr_daily"
-source: daily__persist is daily
-
-#@ persist name="xwr_monthly"
-source: monthly__persist is monthly
-
--- ==== <hammer>/xwr/xwr.malloy (text 2 of 2)
-##! experimental.persistence
+-- ==== <hammer>/xwr/xwr.malloy.0.materialize-build.malloy
 ##! experimental.persistence
 
+import { daily__mat } from 'xwr.malloy.0.materialize-level.malloy'
 source: orders is orders_pg.table('public.xwr_orders')
 
-#@ persist name="xwr_daily"
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
+                           
+source: daily is daily__mat
 
                              
 source: monthly is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
 
+-- ==== <hammer>/xwr/xwr.malloy.0.materialize-level.malloy
+##! experimental.persistence
+import { daily__mat__base is daily } from 'xwr.malloy'
+
+#@ persist name="xwr_daily"
+source: daily__mat is daily__mat__base
+
+-- ==== <hammer>/xwr/xwr.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { monthly__mat__base is monthly } from 'xwr.malloy.0.materialize-build.malloy'
+
 #@ persist name="xwr_monthly"
-source: monthly__persist is monthly
+source: monthly__mat is monthly__mat__base
+
+-- ==== <hammer>/xwr/xwr.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat } from 'xwr.malloy.0.materialize-level.malloy'
+import { monthly__mat } from 'xwr.malloy.1.materialize-level.malloy'

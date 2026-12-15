@@ -28,10 +28,10 @@
  */
 
 import {
+   ExtractDeclarationsUnreadableError,
    ExtractTargetRefusedError,
-   ServiceUnavailableError,
 } from "../../errors";
-import { foldedTablePathParts } from "../quoting";
+import { TablePath } from "../quoting";
 import { extractBinderOf } from "./extract_binding";
 
 /** One identifier as a managed connection's tables are named: anything else is refused. */
@@ -54,7 +54,7 @@ export async function routeExtractTargets(
    if (!binder) return new Set();
    const targets = await binder.targetsOf(connection);
    if (targets === "every") {
-      throw new ServiceUnavailableError(
+      throw new ExtractDeclarationsUnreadableError(
          `The package's #(extract) declarations could not be read, so its routes on ${connection} are refused until they can: reload the package once its models load.`,
       );
    }
@@ -79,7 +79,7 @@ export function namesDeclaredTarget(
    targets: ReadonlySet<string>,
 ): boolean {
    if (targets.size === 0) return false;
-   const parts = foldedTablePathParts(path, MANAGED_DIALECT)?.map((p) =>
+   const parts = TablePath.foldedParts(path, MANAGED_DIALECT)?.map((p) =>
       p.toLowerCase(),
    );
    if (
@@ -126,7 +126,7 @@ export function withoutDeclaredTargets<T extends { resource?: string }>(
    if (targets.size === 0) return [...tables];
    return tables.filter((t) => {
       const resource = t.resource ?? "";
-      const parts = foldedTablePathParts(resource, MANAGED_DIALECT);
+      const parts = TablePath.foldedParts(resource, MANAGED_DIALECT);
       const qualified =
          parts && parts.length === 1 ? `${schema}.${resource}` : resource;
       return !namesDeclaredTarget(qualified, connection, targets);

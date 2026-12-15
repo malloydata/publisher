@@ -48,7 +48,6 @@ const GOLDEN = path.join(__dirname, "passthrough_build.golden.json");
 const REFUSED = [
    "trino",
    "databricks",
-   "mysql",
    "sqlserver",
    "duckdb",
    "motherduck",
@@ -362,7 +361,7 @@ describe("an extract's passthrough build path by source type", () => {
       for (const type of REFUSED) {
          expect(await observe(type, {})).toEqual({
             outcome: {
-               error: `Cannot extract a '${type}' source into a storage destination: the native query-passthrough build supports source connections of type bigquery, snowflake, postgres only.`,
+               error: `Cannot extract a '${type}' source into a storage destination: the native query-passthrough build supports source connections of type bigquery, snowflake, postgres, mysql only.`,
                name: "BadRequestError",
             },
             statements: [],

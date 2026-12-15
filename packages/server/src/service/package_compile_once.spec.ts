@@ -280,7 +280,7 @@ describe("a package compiles once per thing a compile reads", () => {
       );
       const unread = () =>
          (pkg.getPackageMetadata().warnings ?? []).find(
-            (w) => w.code === "database-table-unread",
+            (w) => w.code === "database-table-unreadable",
          );
       expect(pkg.materialization().hasUnreadDatabaseTables()).toBe(true);
       expect(unread()?.message).toContain("A retry is pending.");

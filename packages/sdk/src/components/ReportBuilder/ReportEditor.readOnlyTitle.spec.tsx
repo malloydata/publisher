@@ -3,7 +3,7 @@
 
 import { render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, mock } from "bun:test";
-import type { DashboardManifest } from "../../client";
+import type { CompiledReportManifest } from "../../client";
 import {
    clearCache,
    mockServerProvider,
@@ -23,7 +23,7 @@ import { flights } from "../flights.malloy"
 # bar_chart
 query: by_carrier is flights -> { group_by: carrier; aggregate: flight_count }`;
 
-const served: Partial<DashboardManifest> = {
+const served: Partial<CompiledReportManifest> = {
    tiles: [
       {
          kind: "query",

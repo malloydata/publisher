@@ -134,7 +134,7 @@ describe("a run beside a source refused alone", () => {
    it("loads, builds the others, and answers the refused source live", async () => {
       const pkg = await env.getPackage(parsePackageName("pa"), false);
       const refused = (pkg.getPackageMetadata().warnings ?? []).filter(
-         (w) => w.code === "persist-not-built",
+         (w) => w.code === "materialize-not-built",
       );
       expect(refused.map((w) => w.subject)).toEqual(["inc"]);
 
@@ -176,7 +176,7 @@ describe("a run beside a source refused alone", () => {
       const run = await build();
       expect(run.status).toBe("FAILED");
       expect(run.error).toContain("no watermark=");
-      expect(run.error).toContain("[persist-invalid]");
+      expect(run.error).toContain("[materialize-invalid]");
       expect(await tables()).toEqual([]);
    });
 });

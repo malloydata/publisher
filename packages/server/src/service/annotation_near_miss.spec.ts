@@ -113,7 +113,7 @@ describe("annotationNearMisses", () => {
    });
 
    it("fails a bare tag opening with a reserved route word, saying the route is reserved", () => {
-      for (const word of ["test", "dbt", "ingest", "contract"]) {
+      for (const word of ["test", "pipeline", "contract"]) {
          const [finding, ...rest] = scan(`# ${word} unique`);
          expect(rest).toEqual([]);
          expect(finding).toMatchObject({
@@ -122,6 +122,27 @@ describe("annotationNearMisses", () => {
             message: `\`# ${word} unique\` uses the reserved route word \`${word}\``,
             rewrite: `write \`#(${word})\` (reserved: Publisher does not read it yet) or rename your tag`,
          });
+      }
+   });
+
+   it("fails a bare tag opening with a route retired for #(pipeline), with its retired code", () => {
+      for (const [word, tool] of [
+         ["dbt", "dbt"],
+         ["ingest", "dlt"],
+      ]) {
+         for (const level of ["#", "##"]) {
+            const [finding, ...rest] = scan(`${level} ${word} unique`);
+            expect(rest).toEqual([]);
+            expect(finding).toMatchObject({
+               code: `${word}-retired`,
+               outcome: "malformed",
+               message: `\`${level} ${word} unique\` uses the retired route word \`${word}\``,
+            });
+            expect(finding?.rewrite).toStartWith(
+               `write \`#(pipeline) ${tool}=…\``,
+            );
+            expect(finding?.rewrite).toEndWith("; or rename your tag");
+         }
       }
    });
 
@@ -228,7 +249,7 @@ describe("annotationNearMisses", () => {
       });
    });
 
-   it("fails the load once on each retired rollup spelling, with its #(rollup) rewrite (rollup-invalid)", () => {
+   it("fails the load once on each retired rollup spelling, with its #(rollup) rewrite (preaggregate-retired)", () => {
       for (const [text, rewrite] of [
          ['#(preaggregate) grain=["a"]', 'write `#(rollup) grain=["a"]`'],
          ['#(preaggregate)grain=["a"]', 'write `#(rollup) grain=["a"]`'],
@@ -238,7 +259,7 @@ describe("annotationNearMisses", () => {
          const findings = scan(text);
          expect(findings).toHaveLength(1);
          expect(findings[0]).toMatchObject({
-            code: "rollup-invalid",
+            code: "preaggregate-retired",
             outcome: "malformed",
             rewrite,
          });

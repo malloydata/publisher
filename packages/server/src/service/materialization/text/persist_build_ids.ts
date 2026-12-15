@@ -12,6 +12,7 @@
  * a struct whose ID cannot be computed, a walk that reached its depth limit.
  */
 
+import { persistBuildIdOf } from "../../compile_facts";
 import {
    Explore,
    Model as MalloyModel,
@@ -59,7 +60,7 @@ export function buildIdOf(
          new Explore(modelDef, struct as never),
          model,
       );
-      id = persist.makeBuildId(digest, persist._compileSQL({}));
+      id = persistBuildIdOf(persist, digest);
    } catch {
       id = undefined;
    }
@@ -111,22 +112,31 @@ export function persistentStructs(node: unknown): PersistentStructs {
 export interface StructScan extends PersistentStructs {
    /** A composite source (`compose(...)`) was found, at any depth reached. */
    composite: boolean;
+   /**
+    * The `tablePath` of every table struct found, each once: an extract's
+    * reader compiles to one, at the extract's address.
+    */
+   tablePaths: string[];
 }
 
 /**
- * {@link persistentStructs}, and whether `node` holds a composite source
- * (`compose(...)`) at any depth, from one walk of `node`: what the index
- * reach reads of every struct it visits. With `composite` false and
- * `tooDeep` true, whether it holds one is not known.
+ * {@link persistentStructs}, whether `node` holds a composite source
+ * (`compose(...)`) at any depth, and the tables it reads, from one walk of
+ * `node`: what the index reach reads of every struct it visits. With
+ * `composite` false and `tooDeep` true, whether it holds one is not known.
  */
 export function scanStruct(node: unknown): StructScan {
    const structs: object[] = [];
+   const tablePaths = new Set<string>();
    let composite = false;
    const tooDeep = walkRecords(node, (record) => {
       if (record.persistent === true) structs.push(record);
       if (record.type === "composite") composite = true;
+      if (record.type === "table" && typeof record.tablePath === "string") {
+         tablePaths.add(record.tablePath);
+      }
    });
-   return { structs, tooDeep, composite };
+   return { structs, tooDeep, composite, tablePaths: [...tablePaths] };
 }
 
 /**

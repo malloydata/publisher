@@ -74,6 +74,11 @@ fs.copyFileSync(
    "./dist/default-publisher.config.json",
 );
 
+// The packages the built-in `logs` environment serves, beside the bundle,
+// where service/logs/builtin_environment.ts looks for them. Each must match
+// the logs store this build writes, so it ships with the build.
+fs.cpSync("./src/logs-package", "./dist/logs-package", { recursive: true });
+
 // The admin API's spec, shipped beside the bundle (and not under dist/app, which
 // the main API serves as static files), so a client of the admin API can check
 // its copy against the release it pins.

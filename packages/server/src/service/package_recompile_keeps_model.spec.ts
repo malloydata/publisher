@@ -13,6 +13,7 @@
  * tests/component/upstream_table_dropped_rebind.component.spec.ts.
  */
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { expectRefused } from "../test_helpers/expect_refused";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
@@ -29,6 +30,7 @@ import { unrecordedAudit } from "./access_record";
 import { Environment } from "./environment";
 import { parsePackageName } from "./identity";
 import { MODEL_RECOMPILE_FAILED, type Package } from "./package";
+import { withPackageLoadDeadline } from "./package_load_deadline";
 
 const MODEL = `##! experimental.persistence
 #(materialize) name="gone_summary"
@@ -193,6 +195,38 @@ describe("a reload whose recompile fails for a file that compiled before", () =>
          },
       );
 
+      it("keeps nothing and binds nothing when the reload is cancelled while it falls back", async () => {
+         const disconnect = new AbortController();
+         const gone = new Error("client disconnected");
+         // The client goes as the compile is refused: the fallback's commit
+         // check stops it before it keeps or binds anything.
+         loads = spyOn(
+            PackageLoadPool.prototype,
+            "loadPackage",
+         ).mockImplementation(async () => {
+            disconnect.abort(gone);
+            throw new DatabaseBusyError("duckdb", "busy");
+         });
+         const mz = (
+            pkg as unknown as {
+               mz: { bindCompiled: (...args: unknown[]) => Promise<unknown> };
+            }
+         ).mz;
+         const binds = spyOn(mz, "bindCompiled");
+         try {
+            await expect(
+               withPackageLoadDeadline("pkg", () => pkg.reloadAllModels({}), {
+                  disconnect: disconnect.signal,
+               }),
+            ).rejects.toBe(gone);
+            expect(binds).not.toHaveBeenCalled();
+         } finally {
+            binds.mockRestore();
+         }
+         expect(recompileWarnings()).toEqual([]);
+         expect(env.getStaleCompileErrors().get("pkg")).toBeUndefined();
+      });
+
       it("rethrows the refusal when a file a kept model read changed since it compiled, so the caller answers it", async () => {
          await fs.writeFile(
             path.join(pkg.getPackagePath(), "m.malloy"),
@@ -241,69 +275,51 @@ describe("a reload whose recompile fails for a file that compiled before", () =>
       expect(pkg.getModel("m.malloy")!.getCompilationError()).toBeUndefined();
    });
 
-   it("keeps a file that did not compile before as its compile error", async () => {
+   it("never installs a file the author added or edited, whatever it does: a reload of the package serves it", async () => {
+      // A bind recompiles only the text the load's gates passed
+      // (package_rebind_gated.spec.ts), so a broken file, an edit that fails
+      // the way a dropped table does, and an edit that tightens a gate all
+      // serve, or are refused, through the reload that loads them.
+      const before = pkg.getModel("m.malloy")!;
       await fs.writeFile(
          path.join(pkg.getPackagePath(), "broken.malloy"),
          "source: broken is duckdb.table('nope.csv')\n",
       );
-      await pkg.reloadAllModels({});
-      expect(
-         pkg.getModel("broken.malloy")?.getCompilationError(),
-      ).toBeDefined();
-      expect(recompileWarnings()).toEqual([]);
-   });
-   it("never keeps a model whose file the author edited, whatever the error", async () => {
-      // The same error a dropped table gives, after an edit: the edit is
-      // what failed, so its error replaces the model, as before.
-      failRecompileOf("m.malloy", DROPPED);
-      const file = path.join(pkg.getPackagePath(), "m.malloy");
-      await fs.writeFile(file, `${MODEL}\n-- an edit\n`);
-
-      await pkg.reloadAllModels({});
-
-      const after = pkg.getModel("m.malloy")!;
-      expect(after.getCompilationError()?.message).toContain(
-         "Not found: Table gone.csv",
-      );
-      expect(recompileWarnings()).toEqual([]);
-      expect(env.getStaleCompileErrors().has("pkg")).toBe(false);
-      await expect(run("run: kept -> { select: b }")).rejects.toThrow(
-         /Not found: Table gone\.csv/,
-      );
-   });
-
-   it("never keeps a model whose import the author edited", async () => {
       await fs.writeFile(
          path.join(pkg.getPackagePath(), "base.malloy"),
          "source: base is duckdb.table('nope.csv')\n",
       );
 
-      await pkg.reloadAllModels({});
+      expect(await pkg.reloadAllModels({})).toBe(false);
 
-      expect(pkg.getModel("base.malloy")!.getCompilationError()).toBeDefined();
-      expect(pkg.getModel("user.malloy")!.getCompilationError()).toBeDefined();
+      expect(pkg.getModel("m.malloy")).toBe(before);
+      expect(pkg.getModel("broken.malloy")).toBeUndefined();
+      expect(
+         pkg.getModel("user.malloy")!.getCompilationError(),
+      ).toBeUndefined();
       expect(recompileWarnings()).toEqual([]);
-      await expect(
-         run("run: user -> { aggregate: c }", "user.malloy"),
-      ).rejects.toThrow();
+      await expectRefused(
+         env.getPackage(parsePackageName("pkg"), true),
+         /nope\.csv/,
+      );
+      expect(env.getStaleCompileErrors().get("pkg")?.message).toContain(
+         "nope.csv",
+      );
    });
 
-   it("never answers from the old model when a broken edit tightens a gate", async () => {
+   it("serves an edit that tightens a gate once the package reloads", async () => {
       const before = await run("run: kept -> { select: b; order_by: b }");
       expect(before.compactResult).toHaveLength(2);
-      // The edit locks `kept` and, in the same save, breaks the file.
       await fs.writeFile(
          path.join(pkg.getPackagePath(), "m.malloy"),
          MODEL.replace(
-            '#@ persist name="kept_summary"',
-            '#(authorize) false\n#@ persist name="kept_summary"',
-         ) + "\nsource: typo is duckdb.table('nope.csv')\n",
+            '#(materialize) name="kept_summary"',
+            '#(authorize) false\n#(materialize) name="kept_summary"',
+         ),
       );
 
-      await pkg.reloadAllModels({});
+      pkg = await env.getPackage(parsePackageName("pkg"), true);
 
-      expect(pkg.getModel("m.malloy")!.getCompilationError()).toBeDefined();
-      expect(recompileWarnings()).toEqual([]);
       await expect(
          run("run: kept -> { select: b; order_by: b }"),
       ).rejects.toThrow();

@@ -8,6 +8,7 @@ import type { components } from "../../api";
 import type { ConnectionOrigin } from "../../config";
 import { installSettings } from "../../test_helpers/settings_env";
 import { assembleEnvironmentConnections } from "../connection_config";
+import { MYSQL_SESSION_SETUP_SQL } from "./mysql";
 
 /**
  * Each connection type's setup, as the registry dispatches it: the core
@@ -116,6 +117,7 @@ describe("connection setup is dispatched by type", () => {
          user: "u",
          password: "p",
          database: "d",
+         setupSQL: MYSQL_SESSION_SETUP_SQL,
       });
       expect(
          assemble("sqlserver", "sqlserverConnection", {
@@ -241,9 +243,13 @@ describe("connection setup is dispatched by type", () => {
 
    it("refuses each type's missing config in its own words", () => {
       // Postgres, MySQL and BigQuery assemble from their defaults.
-      for (const type of ["postgres", "mysql", "bigquery"]) {
+      for (const type of ["postgres", "bigquery"]) {
          expect(assemble(type)).toEqual({ is: type });
       }
+      expect(assemble("mysql")).toEqual({
+         is: "mysql",
+         setupSQL: MYSQL_SESSION_SETUP_SQL,
+      });
       const missing: Record<string, string> = {
          sqlserver: "SQL Server connection configuration is missing.",
          snowflake: "Snowflake connection configuration is missing.",

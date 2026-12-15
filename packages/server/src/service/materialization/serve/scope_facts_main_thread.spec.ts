@@ -181,4 +181,54 @@ describe("recording a wide bind's scope facts", () => {
       expect(walked).toBeGreaterThan(0);
       expect(reused).toBeGreaterThan(10 * walked);
    });
+
+   it("writes each query's JSON at most once while recording", async () => {
+      // A copy, so none of its queries was keyed by the recording above.
+      const modelDef = structuredClone(models[0]);
+      const rollupIDs = Array.from(
+         { length: ROLLUPS },
+         (_, i) =>
+            (modelDef.contents[`r${i}`] as { sourceID: string }).sourceID,
+      );
+      const snapshot = makeSnapshot(
+         rollupIDs.map(
+            (id, i) => ({ sourceIDs: [id], virtualHandle: `h${i}` }) as never,
+         ),
+      );
+      const lane = {
+         stored: new Set(rollupIDs),
+         rerooted: new Set(rollupIDs),
+      };
+      const isQuery = (value: unknown): value is object =>
+         value !== null &&
+         typeof value === "object" &&
+         "pipeline" in value &&
+         "structRef" in value;
+      // Every query object the model holds, however it is reached.
+      const queries = new Set<object>();
+      const seen = new Set<unknown>();
+      const collect = (value: unknown): void => {
+         if (value === null || typeof value !== "object" || seen.has(value)) {
+            return;
+         }
+         seen.add(value);
+         if (isQuery(value)) queries.add(value);
+         for (const child of Object.values(value)) collect(child);
+      };
+      collect(modelDef);
+
+      const write = JSON.stringify;
+      let written = 0;
+      JSON.stringify = ((value: unknown, ...rest: []) => {
+         if (isQuery(value)) written++;
+         return write(value, ...rest);
+      }) as typeof JSON.stringify;
+      try {
+         await recordScopeFacts({}, { modelDef, snapshot, lane });
+      } finally {
+         JSON.stringify = write;
+      }
+      expect(written).toBeGreaterThan(0);
+      expect(written).toBeLessThanOrEqual(queries.size);
+   });
 });

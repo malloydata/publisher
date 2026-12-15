@@ -66,13 +66,10 @@ async function call(
 
 /** The persisted source's id, which a manifest entry must be keyed by. */
 async function orderSummarySourceEntityId(): Promise<string> {
-   const { json } = await call("GET", `/${PKG}?versionId=1.0.0`);
+   const { json } = await call("GET", `/${PKG}/build-plan?versionId=1.0.0`);
    const sources =
-      (
-         json.buildPlan as {
-            sources?: Record<string, { sourceEntityId?: string }>;
-         }
-      )?.sources ?? {};
+      (json as { sources?: Record<string, { sourceEntityId?: string }> })
+         .sources ?? {};
    const id = Object.values(sources)[0]?.sourceEntityId;
    expect(typeof id).toBe("string");
    return id as string;

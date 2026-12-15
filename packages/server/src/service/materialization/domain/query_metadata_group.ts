@@ -36,8 +36,11 @@ export const PLAIN_PROPERTY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export function readQueryMetadataGroup(
    group: Tag | undefined,
 ): { queryMetadata: QueryMetadata } | { problem: string; code?: string } {
-   const properties = [...(group?.entries() ?? [])];
+   const written = [...(group?.entries() ?? [])];
+   // A deleted property (`-query_metadata.team`) is not written.
+   const properties = written.filter(([property]) => group?.has(property));
    if (properties.length === 0) {
+      if (written.length > 0) return { queryMetadata: {} };
       return {
          problem:
             '`query_metadata` takes properties, as `query_metadata.<name>="…"`',
@@ -57,4 +60,25 @@ export function readQueryMetadataGroup(
       queryMetadata[property] = text;
    }
    return { queryMetadata };
+}
+
+/**
+ * Every property of an annotation's merged `query_metadata` group (the
+ * value in effect, as MOTLY merges the notes: last write wins, `-` deletes)
+ * that is not a plain name with a string value, in order. Empty when every
+ * one is, or when there is no group.
+ */
+export function invalidQueryMetadataProperties(
+   group: Tag | undefined,
+): string[] {
+   const out: string[] = [];
+   for (const [property, value] of group?.entries() ?? []) {
+      // A deleted property (`-query_metadata.team`) is not written.
+      if (!group?.has(property)) continue;
+      const text = value.scalarType() === "string" ? value.text() : undefined;
+      if (!PLAIN_PROPERTY.test(property) || text === undefined) {
+         out.push(property);
+      }
+   }
+   return out;
 }

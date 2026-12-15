@@ -728,7 +728,7 @@ describe("the late-row warning", () => {
          plan("persist", { refresh: "incremental" }),
          late,
       );
-      expect(w.code).toBe("persist-incremental-late-rows");
+      expect(w.code).toBe("incremental-late-rows");
       expect(w.message).toContain("2 rows");
       expect(w.message).toContain("declare a merge_key=");
       expect(w.message).toContain("#@ persist");
@@ -755,7 +755,7 @@ describe("the late-row warning", () => {
       );
       expect(rest).toEqual([]);
       expect(w).toMatchObject({
-         code: "persist-incremental-merge-key-not-unique",
+         code: "incremental-merge-key-not-unique",
          subject: "events",
          model: "m.malloy",
          severity: "warn",
@@ -800,8 +800,8 @@ describe("the late-row warning", () => {
          ]),
       );
       expect(warned.map((w) => [w.code, w.subject])).toEqual([
-         ["persist-incremental-check-failed", "events"],
-         ["persist-incremental-check-failed", "events"],
+         ["incremental-check-failed", "events"],
+         ["incremental-check-failed", "events"],
       ]);
       expect(warned[0].message).toContain(
          "holds each merge_key= value once (42883)",

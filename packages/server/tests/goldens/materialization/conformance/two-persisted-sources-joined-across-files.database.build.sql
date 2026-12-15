@@ -41,7 +41,6 @@ FROM (
 -- generated files
 
 -- ==== <pkg>/m.malloy
-##! experimental.persistence
 ##! experimental { persistence }
 import "raw.malloy"
 
@@ -59,8 +58,13 @@ source: fact_s is orders_raw -> {
   measure: total is amount.sum()
 }
 
+-- ==== <pkg>/m.malloy.materialize.malloy
+##! experimental.persistence
+import { dim_c__mat__base is dim_c } from 'm.malloy'
+import { fact_s__mat__base is fact_s } from 'm.malloy'
+
 #@ persist name="dim_database"
-source: dim_c__persist is dim_c
+source: dim_c__mat is dim_c__mat__base
 
 #@ persist name="fact_database"
-source: fact_s__persist is fact_s
+source: fact_s__mat is fact_s__mat__base

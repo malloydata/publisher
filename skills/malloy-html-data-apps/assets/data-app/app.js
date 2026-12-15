@@ -21,7 +21,7 @@ const productCols = [
 ]
 
 dataApp({
-  title: 'Sales performance',
+  title: 'Your app’s name', // ADAPT FIRST: the app's own name, before anything else, so a half-built app never shows a wrong one
   sub: 'Online store',
   theme: 'bloom',
   model: 'sales.malloy',

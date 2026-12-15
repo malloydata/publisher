@@ -50,10 +50,13 @@ $E experiment stop tip-fix --set <set>
    once.
 3. **Watch it pass, twice.** Two runs with fresh answerers, because one pass
    can be luck.
-4. **Accept.** `eval.py accept` checks the rules (acceptance-check.md): no
-   case that passed in every baseline run fails twice now, the targets pass
-   more often on the candidate (3 tries a side, 5 for one target), holdout cases
-   were answered, nothing but the model changed. It prints a commit message
+4. **Accept.** `eval.py accept` checks the rules (keep-rule.md): over every
+   working (dev) question, the pass rate rises and more questions gain than
+   lose; no holdout question that passed every baseline try fails twice now;
+   holdout cases were answered; nothing but the model changed. The targets need
+   3 tries a side (5 for one target), but their own pass rate decides nothing.
+   A lost question that passed every try before, or one tagged `critical`,
+   asks you for a written reason (`R decide --explain`). It prints a commit message
    naming the runs. Exit 4 means more runs are needed: rerun the cases it
    names and check again with every run named. Exit 5, after `--final`, is
    inconclusive, which is not a rejection. A speed edit accepts on a query

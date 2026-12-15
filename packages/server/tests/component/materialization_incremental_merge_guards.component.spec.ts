@@ -39,6 +39,7 @@ import * as path from "path";
 import { unrecordedAudit } from "../../src/service/access_record";
 import { Environment } from "../../src/service/environment";
 import { parsePackageName } from "../../src/service/identity";
+import { splitManifestEntries } from "../../src/service/materialization/run/manifest_loader";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { QueryPrivileges } from "../../src/service/model_query_request";
 import type {
@@ -59,7 +60,7 @@ const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const ENV = "e1";
 const ENV_ID = "env-1";
 const PKG = "pkg";
-const WARNING = "persist-incremental-merge-key-not-unique";
+const WARNING = "incremental-merge-key-not-unique";
 
 setDefaultTimeout(600_000);
 
@@ -337,7 +338,7 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
             const [w, ...rest] = await warned();
             expect(rest).toEqual([]);
             expect(w.subject).toBe("events");
-            expect(w.message).toContain('merge_key="id" is not unique');
+            expect(w.message).toContain('merge_key=["id"] is not unique');
 
             // The table now holds key 3 twice, as live does. A delta
             // reading it once would rewrite both stored rows as that one,
@@ -373,16 +374,14 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
          });
 
          it("warns, naming the source and the failure, when the repeated-key check cannot run", async () => {
-            const failed = (
-               await warned("persist-incremental-check-failed")
-            ).filter((w) => w.subject === "events_json");
+            const failed = (await warned("incremental-check-failed")).filter(
+               (w) => w.subject === "events_json",
+            );
             expect(failed.length).toBe(1);
             expect(failed[0].message).toContain("42883");
             // No boundary was recorded: every refresh rebuilds, still warned.
             expect(refreshOf(await build(), "events_json")).toBe("full");
-            expect(
-               (await warned("persist-incremental-check-failed")).length,
-            ).toBe(1);
+            expect((await warned("incremental-check-failed")).length).toBe(1);
          });
 
          it("rebuilds a delta that repeats a key at one watermark (a tie), equal to live", async () => {
@@ -424,7 +423,7 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
                   ).failures ?? {},
                );
                expect(failures.map((f) => f.code)).toEqual([
-                  "incremental-merge-key-null",
+                  "incremental_merge_key_null",
                ]);
                expect(await storedRows()).toEqual(before);
             },
@@ -659,7 +658,7 @@ source: order_rows is orders -> {
       const [w, ...rest] = await warned();
       expect(rest).toEqual([]);
       expect(w.subject).toBe("events");
-      expect(w.message).toContain('merge_key="id" is not unique');
+      expect(w.message).toContain('merge_key=["id"] is not unique');
       // The run's manifest entry carries the finding, for a host to read.
       expect(notUniqueOf(repeated)).toEqual({ mergeKeys: ["id"] });
 
@@ -686,6 +685,49 @@ source: order_rows is orders -> {
       await expectEqualsLive();
       expect(await warned()).toEqual([]);
       expect(notUniqueOf(delta)).toBeUndefined();
+   });
+
+   it("warns of a repeated key on a replica that did not build it and after a restart, until a rebuild's check passes", async () => {
+      await insert([
+         [3, 60, 30],
+         [3, 30, 31],
+      ]);
+      const repeated = await build();
+      expect(notUniqueOf(repeated)).toEqual({ mergeKeys: ["id"] });
+      const [built] = await warned();
+      expect(built.subject).toBe("events");
+
+      // Another replica, or this one after a restart: a server that ran no
+      // build, with none of this one's memory, binding each run's manifest
+      // as a restart or a host's manifest binds it.
+      const replica = await Environment.create(ENV, envPath, []);
+      try {
+         const other = await replica.getPackage(parsePackageName(PKG), false);
+         const bindRun = (m: Materialization) =>
+            other.reloadAllModels(
+               splitManifestEntries(
+                  (m.manifest as { entries: Record<string, never> }).entries,
+                  "the run's manifest",
+               ).tableNameManifest,
+            );
+         const seen = async () =>
+            ((await other.getPackageMetadata()).warnings ?? []).filter(
+               (w) => w.code === WARNING && w.subject === "events",
+            );
+         // It warns of the same key, in the same words.
+         await bindRun(repeated);
+         expect(await seen()).toEqual([built]);
+
+         // The rebuild that finds the key held clears it, there and here.
+         await sql(`DELETE FROM ev WHERE (id, amt) IN ((3, 30))`);
+         const unique = await build();
+         expect(notUniqueOf(unique)).toBeUndefined();
+         expect(await warned()).toEqual([]);
+         await bindRun(unique);
+         expect(await seen()).toEqual([]);
+      } finally {
+         await replica.closeAllConnections().catch(() => undefined);
+      }
    });
 
    it("rebuilds a first seed that repeats a key on every run, equal to live", async () => {
@@ -736,7 +778,7 @@ source: order_rows is orders -> {
             ).failures ?? {},
          );
          expect(failures.map((f) => f.code)).toEqual([
-            "incremental-merge-key-null",
+            "incremental_merge_key_null",
          ]);
          expect(await storedRows()).toEqual(before);
       },
@@ -761,9 +803,9 @@ source: order_rows is orders -> {
       }) as never);
       try {
          expect(refreshOf(await build({ reseed: true }))).toBe("full");
-         const failed = (
-            await warned("persist-incremental-check-failed")
-         ).filter((w) => w.subject === "events");
+         const failed = (await warned("incremental-check-failed")).filter(
+            (w) => w.subject === "events",
+         );
          expect(failed.length).toBe(1);
          // No boundary was recorded: the next refresh rebuilds, still warned.
          await insert([[8, 5, 80]]);

@@ -56,6 +56,8 @@ Two things about a target can be optimized:
   - **holdout**: scored, its key never read; it guards the keep rule;
   - **test**: reported on every run, its key never read, never used to
     choose or keep an edit.
+  Under about 100 questions, every question is usually dev, and the
+  holdout checks skipped (`../reference/sizing-a-set.md`).
 - **golden**: a question's answer key; the history app calls it a **key**.
   It is scored only once it is verified (Set states, below). You read the
   dev keys and never a holdout or test key (Who reads which key, below). A
@@ -221,25 +223,23 @@ A **check** is two runs of one model. **INVALID** means the harness failed,
 not the model. A check is VALID unless one of these holds; `R check` tests
 them and records the result:
 
-- cases with no verdict (cut off, contaminated, errored) are more than 5% of
-  the cases that have a golden. A case with no established golden is not
-  answered at all (a run skips it and counts it); one a run did answer, with
-  `--include-unscorable` or before 0.0.33, is counted apart as **no
-  golden**: that is a gap in the set for a person to fill, not a fault of
-  the run;
+- cases with no verdict are more than 5% of the cases that have a golden.
+  A case with no established golden is skipped and counted; one a run did
+  answer (`--include-unscorable`, or before 0.0.33) is counted apart as **no
+  golden**, a gap in the set for a person to fill;
 - the judge doubted more than 2 goldens. A doubt counts only when no run of
   the check matched that golden. A golden doubted in one run and matched in
   the other was reachable, so the doubt is the model's ambiguity: it is
   reported as "doubted, but matched in run X" and goes with the flip;
-- a flip is classed `run_failed`.
+- a flip is classed `run_failed`, or an answer is still voided
+  (`../reference/measurement.md`, "Voided answers").
 
-Otherwise it is VALID. If not, it is **INVALID**, with the test that failed.
+Otherwise it is VALID; if not, **INVALID**, naming the test that failed.
 The share of questions that flipped is reported with its 95% range, and is
 never a test: flips are often the model's gaps, which is what an improve
 loop fixes. One run alone
 (`R measure --quick`) is recorded as **unverified** and is never a baseline.
-Always report the cases with no verdict next to the number, never leave them
-out of it silently.
+Always report the cases with no verdict next to the number.
 
 Each flip has one class, set by the flip classifier. It reads the question,
 the golden, both answers, both final queries and the model's text. If the
@@ -414,13 +414,25 @@ were too few, not that the edit was wrong.
 Latency: `open` → `predicted` or `rejected`. A `predicted` candidate is
 **proposed**: its annotations are written, with its prediction, and a person
 decides. Then `pr_opened` → `merged` → `published`, or straight to
-`published` where a person publishes the draft; then `confirmed` (a confirm
-replay on the published version returned the same rows) or
-`answers_changed` (it did not, on the same data: refused), or `undecided`
-(the replay failed, no stored table answered it, or its data moved). Each
-confirm replay records one of these three, and the latest is the
-candidate's status. A candidate is
-not measured before it is published: an editable copy cannot build tables.
+`published` where a person publishes the draft. Then a confirm replay over
+the built tables records one of four outcomes:
+
+- `answers_changed`, refused: on the same data, a query returned other
+  rows or failed with the tables, a query is missing from the replay, a
+  result was cut off so its rows cannot be checked, or nothing was compared.
+- `slower`, refused too: the same rows, but at least one query slower by
+  more than the band (20%) and more than 10 ms.
+- `undecided`, neither kept nor refused: the replay failed on every call,
+  ran under simulated materialization, no stored table answered it, its
+  sources' data moved, or its comparison file could not be read.
+- `confirmed`, kept: none of the above. Nothing requires a query to get
+  faster: a change that makes no query faster by more than the band is
+  confirmed too, with no reason asked for.
+
+The latest confirm replay's outcome is the candidate's status. On a direct connection a local server builds the
+candidate's tables, so its confirm replay can run before anyone publishes
+it (`improve-latency.md`, step 3.7); over a proxy to a host it is measured only
+after it is published.
 
 An improve loop usually tries at most 3 candidates; a fourth needs
 `--max-tries` and `--why`. A kept candidate is the base of
@@ -430,63 +442,11 @@ inconclusive one is no reason to avoid an edit.
 
 ## Set states
 
-Each move from one state to another has one writer. Every change is a new
-row with a higher revision, never an edit. `R set-rows` keeps to that when a
-set is stored again: a case or golden the same as its latest stored row is
-not written, and a changed one (a status edited by hand keeps its
-`goldenRevision`) is stored as the next revision. It knows the rows in
-`<out>` and, with local storage, in the store; with a loader command it
-cannot read the host's storage back, so bump `goldenRevision` (or
-`caseRevision`) by hand there.
-
-Each `case` and `golden` row also carries `content_sha`, a hash of its
-content, and the hash is part of its `key`. So two different contents at one
-revision (two runs that each wrote revision 2) are both kept, and the one
-written later (`at`) is read, whatever order they were loaded in. A review
-records the `golden_sha` it decided, and settles that content only: an
-accept never carries over to a key nobody reviewed. An answer records the
-`golden_revision` and `golden_sha` it was scored against.
-
-A batch is loaded once, by its name. When a step writes a batch again after
-it was loaded or flushed, and its rows changed (a confirm replay decided a
-second time, diagnose run again), `R` writes it under the next name,
-`<batch>_w2`, so the new rows reach storage. Never edit a batch file by
-hand.
-
-A question (`case.state`):
-
-- `selected`: measured. `R sample-logs keys` and `R set-rows` store a new
-  question as `selected`.
-- `retired`: kept and not measured, and not sampled from the logs again.
-  `R review --retire` moves a question there and `R review --select` brings
-  it back. A person decides both; you run the verb. A person may instead let
-  an agent decide a held question: the repair agent then retires it, or
-  rewords it when it is wrong (never because it reads two ways), with
-  `R repair --decide`, which records that the agent chose.
-
-A golden (`golden.status`):
-
-- `verified`: scored. `R sample-logs keys` stores a golden as verified only
-  when its two derivations returned the same rows on the truth model, or it
-  is a refusal that two different queries confirmed.
-- `needs_review`: not scored. Every other golden `R sample-logs keys` stores,
-  and the repair agent's `R repair --hold`: a question it could not settle,
-  which ends the workflow run "Incomplete: needs a person".
-  A person leaves this state with `R review`: `--accept` makes it read as
-  verified, `--reject` as `invalid`, which is not scored. A later review of
-  the same revision wins, so a rejection can be reversed.
-- `provisional`: not scored. Only a set stored with `R set-rows` carries it,
-  for a golden nobody has checked.
-- `repaired`: scored, and waiting for a person. The repair agent stores it
-  with `R repair` during a workflow run (`../reference/repair-agent.md`), as the
-  golden's next revision, when it repairs the key or the rubric, or rewords the
-  question (a new case revision too). `R review --accept` makes it read as verified,
-  `--reject` as `invalid`. Until then every number that counts it is also
-  reported without it.
-
-A provisional or invalid golden becomes scored only by a new revision of the
-golden. No verb writes one for a question already in the set yet: say so
-when a person asks for a golden to be derived again.
+A question and its answer key each move through states, and each move has one
+writer: a command, never a hand edit, and never a revision you number
+yourself. The states, the commands and what each number counts meanwhile are
+in `reference/set-states.md`. Read it when a set changes: a review, a repair,
+a new or a retired question.
 
 ## When something is stuck
 

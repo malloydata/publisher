@@ -6,7 +6,7 @@
  * cover: a list, a struct, a MAP, BLOB, INTERVAL, ENUM, UNION, JSON, or a list
  * of structs holding a list. The build-time gate used to declare every such
  * column as `json`, which Malloy refuses in a `type:`, so the table was
- * refused (422 `not_duckdb_portable`) and never stored.
+ * refused at build and never stored.
  *
  * Now each column follows the served copy's one declaration rule
  * (`storedMalloyType`): a list or struct is declared as Malloy's array or

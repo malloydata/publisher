@@ -15,11 +15,12 @@
  *
  * A column it cannot map refuses the extract: the readers compile against a
  * stand-in column (`VARCHAR`), and every query that reads the extract fails
- * `EXTRACT_REFUSED` with the reason, while the rest of the file serves.
+ * `SOURCE_REFUSED` (legacy reason `EXTRACT_REFUSED`) with the reason, while the rest of the file serves.
  */
 
 import type { FieldDef } from "@malloydata/malloy";
 import type { ExtractDeclaration } from "./extract_scan";
+import { quoteIdentifier } from "../quoting";
 
 /** One column of an extract's table, as DuckDB declares it. */
 export interface ExtractColumn {
@@ -132,7 +133,7 @@ function duckdbTypeOf(def: TypeDef): string | undefined {
             const t = duckdbTypeOf(f);
             return t === undefined
                ? undefined
-               : `"${f.name.replace(/"/g, '""')}" ${t}`;
+               : `${quoteIdentifier(f.name, "duckdb")} ${t}`;
          });
          return members.length > 0 && members.every((m) => m !== undefined)
             ? `STRUCT(${members.join(", ")})`

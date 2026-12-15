@@ -199,7 +199,8 @@ const EXTRACTS_DECLARATION_NAMES = new Set([
 ]);
 const EXTRACTS = /^service\/extracts(\/|$)/;
 // The extract modules materialization reads: the described column types and
-// the staged origin rows a build loads, DuckDB's type grammar, the address
+// the staged origin rows a build loads, DuckDB's, Databricks' and Trino's
+// type grammars (each build's exact read walks its nested types), the address
 // rename a chained build applies, the rerooter a served copy compiles
 // under, the query pin a bind's background work steps out of, and the
 // join of an extract to its stored upstreams the plan lifecycle makes.
@@ -207,6 +208,8 @@ const MZ_MAY_IMPORT_EXTRACTS = new Set([
    "service/extracts/extract_types",
    "service/extracts/staged_origin_read",
    "service/extracts/duckdb_type",
+   "service/extracts/databricks_type",
+   "service/extracts/trino_type",
    "service/extracts/extract_rename",
    "service/extracts/extract_rerooter",
    "service/extracts/extract_pin",
@@ -237,7 +240,12 @@ const TEXT_MAY_IMPORT = (m) =>
    // The Compiler port's factory: text/generated_files.ts compiles through it.
    m === "service/model_runtime" ||
    // The one Malloy lexer core, shared with the caller-text reader.
-   m === "service/malloy_lexer_core";
+   m === "service/malloy_lexer_core" ||
+   // The one sourceID reader, a leaf that imports nothing.
+   m === "service/source_identity" ||
+   // Inspection compiles (rule K-1): pure, they compile and read facts and
+   // run nothing; never SQL text.
+   m === "service/compile_facts";
 // What the read walkers lean on besides domain/ and governance/ir: the
 // authorize grammar's routes, the gate classifier, and the query-text and
 // Malloy-text readers.
@@ -288,10 +296,11 @@ const IMPORT_DIRECTION_RULES = [
    {
       id: "R5",
       from: (f) => MZ_DOMAIN.test(f),
-      to: (m) => !MZ_DOMAIN.test(m) && m !== "api",
+      to: (m) =>
+         !MZ_DOMAIN.test(m) && m !== "api" && m !== "service/source_identity",
       allowTypeImports: false,
       message:
-         "materialization/domain/ is the shared vocabulary: it imports only itself and api.ts types",
+         "materialization/domain/ is the shared vocabulary: it imports only itself, api.ts types and source_identity.ts (the one sourceID reader, a leaf)",
    },
    {
       id: "R6",
@@ -299,7 +308,7 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) => !MZ_TEXT.test(m) && !TEXT_MAY_IMPORT(m),
       allowTypeImports: false,
       message:
-         "materialization/text/ imports only domain/, governance/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory) and malloy_lexer_core.ts",
+         "materialization/text/ imports only domain/, governance/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory), malloy_lexer_core.ts, source_identity.ts and compile_facts.ts (K-1 inspection facts)",
    },
    {
       id: "R11",
@@ -359,7 +368,7 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) => EXTRACTS.test(m) && !MZ_MAY_IMPORT_EXTRACTS.has(m),
       allowTypeImports: false,
       message:
-         "materialization imports only the extract modules a build or a served copy reads: extract_types, staged_origin_read, duckdb_type, extract_rename, extract_rerooter, extract_pin and extract_stored_upstreams",
+         "materialization imports only the extract modules a build or a served copy reads: extract_types, staged_origin_read, duckdb_type, databricks_type, trino_type, extract_rename, extract_rerooter, extract_pin and extract_stored_upstreams",
    },
    {
       id: "H5",
@@ -489,8 +498,9 @@ const importDirectionRule = {
 //   H2  no history in a comment there: no ticket number, `phase N`, `step N`
 //       or `pull request N` label, or date, and no plan or review label
 //       standing for a concept (`P10`, `G3`, `known limitation 29`,
-//       `question 14`, `g-mixed`): spell the concept. History belongs in the
-//       commit message.
+//       `question 14`, `g-mixed`, `option A`, `Evidence 8`, `rows 1 and 21`,
+//       `rule R12`, `case 2`, `decision 6`): spell the concept. History belongs
+//       in the commit message.
 //
 // Both allow no exceptions: their lists in materialization_allowlists.mjs are
 // empty, and src/service/materialization/layer_rules.spec.ts fails on any
@@ -547,10 +557,16 @@ export const HISTORY_IN_COMMENT =
  * Labels that collide with ordinary words (R1/R2, the leaks L1–L3, a
  * question Qn) count only in parentheses, as the plan cites them (`(R2)`);
  * a percentile (`P95`), a quarter (`Q1`) or a cache level (`L2`) do not.
+ * Also a numbered entry of a plan's or review's list: an option letter
+ * (`option A`, `option (b)`), `Evidence N`, `row N` or `rows N and M`,
+ * `rule RN`, `case N`, and a lower-case `decision N`. Not a module's own
+ * numbered list (incremental_policy.ts's `Rule 6`, which its spec's test
+ * names cite), nor docs/freshness.md's `Decision N`, which a comment cites
+ * with that doc.
  * Case-sensitive, so a duration (`2d`) or a directory (`r4`) is not one.
  */
 export const LABEL_IN_COMMENT =
-   /\b(?:P(?:1[0-4]|[1-9])|G[1-8]|A[1-7]|D[1-3]|H[1-6]|R(?:10|[3-9]))(?:-\d+)?\b|\((?:R[12]|L[1-3]|Q\d{1,2})\)|\bF-\d{2}\b/g;
+   /\b(?:P(?:1[0-4]|[1-9])|G[1-8]|A[1-7]|D[1-3]|H[1-6]|R(?:10|[3-9]))(?:-\d+)?\b|\((?:R[12]|L[1-3]|Q\d{1,2})\)|\bF-\d{2}\b|\boption (?:[A-Z]\b|\([a-z]\))|\bEvidence \d+\b|\b[Rr]ows? \d+\b|\b[Rr]ules? R\d+\b|\b[Cc]ases? \d+\b|\bdecision \d+\b/g;
 const noHistoryCommentsRule = {
    meta: {
       type: "suggestion",
@@ -679,6 +695,23 @@ const RUN_SQL_RESULT_USED =
    `:not([arguments.0.quasis.length=1][arguments.0.quasis.0.value.raw=/^${NO_ROWS_KEYWORD} [^;]*;?\\s*$/])`;
 const ROW_LIMIT_KEY =
    ":matches(Property[key.name='rowLimit'][computed=false], Property[key.value='rowLimit'])";
+// A file URL spelled by hand keeps `#`, `%` and `?` as written, so it never
+// equals the `pathToFileURL` spelling Malloy and the package compile record.
+const HAND_BUILT_FILE_URL_MESSAGE =
+   'Spell a file URL with pathToFileURL (node:url), never by concatenating "file://" with a path.';
+const HAND_BUILT_FILE_URL = [
+   {
+      selector:
+         "BinaryExpression[operator='+'][left.type='Literal'][left.value=/^file:/]",
+      message: HAND_BUILT_FILE_URL_MESSAGE,
+   },
+   {
+      selector:
+         "TemplateLiteral[expressions.length>0][quasis.0.value.raw=/^file:/]",
+      message: HAND_BUILT_FILE_URL_MESSAGE,
+   },
+];
+
 const UNBOUNDED_RUN_SQL_MESSAGE =
    "This runSQL reads rows with no rowLimit, so DuckDB and BigQuery return only their first 10. Use runSQLBounded or boundedRows (src/service/bounded_sql.ts), or runInternalSQL.";
 const UNBOUNDED_RUN_SQL = [
@@ -875,7 +908,8 @@ export default [
       // A `runSQL` whose rows are used names its `rowLimit` (see
       // src/service/bounded_sql.ts): with none, DuckDB and BigQuery return
       // their first 10 rows, without error. Selected by
-      // UNBOUNDED_RUN_SQL; specs and test helpers are exempt.
+      // UNBOUNDED_RUN_SQL; specs and test helpers are exempt. The same rule
+      // refuses a hand-built file URL (HAND_BUILT_FILE_URL).
       files: ["src/**/*.ts"],
       ignores: [
          "src/**/*.spec.ts",
@@ -883,7 +917,11 @@ export default [
          "src/package_load/test_fixtures/**",
       ],
       rules: {
-         "no-restricted-syntax": ["error", ...UNBOUNDED_RUN_SQL],
+         "no-restricted-syntax": [
+            "error",
+            ...UNBOUNDED_RUN_SQL,
+            ...HAND_BUILT_FILE_URL,
+         ],
       },
    },
    {

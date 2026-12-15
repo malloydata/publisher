@@ -45,6 +45,8 @@ export interface RetrievalRegistryOptions {
 export class RetrievalRegistry implements ValueQueryDeps {
    /** Each package's search index build: building, ready or failed (engine_state.ts). */
    readonly engineStates = new WeakMap<Package, FcjState>();
+   /** The packages whose binds rebuild their index's values (package_embedding.ts). */
+   readonly bindWatched = new WeakSet<Package>();
    /** Test seam: stands in for the warehouse when the value index reads data. */
    valueFetcherOverride: IndexValueFetcher | undefined;
    /** The process-wide chat model and the LLM settings in force. */
