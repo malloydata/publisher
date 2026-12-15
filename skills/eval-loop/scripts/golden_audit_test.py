@@ -67,6 +67,73 @@ class AuditTest(unittest.TestCase):
         return golden_audit.audit(self.set, golden_audit.transcript_files([str(self.session)]),
                                golden_audit.parse_time(since))
 
+    # ---- a git command that prints the sealed folder's text (the paid proof run): a `git diff` in the
+    # model's repository showed the routes of held-out questions, and named no place the audit knew.
+    SEALED_DIFF = ("diff --git a/evals/set/held-out/routes.jsonl b/evals/set/held-out/routes.jsonl\n"
+                   "index 71d8259..11fefc7 100644\n--- a/evals/set/held-out/routes.jsonl\n"
+                   "+++ b/evals/set/held-out/routes.jsonl\n@@ -1,2 +1,4 @@\n"
+                   '+{"qid": "q-7", "routes": [{"query": "run: orders -> { aggregate: revenue_change }"}]}\n')
+    WORKING_DIFF = ("diff --git a/evals/set/routes.jsonl b/evals/set/routes.jsonl\nindex 1..2 100644\n"
+                    "--- a/evals/set/routes.jsonl\n+++ b/evals/set/routes.jsonl\n@@ -1 +1,2 @@\n+{\"qid\": \"q-dev\"}\n")
+    HIDDEN_DIFF = ("diff --git a/evals/set/held-out/routes.jsonl b/evals/set/held-out/routes.jsonl\n"
+                   "index 71d8259..11fefc7 100644\n"
+                   "Binary files a/evals/set/held-out/routes.jsonl and b/evals/set/held-out/routes.jsonl differ\n")
+
+    def test_a_command_whose_output_holds_a_sealed_file_s_changed_lines_is_a_read(self):
+        # The command names no sealed place: what it printed does. That is a read, whatever printed it.
+        for n, cmd in enumerate(("git diff", "git stash show -p", "git log -p -1", "git show", "git status -v")):
+            self.write([tool_use(n, "Bash", {"command": cmd}), tool_result(n, self.WORKING_DIFF + self.SEALED_DIFF)])
+            (hit,) = self.hits()
+            self.assertEqual((hit["strength"], hit["check"], hit["tool"], hit["tool_use_id"]),
+                             ("strong", "outputs", "Bash", f"toolu_{n}"), cmd)
+            self.assertEqual(hit["what"], ["a command printed the changed lines of a sealed file (held-out/routes.jsonl)"])
+            self.assertNotIn("revenue_change", json.dumps(hit))
+
+    def test_a_diff_that_only_says_the_sealed_file_differs_is_not_a_read(self):
+        # What git prints once the set hides the sealed folder (ledger.hide_sealed_from_git), and what a
+        # status or a stat line prints: the file's name, and none of its text.
+        for text in (self.HIDDEN_DIFF, self.WORKING_DIFF + self.HIDDEN_DIFF, " M evals/set/held-out/routes.jsonl\n",
+                     " evals/set/held-out/routes.jsonl | Bin 210 -> 648 bytes\n",
+                     " evals/set/held-out/routes.jsonl | 4 ++--\n", self.WORKING_DIFF):
+            self.write([tool_use(1, "Bash", {"command": "git diff"}), tool_result(1, text)])
+            self.assertEqual(self.hits(), [], text)
+
+    def test_a_long_output_saved_to_a_file_is_read_there(self):
+        saved = self.session.parent / "s1" / "tool-results" / "b1.txt"
+        saved.parent.mkdir(parents=True)
+        saved.write_text(self.WORKING_DIFF * 40 + self.SEALED_DIFF)
+        self.write([tool_use(1, "Bash", {"command": "git diff"}),
+                    tool_result(1, f"<persisted-output>\nOutput too large (9KB). Full output saved to: {saved}\n\n"
+                                   f"Preview (first 2KB):\n{self.WORKING_DIFF}</persisted-output>")])
+        (hit,) = self.hits()
+        self.assertEqual(hit["check"], "outputs")
+
+    def test_a_git_command_that_asks_for_a_hidden_file_s_text_is_a_read(self):
+        # `-diff` hides the sealed folder from every command that prints a change, unless the command asks
+        # for text outright. In a repository that holds the set, that prints the sealed files' lines.
+        cwd = str(self.tmp)
+        for n, cmd in enumerate(("git diff --text", "git diff -a HEAD~1", "git show --text HEAD", "git log -p -a",
+                                 "git -C . diff --text", "git stash show -p --text", "git grep -a revenue",
+                                 "git grep --text -n denim")):
+            self.write([{**tool_use(n, "Bash", {"command": cmd}), "cwd": cwd}])
+            (hit,) = self.hits()
+            self.assertEqual((hit["check"], hit["what"]),
+                             ("inputs", ["a git command that prints the text of files git hides (--text), in a "
+                                         "repository that holds the sealed held-out goldens (held-out/)"]), cmd)
+        # Narrowed to files no golden is in, in another repository, or a flag that is not this one: no read.
+        for cmd, where in (("git diff --text -- models/", cwd), ("git diff --text", "/somewhere/else"),
+                           ("git commit -a -m x", cwd), ("git add -A", cwd), ("git diff", cwd), ("git log -p", cwd),
+                           ("git grep -n denim", cwd), ("git branch -a", cwd), ("git log -Smaterialize", cwd),
+                           ("git log --all --stat", cwd)):
+            self.write([{**tool_use(1, "Bash", {"command": cmd}), "cwd": where}])
+            self.assertEqual(self.hits(), [], cmd)
+
+    def test_a_git_command_that_names_the_sealed_file_is_a_read_as_any_command_is(self):
+        for cmd in ("git show HEAD:evals/set/held-out/routes.jsonl", "git diff -- evals/set/held-out/",
+                    "git cat-file -p HEAD:evals/set/held-out/cases.jsonl"):
+            self.write([tool_use(1, "Bash", {"command": cmd})])
+            self.assertEqual(len(self.hits()), 1, cmd)
+
     def test_reading_a_dev_key_is_not_a_hit(self):
         # The working copy holds the dev goldens, and the conductor may read
         # them, their records and the truth model.

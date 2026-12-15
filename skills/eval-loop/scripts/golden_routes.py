@@ -28,7 +28,7 @@ model version, so they are kept outside the golden's fixed part
 (golden_rules.FIXED_PART): in `routes.jsonl` beside the set's cases, one line
 per question and model version (the served package's content hash), and in a
 held-out question's case in `held-out/routes.jsonl`, which the conductor
-never opens. A run's record keeps them as a Routes value (boxes/values.py),
+never opens, and which git never prints (ledger.hide_sealed_from_git). A run's record keeps them as a Routes value (boxes/values.py),
 which Pin builds from these lines for the Subject it pins.
 
 The golden agent writes routes; this script checks them. It runs each route on
@@ -253,6 +253,10 @@ def write_line(set_dir: pathlib.Path, case: dict[str, Any], line: dict[str, Any]
     for the same question and version."""
     f = routes_path(set_dir, case)
     f.parent.mkdir(parents=True, exist_ok=True)
+    if ledger.is_held_out(case):
+        # Before the sealed file changes in the working tree: git prints nothing of it (paid proof run: a
+        # plain `git diff` in the model's repository showed the routes of held-out questions).
+        ledger.hide_sealed_from_git(set_dir)
     kept = [x for x in (ledger.read_jsonl(f) if f.is_file() else [])
             if not (x.get("qid") == line["qid"] and x.get("model") == line["model"])]
     f.write_text("".join(json.dumps(x, ensure_ascii=False, sort_keys=True) + "\n" for x in [*kept, line]))

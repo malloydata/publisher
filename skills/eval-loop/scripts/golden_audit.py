@@ -60,6 +60,19 @@ Each is a strong hit:
   the Grep tool's `glob` or `type`), or that excludes the sealed folder, is
   not a read.
 
+- a git command that asks for the text of files git hides (`--text`, or `-a`
+  on `diff`, `show`, `log`, `stash show` or `grep`), run in a repository
+  folder that holds the sealed folder (`git_text_reads`). The set tells git
+  not to print the sealed folder's text (`ledger.hide_sealed_from_git`), so
+  a plain `git diff` prints none of it and is no read.
+
+A second check, **outputs**: a tool result that holds a diff hunk of a file in
+the sealed folder (`sealed_lines_shown`). That is the file's text on the
+conductor's screen, whatever command printed it and whatever it named: a
+`git diff` in a repository whose set was sealed before the set hid the
+folder from git, say. A result that only names the file (a status line,
+"Binary files differ") is no read. A strong hit too.
+
 A harness command (`R`, the `scripts/R` wrapper, `record.py`, `eval.py`) is
 not counted: it reads keys by design and prints only statuses. A shell line
 is split into its commands (on `;`, `&&`, `||`, `|`), and only the harness
@@ -541,6 +554,86 @@ def recursive_reads(b: dict, cwd: str | None, sealed: pathlib.Path) -> bool:
     return False
 
 
+# git's subcommands that print a file's lines, and so print a hidden file's when told to treat it as text.
+GIT_PRINTS = {"diff", "show", "log", "whatchanged", "stash", "grep", "format-patch", "difftool", "range-diff"}
+# git's own options that take a value, before the subcommand.
+GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
+
+
+def git_text_reads(part: str, cwd: str | None, sealed: pathlib.Path) -> bool:
+    """Whether one shell command is a git command that prints file text with `--text` (or `-a`) in a
+    repository folder that holds the sealed folder. The set tells git not to print the sealed folder's
+    text (ledger.hide_sealed_from_git), and `--text` is how a command asks for it all the same, without
+    naming the folder. Narrowed by a pathspec (after `--`) to places that do not hold the sealed folder, it
+    is no read. A command that names the sealed folder is a read by KEY_PLACES, as any command is."""
+    import shlex
+    try:
+        words = shlex.split(part, comments=True)
+    except ValueError:
+        words = part.split()
+    while words and (_ASSIGN.match(words[0]) or words[0] == "env"):
+        words = words[1:]
+    if not words or pathlib.PurePath(words[0]).name != "git":
+        return False
+    root, k = ".", 1
+    while k < len(words) and words[k].startswith("-"):
+        if words[k] == "-C" and k + 1 < len(words):
+            root = words[k + 1]
+        k += 2 if words[k] in GIT_VALUE_OPTS else 1
+    if k >= len(words) or words[k] not in GIT_PRINTS:
+        return False
+    sub, rest = words[k], words[k + 1:]
+    if sub == "stash" and "show" not in rest:
+        return False  # `git stash -a` stashes every file: it prints nothing
+    specs = rest[rest.index("--") + 1:] if "--" in rest else []
+    flags = [w for w in (rest[:rest.index("--")] if "--" in rest else rest) if w.startswith("-")]
+    # `-a` alone or among other one-letter flags that take no value (`-pa`); never the text of a flag's
+    # value (`-Smaster` searches for a string).
+    asks = any(w == "--text" or (sub != "format-patch" and re.fullmatch(r"-[apuPwbRnqsziIlLhHvEFcoW]*a"
+                                                                         r"[apuPwbRnqsziIlLhHvEFcoW]*", w))
+               for w in flags)
+    if not asks:
+        return False
+    base = str(pathlib.Path(root) / "x").rsplit("x", 1)[0] if root != "." else ""
+    return any(_covers(base + spec if not os.path.isabs(spec) else spec, cwd, sealed) for spec in specs or ["."]) \
+        if specs else _covers(root, cwd, sealed)
+
+
+# A long tool result is saved to a file the transcript names (Claude Code's `tool-results/`).
+SAVED_OUTPUT = re.compile(r"Full output saved to: (\S+)")
+_DIFF_FILE = re.compile(r"^(?:diff --git a/(\S+) b/\S+|\+\+\+ b/(\S+)|--- a/(\S+))\s*$")
+_IN_SEALED = re.compile(rf"(?:^|/){re.escape(ledger.SEALED)}/(.+)$")
+
+
+def sealed_lines_shown(text: str) -> list[str]:
+    """The sealed files whose changed lines a command's output holds: a diff section of a file in the
+    sealed folder that has a hunk (`@@`), named by its path inside that folder. A diff that only says the
+    file differs ("Binary files ... differ", which is what git prints once the set hides the folder), a
+    status line or a stat line holds the file's name and none of its text: not a read."""
+    out, now = [], None
+    for line in text.splitlines():
+        m = _DIFF_FILE.match(line)
+        if m:
+            inside = _IN_SEALED.search(next(x for x in m.groups() if x))
+            now = inside[1] if inside else None
+        elif now and line.startswith("@@") and now not in out:
+            out.append(now)
+    return out
+
+
+def result_shown(block: dict) -> str:
+    """A tool result's text, with the whole output when it was saved to a file because it was long."""
+    text = result_text(block)
+    m = SAVED_OUTPUT.search(text)
+    f = pathlib.Path(m[1]) if m else None
+    if f is not None and "tool-results" in f.parts and f.is_file():
+        try:
+            text += "\n" + f.read_text(errors="replace")
+        except OSError:
+            pass
+    return text
+
+
 def strings(v: Any) -> Iterator[str]:
     if isinstance(v, str):
         yield v
@@ -824,7 +917,8 @@ def decision_point(f: pathlib.Path) -> tuple[int | None, Any, bool]:
 
 def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=None,
           marks: list[str] | None = None, scoped: bool = False, before_decision: bool = False) -> list[dict]:
-    """Every tool call in `files` that names a place a held-out golden lives.
+    """Every tool call in `files` that names a place a held-out golden lives, and every tool result
+    that holds a sealed file's changed lines (sealed_lines_shown).
     With `marks`, audit only the conductor's files among `files`
     (`conductor_files`; raises NotFound); with `scoped`, `files` are already
     those; otherwise every transcript file given. With `before_decision`, a
@@ -854,11 +948,12 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
         if f.suffix != ".jsonl" or "tool-results" in f.parts:
             continue  # a saved tool result is what a call returned, not a call
         cut = points.get(f, (None, None, False))[0]
+        called: dict[str, Any] = {}  # tool call id -> the tool's name, for a result's hit
         with f.open(errors="replace") as lines:
             for n, line in enumerate(lines, 1):
                 if cut is not None and n > cut and (latest is None or f == last_file):
                     break
-                if "tool_use" not in line:
+                if "tool_use" not in line:  # a tool result names its call (`tool_use_id`), so it is read too
                     continue
                 m = TS.search(line[:4000]) or TS.search(line)
                 t = parse_time(m[1]) if m else None
@@ -870,9 +965,26 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
                     e = json.loads(line)
                 except ValueError:
                     continue
-                if not isinstance(e, dict) or e.get("type") != "assistant":
+                if not isinstance(e, dict):
+                    continue
+                if e.get("type") != "assistant":
+                    # OUTPUTS: what a call printed. A diff hunk of a sealed file is that file's text,
+                    # whatever command printed it and whatever it named.
+                    msg = e.get("message") if isinstance(e.get("message"), dict) else {}
+                    for b in msg.get("content") if isinstance(msg.get("content"), list) else []:
+                        if not isinstance(b, dict) or b.get("type") != "tool_result":
+                            continue
+                        shown = sealed_lines_shown(result_shown(b))
+                        if shown:
+                            hits.append({"strength": "strong", "check": "outputs", "qid": None,
+                                         "what": [f"a command printed the changed lines of a sealed file "
+                                                  f"({ledger.SEALED}/{x})" for x in shown],
+                                         "agent": agent_of(f, conductor), "file": str(f), "line": n,
+                                         "tool": called.get(str(b.get("tool_use_id"))),
+                                         "tool_use_id": b.get("tool_use_id")})
                     continue
                 for b in tool_uses(e):
+                    called[str(b.get("id"))] = b.get("name")
                     inp = what_it_reads(b)
                     cmd = (b.get("input") or {}).get("command") if isinstance(b.get("input"), dict) else None
                     # A shell command is checked one command at a time, and
@@ -888,6 +1000,9 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
                         named += [w for rx, w in KEY_PLACES if rx.search(part)]
                         if b.get("name") == "Bash" and bare_sealed(part):
                             named.append(f"the sealed held-out goldens ({ledger.SEALED}/)")
+                        if b.get("name") == "Bash" and git_text_reads(part, e.get("cwd"), sealed):
+                            named.append(f"a git command that prints the text of files git hides (--text), in a "
+                                         f"repository that holds the sealed held-out goldens ({ledger.SEALED}/)")
                         if set_cases and names_the_set(part, set_cases, e.get("cwd")):
                             named.append("the set's cases.jsonl, which still holds held-out goldens")
                     if recursive_reads(b, e.get("cwd"), sealed):

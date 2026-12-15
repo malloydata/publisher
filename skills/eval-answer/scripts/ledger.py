@@ -579,6 +579,31 @@ def cases_bytes(set_dir: pathlib.Path) -> bytes:
     return "".join(out).encode()
 
 
+# The line that keeps git from printing the sealed folder's text, in the set's own .gitattributes.
+GIT_HIDES_SEALED = f"{SEALED}/** -diff"
+
+
+def hide_sealed_from_git(set_dir: pathlib.Path) -> bool:
+    """Tell git never to print the text of a file in the set's sealed folder: the line GIT_HIDES_SEALED in
+    `<set>/.gitattributes`, added when it is not there. True when it wrote the line.
+
+    The sealed folder is tracked in the model's repository with the rest of the set, and scripts write to
+    it (a search check writes the routes of held-out questions there). Without this, any command that
+    prints a change (`git diff`, `git show`, `git log -p`, `git status -v`, `git add -p`, `git stash show
+    -p`) prints the held-out goldens' lines to whoever runs it. With `-diff`, git says only that the file
+    differs. It is the set's own file, so it is in force as soon as it is written, before any commit, and
+    it travels with the set. It does not stop a command that names the file (`git show HEAD:<path>`) or
+    asks for text outright (`--text`): the golden audit counts those. Merges are untouched."""
+    if not (set_dir / SEALED).is_dir():
+        return False
+    f = set_dir / ".gitattributes"
+    have = f.read_text() if f.is_file() else ""
+    if GIT_HIDES_SEALED in have.splitlines():
+        return False
+    f.write_text(have + ("" if not have or have.endswith("\n") else "\n") + GIT_HIDES_SEALED + "\n")
+    return True
+
+
 def seal_set(set_dir: pathlib.Path) -> int:
     """Move the goldens of the holdout and test questions out of the working
     copy into `<set>/held-out/`. Idempotent; a line it does not change keeps
@@ -669,6 +694,9 @@ def seal_set(set_dir: pathlib.Path) -> int:
         (set_dir / SEALED).mkdir(exist_ok=True)
         (set_dir / SEALED / "cases.jsonl").write_text(
             "".join(json.dumps(k, ensure_ascii=False) + "\n" for k in sealed.values()))
+    # Whatever is sealed, git prints none of it (hide_sealed_from_git): asked on every call, so a set sealed
+    # before this line existed gets it the next time anything seals it (R begin does).
+    hide_sealed_from_git(set_dir)
     if moved:
         work.write_text("".join(lines))
     return moved

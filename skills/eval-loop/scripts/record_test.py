@@ -2764,6 +2764,12 @@ def write_routes(set_dir, needs: dict, models: list) -> None:
     (set_dir / "routes.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
 
 
+def ledger_sealed() -> str:
+    """The sealed folder's name, from its one home (ledger.SEALED)."""
+    import ledger
+    return ledger.SEALED
+
+
 def _no_golden_agent(*args, **kwargs):
     raise AssertionError("a test started the golden agent: replace golden_routes.SPAWN with a fake")
 
@@ -2892,6 +2898,70 @@ class SearchFirstTest(Base):
         run("R reject", "reject", "--reason", "other")
         run("R end", "end")
         return said
+
+    def test_a_search_check_that_writes_a_held_out_question_s_routes_shows_none_of_them_to_git(self):
+        """The paid proof run: `R measure --search` on a candidate writes the routes of every question for the
+        edit's model version, the held-out ones into the sealed folder's routes file, which is tracked in the
+        model's repository. A plain `git diff` there then printed those lines to the conductor: the fields
+        and the query of a held-out question's route. The set now tells git not to print the sealed
+        folder's text (a `-diff` attribute), so no command that prints a change prints it."""
+        import subprocess
+        git = lambda *argv: subprocess.run(["git", "-C", str(self.tmp), "-c", "user.name=t", "-c", "user.email=t@t",  # noqa: E731
+                                            *argv], capture_output=True, text=True)
+        cases = [json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {**c, "split": "holdout" if c["qid"] in self.SEALED else "dev"}) + "\n" for c in cases))
+        self.assertEqual(git("init", "-q").returncode, 0)
+        self.baseline()
+        self.judged()
+        self.R("measure", "--search")
+        # The held-out questions' routes on the base model are in the sealed file already, and committed.
+        by = golden_routes.cases_by_qid(self.set)
+        for q in self.SEALED:
+            golden_routes.write_line(self.set, by[q], {"qid": q, "model": "c0ffee", "goldenSha": "", "routes": [],
+                                                       "state": "reproduces", "missing": []})
+        git("add", "set"), git("commit", "-qm", "the set, sealed")
+        self.R("candidate", "--targets", "q1,q2", "--title", "find the region")
+        self.served = "good"
+        SECRET = "held_out_only_field"
+        sealed_routes = golden_routes.routes_path(self.set, {"qid": "q0", "split": "holdout"})
+
+        def rerun(set_dir, server, aims=None, changed_by="loop", from_model=None):
+            # What golden_routes.rerun does to the files: each question's route carried to the edit's model
+            # version, by the script's own writer. A held-out question's line goes to the sealed file.
+            by = golden_routes.cases_by_qid(set_dir)
+            for q in QIDS:
+                golden_routes.write_line(set_dir, by[q], {
+                    "qid": q, "model": "hash-good", "goldenSha": "", "state": "reproduces", "missing": [], "routes": [
+                        {"query": f"run: s -> {{ aggregate: {SECRET}_{q} }}", "reading": 0, "source": "s", "view": "",
+                         "joins": [], "fields": [f"{SECRET}_{q}"], "needs": [self.TOTAL], "state": "reproduces",
+                         "note": ""}]})
+            return {"model": "hash-good", "carried": list(QIDS), "settled": [], "ask": [], "actions": {}, "flagged": []}
+        with mock.patch.object(golden_routes, "Server", lambda set_dir, publisher=None: object()), \
+                mock.patch.object(golden_routes, "rerun", rerun):
+            self.R("measure", "--search")
+        # The sealed routes file did change in the working tree, and git knows it did.
+        rel = sealed_routes.relative_to(self.tmp).as_posix()
+        self.assertIn(f" M {rel}", git("status", "--porcelain").stdout)
+        self.assertIn(f"{SECRET}_q0", git("diff", "--text").stdout, "the fixture: the file holds the route")
+        shown = {"git diff": git("diff").stdout, "git diff HEAD": git("diff", "HEAD").stdout,
+                 "git status --porcelain -v -v": git("status", "--porcelain", "-v", "-v").stdout,
+                 "git status -v -v": git("status", "-v", "-v").stdout,
+                 "git diff --stat -p": git("diff", "--stat", "-p").stdout}
+        git("add", "-A", "set")
+        shown.update({"git diff --cached": git("diff", "--cached").stdout,
+                      "git status -v, staged": git("status", "-v").stdout})
+        git("commit", "-qm", "routes, with the edit they were written for")
+        shown.update({"git show": git("show").stdout, "git log -p": git("log", "-p", "-2").stdout,
+                      "git format-patch": git("format-patch", "-1", "--stdout").stdout})
+        for name, text in shown.items():
+            for q in self.SEALED:
+                self.assertNotIn(f"{SECRET}_{q}", text, f"{name} prints a held-out question's route")
+        # The working questions' routes are still shown: the conductor commits and reads those.
+        self.assertIn(f"{SECRET}_q1", shown["git diff"])
+        self.assertIn(f"Binary files a/{rel} and b/{rel} differ", shown["git diff"])
+        # The attribute is the set's own file, so it travels with the set and is in force before it is committed.
+        self.assertIn(f"{ledger_sealed()}/** -diff", (self.set / ".gitattributes").read_text())
 
     def test_a_void_run_in_the_search_phase_offers_no_candidate(self):
         # Paid run 9, item 2: after the refusal R show still printed "next: go on: try candidate 1 of up to 10".

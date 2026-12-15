@@ -324,7 +324,13 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       the command that asks again. No golden changes, so no question is set
       aside. The routes are lines appended to the set's `routes.jsonl`
       (one per question and model version): commit them with the edit they
-      were written for.
+      were written for (`git add` the set; a held-out question's routes go to
+      the sealed folder, whose text git is told never to print, so `git
+      diff` says only that the file differs). To undo a dropped edit,
+      `git restore` the model files you edited, by name; to keep one, save
+      nothing, since `R` stored its diff when it was dropped. Never ask git
+      for the sealed folder's text (`--text`, or the file by name): the golden
+      audit counts it as a read.
       Then, free and before any answer is paid for, `R measure` sends that
       edit the searches each stored try of the base sent, each try on its
       own, and reads whether they return every field of a route written for
