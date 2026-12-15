@@ -3469,13 +3469,14 @@ def stored_source(table: str) -> str:
 
 
 # The tables resume reads: R's own, and the boxes' values the search phase is rebuilt from (the search
-# check's Scorecard and its verdicts, each search decision's Comparison, the Workload the searches came from).
+# check's Scorecard and its verdicts, each search decision's Comparison, the Workload the searches came from,
+# and the Subject a search probe pinned).
 # Each is read from its stored source (stored_source), never from a derived one. A test resumes a run from
 # these queries alone, through a Publisher, and fails when the resume reads a table that is not here.
 RESUME_TABLES = ("workflow", "golden_pin", "run_copy", "spend", "step", "measurement", "check", "candidate",
                  "candidate_run", "candidate_event", "decision", "golden", "log_sample", "option",
                  "candidate_target", "measurement_void",
-                 "scorecard", "verdict", "comparison", "workload", "workload_item")
+                 "scorecard", "verdict", "comparison", "workload", "workload_item", "subject")
 # The limit each printed query sets. With none, Publisher cuts a query at its default (1,000 rows) and says so
 # only in the response. This is Publisher's default row cap (`query.maxRows`), and a server with a lower cap
 # answers a longer result with HTTP 413, not with part of it. No table of one run comes near it, and a file
