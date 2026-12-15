@@ -10784,7 +10784,6 @@ components:
                   description: The connection's pool the statement asked; a catalog read's is `query`.
                 catalogConnection:
                   type: boolean
-                  enum: [true]
                   description: Present, true, for a catalog read, refused by the connection's catalog connection.
                 cap:
                   type: integer

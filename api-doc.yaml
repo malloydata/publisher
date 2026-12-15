@@ -13350,7 +13350,6 @@ components:
               enum: [query, build]
             catalogConnection:
               type: boolean
-              enum: [true]
               description: >-
                 Present, true, when the refused statement was a catalog read on
                 the connection's catalog connection.
@@ -16559,7 +16558,6 @@ components:
               enum: [query, build]
             catalogConnection:
               type: boolean
-              enum: [true]
             cap:
               type: integer
             inUse:
