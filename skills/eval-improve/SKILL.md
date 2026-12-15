@@ -242,23 +242,42 @@ A caveat ("pair with X") is retrieved, read and declined; a measure or a
 `where:` that is already the safe scope is not. Doc
 length trades against the entity's own rank. Keep a description edit to a few
 words: a longer one can push other questions' fields down, and the search check
-drops it. Put added words in a second sentence: a field computed from another
-is searched with the first sentence of that field's description, so words
-added there lift every field computed from it too. A description of two or
-more sentences is split into parts, and search does not index a sentence that
-reads as an instruction: one with "only", "never", "always", "must", "should",
-"do not", "exclude", "unless", "avoid", "instead of", "note that" or
-"filter by". So "Valid rows only." takes its whole sentence out of search.
-Put the words people search with in a sentence that has none of these. Search
-drops common words
-such as "total", "count" and "number", so they tell no two fields apart. A
-declared join is invisible to
-retrieval: put the rule on the entities agents search for. A joined field
-that search returns only under its own source is not moved by any
-description: declare a dimension for it on the source people query (a
-`structure` edit). When no description edit can move a search finding, do not
-force one: say so, and the search phase ends with that reason. Follow the
+drops it. A field computed from another is searched with the first sentence of
+that field's description, so words added there lift every field computed from
+it too. Search drops common words such as "total", "count" and "number", so
+they tell no two fields apart. A declared join is invisible to retrieval: put
+the rule on the entities agents search for. Follow the
 `malloy-gotchas-modeling` skill (installed for the improver).
+
+### The fix for each cause of a search miss
+
+`R show` lists every working question the first search did not find, with
+the cause Diagnose named for each field it lacked and the trace row that shows
+it (eval-diagnose, "The cause of a search miss"). Each cause has one generic
+fix, a habit of the malloy-modeling skill's
+`reference/same-answer-every-time.md`. Make that fix, in the kind of edit it
+names:
+
+| Cause | The fix (habit) | Kind of edit |
+|---|---|---|
+| `asked_other_kind` | The field of the kind people ask for: a measure for an aggregate they name, and keep the dimension (9) | structure |
+| `never_asked` | A dimension that means the whole thing people name (10). Or name the second field in the first sentence of the description of the field they search for, which only an answer run tests | structure, or describe |
+| `needs_absence` | A yes/no dimension for the match (11) | structure |
+| `outside_data` | Say on the source which period and which things the data holds (12). The search check cannot see it: it is held for the answer phase | describe |
+| `ranked_below_cut`, `no_trace` | The words people search with, in the first sentence (13); `#(index)` when a value names the field (5) | describe, or index |
+| `not_indexed` | Say what the field is first, in a sentence with no rule word ("only", "never", "always", "must", "should", "do not", "exclude", "unless", "avoid", "instead of", "note that", "filter by"); put the rule second (13) | describe |
+| `sibling_won` | Say on each of the two which rows it counts, or publish one (14). A joined field served only under its own source takes a dimension on the source people query | describe, curate, or structure |
+| `copy_gives_another_answer` | The curate edit, above | curate |
+| `server_cut` | None: it is the search tool's. Report it with the trace row | none |
+
+**The loop does not invent a business meaning.** A measure over a field the
+model has, a dimension built from two fields it has, and a yes/no dimension
+over a join it declares add no meaning: they are `structure` edits. A fix
+that needs a meaning nobody wrote down (which codes count as a full species,
+what "active" means) is a `define` edit: name who or what says so
+(`--attested-by`), or leave the question and say why. When no edit of the
+cause's kind can move a finding, do not force one: say so, and the search
+phase ends with that reason.
 
 ### A speed edit (component `performance`)
 
