@@ -2582,6 +2582,24 @@ export class Reclaimer {
                   );
                   return;
                }
+               // A host may have taken the version over (bound a manifest)
+               // since it was read: then its generations are the host's.
+               if (
+                  reader.versionId !== undefined &&
+                  (
+                     await this.repository.getVersion(
+                        environmentId,
+                        packageName,
+                        reader.versionId,
+                     )
+                  )?.hostOwned
+               ) {
+                  logger.info(
+                     "Not reclaiming superseded extract generations: a host took the version over while they were read",
+                     { ...fields, versionId: reader.versionId },
+                  );
+                  return;
+               }
                const now = await this.decideSuperseded(
                   environmentId,
                   packageName,

@@ -301,7 +301,9 @@ describe("superseded extract generations", () => {
             },
          ],
          manifests: {
-            "s3://m/2.json": [gens[0]],
+            // Names nothing superseded: only the run off the line keeps
+            // generation 1.
+            "s3://m/2.json": [],
             "s3://m/other.json": [gens[2]],
          },
          // A loaded copy still bound to generation 2.
@@ -357,6 +359,34 @@ describe("superseded extract generations", () => {
          "4",
          {},
          false,
+      );
+      expect(await tablesInLake()).toEqual(gens.map(name).sort());
+   });
+
+   it("drops nothing when a host takes the version over while the manifests are read", async () => {
+      const gens = await buildGenerations(4);
+      const versioned = gens.map((g, i) =>
+         run(String(i + 1), i + 1, [g], { version: "2.0.0" }),
+      );
+      const version = {
+         packageName: PKG,
+         versionId: "2.0.0",
+         manifestPath: null as string | null,
+         hostOwned: false,
+      };
+      await reclaimer(versioned, {
+         versions: [version],
+         // Bound and cleared again before the lock: the registered
+         // manifests read the same, but the version is now the host's.
+         underLock: () => {
+            version.hostOwned = true;
+         },
+      }).reclaimSupersededGenerations(
+         ENV,
+         PKG,
+         "4",
+         { versionId: "2.0.0" },
+         true,
       );
       expect(await tablesInLake()).toEqual(gens.map(name).sort());
    });
