@@ -7,11 +7,13 @@
  * boot's sweep finishes the restore before it removes what is left. The
  * entry is a namespace of its own, so no ordinary retirement reads as one.
  */
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as crypto from "crypto";
 import * as fs from "fs/promises";
+import { promises as fsp } from "fs";
 import * as os from "os";
 import * as path from "path";
+import { writePackageFiles } from "../test_helpers/temp_package";
 import { Environment } from "./environment";
 
 describe("a boot after an interrupted install rollback", () => {
@@ -112,5 +114,44 @@ describe("a boot after an interrupted install rollback", () => {
       await fs.writeFile(path.join(entry, "package"), "pkg");
       await Environment.sweepStaleInstallDirs(envPath);
       expect(await fs.readdir(path.join(envPath, ".restoring"))).toEqual([]);
+   });
+
+   it("keeps an entry whose tree it cannot read, rather than read it as gone", async () => {
+      const entry = await restoring("pkg", "previous");
+      const realStat = fsp.stat;
+      const stat = spyOn(fsp, "stat").mockImplementation((async (
+         target: Parameters<typeof fsp.stat>[0],
+         ...rest: unknown[]
+      ) => {
+         if (String(target) === path.join(entry, "tree")) {
+            throw Object.assign(new Error("I/O error"), { code: "EIO" });
+         }
+         return (realStat as (...a: unknown[]) => unknown)(target, ...rest);
+      }) as typeof fsp.stat);
+      try {
+         await Environment.sweepStaleInstallDirs(envPath);
+      } finally {
+         stat.mockRestore();
+      }
+      expect(
+         await fs.readFile(path.join(entry, "tree", "model.malloy"), "utf-8"),
+      ).toBe("previous");
+   });
+
+   it("drops an unfinished restore once a later install commits, so the next boot keeps the new tree", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      try {
+         // An earlier boot could not finish this restore and kept it.
+         await restoring("pkg", "previous");
+         await env.installPackage("pkg", async (stagingPath) =>
+            writePackageFiles(stagingPath, {
+               "model.malloy": `source: x is duckdb.sql("SELECT 1 AS n")\n`,
+            }),
+         );
+      } finally {
+         await env.closeAllConnections();
+      }
+      await Environment.sweepStaleInstallDirs(envPath);
+      expect(await model("pkg")).toContain("SELECT 1 AS n");
    });
 });

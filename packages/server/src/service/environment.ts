@@ -2622,9 +2622,14 @@ export class Environment {
          try {
             const entryPath = safeJoinUnderRoot(restoringRoot, entry);
             const tree = safeJoinUnderRoot(entryPath, RESTORING_TREE_DIR);
+            // Only a tree that is certainly not there: any other failure to
+            // read it keeps the entry.
             const hasTree = await fs.promises.stat(tree).then(
                () => true,
-               () => false,
+               (error: unknown) => {
+                  if (errorCodeOf(error) === "ENOENT") return false;
+                  throw error;
+               },
             );
             if (!hasTree) {
                await fs.promises.rm(entryPath, {
@@ -2682,6 +2687,46 @@ export class Environment {
                   error: errMessage(error),
                },
             );
+         }
+      }
+   }
+
+   /**
+    * Remove every `.restoring/` entry that names `packageName`: called under
+    * its lock once an install commits a tree, or the package is deleted, so
+    * a restore an earlier boot could not finish never replaces the newer
+    * tree. Best-effort: an entry it cannot read or remove is logged.
+    */
+   private async discardPendingRestores(packageName: string): Promise<void> {
+      const restoringRoot = safeJoinUnderRoot(
+         this.environmentPath,
+         RESTORING_DIR_NAME,
+      );
+      const entries = await fs.promises
+         .readdir(restoringRoot)
+         .catch(() => [] as string[]);
+      for (const entry of entries) {
+         try {
+            const entryPath = safeJoinUnderRoot(restoringRoot, entry);
+            const named = await fs.promises
+               .readFile(
+                  safeJoinUnderRoot(entryPath, RESTORING_PACKAGE_FILE),
+                  "utf-8",
+               )
+               .catch(() => undefined);
+            if (named?.trim() !== packageName) continue;
+            await fs.promises.rm(entryPath, { recursive: true, force: true });
+            logger.warn(
+               "Dropped an unfinished restore of a package that has since been replaced or deleted",
+               { environmentName: this.environmentName, packageName, entry },
+            );
+         } catch (error) {
+            logger.warn("Could not drop an unfinished package restore", {
+               environmentName: this.environmentName,
+               packageName,
+               entry,
+               error: errMessage(error),
+            });
          }
       }
    }
@@ -7265,6 +7310,9 @@ export class Environment {
          replaces: oldPackage,
       });
 
+      // A restore an earlier boot could not finish must not replay over the
+      // tree this install committed.
+      await this.discardPendingRestores(packageName);
       if (retiredPath) {
          this.scheduleRetiredTreeCleanup(packageName, retiredPath);
       }
@@ -9405,6 +9453,8 @@ export class Environment {
          // Before the early return: a failed package is never in `packages`,
          // and a stale entry would report a loadError for an unconfigured one.
          this.clearPackageLoadFailure(packageName);
+         // Nor may a restore an earlier boot could not finish bring it back.
+         await this.discardPendingRestores(packageName);
 
          const _package = this.packages.get(packageName);
          if (!_package) {
