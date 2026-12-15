@@ -29,11 +29,13 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   the name the single Linux leg had before the split), so regrouping or resharding never touches
   branch protection. Do not make the individual groups required.
 - **`macos_windows: true`**: the whole suite on macOS and Windows, split the same way, with the
-  Windows Defender, `D:` profile and time-zone handling it needs: `Platform: (<os>) SDK, Console,
-  skills, examples, scripts, CLI`, one job per OS, and `Platform: (<os>) server (N/M)`, four
-  shards on Windows and two on macOS, each running its shard of the unit, component and
-  integration suites side by side. A roll-up, `Platform: (macOS, Windows)`, needs all eight and
-  fails unless every one passed; `release-gates.yml`
+  Windows Defender, `D:` profile and time-zone handling it needs, in seven jobs of one matrix:
+  `Platform: (<os>) server (N/M)`, four shards on Windows and two on macOS, each running its shard
+  of the unit, component and integration suites side by side, and the client suites (SDK, Console,
+  skills, examples, scripts, CLI), in a job of their own on Windows and in the first server shard
+  on macOS, `Platform: (macos-latest) server (1/2), SDK, Console, skills, examples, scripts, CLI`,
+  the shard that finishes sooner. A roll-up, `Platform: (macOS, Windows)`, needs all seven
+  and fails unless every one passed (a cancelled or skipped job fails it); `release-gates.yml`
   marks the commit from it alone, so resharding never touches the gate. In one job per OS the
   server suites alone took 40 (Windows) to 51 (macOS) minutes. Not run on PRs by default.
   `release-gates.yml` runs it on `main` as it moves, as a release gate, and marks
@@ -43,7 +45,7 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   an unlabelled PR merge without them. The free plan runs at most five macOS jobs at a time
   across the organization and GitHub's macOS capacity is the scarcer (a macOS job that waits
   too long for a runner is cancelled: "The job was not acquired by Runner of type hosted"), so
-  macOS gets three jobs to Windows' five. The Windows shards are the long pole; the unit and
+  macOS gets two jobs to Windows' five. The Windows shards are the long pole; the unit and
   component shards are balanced by Linux's `shard-timings.json`, so refreshing it (below) is
   how to rebalance these too.
 
