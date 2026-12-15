@@ -11,8 +11,9 @@
 #   protection.
 # - `macos_windows` (cross-platform-nightly.yml on a PR labelled
 #   `cross-platform` and on dispatch; release-gates.yml's gate on main): the
-#   whole suite on each OS, split the same way: the client suites in one job
-#   per OS and the server suites in shards (four on Windows, two on macOS). The
+#   whole suite on each OS, split the same way into seven jobs: the server
+#   suites in shards (four on Windows, two on macOS) and the client suites in
+#   a job of their own on Windows and in the first server shard on macOS. The
 #   `Platform: (macOS, Windows)` job needs every one of them, and
 #   release-gates.yml marks the commit from it.
 #
@@ -291,29 +292,52 @@ jobs:
   # ------------------------------------------------------ macOS and Windows ---
   #
   # The whole suite on each OS, split like the Linux suite so a run waits about
-  # as long as its slowest job rather than the sum: the client suites in one
-  # job per OS, and the server suites in four shards on Windows and two on
-  # macOS. In one job per OS the server suites alone took 40 (Windows) to 51 (macOS) minutes. Not on
+  # as long as its slowest job rather than the sum: the server suites in
+  # shards, four on Windows and two on macOS, and the client suites beside
+  # them. In one job per OS the server suites alone took 40 (Windows) to 51
+  # (macOS) minutes. Not on
   # every PR: it runs on main as it moves, as a release gate
   # (release-gates.yml), and on a PR labelled `cross-platform` or on dispatch
   # (cross-platform-nightly.yml). Never on Credible's runners, which are Linux
   # x64 only.
   #
+  # One matrix, seven jobs. Windows runs the client suites in a job of their
+  # own beside its four server shards. macOS runs them in the server shard
+  # that finishes sooner, shard 1 (about two minutes on top of its tests), so
+  # a run takes two macOS runners, not three: GitHub's hosted macOS capacity
+  # is the scarcer, and a macOS job that waits too long for a runner is
+  # cancelled ("The job was not acquired by Runner of type hosted"). An entry
+  # with `clients` runs the client steps; one with a `shard` runs that server
+  # shard. `suites` is the rest of its name.
+  #
   # `Platform: (macOS, Windows)` needs every one of these jobs and passes only
   # when all of them passed; release-gates.yml marks the commit from it.
   #
-  # The Windows steps that come first, in both jobs: a temp directory on D:,
-  # and Defender's real-time monitoring off (see the note at the top).
+  # The Windows steps that come first: a temp directory on D:, and Defender's
+  # real-time monitoring off (see the note at the top).
 
-  cross_platform_clients:
-    name: "Platform: (${{ matrix.os }}) SDK, Console, skills, examples, scripts, CLI"
+  cross_platform:
+    name: "Platform: (${{ matrix.os }}) ${{ matrix.suites }}"
     if: inputs.macos_windows
+    # Shard counts from measured runs: a Windows runner took about 45
+    # minutes of server tests in all, a macOS one about 20. Each shard runs
+    # its share of all three layers side by side, so aim each at about ten
+    # minutes of tests behind its two to four minutes of setup. Fewer macOS
+    # jobs also matter on their own: the free plan runs five macOS jobs at a
+    # time across the organization.
     strategy:
       fail-fast: false
       matrix:
-        os: [ windows-latest, macos-latest ]
+        include:
+          - { os: windows-latest, clients: true, suites: "SDK, Console, skills, examples, scripts, CLI" }
+          - { os: windows-latest, shard: 1, of: 4, suites: "server (1/4)" }
+          - { os: windows-latest, shard: 2, of: 4, suites: "server (2/4)" }
+          - { os: windows-latest, shard: 3, of: 4, suites: "server (3/4)" }
+          - { os: windows-latest, shard: 4, of: 4, suites: "server (4/4)" }
+          - { os: macos-latest, shard: 1, of: 2, clients: true, suites: "server (1/2), SDK, Console, skills, examples, scripts, CLI" }
+          - { os: macos-latest, shard: 2, of: 2, suites: "server (2/2)" }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.shard && 45 || 30 }}
 
     steps:
       - name: Configure Temp Directory (Windows)
@@ -334,30 +358,40 @@ jobs:
         with:
           submodules: "true"
 
-      - uses: ./.github/actions/setup-workspace
+      - id: setup
+        uses: ./.github/actions/setup-workspace
         with:
           restore-cache: ${{ inputs.restore_cache }}
 
+      # The client suites come first: they take about two minutes, read
+      # nothing the server suites write, and build nothing the server suites
+      # read. A failure among them skips the client steps after it, as in a
+      # job of their own, but not the server shard (its step's `if:`).
+      #
       # Component and hook specs render against a DOM registered in a bun
       # preload (packages/sdk/test/setup.ts). Run on every OS because a preload
       # path and a DOM shim are exactly the sort of thing that resolves on
       # Linux and not on Windows.
       - name: Run SDK tests
+        if: matrix.clients
         run: bun run --cwd packages/sdk test
         shell: bash
 
       # The Console's routing specs, on the same DOM preload as the SDK's
       # (packages/app/test/setup.ts). They import the built SDK.
       - name: Run Console tests
+        if: matrix.clients
         run: bun run --cwd packages/app test
         shell: bash
 
       # Why two zones, and how Windows is switched: scripts/ci-sdk-tests-in-zone.sh.
       - name: Run SDK tests east of UTC
+        if: matrix.clients
         run: scripts/ci-sdk-tests-in-zone.sh Australia/Sydney "AUS Eastern Standard Time"
         shell: bash
 
       - name: Run SDK tests west of UTC
+        if: matrix.clients
         run: scripts/ci-sdk-tests-in-zone.sh America/Los_Angeles "Pacific Standard Time"
         shell: bash
 
@@ -369,16 +403,19 @@ jobs:
       # quietly stop applying while every other suite stayed green. Windows is
       # the platform that matters.
       - name: Run test-path-filter guard
+        if: matrix.clients
         run: bun run test:scripts
         shell: bash
 
       # The skills package copies a directory tree and resolves it back by
       # path, so it is exactly the kind of code that breaks on Windows only.
       - name: Run skills package tests
+        if: matrix.clients
         run: bun run --cwd packages/skills test
         shell: bash
 
       - name: Run example package tests
+        if: matrix.clients
         run: scripts/ci-example-tests.sh
         shell: bash
 
@@ -387,64 +424,20 @@ jobs:
       # pretest builds the skills package first, so the skillsDir it copies from
       # exists.
       - name: Run create-malloy-package tests
+        if: matrix.clients
         run: bun run --cwd packages/create-malloy-package test
         shell: bash
 
       - name: Run CLI tests
+        if: matrix.clients
         run: bun run test:cli
         shell: bash
-
-  cross_platform_server:
-    name: "Platform: (${{ matrix.os }}) server (${{ matrix.shard }}/${{ matrix.of }})"
-    if: inputs.macos_windows
-    # Shard counts from measured runs: a Windows runner took about 45
-    # minutes of server tests in all, a macOS one about 20. Each shard runs
-    # its share of all three layers side by side, so aim each at about ten
-    # minutes of tests behind its two to four minutes of setup. Fewer macOS
-    # jobs also matter on their own: the free plan runs five macOS jobs at a
-    # time across the organization, and GitHub's macOS capacity is the
-    # scarcer.
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: windows-latest, shard: 1, of: 4 }
-          - { os: windows-latest, shard: 2, of: 4 }
-          - { os: windows-latest, shard: 3, of: 4 }
-          - { os: windows-latest, shard: 4, of: 4 }
-          - { os: macos-latest, shard: 1, of: 2 }
-          - { os: macos-latest, shard: 2, of: 2 }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-
-    steps:
-      - name: Configure Temp Directory (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $TEMP_DIR = "$env:WINDOWS_USERPROFILE\Temp"
-          New-Item -ItemType Directory -Force -Path $TEMP_DIR | Out-Null
-          "TEMP=$TEMP_DIR" >> $env:GITHUB_ENV
-          "TMP=$TEMP_DIR"  >> $env:GITHUB_ENV
-
-      - name: Disable Windows Defender (Windows)
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: Set-MpPreference -DisableRealtimeMonitoring $true
-
-      - uses: actions/checkout@v4
-        with:
-          submodules: "true"
-
-      - uses: ./.github/actions/setup-workspace
-        with:
-          restore-cache: ${{ inputs.restore_cache }}
 
       # Prints what the D: profile above relies on, so a slow extension LOAD
       # can be told apart from extensions that landed on C: or a Defender that
       # is still scanning. Reports only; it never fails the job.
       - name: Report DuckDB extension location and Defender state (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.shard
         shell: pwsh
         run: |
           Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, IsTamperProtected, AMRunningMode | Format-List
@@ -478,6 +471,7 @@ jobs:
       # are printed once all three have finished, so the outputs do not
       # interleave; the step fails if any suite does.
       - name: Run unit, component and integration tests
+        if: ${{ !cancelled() && matrix.shard && steps.setup.outcome == 'success' }}
         env:
           USERPROFILE: ${{ runner.os == 'Windows' && env.WINDOWS_USERPROFILE || '' }}
           SHARD: ${{ matrix.shard }}/${{ matrix.of }}
@@ -527,8 +521,7 @@ jobs:
     name: "Platform: (macOS, Windows)"
     if: ${{ !cancelled() && inputs.macos_windows }}
     needs:
-      - cross_platform_clients
-      - cross_platform_server
+      - cross_platform
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
