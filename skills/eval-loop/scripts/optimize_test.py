@@ -324,7 +324,7 @@ class SearchFirstOptimizeTest(SearchOptimizeBase):
 
 class SearchBeforeAnswersOptimizeTest(SearchOptimizeBase):
     """Unattended, with nobody to give a reason: an edit R measure stops before its answer run, because the
-    searches already sent do not reach a field it added, is undone for free, and the stop is its note."""
+    searches already sent do not reach a field it added, is undone with no answer run, and the stop is its note."""
 
     def test_an_edit_the_stored_searches_do_not_reach_is_undone_and_the_run_goes_on(self):
         from boxes import propose_rules
@@ -341,7 +341,7 @@ class SearchBeforeAnswersOptimizeTest(SearchOptimizeBase):
         with mock.patch.object(optimize, "check", check):
             self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
         st = self.state()
-        self.assertIn("stopped before its answer run, for free", self.err)
+        self.assertIn("stopped before its answer run, with none paid for", self.err)
         # The answer edit was rejected, with the stop as its note, and no answer run was paid for it.
         c3 = st["candidates"]["3"]
         self.assertEqual(c3["last"], "dropped")
@@ -359,7 +359,7 @@ class SearchBeforeAnswersOptimizeTest(SearchOptimizeBase):
         with mock.patch.object(optimize, "check", check):
             self.assertNotEqual(self.optimize(), optimize.EXIT_DONE)
         self.assertIn("stopped on a refusal: Refused: something else went wrong.", self.err)
-        self.assertNotIn("stopped before its answer run, for free", self.err)
+        self.assertNotIn("stopped before its answer run, with none paid for", self.err)
 
 
 class ModelReadingOptimizeTest(SearchOptimizeBase):
@@ -425,9 +425,9 @@ class SearchRetryOptimizeTest(SearchOptimizeBase):
         # The third call came after the bar was reached, still in the search phase. The fifth asks for an
         # answer edit to stack on the edits kept at search; with none, their answer check runs alone.
         self.assertEqual([r["phase"] for r in calls], ["search"] * 4 + ["answer"])
-        # A finding is open while the latest search check raises it: the kept region edit made the first
-        # search return the region, which closed its finding and left the city's.
-        self.assertEqual([len(r["show"]["phase"]["open"]) for r in calls[:4]], [2, 2, 1, 1])
+        # A question is open while the first search does not find it and no change aims at it: the kept
+        # region edit made the first search find q1 and q2, and left q3.
+        self.assertEqual([r["show"]["phase"]["open"] for r in calls[:4]], [["q1", "q2", "q3"]] * 2 + [["q3"]] * 2)
         self.assertIn("gain reached", calls[2]["show"]["search"])
         self.assertEqual([st["candidates"][n]["search"]["result"] for n in "1234"],
                          ["dropped", "kept", "dropped", "kept"])
@@ -457,6 +457,69 @@ class SearchRetryOptimizeTest(SearchOptimizeBase):
         row = next(r for r in self.rows("opt_candidate__") if r["candidate_id"] == f"{wf}_c1")
         self.assertEqual((row["gates"], row["why"]), ("search_open", "nothing else"))
         self.assertEqual(self.state()["confirmed"], [f"{wf}_c1"])
+
+
+class SearchClimbOptimizeTest(SearchOptimizeBase):
+    """Unattended, the search phase is driven over the questions the first search did not find, by cause:
+    each call hands the conductor the questions that share a cause, the cause and the kinds of edit that
+    act on it. It goes on until every such question is found, the phase is stalled, or the budget is
+    reached, and only then is the answer phase started."""
+    NEED = SearchRetryOptimizeTest.NEED
+
+    def setUp(self):
+        super().setUp()
+        self.fake.base_verdicts = {"q2": "no_match"}
+        self.fake.edit_verdicts = {}
+        self.edits = [("bad", ["q1"], {}), ("region", ["q1", "q2"], {}), ("bad", ["q3"], {}), ("candidate", ["q3"], {})]
+
+    def test_each_search_call_names_the_questions_their_cause_and_the_kinds_of_edit(self):
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        calls = [r for r in self.agent_calls if r.get("task") == "candidate"]
+        first = calls[0]
+        self.assertEqual(first["phase"], "search")
+        self.assertEqual((first["aim"]["cause"], first["aim"]["qids"], first["aim"]["kinds"]),
+                         ("no_trace", ["q1", "q2", "q3"], "describe|index"))
+        self.assertIn("the words people search with", first["aim"]["moves"])
+        self.assertEqual([(x["qid"], x["outcome"], x["state"]) for x in first["not_found_first"]],
+                         [("q1", "never", "open"), ("q2", "never", "open"), ("q3", "never", "open")])
+        self.assertEqual(first["not_found_first"][0]["causes"][0]["cause"], "no_trace")
+        # After the region's edit was kept, only the city's question is left to aim at.
+        self.assertEqual([r["aim"]["qids"] for r in calls[:4]], [["q1", "q2", "q3"]] * 2 + [["q3"]] * 2)
+        # The answer phase's call names no search aim.
+        self.assertIsNone(calls[4].get("aim"))
+        # The run's summary holds both headline numbers, at the start and at the end.
+        got = json.loads((self.out / "optimize.json").read_text())
+        self.assertEqual((got["headline"]["search"]["start"]["found"], got["headline"]["search"]["now"]["found"],
+                          got["headline"]["search"]["now"]["of"]), (7, 10, 10))
+        self.assertEqual(got["headline"]["answers"]["start"]["of"], 10)
+
+    def test_two_changes_in_a_row_that_helped_no_question_stall_the_phase_and_the_answer_phase_starts(self):
+        self.edits = [("bad", ["q1"], {}), ("bad", ["q3"], {})]
+        self.assertEqual(self.optimize(), optimize.EXIT_DONE, self.err)
+        calls = [r for r in self.agent_calls if r.get("task") == "candidate"]
+        self.assertEqual([r["phase"] for r in calls], ["search", "search", "answer"])
+        self.assertIn("the search phase ended: stalled: 2 changes in a row gave no question a better search outcome",
+                      self.err)
+        self.assertIn("what is left, by cause: no_trace 3 (q1, q2, q3)", self.err)
+        # Nothing was kept at search, and no reason was asked of anyone to leave it.
+        self.assertEqual([c["last"] for c in self.state()["candidates"].values()], ["dropped", "dropped"])
+        self.assertEqual({r["gates"] for r in self.rows("opt_candidate__")}, {""})
+
+    def test_the_search_phase_stops_when_the_budget_is_reached(self):
+        import optimize as opt
+        spent = record.spent_usd
+        calls = {"n": 0}
+
+        def over_after_the_first_search_call(a, st):
+            done = sum(1 for r in self.agent_calls if r.get("task") == "candidate")
+            return 1000.0 if done >= 1 else spent(a, st)
+        record.spent_usd = over_after_the_first_search_call
+        try:
+            self.assertEqual(self.optimize(), opt.EXIT_BUDGET, self.err)
+        finally:
+            record.spent_usd = spent
+        self.assertEqual(sum(1 for r in self.agent_calls if r.get("task") == "candidate"), 1)
+        self.assertIn("the budget is reached, so no more search changes are tried", self.err)
 
 
 class OptimizeTest(OptimizeBase):

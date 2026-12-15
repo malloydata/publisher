@@ -175,8 +175,8 @@ how you follow it.
 
 ### The curate edit: publish only what people should query
 
-Make it when `R show` names a search finding "only on a copy that gives
-another answer". The package publishes a source built on another published
+Make it when `R show` names the cause `copy_gives_another_answer`: a field
+came back only on a copy of its source that gives another answer. The package publishes a source built on another published
 source (a report's or a data app's `source: tiles is orders extend { ... }`),
 search returns its copy of a field of `orders`, and the same query gives
 another value there. A copy that gives the same value is no finding: it is

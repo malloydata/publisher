@@ -3259,7 +3259,7 @@ export function searchBarLine() {
 /** How far the loop goes at the search check, from its limits. */
 export function searchLimitLine() {
   const r = searchRules()
-  return `It tries up to ${plural(r.max_candidates, 'change')} this way, and stops after ${r.dropped_in_a_row} dropped in a row.`
+  return `It tries up to ${plural(r.max_candidates, 'change')} this way, and stops after ${r.no_gain_in_a_row} in a row that gave no question a better search outcome.`
 }
 /** What the search check cannot see. */
 export const SEARCH_STALE = 'The searches are the ones the agent sent in its last answer run. After a rename an agent may search differently, so a change is kept for good only when an answer check keeps it.'

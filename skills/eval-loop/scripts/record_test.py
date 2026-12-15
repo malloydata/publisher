@@ -3160,15 +3160,22 @@ class SearchFirstTest(Base):
         self.assertIn("a dimension declared for it", region)
         self.assertNotIn("the next to aim an edit at", region)
         self.assertNotIn("a description can move it", region)
-        self.assertEqual(len(json.loads(self.R("show", "--json")[1])["phase"]["open"]), 2)
+        # What holds the search phase open is the questions: the four the first search did not find.
+        rep = json.loads(self.R("show", "--json")[1])
+        self.assertEqual(rep["phase"]["open"], ["q0", "q1", "q2", "q3"])
+        # The next step aims at the field a description can move, and names that kind of edit.
+        self.assertIn("by cause: no_trace (a search of its kind was sent and it did not come back; the check "
+                      "holds no trace of why), 1 question(s): R candidate --targets q3", rep["phase"]["next"])
         # With only the column left, the next step is a structure edit or the end of the phase, said as such.
         (repo / "m.malloy").write_text("source: s is t extend {\n  measure: total is amount.sum()\n}\n")
         shown = self.R("show")[1]
         self.assertNotIn("the next to aim an edit at", shown)
         self.assertIn("no description edit moves an open finding: this one first, by a structure edit, or end the "
                       "search phase with --why", shown)
-        self.assertIn("next: no description edit moves an open search finding", shown)
-        self.assertIn("--edit-kind structure (aimed at", shown)
+        self.assertIn("next: a search change for the questions the first search did not find, by cause: no_trace",
+                      shown)
+        self.assertIn("--edit-kind structure (what moves it: a description does not move it as the model stands",
+                      shown)
 
     def test_a_model_versions_fields_are_read_under_whichever_subject_holds_them(self):
         """An answer run's Subject and the search check's pin of the same model are two Subjects, and the
@@ -3199,8 +3206,8 @@ class SearchFirstTest(Base):
         with mock.patch.object(record, "LIST_SHOWN", 1), mock.patch.object(record.cut_list, "__defaults__", (1,)):
             said = self.refused("candidate", "--targets", "q4", "--title", "a guide", "--skip-search",
                                 "a guide, which search cannot see")
-        self.assertIn("2 search finding(s) search can test are open (", said)
-        self.assertIn(", and 1 more: R show lists every one)", said)
+        self.assertIn("4 question(s) the first search did not find are open (q0 (no_trace), and 3 more: R show lists "
+                      "every one)", said)
 
     def test_every_run_r_starts_is_told_it_is_one_step_of_a_workflow(self):
         """Paid run 8, item 15: each R measure ended with commands the workflow says not to run. A run R
@@ -3609,13 +3616,15 @@ class SearchFirstTest(Base):
                                                           {"target_type": "dimension", "search_text": "region q0"}])
         # The answerer asked for the region and the city, and search did not return them: two findings search can test.
         self.assertEqual({(r["cause"], r["owner"]) for r in self.rows("opt_finding__")}, {("no_trace", "model")})
-        self.assertIn("phase: search. Next: a search edit for an open search finding", self.err)
+        self.assertIn("phase: search. Next: a search change for the questions the first search did not find, by "
+                      "cause: no_trace", self.err)
         # What the check cost is said with it, and again in R show (below): no answer run, and the model calls
         # the answers reported (this fake server reports none).
         self.assertIn("what it cost: no answer run was paid for this check; its answers did not say how many model "
                       "calls the server made", self.err)
-        # The command is whole: the targets are the finding's questions.
-        self.assertIn('R candidate --targets q0,q1,q2 --title "<what the edit does>"', self.err)
+        # The command is whole: the targets are the questions that share the cause and its kind of edit.
+        self.assertIn('R candidate --targets q0,q1,q2,q3 --title "<what the edit does>" --edit-kind describe|index',
+                      self.err)
         self.assertIn("the base's search check is measured", self.refused("measure", "--search"))
         self.assertIn("  what it cost: no answer run was paid for this check", self.R("show")[1])
 
@@ -3659,8 +3668,9 @@ class SearchFirstTest(Base):
         self.assertEqual([(r["rule"], r["reason"]) for r in kept], [("search_check_keep", "search_rule_held")])
         self.assertEqual([r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "kept"],
                          ["search_rule_held"])
-        # The bar does not end the search phase: the city's finding is open, as c1, aimed at it, was dropped.
-        self.assertIn("phase: search. Next: a search edit for an open search finding", self.err)
+        # The bar does not end the search phase: q3 is still not found, and open, as c1, aimed at it, was dropped.
+        self.assertIn("phase: search. Next: a search change for the questions the first search did not find, by "
+                      "cause: no_trace", self.err)
         self.assertEqual(self.phase()["phase"], "search")
         # The evidence's command is whole: the record is R's out folder, and it runs.
         shown = self.R("show")[1]
@@ -3687,15 +3697,16 @@ class SearchFirstTest(Base):
         ran = subprocess.run(shlex.split(cmd[1]), capture_output=True, text=True)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         waits = json.loads(self.R("show", "--json")[1])["waiting_for"]
-        self.assertIn("a search edit for an open search finding", waits[0])
+        self.assertIn("a search change for the questions the first search did not find, by cause: no_trace", waits[0])
         # Every question was right on every try of the base check, so ending the phase early offers the answer
         # check of the kept edits alone, as the command that works: R measure asks for a reason.
         self.assertEqual(f'or, to end the search phase now, no question is left to fix: the answer check of the '
                          f'edits kept at search alone ({wf}_c2): R measure --why "<why the search phase ends with '
-                         f'search findings open>", R measure, R check, R decide', waits[1])
+                         f'questions the first search did not find>", R measure, R check, R decide', waits[1])
         # Nor does an edit search cannot test go first, unless the conductor says why.
         said = self.refused("candidate", "--targets", "q3", "--title", "x", "--skip-search", "built wrong")
-        self.assertIn("the search phase is open: 1 search finding(s)", said)
+        self.assertIn("the search phase is open, and this candidate ends it. 1 question(s) the first search did not "
+                      "find are open (q3 (no_trace))", said)
         self.assertIn('--why "<the reason>"', said)
         # A second wording aimed at the city's finding: no --why, and kept for free.
         self.served = "good"
@@ -3769,7 +3780,8 @@ class SearchFirstTest(Base):
         self.assertEqual(self.phase()["phase"], "search")
         waits = json.loads(self.R("show", "--json")[1])["waiting_for"]
         self.assertEqual(len(waits), 3, waits)
-        self.assertTrue(waits[0].startswith("a search edit for an open search finding"), waits[0])
+        self.assertTrue(waits[0].startswith("a search change for the questions the first search did not find, by "
+                                            "cause: no_trace"), waits[0])
         self.assertIn("R candidate --targets q3 --title", waits[0])
         self.assertIn(f"or, to end the search phase now, diagnose check 1, once: R exec -- EVAL diagnose --set "
                       f"{self.set} --run", waits[1])
@@ -3777,7 +3789,7 @@ class SearchFirstTest(Base):
         # search can see, opened while the search phase is open, says so.
         self.assertEqual(f'then one answer candidate, a target per failing question, stacked on the edits kept at '
                          f'search ({wf}_c1), whose answer check it is too: R candidate --why "<why the search phase '
-                         f'ends with search findings open>" --targets q3 --title "<what the edits do>" --edit-kind '
+                         f'ends with questions the first search did not find>" --targets q3 --title "<what the edits do>" --edit-kind '
                          f'<describe|structure|define|curate|index> (a define edit: --attested-by "<who or what '
                          f'says so>") (an edit that changes only a guide or a convention: --skip-search "<why '
                          f'search cannot see it>"), edit, R measure (an edit that changed the model\'s fields is '
@@ -4013,12 +4025,12 @@ class SearchFirstTest(Base):
         self.assertEqual(self.first_next(), "the search check of the base: R measure --search")
         # 2.1, the search phase: a search edit for each open finding, each checked with no answer run paid for.
         self.R("measure", "--search")
-        self.assertTrue(self.first_next().startswith("a search edit for an open search finding"))
+        self.assertTrue(self.first_next().startswith("a search change for the questions the first search did not find"))
         self.R("candidate", "--targets", "q0,q1,q2", "--title", "region")
         self.assertEqual(self.first_next(), f"{wf}_c1: its search check, no answer run paid for (R measure --search)")
         self.served = "good"
         self.R("measure", "--search")
-        self.assertTrue(self.first_next().startswith("a search edit for an open search finding"))
+        self.assertTrue(self.first_next().startswith("a search change for the questions the first search did not find"))
         self.R("candidate", "--targets", "q3", "--title", "city")
         self.served = "best"
         self.R("measure", "--search")
@@ -4254,8 +4266,9 @@ class SearchFirstTest(Base):
         self.R("measure", "--search")
         # It used to open at once and go to its answer check while search findings were open.
         said = self.refused("candidate", "--targets", "q4", "--title", "t", "--skip-search", "the agent never asked")
-        self.assertIn("the search phase is open: 2 search finding(s) search can test are open", said)
-        self.assertIn("try them first: R candidate aimed at one, without --skip-search", said)
+        self.assertIn("the search phase is open, and this candidate ends it. 4 question(s) the first search did not "
+                      "find are open (q0 (no_trace), q1 (no_trace), q2 (no_trace), q3 (no_trace))", said)
+        self.assertIn("try them first: R candidate aimed at them, without --skip-search", said)
         self.assertEqual(len(self.rows("opt_candidate__")), 0)
         # The conductor judges them not worth trying: past the gate with its reason, which is stored.
         self.R("candidate", "--targets", "q4", "--title", "t", "--skip-search", "the agent never asked",
@@ -4289,17 +4302,16 @@ class SearchFirstTest(Base):
         # The answer check would end the search phase with the city's finding open: it asks why, and names it.
         paid = len(self.answer_runs())
         said = self.refused("measure")
-        self.assertIn(f"the answer check of the kept edits ({wf}_c1) ends the search phase, and 1 search "
-                      f"finding(s) search can test are open", said)
-        self.assertIn("no_trace", said)
-        self.assertIn('try them first: R candidate aimed at one, edit, R measure --search; or, with a strong reason to go '
-                      'ahead, --why "<the reason>"', said)
+        self.assertIn(f"the answer check of the kept edits ({wf}_c1) ends the search phase. 1 question(s) the first "
+                      f"search did not find are open (q3 (no_trace))", said)
+        self.assertIn('try them first: R candidate aimed at them, edit, R measure --search; or, with a strong reason to '
+                      'go ahead, --why "<the reason>"', said)
         self.assertEqual(len(self.answer_runs()), paid)
         self.assertEqual(self.rows("opt_candidate__")[0]["gates"], "")
         # With a reason it goes on, and the reason is stored on the row of the candidate it confirms.
         self.assertEqual(self.R("measure", "--why", "the city is not in any table")[0], 0)
-        self.assertIn("going past a gate (the answer check of the kept edits, while search findings were open)",
-                      self.err)
+        self.assertIn("going past a gate (the answer check of the kept edits, while a question the first search did "
+                      "not find was open)", self.err)
         self.assertEqual(len(self.answer_runs()), paid + 1)
         row = self.rows("opt_candidate__")[0]
         self.assertEqual((row["candidate_id"], row["gates"], row["why"]),
@@ -4313,16 +4325,17 @@ class SearchFirstTest(Base):
         self.baseline()
         self.R("measure", "--search")
         saved = dict(search_loop.SETTINGS)
-        search_loop.SETTINGS["dropped_in_a_row"] = 1
+        search_loop.SETTINGS["no_gain_in_a_row"] = 1
         try:
             self.R("candidate", "--targets", "q3", "--title", "bad")
             self.served = "bad"
             self.R("measure", "--search")
-            self.assertIn("phase: answer (1 dropped in a row", self.err)
+            self.assertIn("phase: answer (stalled: 1 changes in a row gave no question a better search outcome",
+                          self.err)
             # Every question was right on every try of the base check: nothing is left to fix.
             self.assertIn("Next: undo the edit, then every working question is right on every try of check 1, the "
                           "newest of the current model: R end", self.err)
-            # The region is open, but the phase ended: an edit search cannot test opens with no reason.
+            # Questions are still not found, but the phase is stalled: an edit search cannot test opens with no reason.
             self.served = "base"
             self.R("candidate", "--targets", "q0", "--title", "t", "--skip-search", "built wrong")
             self.assertEqual(self.rows("opt_candidate__")[-1]["gates"], "")
@@ -4330,21 +4343,28 @@ class SearchFirstTest(Base):
             search_loop.SETTINGS.clear()
             search_loop.SETTINGS.update(saved)
 
-    def test_a_finding_whose_edits_were_dropped_stays_open_until_the_stop_rule(self):
+    def test_a_question_whose_changes_were_dropped_stays_open_until_the_phase_is_stalled(self):
         self.baseline()
         self.R("measure", "--search")
-        for n, (targets, served) in enumerate([("q3", "bad"), ("q0", "bad"), ("q3", "bad")], 1):
+        for n, (targets, served) in enumerate([("q3", "bad"), ("q3", "bad")], 1):
             self.served = "base"
-            # The third aims at the city's finding again: no --why.
+            # The second aims at q3 again: no --why.
             self.R("candidate", "--targets", targets, "--title", f"bad {n}")
             self.assertEqual(self.rows("opt_candidate__")[-1]["gates"], "")
             self.served = served
             self.R("measure", "--search")
-            if n == 2:
-                # Both findings were tried and dropped: both stay open, so the phase does too.
-                self.assertEqual((self.phase()["phase"], len(self.phase()["open"])), ("search", 2))
-        self.assertIn("phase: answer (3 dropped in a row", self.err)
-        self.assertEqual(len(self.phase()["open"]), 2)
+            if n == 1:
+                # One change that helped no question: the four questions stay open, so the phase does too.
+                self.assertEqual((self.phase()["phase"], len(self.phase()["open"])), ("search", 4))
+        # Two in a row gave no question a better search outcome: the phase is stalled, and R show says so
+        # with what is left, by cause.
+        self.assertIn("phase: answer (stalled: 2 changes in a row gave no question a better search outcome",
+                      self.err)
+        self.assertEqual(len(self.phase()["open"]), 4)
+        shown = self.R("show")[1]
+        self.assertIn("the search phase is stalled: 2 changes in a row gave no question a better search outcome",
+                      shown)
+        self.assertIn("What is left, by cause: no_trace 4 (q0, q1, q2, q3)", shown)
         # Nothing was kept, so there is no answer check of search edits: an answer candidate measures at once.
         self.served = "base"
         self.R("candidate", "--targets", "q0", "--title", "a definition")
@@ -4372,7 +4392,7 @@ class SearchFirstTest(Base):
         self.served = "bad"
         self.R("measure", "--search")
         before_phase = self.phase()
-        self.assertEqual((before_phase["phase"], len(before_phase["open"])), ("search", 2))
+        self.assertEqual((before_phase["phase"], len(before_phase["open"])), ("search", 4))
         self.served = "base"
         self.R("candidate", "--targets", "q0,q1,q2", "--title", "good")
         self.served = "good"

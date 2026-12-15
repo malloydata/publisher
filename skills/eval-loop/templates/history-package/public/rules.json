@@ -207,7 +207,7 @@
   "repeated_edit": "an edit that repeats one already dropped",
   "right_target": "a target an earlier kept edit aimed at, which the base now gets right on every try",
   "search_first": "an edit search cannot test, before the search phase ended",
-  "search_open": "the answer check of the kept edits, while search findings were open",
+  "search_open": "the answer check of the kept edits, while a question the first search did not find was open",
   "search_unreached": "an edit whose new route the searches already sent do not reach",
   "source_missing": "a define edit that names no attested source, flagged for a person",
   "unkept_model": "a base replay of a model other than the one this run keeps"
@@ -588,11 +588,16 @@
    "target_limit": "it was picked for this target, and the response left it out: a target returns 8 fields at most, over every source",
    "top_hits": "with no model picking, the response serves only the top 2 measures and top 5 dimensions of a target, counted over every kept source, and this field ranked below them"
   },
-  "dropped_in_a_row": 3,
   "found": [
    "first_search"
   ],
   "max_candidates": 10,
+  "no_gain_in_a_row": 2,
+  "not_found_first_states": {
+   "aimed": "an open or a kept change aims at it",
+   "left": "left: no cause of it is one a search change can act on, or the search phase was ended with a written reason",
+   "open": "open: no change aims at it, and nothing says why it is left"
+  },
   "outcome_order": [
    "first_search",
    "later_search",

@@ -10,6 +10,8 @@ A loop stops at the first of these that holds (`stops`):
 
   candidates   the most candidates it may try (its budget of tries)
   dropped      this many candidates dropped in a row
+  no_gain      this many changes in a row gave no question a better search
+               outcome (the search loop's: it is stalled)
   cost         the money spent reached its cap
   nothing_left no open finding the model owns is left to aim at
   gain         the gain the paid answer check needs was reached (the
@@ -36,11 +38,11 @@ MAX_CANDIDATES = 3
 # the reruns), and the drops in a row after which it stops.
 ROUTINE_MAX_EDITS = 1
 ROUTINE_MAX_DROPPED_IN_A_ROW = 3
-# The search loop (the search-first design, "Decided"): up to ten candidates,
-# stop early after three dropped in a row. The bar: the share of working
-# items search finds rose by at least five points and two items with no found
+# The search loop (the search-first design, "Decided"; the owner's goal of 2026-12-15): up to ten
+# candidates, and stalled after two changes in a row that gave no question a better search outcome. The
+# bar: the share of working items search finds rose by at least five points and two items with no found
 # item lost. It is reported; it does not end the search phase (search_phase).
-SEARCH = {"max_candidates": 10, "dropped_in_a_row": 3, "gain_points": 5.0, "gain_items": 2}
+SEARCH = {"max_candidates": 10, "no_gain_in_a_row": 2, "gain_points": 5.0, "gain_items": 2}
 
 
 
@@ -83,36 +85,103 @@ APP_PHASES = {"start": {"label": "Before any change",
                                   "paid for by an answer check"}}
 
 
-def search_phase(*, open_loop: bool, next_step: str, next_why: str, open_findings: int, ended: str,
+# ------------------------------------------------------------ the questions the first search did not find
+# THE SEARCH PHASE'S WORK (the owner's goal, 2026-12-15): the phase keeps going while a working question
+# is not found by the first search. One try's search outcome is how that try got the fields its answer
+# reads (score_rules.search_outcome); a question stands on the worst search outcome of its stored
+# tries. The work is every working question that has a route and whose worst search outcome is not
+# "found by the first search", on the newest search check of the model as it stands (`not_found_first`).
+# Each is in one of three states:
+NOT_FOUND_FIRST_STATES = {
+    "aimed": "an open or a kept change aims at it",
+    "left": "left: no cause of it is one a search change can act on, or the search phase was ended with a "
+            "written reason",
+    "open": "open: no change aims at it, and nothing says why it is left",
+}
+
+
+def not_found_first(verdicts: Iterable[dict[str, Any]], working: Iterable[str]) -> list[dict[str, Any]]:
+    """The working questions the first search did not find, in the Scorecard's order: each has a route (its
+    status is a search outcome, not "no field to search for" and not "not judged") and its worst search
+    outcome over its stored tries is not found by the first search. `verdicts` are the items of the
+    newest search check of the model as it stands; a verdict's status is that worst outcome."""
+    from boxes import score_rules
+    work = set(working)
+    return [v for v in verdicts if v.get("qid") in work and v.get("status") in score_rules.SEARCH_OUTCOMES
+            and v.get("status") not in score_rules.SEARCH_FOUND]
+
+
+def not_found_first_state(*, aimed_by: Iterable[str], cannot: Iterable[str], reason: str = "") -> tuple[str, str]:
+    """(a NOT_FOUND_FIRST_STATES key, why) for one question the first search did not find.
+
+      aimed_by  the open or kept changes that aim at it
+      cannot    for each cause Diagnose named for it, why no search change acts on it
+                (diagnose_rules.search_fixable; "" when one can)
+      reason    the written reason the search phase was ended with ("" while it was not)
+
+    Aimed when a change aims at it. Left when it has a cause and none is one a search change can act on
+    (the rule's own words say why), or a reason was written. Open otherwise: a question nobody named a
+    cause for is open, never left by default."""
+    aimed, cannot = list(aimed_by), list(cannot)
+    if aimed:
+        return "aimed", f"{', '.join(aimed)} aim{'s' if len(aimed) == 1 else ''} at it"
+    if cannot and all(cannot):
+        return "left", "; ".join(dict.fromkeys(cannot))
+    if reason:
+        return "left", reason
+    return "open", ""
+
+
+def no_gain_in_a_row(gains: Iterable[int | None]) -> int:
+    """The changes in a row, at the end of `gains`, that gave no question a better search outcome. `gains`
+    holds, per change in the order decided, how many questions it gave one; None for a change left
+    undecided, which is tried and neither adds to the count nor resets it."""
+    n = 0
+    for g in gains:
+        if g is None:
+            continue
+        n = 0 if g else n + 1
+    return n
+
+
+def search_phase(*, open_loop: bool, next_step: str, next_why: str, not_found: int, not_left: int, ended: str,
                  reconfirm: int) -> tuple[str, str]:
     """(phase, why the search phase ended; "" while it is open).
 
-    The search phase stays open while a finding search can test is open,
-    whatever the gain: the bar only says whether the gain is reached. It
-    ends at the search loop's stop rule, when no such finding is left open,
-    or when the conductor ends it with a reason. Then the answer phase: edits
-    kept at search wait in it for the answer check that covers them, never
-    in a phase of their own.
+    The search phase stays open while a question the first search did not find is not left, whatever
+    the gain: the bar only says whether the gain is reached. It ends when the first search finds every
+    working question that has a route, when it is stalled (the search loop's stop rule holds, or every
+    question still not found is left), or when the conductor ends it with a reason. Then the answer
+    phase: edits kept at search wait in it for the answer check that covers them, never in a phase of
+    their own.
 
-      open_loop      the search loop still stands on its base: no answer check covered its kept edits
-      next_step      the loop's next (boxes/search_loop.account): go_on while its stop rule does not hold
-      next_why       its words
-      open_findings  search findings a search edit can act on (diagnose_rules.search_fixable) that the
-                     latest search check still raises for a working question
-      ended          why the conductor ended the search phase itself ("" when it did not)
-      reconfirm      edits reopened after a check dropped them with others, waiting for their own check"""
+      open_loop  the search loop still stands on its base: no answer check covered its kept edits
+      next_step  the loop's next (boxes/search_loop.account): go_on while its stop rule does not hold
+      next_why   its words
+      not_found  the working questions the first search did not find (not_found_first)
+      not_left   those of them not in the state `left` (not_found_first_state): open, or aimed at
+      ended      why the conductor ended the search phase itself ("" when it did not)
+      reconfirm  edits reopened after a check dropped them with others, waiting for their own check"""
     if reconfirm:
         return "confirm", "edits reopened after a check dropped them with others wait for their own answer check"
     if not open_loop:
         return "answer", "an answer check covered the edits kept at search"
-    if next_step == "go_on" and open_findings and not ended:
+    if next_step == "go_on" and not_left and not ended:
         return "search", ""
-    return "answer", (next_why if next_step != "go_on" else (ended or "no search finding a search edit can act on is left open"))
+    if next_step != "go_on":
+        return "answer", next_why
+    if ended:
+        return "answer", ended
+    if not not_found:
+        return "answer", "the first search finds every working question that has a route"
+    return "answer", (f"stalled: each of the {not_found} question{'s' if not_found != 1 else ''} the first search "
+                      f"did not find is left, with a cause no search change can act on")
 
 
 STOP_WORDS = {"all_right": "every working question was right on every try of the newest check",
               "candidates": "the most candidates it may try were tried",
               "dropped": "too many candidates were dropped in a row",
+              "no_gain": "too many changes in a row gave no question a better search outcome",
               "cost": "the money spent reached its cap",
               "nothing_left": "no open finding the model owns is left",
               "gain": "the gain the answer check needs was reached"}
@@ -138,15 +207,19 @@ def open_owned(findings: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def stops(*, tried: int, results: Iterable[str | None] = (), max_candidates: int | None = None,
           max_dropped: int | None = None, spent: float | None = None, cap: float | None = None,
-          findings: Iterable[dict[str, Any]] | None = None, gain_reached: bool = False) -> list[str]:
+          findings: Iterable[dict[str, Any]] | None = None, gain_reached: bool = False,
+          gains: Iterable[int | None] = (), max_no_gain: int | None = None) -> list[str]:
     """Every stop that holds now, as codes (STOP_WORDS), in the order above.
-    A limit given as None (or 0 for `max_dropped`) is not checked; with
-    `findings` None the findings are not readable here and not checked."""
+    A limit given as None (or 0 for `max_dropped` and `max_no_gain`) is not
+    checked; with `findings` None the findings are not readable here and not
+    checked. `gains` is no_gain_in_a_row's."""
     out = []
     if max_candidates is not None and tried >= max_candidates:
         out.append("candidates")
     if max_dropped and dropped_in_a_row(results) >= max_dropped:
         out.append("dropped")
+    if max_no_gain and no_gain_in_a_row(gains) >= max_no_gain:
+        out.append("no_gain")
     if cap is not None and spent is not None and spent >= cap:
         out.append("cost")
     if findings is not None and not open_owned(findings):

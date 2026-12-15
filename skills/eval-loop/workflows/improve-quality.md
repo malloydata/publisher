@@ -142,49 +142,51 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    `model` or `package-skill` is open.
 
    **The order.** `R show` names the phase and what comes next.
-   1. Search: only edits for findings a search edit can act on, each
-      checked by `R measure --search`. The phase aims at the questions
-      whose first search fell short: a try needed a second search or a
-      listing, or never got a field. `R show` names them, with the search
-      that fell short just before a listing and what it returned. A
-      question that needed a listing is the plainest sign of a search
-      failure worth fixing: the agent read a source's whole field list
-      because no search returned the field, and that does not scale to a
-      large package. A change is kept when a question's search outcome
-      got better and no question's got worse, whether or not the
-      questions it aimed at changed: if it helps, it is kept. A try's
-      search outcome is how it got its fields, from best to worst: the
-      first search, a later search, a listing, never. When none of its
-      aimed questions got better, the decision says so and it stays kept. The rule is Diagnose's
-      (`search_fixable` in `scripts/boxes/diagnose_rules.py`): not returned,
-      only under a sibling source, or only on a copy that gives another
-      answer, for a field some answerer searched for. `R show` lists any
-      other search finding as "search cannot fix this", with what would,
-      and says of every finding how many questions it still covers, what
-      moves it and which is next: one a description can move comes before
-      one it cannot. A published source built on another published source
-      is just another way to answer when the same query gives the golden's
-      value there: a field found on it is found. When it gives another
-      value, the field is a hazard and has its own finding. A query the
-      server could not be asked there is "not judged", never a miss. A joined
-      field that search returns only under its own source (`customers`, not
-      the source people query) is not moved by a description: declare a
-      dimension for it on the source people query. A column the model reads
-      and does not declare has no `#(doc)` and takes none: `R show` names
-      it as one, and what moves it is a dimension declared for it. A field
-      ranked below the field a search named word for word is no finding to
-      fix, and `R show` says so. When no description edit
-      can move a finding, end the phase with `--why` and say so
-      (`eval-improve`, "Four ways a doc edit backfires"). A finding stays open, and may be tried again in new words
-      with no `--why`, until the latest search check raises it for no
-      question. A kept edit that aimed at one of its questions does not close
-      it for the others: `R show` lists what each kept edit closed. Its questions are
-      targets. The phase ends at the search loop's stop rule or when no such
-      finding is open, not at the bar. Until then an answer candidate is
-      refused; `--why "<reason>"` ends the phase early, stored. A `define`
-      edit is an answer candidate by its kind. Any other kind is a search
-      candidate while the phase is open, unless `--skip-search "<why>"` says
-      search cannot see it (it changes only a guide or a convention).
+   1. Search: it goes on while a working question is not found by the
+      first search. The work is every working question that has a route
+      and whose worst search outcome over its stored tries is not "found by
+      the first search", on the newest search check of the model as it
+      stands (`not_found_first` in `scripts/boxes/loop_rules.py`). `R show`
+      lists each with its search outcome, the cause Diagnose named for each
+      field its first search lacked, with the row of the server's trace
+      that shows it, and its state: aimed at by an open or kept change;
+      left, when no cause of it is one a search change can act on (the
+      server's, or a fix the stored searches cannot show) or the phase was
+      ended with a written reason; or open. The causes are one list
+      (`SEARCH_CAUSES` in `scripts/boxes/diagnose_rules.py`; eval-diagnose,
+      "The cause of a search miss"), and each has one generic fix and kind
+      of edit (eval-improve, "The fix for each cause of a search miss").
+      `R show` names the next cause to aim at and its questions, as one
+      whole command. A question that needed a listing is the plainest sign
+      of a search failure worth fixing: the agent read a source's whole
+      field list because no search returned the field, and that does not
+      scale to a large package. Each change is checked by `R measure
+      --search`: kept when a question's search outcome got better and no
+      question's got worse, whether or not the questions it aimed at
+      changed: if it helps, it is kept. A try's search outcome is how it
+      got its fields, from best to worst: the first search, a later search,
+      a listing, never. When none of its aimed questions got better, the
+      decision says so and it stays kept. A published
+      source built on another published source is just another way to
+      answer when the same query gives the golden's value there: a field
+      found on it is found. When it gives another value, the field is a
+      hazard and has its own cause. A query the server could not be asked
+      there is "not judged", never a miss. A question whose change was
+      dropped stays open, and may be tried again in another way with no
+      `--why`. The phase ends when the first search finds every working
+      question that has a route, or when it is stalled: two changes in a
+      row gave no question a better search outcome, or every question left
+      is in the state left. `R show` then says so, with what is left by
+      cause. It does not end at the bar. Until then, leaving it (an answer
+      candidate, or the answer check of the kept edits) is refused while a
+      question is open; `--why "<reason>"` ends it early, stored, and the
+      questions still open are then left with that reason. With none open,
+      nobody is asked. A `define` edit is an answer candidate by its kind.
+      Any other kind is a search candidate while the phase is open, unless
+      `--skip-search "<why>"` says search cannot see it (it changes only a
+      guide or a convention). The count of questions the first search
+      found is a headline beside the count of right answers: `R show` and
+      `R end` say both, at the start of the run and now.
    2. Answer: diagnose once, then the edits that need an answer run (a
       missing definition, a convention, the agent's skills), stacked on the
       edits kept at search. An edit that changed the model's fields still
@@ -199,7 +201,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    An unattended conductor started by `optimize.py` does only the judgement
    in steps 2.1 and 2.3: it reads `R show`, chooses targets, writes the edit
    and replies with its prompt's JSON (not eval-improve's report, and no
-   ledger events). Lines marked (person-run) are commands the script runs for it.
+   ledger events). In the search phase its request names the questions to
+   aim at, by cause (`aim`), and the script goes on until the first search
+   finds every question, the phase is stalled, or the budget is reached. Lines marked (person-run) are commands the script runs for it.
 
    1. **Diagnose and choose.**
       - (person-run) Read the dropped candidates for this target (the
@@ -212,9 +216,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
         edit kept at search aimed at, and writes a finding `R candidate`
         accepts for each. It stays good until an edit is kept. A narrower
         call (`--only <qid>`) adds the finding for its question.
-      - Route by cause, by phase (above). A search the agent never asked,
-        or a wrong answer built from every field it needed, waits for the
-        answer phase.
+      - Route by cause, by phase (above). A field no search asked for,
+        with nothing served that it goes with (the agent's or the set's to
+        fix), a fix the stored searches cannot show, or a wrong answer
+        built from every field it needed, waits for the answer phase.
       - Choose from clusters owned by `model` or `package-skill`, and from
         `UNDEFINED-TERM` issues (define the term: a dimension, a filter, or a
         doc that names the default). Diagnose's owner decides, not the flip's
@@ -362,9 +367,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    yet (kept at search, or on `focus`) and no answer-phase candidate will
    cover: serve the copy with every kept edit and run `R measure`, `R
    measure`, `R check`, `R decide` (its rule: `concepts.md`, "Confirm
-   check"). While a search finding is still open, the first `R measure`
-   here is refused unless `--why "<why the search phase ends now>"`; the
-   reason is stored with the kept edit. A drop drops every kept candidate
+   check"). While a question the first search did not find is still open,
+   the first `R measure` here is refused unless `--why "<why the search
+   phase ends now>"`; the reason is stored with the kept edit. A drop drops every kept candidate
    and there is no pull request. When it dropped several, `R decide` says how
    to confirm them again in parts, each part its own confirm check. An INVALID
    confirm check decides nothing: measure again or stop and report. An

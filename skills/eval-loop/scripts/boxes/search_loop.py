@@ -3,7 +3,8 @@
 The owner's decisions (the search-first design, "Decided"):
 
 - Stop on a budget, not a target share: up to `max_candidates` candidates
-  tried, and stop early when `dropped_in_a_row` in a row are dropped.
+  tried, and stalled when `no_gain_in_a_row` changes in a row gave no
+  question a better search outcome.
 - An item is found when the first search of every stored try put every
   field of one route on one source (score_rules.SEARCH_FOUND, the one
   definition). The share is over the working items that have a route: an
@@ -78,12 +79,15 @@ def account(base: values.Scorecard, steps: list[tuple[values.Decision, values.Co
         if c.base_scorecard_id not in chain or c.instrument != base.instrument:
             continue
         tried.append({"candidate_id": d.candidate_id, "decision_id": d.id, "result": d.result, "reason": d.reason,
-                      "aims": list(d.aims), "candidate_scorecard_id": c.candidate_scorecard_id})
+                      "aims": list(d.aims), "candidate_scorecard_id": c.candidate_scorecard_id,
+                      # How many questions the change gave a better search outcome; None when it was
+                      # left undecided (loop_rules.no_gain_in_a_row).
+                      "better": None if d.result == "undecided" else sum(1 for i in c.items if i.get("moved") == "gained")})
         run[d.result] += 1
         if d.result == "kept":
             current = scorecards[c.candidate_scorecard_id]
             chain.add(current.id)
-    streak = loop_rules.dropped_in_a_row(s["result"] for s in tried)
+    streak = loop_rules.no_gain_in_a_row(s["better"] for s in tried)
     before, after = share(base, work), share(current, work)
     was, now = set(found(base, work)), set(found(current, work))
     gained, lost = sorted(now - was), sorted(was - now)
@@ -92,10 +96,11 @@ def account(base: values.Scorecard, steps: list[tuple[values.Decision, values.Co
         else round(100 * (after["share"] - before["share"]), 9)
     reached = loop_rules.search_gain_reached(before["found"], before["items"], after["found"], after["items"],
                                              len(lost), cfg)
-    codes = loop_rules.stops(tried=len(tried), results=[s["result"] for s in tried],
-                             max_candidates=cfg["max_candidates"], max_dropped=cfg["dropped_in_a_row"])
+    codes = loop_rules.stops(tried=len(tried), max_candidates=cfg["max_candidates"],
+                             gains=[s["better"] for s in tried], max_no_gain=cfg["no_gain_in_a_row"])
     ends = [{"candidates": f"{len(tried)} candidates tried, the budget",
-             "dropped": f"{streak} dropped in a row"}[k] for k in codes]
+             "no_gain": f"stalled: {streak} changes in a row gave no question a better search outcome"}[k]
+            for k in codes]
     if after["items"] and after["found"] == after["items"]:
         ends.append("the first search finds every working item that has a route")
     gain_words = (f"found share {'+' if (rise or 0) >= 0 else ''}{rise or 0:.1f} points, "
@@ -103,15 +108,16 @@ def account(base: values.Scorecard, steps: list[tuple[values.Decision, values.Co
                   f"+{cfg['gain_points']:g} points and +{cfg['gain_items']} items with none lost")
     if not ends:
         nxt = "go_on"
-        why = (f"try candidate {len(tried) + 1} of up to {cfg['max_candidates']}; {streak} dropped in a row "
-               f"(stop at {cfg['dropped_in_a_row']})" + (f"; the gain reached the bar ({gain_words})" if reached else ""))
+        why = (f"try candidate {len(tried) + 1} of up to {cfg['max_candidates']}; {streak} in a row gave no "
+               f"question a better search outcome (stalled at {cfg['no_gain_in_a_row']})"
+               + (f"; the gain reached the bar ({gain_words})" if reached else ""))
     elif reached:
         nxt, why = "answer_check", "; ".join([*ends, f"the gain reached the bar ({gain_words})"])
     else:
         nxt, why = "stop", "; ".join(ends) + f"; the gain did not reach the bar ({gain_words}), so report what is " \
                                              "still missed for a person"
     return {"base_scorecard_id": base.id, "current_scorecard_id": current.id, "round": len(tried) + 1,
-            "tried": len(tried), **run, "dropped_in_a_row": streak, "before": before, "after": after,
+            "tried": len(tried), **run, "no_gain_in_a_row": streak, "before": before, "after": after,
             "gained": gained, "lost": lost, "rise_points": rise, "gain_reached": reached, "next": nxt, "why": why,
             "settings": cfg, "steps": tried}
 
@@ -132,7 +138,8 @@ def account_lines(a: dict[str, Any]) -> list[str]:
     return [
         f"search loop on {a['base_scorecard_id']}: {a['tried']} candidate(s) tried of up to "
         f"{a['settings']['max_candidates']} ({a['kept']} kept, {a['dropped']} dropped, {a['undecided']} undecided); "
-        f"{a['dropped_in_a_row']} dropped in a row (stop at {a['settings']['dropped_in_a_row']})",
+        f"{a['no_gain_in_a_row']} in a row gave no question a better search outcome (stalled at "
+        f"{a['settings']['no_gain_in_a_row']})",
         f"found by the first search on every try: {b['found']} of {b['items']} working items that have a route "
         f"({pct(b['share'])}) before, {f['found']} of {f['items']} ({pct(f['share'])}) now on "
         f"{a['current_scorecard_id']}; gained {len(a['gained'])}"

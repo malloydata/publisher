@@ -188,14 +188,9 @@ finding and never names it, its searches or what came back.
 `boxes/diagnose_search.py` reads a Scorecard and its stored Measurement, and
 makes no call. A Finding is about a first search that fell short. For each try that needed a later search
 or a listing, or never got its fields, it names the cause of each field the first search lacked, and groups
-the items that share a field and a cause into one Finding:
-
-| Cause | Code | Owner |
-| --- | --- | --- |
-| not returned | NOT-RETURNED | model |
-| never asked (the first search sent no target of its kind) | NEVER-ASKED | agent-skill when the searches are an answer run's; dataset when the set's |
-| only under a sibling source | SCOPE | model |
-| only on a copy that gives another answer | SCOPE | model |
+the items that share a field and a cause into one Finding. The causes are one list
+(`diagnose_rules.SEARCH_CAUSES`; `framework.md` has the table), read from the server's own trace of the
+search. Each brings its code, its owner and the kinds of edit that act on it.
 
 Per item it gives the searches of the first call that could return the field, the first three
 hits of each, the same field on another source, and how the try got the field in the end. About the field itself:
@@ -208,17 +203,18 @@ before Pin kept the fields says "unknown".
 
 `boxes/search_loop.py` is the loop's accounting, as the owner decided it:
 
-- up to 10 candidates tried, stopping early at three dropped in a row;
+- up to 10 candidates tried, and stalled after two in a row that gave no
+  question a better search outcome;
 - an item is found when the first search of every stored try found it
   (`score_rules.SEARCH_FOUND`);
 - the bar: the found share of the working items that have a route rose by at
   least 5 points and 2 items, with none lost. It is reported; the search
-  phase runs on while a finding search can test is open;
+  phase runs on while a question the first search did not find is not left;
 - what is still missed is reported for a person.
 
 It reads the Decisions made on one base in order and follows each kept
 candidate. It decides nothing about a candidate. The four numbers are
-settings (`box.py loop --max-candidates --dropped-in-a-row --gain-points
+settings (`box.py loop --max-candidates --no-gain-in-a-row --gain-points
 --gain-items`). `box.py report` prints what the loop tried and the Findings
 still open, and `--json` writes the same as `recommendations.json`.
 

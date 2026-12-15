@@ -725,7 +725,9 @@ def _search_rules() -> dict[str, Any]:
             "causes": {k: {"words": v["words"], "owner": v["owner"], "fix": v["fix"]}
                        for k, v in diagnose_rules.SEARCH_CAUSES.items()},
             "max_candidates": loop_rules.SEARCH["max_candidates"],
-            "dropped_in_a_row": loop_rules.SEARCH["dropped_in_a_row"],
+            "no_gain_in_a_row": loop_rules.SEARCH["no_gain_in_a_row"],
+            # Where a question the first search did not find stands (loop_rules.NOT_FOUND_FIRST_STATES).
+            "not_found_first_states": dict(loop_rules.NOT_FOUND_FIRST_STATES),
             "found": list(score_rules.SEARCH_FOUND), "statuses": dict(score_rules.SEARCH_STATUS_WORDS),
             # The one measure of search (score_rules, "the search outcome"): each search outcome in words, best first,
             # the sentence a search number is said in, and how the searches were ranked.

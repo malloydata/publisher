@@ -527,8 +527,24 @@ def search_edit_words(cause: str | None, described: bool | None = None, declared
     c = SEARCH_CAUSES.get(cause or "")
     if c is None:
         return "an edit search can test"
-    kinds = " or ".join(c["edits"])
+    kinds = " or ".join(search_edit_kinds(cause, described, declared, joined))
     return c["fix"] + (f" (--edit-kind {kinds})" if kinds else "")
+
+
+def search_edit_kinds(cause: str | None, described: bool | None = None, declared: bool | None = None,
+                      joined: bool = True) -> tuple[str, ...]:
+    """The kinds of edit that move a search finding, by the same facts as search_edit_words, so the words
+    and the kinds agree: the cause's own (SEARCH_CAUSES), a structure edit for a column the model does not
+    declare, and for the same field served on another source a structure edit when it is reached
+    through a join, a describe or curate edit when not."""
+    if cause == "sibling_won":
+        return ("structure",) if joined else ("describe", "curate")
+    key = undescribed(described, declared) if cause in _DESCRIBED_CAUSES else ""
+    if key == "column":
+        return ("structure",)
+    if key == "unknown":
+        return ("describe", "structure")
+    return tuple((SEARCH_CAUSES.get(cause or "") or {}).get("edits") or ())
 
 
 def description_moves(cause: str | None, described: bool | None = None, declared: bool | None = None,

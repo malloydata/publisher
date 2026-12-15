@@ -224,6 +224,12 @@ class TheList(unittest.TestCase):
         self.assertEqual(d.search_edit_words("sibling_won", joined=False), d.SEARCH_EDIT_COPY)
         self.assertEqual(d.search_edit_words("ranked_below_cut", described=False, declared=False),
                          d.SEARCH_EDIT_UNDESCRIBED["column"])
+        # The kinds named are the ones the words name, by the same facts.
+        self.assertEqual(d.search_edit_kinds("ranked_below_cut", True, True), ("describe", "index"))
+        self.assertEqual(d.search_edit_kinds("ranked_below_cut", False, False), ("structure",))
+        self.assertEqual(d.search_edit_kinds("sibling_won", joined=True), ("structure",))
+        self.assertEqual(d.search_edit_kinds("sibling_won", joined=False), ("describe", "curate"))
+        self.assertEqual(d.search_edit_kinds("server_cut"), ())
         self.assertTrue(d.description_moves("ranked_below_cut", True, True))
         self.assertFalse(d.description_moves("never_asked", True, True))
         self.assertLess(d.search_edit_order("ranked_below_cut", True, True), d.search_edit_order("never_asked", True, True))

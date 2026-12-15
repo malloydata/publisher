@@ -12,15 +12,23 @@ can run:
    on the model it starts from; never again after a kept edit);
 2. the baseline check (R measure answers voided answers again itself), the
    repair of every golden the judge doubted, and the judge check;
-3. the free search check of the base (`R measure --search`), then the
-   candidates: edits search can test, each checked by search for free; then
-   diagnose, and edits that need an answer run, stacked on the ones kept at
-   search, which R measures and `R decide` decides, running the reruns it
-   needs and repairing doubted goldens itself. That answer check covers the
-   edits kept at search too. The conductor agent chooses and writes each
-   edit; one it marks as not testable by search is held for the answer
-   phase. A candidate rejected on a golden repaired since is reopened and
-   decided again;
+3. the search check of the base (`R measure --search`: no answer run is
+   paid for), then the
+   search phase: it goes on while a working question is not found by the
+   first search. Each pass hands the conductor the questions that share one
+   cause, the cause and the kinds of edit that act on it
+   (record.next_search_aim), and its edit is checked by search, with no
+   answer run. The
+   phase ends when the first search finds every question that has a route,
+   when it is stalled (two changes in a row gave no question a better search
+   outcome, or every question left has a cause no search change can act on),
+   or at the budget. Only then diagnose, and the edits that need an answer
+   run, stacked on the ones kept at search, which R measures and `R decide`
+   decides, running the reruns it needs and repairing doubted goldens
+   itself. That answer check covers the edits kept at search too. The
+   conductor agent chooses and writes each edit; one it marks as not
+   testable by search is held for the answer phase. A candidate rejected on
+   a golden repaired since is reopened and decided again;
 4. the answer check of kept edits no answer check covered (the edits kept
    at search, when no answer edit was made), `R end` and `R push`;
 5. `R publish-recording`, when a history package is named.
@@ -309,7 +317,7 @@ def decide(run: Run, cid: str) -> str:
 
 
 def search_base(run: Run) -> bool:
-    """The free search check of the base (R measure --search): True when
+    """The search check of the base (R measure --search; no answer run is paid for): True when
     the loop can check each edit by search first."""
     refused = run.try_R("measure", "--search")
     if refused:
@@ -319,7 +327,7 @@ def search_base(run: Run) -> bool:
 
 
 def after_search(run: Run, cid: str) -> None:
-    """An edit's free search check: no answer run starts for it. A dropped or
+    """An edit's search check: no answer run starts for it. A dropped or
     undecided edit is undone when its lifecycle ends (proposed_edit)."""
     refused = run.try_R("measure", "--search")
     st = run.st()
@@ -328,7 +336,7 @@ def after_search(run: Run, cid: str) -> None:
         run.say(f"{cid}: the search check was refused ({refused.splitlines()[0][:200]})")
         run.R("reject", "--reason", "other", "--note", refused[:500])
         return
-    run.say(f"{cid}: {(c.get('search') or {}).get('result')} at the search check, for free")
+    run.say(f"{cid}: {(c.get('search') or {}).get('result')} at the search check, with no answer run")
 
 
 def diagnose(run: Run) -> None:
@@ -359,7 +367,8 @@ def candidates(run: Run, why_gate: list[str]) -> None:
     a = run.a
     tried = calls = 0
     held: list[dict] = []
-    ended = ""  # the conductor's reason to end the search phase with findings open
+    ended = ""  # the conductor's reason to end the search phase with questions the first search did not find
+    searching = False  # the last pass was in the search phase: said once when it ends
     origin_tree = record.snapshot_tree(run.ns)
     while tried < a.max_candidates and calls < a.max_candidates + 2 * loop_rules.SEARCH["max_candidates"]:
         st = run.st()
@@ -367,6 +376,15 @@ def candidates(run: Run, why_gate: list[str]) -> None:
         phase = ph["phase"]
         if phase == "search" and ended:
             phase = "answer"
+        if phase == "search" and record.spent_usd(run.ns, st) >= a.budget_usd:
+            # The search check is free, and the conductor's call and the routes written again on an edit
+            # are not: the search phase ends at the budget like every other step.
+            raise Stop(EXIT_BUDGET, "budget_reached",
+                       f"the budget is reached, so no more search changes are tried (${a.budget_usd:.2f}); "
+                       f"{left_by_cause(ph)}")
+        if searching and phase != "search":
+            run.say(f"the search phase ended: {ended or ph['why']}; {left_by_cause(ph)}")
+        searching = phase == "search"
         if phase == "confirm":
             # Edits reopened to be confirmed again: this run never reopens one, so a person did.
             if not confirm(run, "", origin_tree):
@@ -394,8 +412,14 @@ def candidates(run: Run, why_gate: list[str]) -> None:
         # way out of this block that leaves it not kept puts the model back (proposed_edit).
         with proposed_edit(run, origin_tree) as edit:
             base_tree = edit.base_tree
+            # In the search phase the conductor is handed its work by cause: the questions the first search
+            # did not find that share the next cause to aim at, the kinds of edit that act on it and what
+            # moves it (record.next_search_aim), and every such question with its cause and state.
+            work = {"aim": record.next_search_aim(run.ns, st, ph), "not_found_first": rep.get("not_found_first") or []} \
+                if phase == "search" else {}
             got = run.conductor("candidate", {"show": rep, "notes": notes(a), "repo": str(record.model_repo(run.ns) or ""),
                                               "phase": phase or "answer", "held": [] if phase == "search" else held,
+                                              **work,
                                               "procedure": "workflows/improve-quality.md, step 2"}, f"c{calls}")
             if got.get("action") != "edit" or not got.get("targets"):
                 if phase == "search":
@@ -437,11 +461,11 @@ def candidates(run: Run, why_gate: list[str]) -> None:
             except record.Refused as exc:
                 if exc.reason != propose_rules.SEARCH_REACH_GATE:
                     raise
-                # R measure stopped before the answer run, for free: the searches already sent do not reach a
+                # R measure stopped before the answer run, with none paid for: the searches already sent do not reach a
                 # field the edit added. Nobody here can give a reason to go past it, so the edit is undone and
                 # the refusal is its note: the conductor's next edit reads which field and which searches.
                 tried -= 1
-                run.say(f"{cid}: stopped before its answer run, for free: {str(exc).splitlines()[0][:300]}")
+                run.say(f"{cid}: stopped before its answer run, with none paid for: {str(exc).splitlines()[0][:300]}")
                 run.R("reject", "--reason", "other", "--note", str(exc)[:500])
                 continue
             except Stop as stop:
@@ -465,6 +489,18 @@ def candidates(run: Run, why_gate: list[str]) -> None:
     # With no answer edit, the edits kept at search get their answer check alone. While the record still says
     # search, the reason the conductor ended it goes past the gate and is stored.
     confirm(run, ended if ph["phase"] == "search" else "", origin_tree)
+
+
+def left_by_cause(ph: dict) -> str:
+    """'what is left, by cause: never_asked 3 (q1, q2, q3); server_cut 1 (q4)': the questions the first
+    search did not find when the search phase ends, by the causes Diagnose named for them."""
+    by: dict[str, list[str]] = {}
+    for x in ph.get("not_found") or []:
+        for cause in dict.fromkeys(c["cause"] for c in x["causes"]) or ["no cause named"]:
+            by.setdefault(cause, []).append(x["qid"])
+    if not by:
+        return "the first search finds every working question that has a route"
+    return "what is left, by cause: " + "; ".join(f"{k} {len(v)} ({', '.join(v)})" for k, v in by.items())
 
 
 def dropped_together(run: Run, st: record.State, ids: list[str]) -> bool:
@@ -652,6 +688,14 @@ def finish(run: Run, status: str, reason: str) -> Stop | None:
     return breach
 
 
+def headline_of(run: Run) -> dict | None:
+    """record.headline for the run as it ended; None when it cannot be read (a run that never measured)."""
+    try:
+        return record.headline(run.ns, run.st())
+    except (SystemExit, OSError, ValueError, KeyError):
+        return None
+
+
 def optimize(a) -> int:
     if not os.environ.get("R_AGENT") and not record.agent_command(argparse.Namespace(set_dir=a.set_dir)):
         os.environ["R_AGENT"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(HERE / 'optimize.py'))} agent"
@@ -696,7 +740,10 @@ def optimize(a) -> int:
     summary = {"workflow": st.get("workflow"), "exit": code, "reason": reason or None,
                "spent_usd": record.spent_usd(run.ns, st),
                "candidates": {c["id"]: c.get("last") for c in st.cands().values()},
-               "standing": record.standing_now(run.ns, run.st())}
+               "standing": record.standing_now(run.ns, run.st()),
+               # The two numbers the run is read by, at its start and at its end: right answers, and the
+               # questions the first search found.
+               "headline": headline_of(run)}
     (a.out / "optimize.json").write_text(json.dumps({**summary, "log": run.log}, indent=1))
     print(json.dumps(summary))
     return code
@@ -761,10 +808,17 @@ PROMPTS = {
         '{{"action": "stop", "why": "..."}} when nothing is worth trying. Every edit states its kind '
         '({skill}/reference/framework.md, "The kinds of edit"); with no attested source make no define edit: '
         'say so in "why" and stop, or make an edit of another kind. The request names the run\'s phase. '
-        'In the search phase, edit only for a search finding search can test (`R show`\'s phase line names them); '
-        'one whose edit was dropped stays open, so try it again in other words; mark an edit it cannot test '
-        'with "search": false and "why_no_search": "...", and it is held for the '
-        'answer phase; "stop" there ends the search phase. In the answer phase, the edits that need an answer '
+        'In the search phase the goal is that the first search finds every working question. The request\'s '
+        '`aim` names the questions to aim at now: they share one cause, and it names that cause, the kinds of '
+        'edit that act on it and what moves it; `not_found_first` lists every question the first search did not '
+        'find, with its cause, the row of the server\'s trace that shows it, and its state. Make the generic '
+        'fix for that cause ({skill}/../eval-improve/SKILL.md, "The fix for each cause of a search miss"), with '
+        'those questions as targets. The loop does not invent a business meaning: a fix that needs one nobody '
+        'wrote down is a define edit, which needs who says so; with nobody, leave the question and say why. A '
+        'question whose edit was dropped stays open, so try it another way; mark an edit the search check '
+        'cannot see with "search": false and "why_no_search": "...", and it is held for the '
+        'answer phase; "stop" there ends the search phase, and its "why" is stored as the reason the questions '
+        'still not found are left. In the answer phase, the edits that need an answer '
         'run, the request\'s `held` edits among them: in a first round, one edit with the fix for every failing '
         'question you can name a cause for, a target per question. Describe a field you add in the words the '
         'failing answers searched with: before any answer is paid for, a script sends those searches to your '

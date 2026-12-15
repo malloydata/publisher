@@ -64,7 +64,7 @@ HOMES = {
                        "SEARCH_TOP_RANKS", "RESPONSE_CUTS", "SEARCH_CUT_SAID", "names_field", "sibling_field",
                        "absence_test", "outside_data", "quoted_warnings",
                        "SEARCH_UNFIXABLE_WORDS", "search_fixable", "search_edit_order",
-                       "SEARCH_EDIT_UNDESCRIBED", "SEARCH_EDIT_JOINED", "SEARCH_EDIT_COPY", "search_edit_words",
+                       "SEARCH_EDIT_UNDESCRIBED", "SEARCH_EDIT_JOINED", "SEARCH_EDIT_COPY", "search_edit_words", "search_edit_kinds",
                        "description_moves", "SEARCH_HAZARD_CAUSE", "SEARCH_EDIT_HAZARD",
                        "UNSTABLE_HALVES", "UNSTABLE_CODE", "UNSTABLE_OWNER", "UNSTABLE_COMPONENT", "UNSTABLE_CAUSE",
                        "UNSTABLE_FIX", "UNSTABLE_FROM_FLIP", "SAME_ANSWER_SHARE", "same_answer", "mismatched_evidence",
@@ -93,7 +93,8 @@ HOMES = {
                      "UNATTENDED_REPLAYS", "replays_agree"],
     "loop_rules": ["MAX_CANDIDATES", "ROUTINE_MAX_EDITS", "ROUTINE_MAX_DROPPED_IN_A_ROW", "dropped_in_a_row",
                    "open_owned", "search_gain_reached", "PHASES", "PHASE_WORDS", "APP_PHASES",
-                   "search_phase", "all_right"],
+                   "search_phase", "all_right", "NOT_FOUND_FIRST_STATES", "not_found_first",
+                   "not_found_first_state", "no_gain_in_a_row"],
 }
 
 # A function that keeps a home's name and calls the home, in a shape its own

@@ -17,7 +17,7 @@
   python3 box.py redo      --record <dir> --scorecard <id> [--tally first] [--no-veto]
                            [--scorer-setting key=<json> ...] [keep rule settings, as for decide]
   python3 box.py loop      --record <dir> --base <scorecard-id> [--max-candidates 10]
-                           [--dropped-in-a-row 3] [--gain-points 5] [--gain-items 2]
+                           [--no-gain-in-a-row 2] [--gain-points 5] [--gain-items 2]
   python3 box.py report    --record <dir> --base <scorecard-id> [--json recommendations.json]
 
 The latency instruments (reference/boxes.md, "The replay and the simulation"):
@@ -565,7 +565,7 @@ def main(argv: list[str] | None = None) -> int:
         x = p(name)
         x.add_argument("--base", required=True, help="the scorecard the loop started from")
         x.add_argument("--max-candidates", dest="max_candidates", type=int, default=None)
-        x.add_argument("--dropped-in-a-row", dest="dropped_in_a_row", type=int, default=None)
+        x.add_argument("--no-gain-in-a-row", dest="no_gain_in_a_row", type=int, default=None)
         x.add_argument("--gain-points", dest="gain_points", type=float, default=None)
         x.add_argument("--gain-items", dest="gain_items", type=int, default=None)
     x.add_argument("--json", type=pathlib.Path, default=None, help="also write the report here (recommendations.json)")
