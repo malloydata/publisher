@@ -523,6 +523,12 @@
    "gain_items": 2,
    "gain_points": 5.0
   },
+  "cut": {
+   "not_offered": "its source was kept and did not offer it for this target (it is reached there through a join, and served on its own source instead)",
+   "not_picked": "the server's model was shown it on its source and did not pick it",
+   "source_not_kept": "grouping did not keep its source: at most 7 sources are kept for a request",
+   "top_hits": "with no model picking, the response serves only the top 2 measures and top 5 dimensions of a target, counted over every kept source, and this field ranked below them"
+  },
   "dropped_in_a_row": 3,
   "found": [
    "first_search"

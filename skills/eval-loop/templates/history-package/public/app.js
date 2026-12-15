@@ -44,7 +44,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   groupTries, tryWords, wasCut, withoutMoney, searchHead, searchNotRightLine, notRightWords, groupsLine, SPLIT_LEAD, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, gateWords, trafficLine, qualityNow, latencyNow, markWords, PLANTED_MARK, overviewQualityLine, overviewLatencyLine, qualityPointWhat, qualityPointCounts, measuredOnQuality, missRows, tableAnnotations, builtTableWords, caveatHead, isScored, repairedLine, showInTable, leadChange, refusedShort, keptAfter, keptQualityLine, keptLatencyLine, KEPT_STATUSES, marksOn, qualityRules, latencyRules, workloadLine, cadenceWords,
   bytesKnown, noBytesNote, SOME_BYTES_NOTE, bytesCell, baselineLine, newestSimulation, refusalLines, diffFiles, editCount, editCut, shortCommit, webUrl, partRunIds, undoneTitle, plantedTitle,
   aimedAtLine, repeatedRound, latencyPairs, unpairedReplays, unpairedLine, entityName, settledAt, settledWords, runSearchLine, timelinePhases, bySearchSide, STILL_LIVE,
-  LOOPS_LINE, NO_SEARCH_CHECK, NO_SEARCH_IN_RECORD, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS, searchHeadline, searchSentence, searchSentences, attestedLabel, searchTone, searchStatusOrder, rankedWords, replacedWords, editCommitWords, answersRightWords, searchSplit, searchStatusOf, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState, beforeAnswers, searchOnLine,
+  LOOPS_LINE, NO_SEARCH_CHECK, NO_SEARCH_IN_RECORD, SEARCH_CHECK_COUNTS, SEARCH_NOT_A_LIMIT, ANSWER_SEARCH_COUNTS, searchHeadline, searchSentence, searchSentences, attestedLabel, candidateTables, candidateRows, candidateWhy, candidateTargetTitle, cutWords, NO_TRACE, searchTone, searchStatusOrder, rankedWords, replacedWords, editCommitWords, answersRightWords, searchSplit, searchStatusOf, WAITING_LABEL, searchStatusLabel, searchStatusWords, searchFound, searchBarLine, searchLimitLine, SEARCH_STALE, searchCountLine, avoidedLine, searchStateWords, searchCard, searchBarState, beforeAnswers, searchOnLine,
   searchModeLine, lexicalWarning, auditWords, OWNER, noWorkingWords, fasterBy, timesShown, sameShown, notKeptSentence, BEFORE_LINE, recordingLine,
   servedFromWords, queryShort, timeShares, topShareLine, moreShareLine, isTile, latencyResult, resultLine, savedWords, UNCHANGED_LIVE, unchangedWords, lostWords, liveNow, slowReasons, slowReasonLine, firstSentence, DETAIL_PAGES, crumbText, backText, backFromGlossary,
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
@@ -109,6 +109,8 @@ const Q = {
   question: (qid) => one('questions', 'one', 'qid', qid),
   keyHistory: (qid) => one('golden_history', 'revisions', 'qid', qid),
   questionSearch: (qid) => one('search_items', 'by_check', 'qid', qid),
+  // What the server ranked for each target of each call of the question's search checks (the server's own trace).
+  questionCandidates: (qid) => one('search_candidates', 'of_target', 'qid', qid),
   questionFlips: (qid) => one('flips', 'by_question', 'qid', qid),
   questionIssues: (qid) => one('issues', 'by_question', 'qid', qid),
   questionCandidates: (qid) => one('candidate_evidence', 'by_candidate', 'qid', qid),
@@ -1425,7 +1427,7 @@ const qualitySearchPage = detailPage('quality-search', 'Each question at the lat
         const list = arr(tries)
         if (!list.length) return
         put(fell, part(`Tries that needed a listing, or never got a field (${list.length})`, [
-          h('p', { class: 'lead2__say', text: 'A listing is the sign of a search failure worth fixing: the agent read a source’s whole field list because no search returned the field. Each row is one stored try, with the search that fell short just before.' }),
+          h('p', { class: 'lead2__say', text: 'A listing is the sign of a search failure worth fixing: the agent read a source’s whole field list because no search returned the field. Each row is one stored try, with the search that fell short just before. Open a question to see every field the server ranked for that search, and what cut the one it needed.' }),
           plainTable(list, [{ label: 'Question', cell: (r) => link('question', r.qid, questionText(r.qid)) }, { label: 'Try', cell: (r) => String(r.try_n), num: true },
             { label: 'How it got its fields', cell: (r) => tone(cap(searchStatusLabel(r.ladder)), searchTone(r.ladder)) },
             { label: 'The field', cell: (r) => String(r.ladder === 'listing' ? r.by_listing : r.missing || '').split(',').filter(Boolean).map(entityName).join(', ') },
@@ -2840,6 +2842,30 @@ function questionPage(s) {
           { label: 'What came back first', cell: (r) => String(r.first_hits || '').split(', ').filter(Boolean).map(entityName).join(', ') || 'Nothing' },
           { label: 'Why it was not found', optional: true, cell: (r) => (searchFound(r.status) ? '' : r.causes ? cap(r.causes) : cap(searchStatusWords(r.status))) }]),
         h('p', { class: 'lead2__say' }, link('quality-search', null, 'The Search page'), ': every question at the latest search check.'))
+      },
+    })),
+    blocks(block({
+      kicker: 'What search ranked for it', period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.questionCandidates(qid), Q.questionSearch(qid)],
+      what: 'For each search the agent sent at the latest search check, every field the model server ranked for each target, in the server’s own order: how close in meaning it was (cosine), its keyword score (BM25), its rank on each of those two lists, and whether the response served it. It is the server’s own trace, which the free search check asks for and keeps. A needed field is one a right way to answer the question reads.',
+      draw: ([rows, checks], body) => {
+        // A record with no search check has nothing to say; one with a check and no trace says so in one line.
+        if (!arr(checks).length) return hide(body)
+        const t = candidateTables(arr(rows))
+        if (!t) return put(body, missing(NO_TRACE))
+        const judged = t.picking === 'judged'
+        const columns = [{ label: 'Rank', cell: (r) => String(r.fused_rank), num: true },
+          { label: 'Field', cell: (r) => h('div', null, h('strong', { text: r.field_name }), isTrue(r.needed) ? tone(' needed', 'watch') : '',
+            r.doc ? h('div', { class: 'lead2__say', text: r.doc }) : '',
+            r.rule_sentences && !judged ? h('div', { class: 'lead2__say', text: `Not indexed (the word “${r.rule_words}” files it as a rule): ${r.rule_sentences}` }) : '') },
+          { label: 'Cosine', cell: (r) => (r.cosine == null ? '' : Number(r.cosine).toFixed(4)), num: true },
+          { label: 'Cosine rank', cell: (r) => (r.cosine_rank == null ? '' : String(r.cosine_rank)), num: true },
+          { label: 'BM25', cell: (r) => (r.bm25 == null ? '' : Number(r.bm25).toFixed(4)), num: true },
+          { label: 'Keyword rank', cell: (r) => (r.keyword_rank == null ? '' : String(r.keyword_rank)), num: true },
+          ...(judged ? [{ label: 'Picked by the model', cell: (r) => (isTrue(r.picked_by_model) ? 'Yes' : 'No') }] : []),
+          { label: 'Served', cell: (r) => (isTrue(r.served) ? tone('Yes', 'good') : h('span', { title: cutWords(r.cut_by), text: 'No' })) }]
+        put(body, h('p', { class: 'lead2__say', text: judged ? 'The server’s model picked the fields of these answers.' : 'No model picked the fields of these answers: the server served each target’s top 2 measures and top 5 dimensions.' }),
+          ...t.tries.flatMap((tr) => tr.calls.flatMap((c) => c.targets.map((g) => part(`Try ${tr.attempt}, call ${c.seq}: ${candidateTargetTitle(g)}`, [
+            h('p', { class: 'lead2__say', text: candidateWhy(g) }), plainTable(candidateRows(g.rows), columns)])))))
       },
     })),
     fold('Details: where it came from, the tries that disagreed, the diagnosis', blocks(

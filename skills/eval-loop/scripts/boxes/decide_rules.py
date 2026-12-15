@@ -716,7 +716,7 @@ def _search_rules() -> dict[str, Any]:
     search phase goes on while a search finding is open), its limits, which statuses count as found, and
     each status in words; the parts of a run the app names; and which reason codes the search check settles a
     candidate with, with the words for where a candidate was settled."""
-    from boxes import golden_rules, loop_rules, score_rules  # here: loop_rules imports this module
+    from boxes import golden_rules, loop_rules, measure_rules, score_rules  # here: loop_rules imports this module
     return {"bar": {k: loop_rules.SEARCH[k] for k in ("gain_points", "gain_items")},
             "max_candidates": loop_rules.SEARCH["max_candidates"],
             "dropped_in_a_row": loop_rules.SEARCH["dropped_in_a_row"],
@@ -731,6 +731,8 @@ def _search_rules() -> dict[str, Any]:
                          "converted": score_rules.SEARCH_CONVERTED},
             # Who picked the fields of the answers, said after how they were ranked.
             "picked": dict(score_rules.SEARCH_PICKED_WORDS),
+            # Why a candidate of the server's trace was not served (measure_rules.CUT_WORDS).
+            "cut": dict(measure_rules.CUT_WORDS),
             "attested": golden_rules.ATTESTED_LABEL,
             "ranked": dict(score_rules.SEARCH_RANKED_WORDS),
             "phases": {k: dict(v) for k, v in loop_rules.APP_PHASES.items()},
