@@ -14,7 +14,10 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { DuckDBConnection } from "../../../src/storage/duckdb/DuckDBConnection";
-import { MIGRATION_CHECKSUMS } from "../../../src/storage/migrations/checksums";
+import {
+   MIGRATION_CHECKSUMS,
+   MIGRATION_PREVIOUS_CHECKSUMS,
+} from "../../../src/storage/migrations/checksums";
 import { MIGRATIONS } from "../../../src/storage/migrations/index";
 import { pollUntil, spawnServer } from "../../harness/spawn_server";
 
@@ -113,9 +116,17 @@ const label = (id: number) => {
    return `${String(m.id).padStart(4, "0")}_${m.name}`;
 };
 
-/** The ledger as this release records it: every migration, its checksum. */
+/**
+ * The ledger as this release records it: every migration, its checksum, or a
+ * rewritten migration's original one (runner.ts).
+ */
 const expected = () =>
-   MIGRATIONS.map((m) => [m.id, m.name, MIGRATION_CHECKSUMS[label(m.id)]]);
+   MIGRATIONS.map((m) => [
+      m.id,
+      m.name,
+      MIGRATION_PREVIOUS_CHECKSUMS[label(m.id)]?.[0] ??
+         MIGRATION_CHECKSUMS[label(m.id)],
+   ]);
 const asRecorded = (rows: Row[]) =>
    rows.map((r) => [r.version, r.name, r.checksum]);
 
@@ -188,8 +199,13 @@ describe("a store's ledger, through what an operator does to it", () => {
          edited.initError ?? "",
       )![1];
       await ledger("editing row 2's checksum");
+      // Repaired as docs/migrations.md says: to the original checksum of a
+      // migration rewritten since it shipped, otherwise the one the refusal
+      // names, so the repair needs no restamp either way.
+      const repaired =
+         MIGRATION_PREVIOUS_CHECKSUMS[label(2)]?.[0] ?? fromMessage;
       await sql(
-         `UPDATE schema_migrations SET checksum = '${fromMessage}' WHERE version = 2`,
+         `UPDATE schema_migrations SET checksum = '${repaired}' WHERE version = 2`,
       );
       expectReady(await boot(), "none");
       expect(asRecorded(await ledger("repairing row 2"))).toEqual(expected());

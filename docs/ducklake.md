@@ -338,7 +338,9 @@ writes no data, and answers `201` with the table and a `rowCount` of 0.
 The snapshot of a copy or a define carries a record, `{"publisherTable":1,…}`, which is no load, so
 `GET …/loads` never lists it. `GET …/tables/{table}` reports a table's partition spec as `partitionedBy`
 (one a since-retired `partition=` build wrote, or any `SET PARTITIONED BY`), empty for an unpartitioned
-table.
+table, and its `rowCount`: the live rows as of the read, exact, summed from the catalog's metadata in one
+snapshot and never estimated or scanned, and absent when the metadata does not account for every row. A
+table PUT answers with the count its own load took.
 
 **Loads.** A table PUT copies one file, whatever it holds becoming the table, or defines an empty one. A
 load (`POST …/tables/{table}/loads`) applies rows to a table under a contract, for a pipeline that delivers
