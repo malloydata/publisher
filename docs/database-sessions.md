@@ -374,6 +374,8 @@ answer to `out of shared memory` (`53200`), which the breaker does not handle.
 A connection test's probe (`SELECT 1`) takes no catalog lock, so it does not count against that
 limit or the `metadata` lane's ceiling: it has an allowance of its own, one probe at a time per
 database, and takes any free session under the cap, leaving direct queries one slot of their floor.
+Its session never counts toward the `metadata` lane's ceiling or floor, and a waiting test never
+counts toward catalog reads' queue bound (nor they toward its).
 It never waits behind catalog reads, so a test while loads read the catalog does not read as bad
 credentials. It still counts against the cap, the server's total, `sessions.statementsPerDatabase`,
 the login rate and the breaker.

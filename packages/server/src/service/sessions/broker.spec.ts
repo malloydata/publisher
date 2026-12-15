@@ -2137,6 +2137,68 @@ describe("connection test probes", () => {
    });
 });
 
+describe("connection test probes beside catalog reads", () => {
+   function setup(overrides: Partial<BrokerLimits>) {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits({ waitMs: 60, ...overrides }));
+      const live = member(broker, f.driver);
+      const probe = member(broker, f.driver, {
+         name: "probe",
+         group: "probe:1",
+         reuse: false,
+         probe: true,
+      });
+      return { live, probe };
+   }
+   /** "served" (the lease given back at once), or the refusal's cause. */
+   const cause = (p: Promise<{ release: () => void }>) =>
+      p.then(
+         (lease) => (lease.release(), "served"),
+         (e: ConnectionPoolExhaustedError) => e.pool?.cause,
+      );
+
+   it("keeps the catalog lane's floor while a probe holds a session", async () => {
+      // Cap 4: query's floor 2, metadata's 1. A probe's session is not a
+      // catalog read's: queries still leave the catalog floor's slot.
+      const { live, probe } = setup({ perDatabase: 4 });
+      const test = await probe.acquire("metadata", "test");
+      const queries = [
+         await live.acquire("query", "q"),
+         await live.acquire("query", "q"),
+      ];
+      expect(await cause(live.acquire("query", "q"))).toBe("lane");
+      expect(await cause(live.acquire("metadata", "schema"))).toBe("served");
+      for (const q of queries) q.release();
+      test.release();
+      live.close();
+      probe.close();
+   });
+
+   it("bounds catalog reads' queue by catalog waiters, and probes' by probes", async () => {
+      const { live, probe } = setup({ perDatabase: 4, queueMax: 1 });
+      const reads = [
+         await live.acquire("metadata", "schema"),
+         await live.acquire("metadata", "schema"),
+      ];
+      const test = await probe.acquire("metadata", "test");
+      // One probe waits for the allowance: it does not fill the catalog queue.
+      const waitingProbe = cause(probe.acquire("metadata", "test"));
+      const waitingRead = cause(live.acquire("metadata", "schema"));
+      // A second of each kind finds its own kind's queue full.
+      expect(await cause(live.acquire("metadata", "schema"))).toBe(
+         "queue_full",
+      );
+      expect(await cause(probe.acquire("metadata", "test"))).toBe("queue_full");
+      test.release();
+      expect(await waitingProbe).toBe("served");
+      reads[0].release();
+      expect(await waitingRead).toBe("served");
+      reads[1].release();
+      live.close();
+      probe.close();
+   });
+});
+
 describe("the exhaustion log", () => {
    type Line = {
       holders: Record<string, unknown>[];

@@ -9,6 +9,7 @@ import {
    internalErrorToHttpError,
 } from "../errors";
 import { EnvironmentPooledPostgresConnection } from "../service/connection";
+import { EnvironmentSQLServerConnection } from "../service/sqlserver_connection";
 import type { ConnectionAdmin } from "../service/environment_ports";
 import { fakeOf } from "../test_helpers/store_fakes";
 import { ConnectionController } from "./connection.controller";
@@ -70,6 +71,24 @@ describe("POST /connections/test when the server has no database session", () =>
          .rejects(new Error("probe failed", { cause: refusal() }));
       await expect(
          controller().testConnectionConfiguration(postgres as never),
+      ).rejects.toBeInstanceOf(ConnectionPoolExhaustedError);
+   });
+
+   it("answers the same 503 for a SQL Server test", async () => {
+      sinon
+         .stub(EnvironmentSQLServerConnection.prototype, "test")
+         .rejects(refusal());
+      await expect(
+         controller().testConnectionConfiguration({
+            name: "mssql_busy_test",
+            type: "sqlserver",
+            sqlserverConnection: {
+               server: "busy.example.com",
+               database: "d",
+               user: "u",
+               password: "a-password-value",
+            },
+         } as never),
       ).rejects.toBeInstanceOf(ConnectionPoolExhaustedError);
    });
 
