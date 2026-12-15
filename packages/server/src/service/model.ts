@@ -4149,6 +4149,20 @@ export class Model {
       }
    }
 
+   /**
+    * The served `modelDef`, as a read that builds it returns it: limited to
+    * the names the file publishes, this package's extracts named by their
+    * targets. For a read that did not build it but must filter by it (the
+    * lock's run filter, model.controller.ts), never to be returned there.
+    */
+   public servedModelDefText(
+      published: Set<string> | undefined = this.publishedNames(),
+   ): string | undefined {
+      return this.withoutExtractInternals(
+         JSON.stringify(this.publishedModelDef(published)),
+      );
+   }
+
    private getStandardModel(parts: ModelReadParts): ApiCompiledModel {
       const published = this.publishedNames();
       const keep = <T extends { name?: string }>(items: T[] | undefined) =>
@@ -4167,11 +4181,7 @@ export class Model {
          // in memory, and outside the spec: built only for a read that does
          // not say which parts it wants (`include`).
          ...(parts.modelDef
-            ? {
-                 modelDef: this.withoutExtractInternals(
-                    JSON.stringify(this.publishedModelDef(published)),
-                 ),
-              }
+            ? { modelDef: this.servedModelDefText(published) }
             : {}),
          // Precomputed and export-curated by Malloy; `keep` adds a dashboard's
          // surface rule.

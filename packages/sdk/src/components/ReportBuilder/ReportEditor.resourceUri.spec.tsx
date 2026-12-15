@@ -191,7 +191,7 @@ describe("the prop forms", () => {
          undefined,
          undefined,
          undefined,
-         ["content"],
+         ["content", "sourceInfos"],
       ]);
       // The manifest is read by path, not by the basename.
       await waitFor(() =>
@@ -228,7 +228,7 @@ describe("the prop forms", () => {
          undefined,
          undefined,
          undefined,
-         ["content"],
+         ["content", "sourceInfos"],
       ]);
    });
 });
@@ -255,7 +255,7 @@ describe("versionId", () => {
          "v7",
          undefined,
          undefined,
-         ["content"],
+         ["content", "sourceInfos"],
       ]);
       expect(
          getModel.mock.calls.find((call) => call[2] === "data_app.malloy"),

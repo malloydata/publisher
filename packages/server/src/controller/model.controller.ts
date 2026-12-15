@@ -245,6 +245,12 @@ function modelDefWithout(
 function withoutLockedSources(
    compiled: ApiCompiledModel,
    locked: Set<string>,
+   /**
+    * The served `modelDef` text, for a read that did not build it: what a
+    * hidden source takes with it is read from it. Built only when something
+    * is locked; never returned.
+    */
+   servedModelDef?: () => string | undefined,
 ): { shown: ApiCompiledModel; hidden: Set<string> } {
    const hidden = new Set(locked);
    if (locked.size === 0) return { shown: compiled, hidden };
@@ -254,11 +260,17 @@ function withoutLockedSources(
       }
    }
    const served = compiled as ApiCompiledModel & { modelDef?: string };
-   const def =
-      typeof served.modelDef === "string"
-         ? modelDefWithout(served.modelDef, hidden)
-         : undefined;
-   const modelDef = def?.modelDef;
+   const built =
+      typeof served.modelDef === "string" ? served.modelDef : undefined;
+   // The served `modelDef` decides what a hidden source takes with it: an
+   // entry built over it (a query-shaped source, a named query) joins
+   // `hidden`, so its source, source info and model info entry go too, and a
+   // run that reads it is dropped. The one this read returns, else, for a read
+   // that named its parts, one built for this alone and never returned: a
+   // read that leaves `modelDef` out hides exactly what a full read hides.
+   const text = built ?? servedModelDef?.();
+   const def = text === undefined ? undefined : modelDefWithout(text, hidden);
+   const modelDef = built === undefined ? undefined : def?.modelDef;
    let modelInfo = compiled.modelInfo;
    if (modelInfo !== undefined) {
       try {
@@ -266,9 +278,9 @@ function withoutLockedSources(
             entries?: { name?: string }[];
             anonymous_queries?: unknown[];
          };
+         const runs = info.anonymous_queries;
          // Index-aligned with `queryList`; when they disagree, show none.
          const runsKept = def?.runsKept;
-         const runs = info.anonymous_queries;
          modelInfo = JSON.stringify({
             ...info,
             ...(info.entries
@@ -411,7 +423,9 @@ export class ModelController {
          withFacts,
          options.givens,
       );
-      const { shown } = withoutLockedSources(withFacts, locked);
+      const { shown } = withoutLockedSources(withFacts, locked, () =>
+         model.servedModelDefText(),
+      );
       const textShown =
          sourceText !== undefined &&
          !namedInText(sourceText, model.getModelDef(), deniedByGivens);

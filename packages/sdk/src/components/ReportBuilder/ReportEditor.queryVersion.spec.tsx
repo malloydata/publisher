@@ -215,7 +215,7 @@ describe("queryVersionId", () => {
          undefined,
          undefined,
          undefined,
-         ["content"],
+         ["content", "sourceInfos"],
       ]);
       // The queries: the manifest, the listing, the catalog and the tiles.
       expect(getReport.mock.calls[0].slice(0, 4)).toEqual([

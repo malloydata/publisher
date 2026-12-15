@@ -51,6 +51,7 @@ function buildController(
          assertFileOnSurface: () => {},
          showsFileText: () => true,
          getModelDef: () => undefined,
+         servedModelDefText: () => undefined,
          annotationFacts: () => ({
             indexed: new Map(),
             declarationOf: () => undefined,

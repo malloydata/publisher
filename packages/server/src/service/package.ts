@@ -5853,17 +5853,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public importedModelPaths(modelPath: string): string[] {
       const imports = this.models.get(modelPath)?.getModelDef()?.imports;
       if (!imports?.length) return [];
-      const byUrl = this.modelPathsByImportUrl();
       const paths = new Set<string>();
       for (const imported of imports) {
-         const known = byUrl.get(imported.importURL);
-         if (known) {
-            paths.add(known);
-            continue;
-         }
-         // A file the package's models do not list (it failed to compile, or
-         // is not a model): named by its path under the package, never by a
-         // path outside it.
+         // Its path under the package, as a model of the package is keyed (a
+         // file that did not compile included), never a path outside it.
          try {
             const relative = path.relative(
                this.packagePath,
