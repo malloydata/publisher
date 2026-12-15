@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import type { ManifestEntry } from "../domain/types";
 import {
    ManifestCommitter,
@@ -134,6 +137,13 @@ describe("a reference's ledger over this worker's own entry", () => {
    });
 });
 
+/** A package bound to a signed https manifest, recorded without its signature. */
+const signedHttps = {
+   getPackageMetadata: () => ({
+      manifestLocation: "https://signed.example.test/manifest.json",
+   }),
+};
+
 describe("a bound manifest's repeated merge key on an entry a run carries", () => {
    /** `carried` after seeding from a bound manifest holding `up`. */
    async function seeded(
@@ -142,6 +152,7 @@ describe("a bound manifest's repeated merge key on an entry a run carries", () =
    ): Promise<Record<string, ManifestEntry>> {
       await new ManifestCommitter({} as never).seedFromBoundManifest(
          carried,
+         signedHttps,
          {
             tableNameManifest: {
                up: {
@@ -275,27 +286,75 @@ describe("seedFromBoundManifest", () => {
       extractEntries: {},
       digest: "d",
    };
+   const seededUp = {
+      sourceEntityId: "up",
+      physicalTableName: "up_t",
+      connectionName: "warehouse",
+   };
+   const packageAt = (manifestLocation: string | null) => ({
+      getPackageMetadata: () => ({ manifestLocation }),
+   });
 
-   it("seeds from the manifest the bind fetched, and reads no location", async () => {
+   it("seeds a signed https manifest from the snapshot the bind fetched, reading no location", async () => {
       const carried: Record<string, ManifestEntry> = {};
-      // The committer holds nothing to fetch with: it has only what it is given.
+      // The location is unreachable here: only the snapshot can seed it.
       await new ManifestCommitter({} as never).seedFromBoundManifest(
          carried,
+         signedHttps,
          bound,
          [],
       );
-      expect(carried.up).toEqual({
-         sourceEntityId: "up",
-         physicalTableName: "up_t",
-         connectionName: "warehouse",
-      });
+      expect(carried.up).toEqual(seededUp);
+   });
+
+   it("reads a bound manifest at any other location again, as the base did, whatever the snapshot holds", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "seed-bound-"));
+      try {
+         const file = path.join(dir, "manifest.json");
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               entries: {
+                  up: {
+                    physicalTableName: "up_now",
+                    connectionName: "warehouse",
+                  },
+               },
+            }),
+         );
+         for (const location of [file, `file://${file}`]) {
+            const carried: Record<string, ManifestEntry> = {};
+            await new ManifestCommitter({} as never).seedFromBoundManifest(
+               carried,
+               packageAt(location),
+               bound,
+               [],
+            );
+            expect(carried.up?.physicalTableName, location).toBe("up_now");
+         }
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("falls back to reading the location when the https manifest has no snapshot", async () => {
+      const carried: Record<string, ManifestEntry> = {};
+      // The stripped location answers nothing here; the failure is ignored.
+      await new ManifestCommitter({} as never).seedFromBoundManifest(
+         carried,
+         packageAt("/nonexistent/manifest.json"),
+         undefined,
+         [],
+      );
+      expect(carried).toEqual({});
    });
 
    it("seeds nothing when the package has no bound manifest", async () => {
       const carried: Record<string, ManifestEntry> = {};
       await new ManifestCommitter({} as never).seedFromBoundManifest(
          carried,
-         undefined,
+         packageAt(null),
+         bound,
          [],
       );
       expect(carried).toEqual({});

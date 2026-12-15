@@ -15,7 +15,7 @@
  */
 
 import { errorCodeOf } from "../../../error_code";
-import { redactSecrets } from "../../../redaction";
+import { redactLocation, redactSecrets } from "../../../redaction";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
 import { logger } from "../../../logger";
 import { recordAutoLoadOutcome, recordRebind } from "./run_telemetry";
@@ -43,7 +43,11 @@ import {
    SourceFailure,
    entryDestination,
 } from "../domain/types";
-import { splitManifestEntries, type FetchedManifest } from "./manifest_loader";
+import {
+   fetchManifestEntries,
+   splitManifestEntries,
+   type FetchedManifest,
+} from "./manifest_loader";
 import { type RunLifecycle } from "./run_lifecycle";
 import { readRunHistory } from "../../versions/run_history";
 
@@ -470,19 +474,41 @@ export class ManifestCommitter {
    }
 
    /**
-    * Seed upstream reuse from the package's BOUND manifest (`bound`, as the
-    * bind fetched it, never read again from its location), so a worker that
-    * never built an upstream can still reuse its table. Adds bound upstreams
-    * not already carried and fills gaps in thin references; an explicit
-    * `referenceManifest` field always wins. Sources this build produces are
-    * skipped. Mutates `carried`.
+    * Seed upstream reuse from the package's BOUND manifest, so a worker that
+    * never built an upstream can still reuse its table. A signed https
+    * location is recorded without its signature and cannot be read again, so
+    * it seeds from `snapshot`, the manifest the bind fetched; any other
+    * location is read again, and so is an https one with no snapshot.
+    * Adds bound upstreams not already carried and fills gaps in thin
+    * references; an explicit `referenceManifest` field always wins. Sources
+    * this build produces are skipped. Best-effort: a fetch failure is
+    * ignored. Mutates `carried`.
     */
    async seedFromBoundManifest(
       carried: Record<string, ManifestEntry>,
-      fetched: FetchedManifest | undefined,
+      pkg: { getPackageMetadata(): { manifestLocation?: string | null } },
+      snapshot: FetchedManifest | undefined,
       instructions: BuildInstruction[],
    ): Promise<void> {
-      if (!fetched) return;
+      const manifestLocation = pkg.getPackageMetadata().manifestLocation;
+      if (!manifestLocation) return;
+      let fetched = manifestLocation.startsWith("https://")
+         ? snapshot
+         : undefined;
+      if (!fetched) {
+         try {
+            fetched = await fetchManifestEntries(manifestLocation);
+         } catch (err) {
+            logger.warn(
+               "Build upstream resolution: bound manifest fetch failed; ignoring",
+               {
+                  manifestLocation: redactLocation(manifestLocation),
+                  code: errorCodeOf(err),
+               },
+            );
+            return;
+         }
+      }
       // Storage entries carry their full shape; database ones are rebuilt from
       // the tableName manifest.
       const bound: Record<string, ManifestEntry> = {
