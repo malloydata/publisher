@@ -137,7 +137,8 @@ export interface MemberSpec<S> {
    /**
     * A connection test's: its statements take the probe allowance
     * (`PROBE_STATEMENT_LIMIT`), beside the `metadata` lane's ceiling and
-    * catalog statement limit, and never wait behind catalog reads.
+    * catalog statement limit, and never wait behind catalog reads those
+    * hold; a freed session still goes to a catalog read that may take it.
     */
    probe?: true;
    /** Called once no connection uses its group and the group holds no session. */
@@ -1019,12 +1020,6 @@ export class SessionBroker {
       this.closeOverCap(db);
       for (const lane of LANES) {
          const queue = db.queues[lane];
-         // A connection test's probe has its own allowance: tried first,
-         // never held behind the lane's other waiters, nor holding them.
-         for (const waiter of queue.filter((w) => w.probe)) {
-            const outcome = this.tryServe(waiter);
-            if (outcome !== "served") waiter.blockedOn = outcome;
-         }
          // Set once a waiter with no grant is blocked: the waiters with no
          // grant behind it keep their place behind it.
          let ungrantedBlocked = false;
@@ -1061,6 +1056,14 @@ export class SessionBroker {
             // token's timer or a session coming free wakes it.
             if (!ownGrantFull) break;
             i++;
+         }
+         // A connection test's probe has its own allowance: never held
+         // behind the lane's other waiters, nor holding them. Tried after
+         // them, so a session a waiting catalog read may take goes to it
+         // first, and successive tests never starve an older read.
+         for (const waiter of queue.filter((w) => w.probe)) {
+            const outcome = this.tryServe(waiter);
+            if (outcome !== "served") waiter.blockedOn = outcome;
          }
       }
    }

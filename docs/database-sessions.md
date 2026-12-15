@@ -376,8 +376,9 @@ limit or the `metadata` lane's ceiling: it has an allowance of its own, one prob
 database, and takes any free session under the cap, leaving direct queries one slot of their floor.
 Its session never counts toward the `metadata` lane's ceiling or floor, and a waiting test never
 counts toward catalog reads' queue bound (nor they toward its).
-It never waits behind catalog reads, so a test while loads read the catalog does not read as bad
-credentials. It still counts against the cap, the server's total, `sessions.statementsPerDatabase`,
+It never waits behind catalog reads the lane's limits hold, so a test while loads read the catalog
+does not read as bad credentials; a session coming free goes to a waiting catalog read that may
+take it first, so successive tests never starve one. It still counts against the cap, the server's total, `sessions.statementsPerDatabase`,
 the login rate and the breaker.
 
 **The queue.** A caller that cannot be admitted waits in a bounded queue, per database and lane,

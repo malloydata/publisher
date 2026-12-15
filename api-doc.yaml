@@ -4554,8 +4554,8 @@ paths:
         saying why, and a `Retry-After`, as every other route does. Retry after the
         `Retry-After`: the configuration was not tested, so whether it works is unknown until a
         retry completes. Its message still says the
-        connection "has no free database session". A test does not wait behind catalog reads:
-        it has its own allowance, one test at a time per database, under the database's cap.
+        connection "has no free database session". A test does not wait behind catalog reads the
+        metadata lane's limits hold: it has its own allowance, one test at a time per database, under the database's cap.
       requestBody:
         required: true
         content:

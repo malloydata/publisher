@@ -2223,6 +2223,35 @@ describe("connection test probes beside catalog reads", () => {
       await probe.close();
    });
 
+   it("gives a freed session to an older catalog read that may take it before a newer probe", async () => {
+      // Cap 2: no floors. Two queries fill it; a catalog read, then a test,
+      // wait for the cap.
+      const { live, probe } = setup({ perDatabase: 2, waitMs: 2_000 });
+      const queries = [
+         await live.acquire("query", "q"),
+         await live.acquire("query", "q"),
+      ];
+      const order: string[] = [];
+      const read = live.acquire("metadata", "schema").then((l) => {
+         order.push("read");
+         return l;
+      });
+      await tick();
+      const test = probe.acquire("metadata", "test").then((l) => {
+         order.push("test");
+         return l;
+      });
+      await tick();
+      // Destroyed, not reset: either waiter could log in to its slot.
+      queries[0].release(true);
+      (await read).release();
+      (await test).release();
+      expect(order).toEqual(["read", "test"]);
+      queries[1].release();
+      live.close();
+      probe.close();
+   });
+
    it("bounds catalog reads' queue by catalog waiters, and probes' by probes", async () => {
       const { live, probe } = setup({ perDatabase: 4, queueMax: 1 });
       const reads = [
