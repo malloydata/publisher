@@ -52,6 +52,9 @@ const serve = (
    _pkg: string,
    path: string,
    _versionId?: string,
+   _includeHidden?: boolean,
+   _givens?: string,
+   _include?: string[],
 ): Promise<{ data: unknown }> => Promise.resolve({ data: MODELS[path] });
 const getModel = mock(serve);
 mockServerProvider({ models: { getModel } });

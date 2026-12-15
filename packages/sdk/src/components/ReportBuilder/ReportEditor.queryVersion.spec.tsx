@@ -34,7 +34,15 @@ source: a is scoped_orders extend {
 }`;
 
 const getModel = mock(
-   (_env: string, _pkg: string, path: string, _versionId?: string) =>
+   (
+      _env: string,
+      _pkg: string,
+      path: string,
+      _versionId?: string,
+      _includeHidden?: boolean,
+      _givens?: string,
+      _include?: string[],
+   ) =>
       Promise.resolve({
          data:
             path === REPORT

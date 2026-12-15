@@ -36,7 +36,15 @@ source: a is scoped_orders extend {
 import { editInline } from "./testing/inline";
 
 const getModel = mock(
-   (_env: string, _pkg: string, path: string, _versionId?: string) =>
+   (
+      _env: string,
+      _pkg: string,
+      path: string,
+      _versionId?: string,
+      _includeHidden?: boolean,
+      _givens?: string,
+      _include?: string[],
+   ) =>
       Promise.resolve({
          data:
             path === "dashboards/overview.malloy"

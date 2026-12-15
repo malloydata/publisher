@@ -24,7 +24,9 @@ describe("compiledModelHasImports", () => {
    it("falls back to the modelDef an older server returns", () => {
       expect(
          compiledModelHasImports({
-            modelDef: JSON.stringify({ imports: [{ importURL: "lib/airports.malloy" }] }),
+            modelDef: JSON.stringify({
+               imports: [{ importURL: "lib/airports.malloy" }],
+            }),
          }),
       ).toBe(true);
       expect(
