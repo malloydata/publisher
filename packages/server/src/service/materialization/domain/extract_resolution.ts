@@ -361,6 +361,12 @@ export interface ExtractHandleInput<R extends ExtractRefusalLike> {
    unaddressable?: R;
    /** A load-time finding (an origin-state finding, or its prediction's refusal). */
    finding?: R;
+   /**
+    * `finding` is a describe this server's session broker turned away: it
+    * refuses nothing, so the handle keeps serving what is bound or awaits
+    * its build.
+    */
+   turnedAway?: boolean;
    /** Its query's name, for a hold's refusal. */
    queryName: string;
    /** A generated extract (its text was decided from the origin's state). */
@@ -443,7 +449,8 @@ export async function resolveExtracts<R extends ExtractRefusalLike>(
          )
             ? refusal
             : undefined;
-      if (refusal && !outlasted) {
+      const turnedAway = !handle.unaddressable && handle.turnedAway === true;
+      if (refusal && !outlasted && !turnedAway) {
          ctx.outlasted(handle.address, undefined);
          states.set(handle.address, { state: "refused", refusal });
          continue;

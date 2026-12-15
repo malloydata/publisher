@@ -52,6 +52,10 @@
  * package, so an edit's targets are the ones its compile binds.
  */
 
+import {
+   describeTurnedAwayByBroker,
+   markTurnedAwayAs,
+} from "./describe_turned_away";
 import { compileFacts, compileFactsNow, readMetadata } from "../compile_facts";
 import { buildPrepared, buildSQL, declaredBuild } from "../build_statement";
 import { readSqlOn, readTablesOn } from "../inputs/uncached_schema_read";
@@ -1394,7 +1398,13 @@ export class ExtractBoundConnection implements Connection {
          // One no bound generation outlasts is refused, as its readers are.
          const held = refusal ?? target.originState;
          const outlasted = held && state?.state === "bound" ? held : undefined;
-         if (held && !outlasted) {
+         // A describe the session broker turned away refuses nothing: the
+         // extract awaits its build, or keeps serving what is bound.
+         const turnedAway =
+            held !== undefined &&
+            held === target.originState &&
+            describeTurnedAwayByBroker(held);
+         if (held && !outlasted && !turnedAway) {
             return {
                ...base,
                state: "refused" as const,
@@ -2171,6 +2181,12 @@ export class ExtractBoundConnection implements Connection {
                   ? { unaddressable: target.unaddressable }
                   : {}),
                ...(finding ? { finding } : {}),
+               // A describe this server's session broker turned away says
+               // nothing of the origin (a check that did not finish).
+               ...(target.originState !== undefined &&
+               describeTurnedAwayByBroker(target.originState)
+                  ? { turnedAway: true }
+                  : {}),
                queryName: target.declaration.queryName,
                generated: !!target.declaration.generatedFrom,
                ...(target.declaration.gateReadersUnreadable
@@ -4121,20 +4137,29 @@ export class ExtractBinder {
             found.find(
                (f) => !ORIGIN_STATE_CODES.has(f.code as ExtractFindingCode),
             ) ?? found[0];
-         const full = (f: (typeof found)[number]) => ({
-            code: f.code,
-            message: f.message,
-            ...(f.why ? { why: f.why } : {}),
-            ...(f.detail !== undefined ? { detail: f.detail } : {}),
-            ...(f.fix.length > 0 ? { fix: [...f.fix] } : {}),
-         });
+         const full = (f: (typeof found)[number]) =>
+            markTurnedAwayAs(
+               {
+                  code: f.code,
+                  message: f.message,
+                  ...(f.why ? { why: f.why } : {}),
+                  ...(f.detail !== undefined ? { detail: f.detail } : {}),
+                  ...(f.fix.length > 0 ? { fix: [...f.fix] } : {}),
+               },
+               f,
+            );
          described.set(d, {
             ...d,
-            originFinding: {
-               code: first.code,
-               message: first.message,
-               ...(first.detail !== undefined ? { detail: first.detail } : {}),
-            },
+            originFinding: markTurnedAwayAs(
+               {
+                  code: first.code,
+                  message: first.message,
+                  ...(first.detail !== undefined
+                     ? { detail: first.detail }
+                     : {}),
+               },
+               first,
+            ),
             originFindings: [first, ...found.filter((f) => f !== first)].map(
                full,
             ),
