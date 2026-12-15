@@ -116,7 +116,20 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    its own final query read, so a right answer reads "never got it" only
    when that query read a field no call returned. The check waits until
    the server ranks a search, and R refuses to compare a check in which a
-   call errored: run it again, it is free. The number says how much work
+   call errored: run it again, it is free.
+
+   Every search number also says who picked the fields of the answers,
+   read from the answers themselves. With a chat model configured on the
+   model server (`PUBLISHER_RETRIEVAL_LLM_PROVIDER`, `_MODEL` and
+   `_API_KEY`), the model picks, for each source, which of the fields
+   search found answer each target. With none, the server serves each
+   target's top 2 measures and top 5 dimensions, and a field ranked third
+   does not come back at all. The two give different answers to the same
+   search, so the sentence ends "fields picked by the server's model" or
+   "top hits only (no model picked the fields)", `serve.py` and
+   `R measure --search` say so in one line when no model picks, and a
+   check measured one way is never compared with a check measured the
+   other. Measure the way your users' server is configured. The number says how much work
    search saved the agent. It is not a count of right answers.
 
 2. **Loop** until the stop rules end it (`concepts.md`, "Candidate states"),
