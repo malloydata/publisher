@@ -2860,7 +2860,8 @@ export function rightSomeLine(points) {
   const a = num(f.first.right_some) ?? 0, b = num(f.latest.right_some) ?? 0
   if (!a && !b) return null
   const said = f.first === f.latest ? plural(b, 'question') : `${plural(a, 'question')} at first, ${b} at the latest`
-  return `Right on some tries and not all: ${said}. Each is a failure to fix, never half a point.`
+  // The reading's own name (rules.json framework.series, compare_rules.SERIES_READINGS), never typed here.
+  return `${framework().series.some_tries} and not all: ${said}. Each is a failure to fix, never half a point.`
 }
 /**
  * One split's line under the headline, first → latest: "Working questions: 53 → 61 of 63", in questions right on
@@ -2949,7 +2950,7 @@ export function editCommitWords(e, c = {}) {
 export function qualityPointTip(p) {
   const n = p.answers
   const right = `${countText(p.right_every)} of ${n} right${triesWords(p.right_tries) ? ` on every try (${triesWords(p.right_tries)})` : ''}`
-  const some = num(p.right_some) ? `${num(p.right_some)} right on some tries and not all` : ''
+  const some = num(p.right_some) ? `${num(p.right_some)} ${lowerFirst(framework().series.some_tries)} and not all` : ''
   const splits = [num(p.working_answers) ? `Working ${countText(p.working_right_every)} of ${p.working_answers}` : null, num(p.holdout_answers) ? `Holdout ${countText(p.holdout_right_every)} of ${p.holdout_answers}` : null].filter(Boolean)
   return [p.state_label, right, some, splits.join(' · '), isTrue(p.measured_again) ? 'The same model as the point before, measured again.' : ''].filter(Boolean)
 }
