@@ -6170,10 +6170,12 @@ export class Environment {
             // this server's own store holds for it, at once, else live.
             // Inline rather than through rebindVersionFromStore, whose
             // version lock the caller holds.
-            this.forgetKeptManifests(packageName, loaded.getVersionId() ?? "");
             await this.trackPackageLoad(packageName, () =>
                this.bindLocalStoreOrLive(loaded, wasBound),
             );
+            // After the clear: one that throws puts the previous location back,
+            // and the manifest kept for it must still be there.
+            this.forgetKeptManifests(packageName, loaded.getVersionId() ?? "");
          }
       } catch (error) {
          // The models still use the previous binding, so the metadata says so.
@@ -8700,11 +8702,12 @@ export class Environment {
          const wasBound =
             _package.materialization().hasBoundTableNameManifest() ||
             _package.materialization().hasBoundExtractEntries();
-         this.forgetKeptManifests(packageName, "");
          // May recompile (which relints), so reported as loading.
          const recompiled = await this.trackPackageLoad(packageName, () =>
             this.bindLocalStoreOrLive(_package, wasBound),
          );
+         // After the clear, which a failure leaves bound to what was kept.
+         this.forgetKeptManifests(packageName, "");
          if (!recompiled) await _package.relintReports();
       } else {
          // The surface may have changed with no file changing.

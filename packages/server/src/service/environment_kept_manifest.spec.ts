@@ -155,6 +155,27 @@ describe("an unversioned package bound from a credentialed read", () => {
       expect(reads).toBe(1);
    });
 
+   it("keeps what it kept when a clear fails, which leaves the location bound", async () => {
+      await credentialedBind();
+      const clear = spyOn(
+         env as unknown as {
+            bindLocalStoreOrLive(
+               pkg: Package,
+               wasBound: boolean,
+            ): Promise<boolean>;
+         },
+         "bindLocalStoreOrLive",
+      ).mockRejectedValue(new Error("the store could not be read"));
+      try {
+         await expect(
+            env.updatePackage("pkg", { manifestLocation: null }, {}),
+         ).rejects.toThrow("the store could not be read");
+      } finally {
+         clear.mockRestore();
+      }
+      expect(internals().keptManifests.size).toBe(1);
+   });
+
    it("drops what it kept when the binding is cleared", async () => {
       await credentialedBind();
       expect(internals().keptManifests.size).toBe(1);
