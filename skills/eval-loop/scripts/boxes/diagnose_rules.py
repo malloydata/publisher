@@ -339,16 +339,25 @@ def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidate
         kinds = set(t.get("kinds") or [str(t.get("type") or "").lower()])
         return kind in kinds or kind == "field"
 
+    # The trace's rows about the field, best first: quoted in the evidence of every cause, a route's too.
+    rows = []
+    for c in candidates or []:
+        t = by_index.get(c.get("target_index")) or {}
+        rows.append({**c, "target_type": t.get("type"), "target_text": t.get("text")})
+    mine = sorted((r for r in rows if same(need, str(r.get("id")))),
+                  key=lambda r: (r.get("keyword_rank") is None, r.get("rank") or 0))
+    said = [_row_said(r) for r in mine]
+    seen = f"; in the trace it {said[0]}" if said else ""
     if hazard:
         return named(SEARCH_HAZARD_CAUSE, f"it came back as {hazard}, where the route's query gives another value",
-                     siblings=[hazard])
+                     siblings=[hazard], rows=said)
     if outside_data(route):
         return named("outside_data", "the route only runs: the data does not hold all that was asked"
                      + (f" ({route['note']})" if (route or {}).get("note") else "")
-                     + ", and the first search sent nothing that returned this field")
+                     + ", and the first search sent nothing that returned this field" + seen, rows=said)
     test = absence_test((route or {}).get("query"), need)
     if test:
-        return named("needs_absence", f"the route tests `{test}`", test=test)
+        return named("needs_absence", f"the route tests `{test}`" + seen, test=test, rows=said)
     own = [t for t in targets if can_return(t)]
     if candidates is None:
         if not searched or not own:
@@ -360,13 +369,6 @@ def search_cause(need: str, *, targets: Iterable[dict[str, Any]] = (), candidate
                                         f"trace of where this one ranked", siblings=sib)
         return named("no_trace", "a target of its kind was sent and it did not come back; the check holds no "
                                  "trace of where it ranked")
-    rows = []
-    for c in candidates:
-        t = by_index.get(c.get("target_index")) or {}
-        rows.append({**c, "target_type": t.get("type"), "target_text": t.get("text")})
-    mine = sorted((r for r in rows if same(need, str(r.get("id")))),
-                  key=lambda r: (r.get("keyword_rank") is None, r.get("rank") or 0))
-    said = [_row_said(r) for r in mine]
     picked = [r for r in mine if r.get("picked_by_model") is True or r.get("cut_by") in RESPONSE_CUTS]
     if picked:
         return named("server_cut", _row_said({**picked[0], "cut_by": picked[0].get("cut_by") if picked[0].get("cut_by")

@@ -73,6 +73,10 @@ class TheRealCases(unittest.TestCase):
         got = causes("undescribed-checklists-2021")
         self.assertEqual(got["dimension:observations:sites.site_id"]["cause"], "needs_absence")
         self.assertEqual(got["dimension:observations:sites.site_id"]["test"], "sites.site_id is null")
+        # The trace's row is quoted with a route's cause too: search had offered the field, and it was not picked.
+        self.assertEqual(got["dimension:observations:sites.site_id"]["said"],
+                         'the route tests `sites.site_id is null`; in the trace it ranked 8 for dimension "site '
+                         'description for the season" (cosine rank 4, keyword rank 15): not picked by the server\'s model')
         # The other field it lacked was asked for by name, and the same name on another source was served.
         season = got["dimension:observations:season"]
         self.assertEqual(season["cause"], "sibling_won")

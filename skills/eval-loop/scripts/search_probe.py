@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The search probe: fresh searches for the search check. Stdlib only.
 
-The free search check sends again the searches a stored answer run made.
+The search check sends again the searches a stored answer run made.
 Those were chosen by an agent that saw the results of that day's server: its
 second search and its listing answer what its first search returned then. So
 after the server's search mode changes (embeddings, or a model that picks the

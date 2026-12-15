@@ -4542,11 +4542,42 @@ class SearchFirstTest(Base):
         self.assertEqual(after["search"]["runs"], [label])
         self.assertEqual((after["search_probe"]["label"], after["probe_n"], after["probe_usd"]), (label, 1, before["probe_usd"]))
 
+    def test_the_probe_lets_search_be_measured_before_the_base_check_is_paid_for(self):
+        """The search check took its searches from the base check's answer runs, so it could not be made
+        before them. The probe's tries need no answer run: search is measured first, for a few cents."""
+        self.questions()
+        started = self.probe_agent()
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        # Without the probe there is nothing to send yet.
+        self.assertIn("the search check sends the searches of a VALID base check, and there is none",
+                      self.refused("measure", "--search"))
+        self.R("measure", "--search", "--probe")
+        self.assertEqual(len(started), 10)
+        self.assertEqual(self.answer_runs(), [])
+        self.assertIn(f"# searches: the search probe's tries (p-{wf}-1)", self.err)
+        self.assertIn("for 6 of 10 questions (6 on the first source returned)", self.err)
+        self.assertIn("Next: the base check (R measure, R measure, R check)", self.err)
+        # R show says what search found, and the questions it did not find, before any answer is paid for.
+        shown = self.R("show")[1]
+        self.assertIn("the questions the first search did not find, on", shown)
+        self.assertIn("headline: found by the first search on every stored try, working questions that have a "
+                      "route: 6 of 10", shown)
+        # The base check follows, and a search change is then checked with the probe's searches.
+        self.R("measure")
+        self.R("measure")
+        self.R("check")
+        self.assertEqual(self.phase()["phase"], "search")
+        self.R("candidate", "--targets", "q0,q1,q2", "--title", "region")
+        self.served = "good"
+        self.R("measure", "--search")
+        self.assertEqual(self.state()["candidates"]["1"]["search"]["result"], "kept")
+
     def test_the_probe_is_a_paid_step_behind_the_budget_and_goes_with_the_search_check(self):
         self.questions()
         started = self.probe_agent()
         self.baseline()
-        self.assertIn("--probe makes the searches of the free search check again", self.refused("measure", "--probe"))
+        self.assertIn("--probe makes the searches of the search check again", self.refused("measure", "--probe"))
         st = record.State.load(self.out)
         st["budget_usd"] = 0.0001
         st.save()

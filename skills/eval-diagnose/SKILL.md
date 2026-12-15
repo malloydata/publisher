@@ -251,7 +251,7 @@ Otherwise it is `NOT-RETURNED` or `LOW-RANK`.
 
 ### The cause of a search miss (the search check)
 
-The free search check sends each stored try's searches again and keeps the
+The search check sends each stored try's searches again and keeps the
 server's own trace of each: every candidate of every target, where it ranked,
 and what cut it. For each field a first search lacked, a script names one
 cause from that trace (`search_cause` in

@@ -118,6 +118,20 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    the server ranks a search, and R refuses to compare a check in which a
    call errored: run it again: no answer run is paid for it.
 
+   The stored tries' later searches and listings were chosen by an agent
+   that saw what the server returned on the day of its run. When the
+   server searches another way now (a run taken over after its mode
+   changed), only each try's first search is like for like, and `R
+   measure --search` says so. `R measure --search --probe` makes the
+   searches again first: for each question an agent is given the question
+   and `get_context` only, searches as an analyst would, and gives no
+   answer (`scripts/search_probe.py`). The check then sends the probe's
+   tries, and says which tries it sent. The probe is a paid step, one
+   small agent call a question, behind the run's budget. It needs no
+   answer run, so it also measures search before the base check: `R
+   begin`, then `R measure --search --probe`. It is made on the base,
+   before the first search change.
+
    Every search number also says who picked the fields of the answers,
    read from the answers themselves. With a chat model configured on the
    model server (`PUBLISHER_RETRIEVAL_LLM_PROVIDER`, `_MODEL` and

@@ -377,8 +377,8 @@ def candidates(run: Run, why_gate: list[str]) -> None:
         if phase == "search" and ended:
             phase = "answer"
         if phase == "search" and record.spent_usd(run.ns, st) >= a.budget_usd:
-            # The search check is free, and the conductor's call and the routes written again on an edit
-            # are not: the search phase ends at the budget like every other step.
+            # No answer run is paid for a search check, and the conductor's call and the routes written
+            # again on an edit are paid for: the search phase ends at the budget like every other step.
             raise Stop(EXIT_BUDGET, "budget_reached",
                        f"the budget is reached, so no more search changes are tried (${a.budget_usd:.2f}); "
                        f"{left_by_cause(ph)}")

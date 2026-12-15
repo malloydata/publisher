@@ -4207,10 +4207,9 @@ def headline(a, st: State, acc: dict | None = None) -> dict | None:
     the working questions right on every try, on the run's first valid check of the base and on the
     newest check of the current model (standing_report). `search`: the working questions that have a
     route the first search found on every stored try, on the base's search check and on the search
-    loop's current Scorecard (search_account); None when the run has no search check. None for a run
-    with no valid check yet."""
-    if not st.get("baseline_check"):
-        return None
+    loop's current Scorecard (search_account); None when the run has no search check. `answers` holds
+    nothing before the run's first valid check (search may be measured first, with the probe). None for
+    a run that measured neither."""
     def right(n: int, labels: list[str]) -> dict | None:
         try:
             qs = standing_report(a, st, labels, n)["questions"]
@@ -4224,13 +4223,15 @@ def headline(a, st: State, acc: dict | None = None) -> dict | None:
     if first is not None:
         ck = st["checks"][str(first)]
         start = right(first, list(ck["a"]) + list(ck["b"]))
-    n, labels = current_check(st)
+    now = right(*current_check(st)) if st.get("baseline_check") else None
     if acc is None:
         acc = search_account(a, st, closed=True)
     search = None if not acc else {
         "start": {"found": acc["before"]["found"], "of": acc["before"]["items"], "scorecard": acc["base_scorecard_id"]},
         "now": {"found": acc["after"]["found"], "of": acc["after"]["items"], "scorecard": acc["current_scorecard_id"]}}
-    return {"answers": {"start": start, "now": right(n, labels)}, "search": search}
+    if not (start or now or search):
+        return None
+    return {"answers": {"start": start, "now": now}, "search": search}
 
 
 def headline_lines(h: dict | None) -> list[str]:
@@ -5701,7 +5702,7 @@ def cmd_measure(a) -> int:
     if open_ and open_[1].get("kind", "quality") == "quality" and not a.rerun and not a.confirm:
         edit_checks(a, st, open_[1], BEFORE_MEASURED)
     if getattr(a, "probe", False) and not getattr(a, "search", False):
-        raise Refused("--probe makes the searches of the free search check again, so it goes with --search.",
+        raise Refused("--probe makes the searches of the search check again, so it goes with --search.",
                       "R measure --search --probe")
     if getattr(a, "search", False):
         if kind != "quality" or a.select or a.quick or a.rerun or a.confirm or a.slice or a.workload or extra:
@@ -6291,7 +6292,9 @@ def not_found_first_lines(a, st: State, acc: dict, listed: list[dict], phase: di
             field = c["need"].split(":", 1)[-1].replace(":", ".")
             out.append(f"    {field}: {c['cause']}" + (f" ({words})" if words else "")
                        + (f": {c['said']}" if c["said"] else "")
-                       + ("" if c["cannot"] else f". What moves it: {diagnose_rules.search_edit_words(c['cause'], *facts(c['need']))}"))
+                       + (f". No search change acts on it: {c['cannot']}" if c["cannot"] and x["state"] != "left" else
+                          "" if c["cannot"] else
+                          f". What moves it: {diagnose_rules.search_edit_words(c['cause'], *facts(c['need']))}"))
         if not x["causes"]:
             out.append("    no cause is named for it: the check holds no finding for this question")
     why = (phase or {}).get("why") or ""
@@ -7032,16 +7035,19 @@ def measure_search(a, st: State) -> int:
     if st.task() != "improve-quality":
         raise Refused(f"the search check belongs to an improve-quality run, not {st.task()}.",
                       "R begin --task improve-quality")
+    probing = bool(getattr(a, "probe", False))
     bck = st["checks"].get(str(st.get("baseline_check") or ""))
-    if not bck or bck["verdict"] != "VALID":
+    # With the probe the searches need no answer run, so search can be measured before the base check.
+    before_base = probing and not bck and not st["checks"] and not st.cands()
+    if (not bck or bck["verdict"] != "VALID") and not before_base:
         raise Refused("the search check sends the searches of a VALID base check, and there is none.",
-                      "R measure, R measure, R check on the base first")
+                      "R measure, R measure, R check on the base first; or, to measure search before any answer "
+                      "is paid for, R measure --search --probe (one small agent call a question)")
     if st.get("pending"):
         raise Refused(f"check {st['pending']['n']} is half measured.", "R measure until it has run a and run b, "
                       "then R check")
     oc = st.open_candidate()
     sr = st.get("search") or {}
-    probing = bool(getattr(a, "probe", False))
     if probing and oc:
         raise Refused(f"the search probe makes the base's searches again, and {oc[1]['id']} is open: a change is "
                       f"checked with the searches its base was checked with.",
@@ -7062,7 +7068,7 @@ def measure_search(a, st: State) -> int:
     if not oc and sr.get("base") and not probing:
         raise Refused(f"the base's search check is measured (scorecard {sr['base']}).",
                       "R candidate, edit, then R measure --search on the edit")
-    ph = loop_phase(a, st)
+    ph = {"phase": "", "why": ""} if before_base else loop_phase(a, st)
     if ph["phase"] == "answer":
         raise Refused(f"the search phase of this run ended ({ph['why']}), and one search phase is run.",
                       ("this candidate's answer check: R measure, R measure, R check, R decide" if oc
@@ -7100,9 +7106,11 @@ def measure_search(a, st: State) -> int:
                           "undo the edit, R measure --search on the base again, then the edit")
         who, cid = f"c{oc[0]}", oc[1]["id"]
     else:
-        runs = search_runs(st)
-        # The base's searches are measured on the model its check measured.
-        measured = pin.subject_of_run(json.loads((need_dir(run_dir(a, runs[0]), "Run") / "run.json").read_text()))
+        runs = [] if before_base else search_runs(st)
+        # The base's searches are measured on the model its check measured. Before the base check there
+        # is no such run: the probe's tries are made on the model served now.
+        measured = s if before_base else pin.subject_of_run(
+            json.loads((need_dir(run_dir(a, runs[0]), "Run") / "run.json").read_text()))
         if measured.content_hash != s.content_hash:
             raise Refused(f"the model server serves content {s.content_hash[:12]}, and the base check's run "
                           f"{runs[0]} measured {measured.content_hash[:12]}.",
@@ -7112,7 +7120,7 @@ def measure_search(a, st: State) -> int:
         # search probe's tries are sent in their place: made by `--probe`, or made earlier on this model
         # and this mode (probe_for). The line below says which.
         stored_mode = measured.search_mode
-        probe = run_search_probe(a, st, server, s, runs[0]) if probing else probe_for(st, s)
+        probe = run_search_probe(a, st, server, s, runs[0] if runs else "") if probing else probe_for(st, s)
         differs = stored_mode != s.search_mode
         if probe and (probing or differs):
             runs = [probe["label"]]
@@ -7191,6 +7199,10 @@ def measure_search(a, st: State) -> int:
                         "decisions": []}
         st.pop("search_again", None)
         st.save()
+        if before_base:
+            print("# search was measured before any answer run. Next: the base check (R measure, R measure, R "
+                  "check); a search change is then checked with these searches.", file=sys.stderr)
+            return 0
         ph = loop_phase(a, st)
         print(f"# phase: {ph['phase']}" + (f" ({ph['why']})" if ph["why"] else "") + f". Next: {phase_next(a, st, ph)}",
               file=sys.stderr)
@@ -7267,7 +7279,7 @@ def run_search_probe(a, st: State, server, s, base_run: str) -> dict:
     est = search_probe.estimate_usd(len(items), answer_cost(a))
     budget_refusal(a, st, est, f"the search probe of {len(items)} question(s)")
     try:
-        ran = json.loads((run_dir(a, base_run) / "run.json").read_text())
+        ran = json.loads((run_dir(a, base_run) / "run.json").read_text()) if base_run else {}
     except (OSError, ValueError):
         ran = {}
     n = int(st.get("probe_n") or 0) + 1
