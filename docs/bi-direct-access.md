@@ -72,8 +72,9 @@ introspects `pg_catalog` and `information_schema` before its first query, and ea
 niche behaviour. Tools also write Postgres-dialect SQL (`::regclass`, `to_char`, `ILIKE` and the
 like) that DuckDB does not always accept as written. Catalog emulation is the one genuinely new
 component in this design ([section 4](#4-the-mechanism)), and dialect translation is a phase-0
-risk. Duckgres's catalog work (MIT, discontinued 2026-10-08) is the most complete reference found,
-and its per-tool introspection suites are a test source.
+risk. Duckgres's catalog work (MIT; announced as discontinued on 2026-10-08, though commits have
+landed since) is the most complete reference found, and its per-tool introspection suites are a test
+source.
 
 ## 3. What can be exposed
 
@@ -118,7 +119,7 @@ and anything environmental leaves the exposure absent with a reason:
 | A `columns=` entry that is not a published column                                 | Data inlining above 0 in its schema (`inlining_on`, reusing `ducklake-data-inlining-on`) |
 | Off the published surface                                                         | A column contract broken at bind (`contract_changed`); an upstream not read              |
 | An unclassified field (only where `#(expose)` is declared)                        | Its table is not in a managed DuckLake catalog (`not_managed_storage`)                   |
-|                                                                                   | Phase 1 only: its governed SQL reads a given (`reads_givens`; per session)               |
+| An exposed column name longer than 63 bytes                                       | Phase 1 only: its governed SQL reads a given (`reads_givens`; per session)               |
 
 **Columns.** Only published columns are exposed: the published surface (#2558, open) plus Malloy's
 access modifiers, so a private or internal field never appears. `columns=` narrows that list and
@@ -131,6 +132,15 @@ or extracted query that selects them.
 unique within the package. It maps through the package's bound snapshot to whatever physical table
 currently backs the exposure, so it survives rebuilds, new extract generations, and the planned
 change to stored-table addresses.
+
+**Column names and types.** Column names reach the client exactly as the table has them, and an
+extract restricts only its `into=` target, so a mixed-case or backtick name (`` `Order Total` ``)
+needs quoting in every tool, since Postgres clients fold unquoted names to lower case. A column name
+longer than Postgres's 63-byte identifier limit would be truncated, so it fails the load. Each
+column is presented with the Postgres type the catalog emulation maps it to, and the column contract
+([section 7](#7-freshness-addressing-and-consistency)) compares those Postgres types, not DuckDB's.
+Nested types (`STRUCT`, `MAP`, `LIST`, `UNION`) have no faithful Postgres form and reach a tool as
+text at best; the mapping is a phase-0 check, and the author's route is a query that flattens them.
 
 ```malloy
 #(expose) name="daily_orders"
@@ -181,7 +191,10 @@ has.
 ### At login: governed SQL per exposure
 
 For each exposure the caller may see, the sidecar asks Publisher, over an internal route (the
-gateway-to-worker pattern), for the exposure's governed SQL given the session's givens:
+gateway-to-worker pattern), for the exposure's governed SQL given the session's givens. The route's
+answers embed givens' values, so it is never on the client-facing port and never on the admin
+listener, which is unauthenticated and can drop tables. An admin-only process has no environment
+store (`admin_server.ts`), so only a process that serves environments can answer it.
 
 1. Compile `run: <exposed> -> { select: <published columns> }`.
 2. Run it through `QueryGovernor.govern()` (`service/governance/query_governor.ts`) with the
@@ -236,9 +249,11 @@ front ever opens a connection). For each statement it, in order:
 
 The deny lists are the shipped ones: `INTROSPECTION_NAMES` and `STATEMENT_REFUSED_NAMES`
 (`service/duckdb_introspection.ts`) and `service/duckdb_lockdown.ts`, including the attached
-`__ducklake_metadata_<alias>` database. Startup parameters and `SET` are answered or emulated by the
-front and never reach DuckDB. The session time zone is the credential's (UTC by default); a request
-for another zone is refused by name rather than acknowledged.
+`__ducklake_metadata_<alias>` database. Startup parameters, `SET`, and the session statements BI
+drivers send around a refresh (`BEGIN`/`COMMIT`/`ROLLBACK`, which pgjdbc issues to use a fetch size;
+`DECLARE`/`FETCH`/`CLOSE` cursors; `SHOW`; `DISCARD ALL`; `DEALLOCATE`) are answered or emulated by
+the front and never reach DuckDB. The session time zone is the credential's (UTC by default); a
+request for another zone is refused by name rather than acknowledged.
 
 **What a pin gives.** One statement reads one consistent state. Two statements, including a
 dashboard's parallel sessions, can straddle a rebuild, as two Publisher queries can today. Stored
@@ -286,10 +301,10 @@ session's governed SQL or closes the session.
   givens unresolvable), the front closes the session at once and refuses new logins until the
   gateway answers. It never keeps the last good givens and never falls back to "no gate". Each such
   refusal is counted by reason.
-- **The bound.** A revoked, deleted or expired token is refused within one interval, when the
-  gateway checks tokens uncached. A changed grant, attribute or block is seen within the interval
-  plus the gateway's own cache lifetime: **at most about 10 minutes** when both are 5. An outage
-  never extends it. That bound goes in the product docs.
+- **The bound.** A revoked, deleted or expired token is refused within one interval, when the gateway
+  checks tokens uncached. A changed grant, group membership, attribute or block is seen within the
+  interval plus the gateway's own cache lifetime: **at most about 10 minutes** when both are 5. An
+  outage never extends it. That bound goes in the product docs.
 - **Faster, optionally.** A host may push revocations to every sidecar. It is an optimization; the
   interval is the guarantee.
 - **Session lifetime.** A session also closes at a maximum lifetime (sketch: 12 h) whatever its
@@ -300,7 +315,9 @@ session's governed SQL or closes the session.
 - The resolved givens, the governed SQL for its exposures, and read secrets scoped to the
   catalog-recorded paths of the exposed tables (`ducklake_table.path`, not folders derived from
   names), reusing `service/cloud_storage_secret.ts` and `service/dialects/ducklake_catalog.ts` scope
-  handling.
+  handling. A path scope is not a snapshot scope: an incremental extract's table path also holds the
+  files of later deltas that are built but not bound, and only the per-statement snapshot pin keeps
+  them out.
 - A SELECT-only reader role per DuckLake catalog it attaches. That role still reads every table's
   paths and per-file column statistics in the catalog database; the deny lists keep them from
   clients, and that is a stated residual.
@@ -325,9 +342,23 @@ their own network controls. Every sidecar setting is a registry entry under
 Postgres negotiates TLS inside the protocol (`SSLRequest`), so **TLS terminates in the sidecar**,
 behind a **TCP passthrough load balancer**; an HTTP load balancer cannot carry Postgres. HTTP edge
 controls do not apply to this port, so source ranges are set on the load balancer where a vendor
-publishes fixed addresses. The front sends **TCP keepalives** below the load balancer's idle
-timeout (some cut idle TCP connections after a few minutes), or idle BI pools drop silently. Import
-refreshes read whole tables out to the vendor's network, which is egress.
+publishes fixed addresses.
+
+- **Certificates.** The certificate must chain to a public CA: Power BI's PostgreSQL connector
+  checks it against the Windows trusted root store and the Service has no "trust server
+  certificate" option, and Tableau Cloud recommends a publicly trusted one. An open-source operator
+  who exposes the sidecar needs one too.
+- **No SNI routing.** Clients send `SSLRequest` in cleartext before TLS starts (Npgsql 4.0 predates
+  Postgres 17's direct SSL), so a passthrough balancer cannot route by SNI. Either every sidecar
+  behind a balancer can serve every endpoint, with the endpoint taken from the login, or each
+  endpoint has its own address.
+- **Cancellation.** A `CancelRequest` arrives on a new connection carrying only the backend key, so
+  it must reach the sidecar that issued that key: the key encodes its issuer and a sidecar forwards
+  a cancel it did not issue.
+
+The front sends **TCP keepalives** below the load balancer's idle timeout (some cut idle TCP
+connections after a few minutes), or idle BI pools drop silently. Import refreshes read whole tables
+out to the vendor's network, which is egress.
 
 ### Who sees which packages
 
@@ -409,6 +440,20 @@ the retention rule; other sections link here.
 - **Snapshot expiry stays age-based** (about a week is typical), and pin age, at most one statement
   timeout, stays far below it, asserted at startup. Age-based expiry is the one retention rule
   across pipelines, extracts and BI; there is no per-snapshot pin store and no pin report.
+- **The served-version report is a lease.** The host counts a sidecar's report only while it is fresh:
+  one not renewed within the listing bound plus the BI statement timeout no longer holds a version.
+  A sidecar whose report has not been acknowledged within the listing bound refuses every statement,
+  as it does without a listing ([section 4](#publisher-resolves-exposures)), so by the time its
+  lease lapses nothing it runs can still read that version. A crashed or partitioned sidecar
+  therefore neither holds a version forever nor loses it while still serving.
+- **Open source, two places.** The reclaimer expires an extract generation's snapshots only after a
+  reclaim drops its tables (`expireGenerationSnapshots`, called from `reclaimer.ts`), which the grace
+  rule above already covers. Every other snapshot expires only when an operator runs a storage
+  cleanup (`cleanupStorageFiles` in `service/materialization/run/storage_admin.ts`, behind the admin
+  API's `DELETE /api/v0/catalogs/{catalogName}/snapshots`). It keeps the catalog's head and every
+  extract generation's snapshot but takes age cutoffs, so with a sidecar configured those cutoffs
+  stay above 2 × the BI statement timeout, checked by the cleanup route. "Never by age alone" holds
+  inside Publisher too.
 
 ## 9. Operations
 
@@ -435,7 +480,8 @@ the retention rule; other sections link here.
   per-process cap is the backstop.
 - **Multiple catalogs.** An environment can have several storage destinations and managed
   connections, each its own catalog. An instance attaches each catalog its exposures live in, with
-  that catalog's reader role.
+  that catalog's reader role and its own scoped read secret; the path scope and the `inlining_on`
+  check apply per catalog.
 - **One DuckDB pin.** The sidecar runs Publisher's own DuckDB, 2.0.1 once #2500 (open) lands,
   reading DuckLake formats 1.0 and 1.1. There is one pin, shared, and the governed SQL is compiled
   for the same engine and attach alias it runs on. A CI check over `ENGINE_MAX_FORMAT` keeps the
@@ -469,14 +515,14 @@ signed review). Nothing ships to users before phase 1's gate passes.
 accounts for Power BI, Tableau, Looker and Omni are provided by the maintainers (owner to be
 named). If Omni cannot be verified, phase 0 passes without it and Omni is listed as unsupported.
 
-| Check                                                                                                                                                                                                                 | Proof                                                         |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| The TypeScript front completes each tool's startup handshake and catalog sync: Power BI (Import, DirectQuery), Tableau (live, extract), Looker (a fan-out join for symmetric aggregates), Omni, Metabase, Superset    | Recorded catalog queries per tool; numbers equal Malloy's     |
-| Each tool's Postgres-dialect SQL runs, translated where DuckDB differs                                                                                                                                                | The recorded statements replayed per tool                     |
-| Each tool's password field accepts the token length                                                                                                                                                                   | Recorded per tool                                             |
-| On DuckDB 2.0.1, the re-audited deny lists and `managed_catalog_scope` refuse every non-SELECT, every metadata function and `__ducklake_metadata_*`, `COPY`, `ATTACH`, `INSTALL`/`LOAD`, secrets and settings readers | A fail-on-revert spec per case                                |
-| Each pinned extension works under the lock                                                                                                                                                                            | A spec per extension version                                  |
-| Scoped read secrets cannot read another table's files; no write path exists                                                                                                                                           | A spec on `gs://` and `s3://`, formats 1.0 and 1.1, encrypted |
+| Check                                                                                                                                                                                                                                                                                            | Proof                                                         |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| The TypeScript front completes each tool's startup handshake, catalog sync and a whole refresh (transactions, cursors, `SHOW`, `DISCARD ALL`, `DEALLOCATE`): Power BI (Import, DirectQuery), Tableau (live, extract), Looker (a fan-out join for symmetric aggregates), Omni, Metabase, Superset | Recorded catalog queries per tool; numbers equal Malloy's     |
+| Each tool's Postgres-dialect SQL runs, translated where DuckDB differs                                                                                                                                                                                                                           | The recorded statements replayed per tool                     |
+| Each tool's password field accepts the token length                                                                                                                                                                                                                                              | Recorded per tool                                             |
+| On DuckDB 2.0.1, the re-audited deny lists and `managed_catalog_scope` refuse every non-SELECT, every metadata function and `__ducklake_metadata_*`, `COPY`, `ATTACH`, `INSTALL`/`LOAD`, secrets and settings readers                                                                            | A fail-on-revert spec per case                                |
+| Each pinned extension works under the lock                                                                                                                                                                                                                                                       | A spec per extension version                                  |
+| Scoped read secrets cannot read another table's files; no write path exists                                                                                                                                                                                                                      | A spec on `gs://` and `s3://`, formats 1.0 and 1.1, encrypted |
 
 **Phase 1: the approved scope, with authorize.** Owner: Nathan (proposed) for Publisher and the
 sidecar; the managed host's service team for the token, the gateway login, the deployment, the
