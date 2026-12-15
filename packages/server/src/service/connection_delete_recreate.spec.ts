@@ -1,0 +1,146 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { DuckDBInstance } from "@duckdb/node-api";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { ConnectionService } from "./connection_service";
+import type { Environment } from "./environment";
+import { EnvironmentStore } from "./environment_store";
+import { installSettings } from "../test_helpers/settings_env";
+import { parseEnvironmentName } from "./identity";
+import { startedStore } from "../test_helpers/started_store";
+
+/**
+ * Deleting a DuckDB connection used to remove `<name>.duckdb` on the 30 s
+ * timer that releases the deleted generation, by name. A connection recreated
+ * under the same name inside that window opened the deleted database (and
+ * joined its still-open instance), then lost its own file when the timer ran.
+ * The delete now moves the file aside at once and retires the instance, so
+ * the recreated connection starts empty and keeps what it writes.
+ */
+
+const ENV = "duck_delete_env";
+let root: string;
+let store: EnvironmentStore | undefined;
+let restoreSettings: (() => void) | undefined;
+
+beforeEach(() => {
+   root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "duck-delete-")),
+   );
+   fs.mkdirSync(path.join(root, "server"));
+   restoreSettings = installSettings({
+      cwd: path.join(root, "server"),
+      env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+   }).restore;
+});
+
+afterEach(async () => {
+   if (store) {
+      for (const env of store.getLoadedEnvironments()) {
+         await env.closeAllConnections();
+      }
+      await (
+         store as unknown as { storageManager: { close(): Promise<void> } }
+      ).storageManager.close();
+      store = undefined;
+   }
+   restoreSettings?.();
+   restoreSettings = undefined;
+   fs.rmSync(root, { recursive: true, force: true });
+});
+
+const duck = (name: string) =>
+   ({
+      name,
+      type: "duckdb",
+      duckdbConnection: { setupSQL: "SELECT 1" },
+   }) as never;
+
+/** Run the release the 30 s drain timer would run, now. */
+function fireDrainTimer(env: Environment): Promise<void> {
+   return (
+      env as unknown as {
+         releaseAllRetiredConnectionGenerations(): Promise<void>;
+      }
+   ).releaseAllRetiredConnectionGenerations();
+}
+
+async function tableCount(
+   env: Environment,
+   connection: string,
+   table: string,
+): Promise<number> {
+   const c = await env.getMalloyConnection(connection);
+   const result = await c.runSQL(
+      `SELECT count(*) AS n FROM information_schema.tables WHERE table_name = '${table}'`,
+   );
+   return Number((result.rows[0] as { n: unknown }).n);
+}
+
+describe("deleting a DuckDB connection, then recreating it", () => {
+   it("starts the recreated connection empty, and keeps its file when the deleted generation is released", async () => {
+      store = startedStore(new EnvironmentStore(path.join(root, "server")));
+      await store.finishedInitialization;
+      await store.addEnvironment({
+         name: ENV,
+         connections: [duck("x")],
+      } as never);
+      const env = await store.getEnvironment(parseEnvironmentName(ENV));
+      const dir = (env as unknown as { environmentPath: string })
+         .environmentPath;
+      const file = path.join(dir, "x.duckdb");
+
+      const deleted = await env.getMalloyConnection("x");
+      await deleted.runSQL("CREATE TABLE deleted_data AS SELECT 42 AS v");
+
+      const service = new ConnectionService(store);
+      await service.deleteConnection(ENV, "x");
+      expect(fs.existsSync(file)).toBe(false);
+      await service.addConnection(ENV, "x", duck("x"));
+
+      // The recreated connection waits for the deleted generation's instance
+      // to close, which its drain timer does, then opens the path afresh.
+      const recreated = tableCount(env, "x", "deleted_data");
+      await fireDrainTimer(env);
+      expect(await recreated).toBe(0);
+
+      const live = await env.getMalloyConnection("x");
+      await live.runSQL("CREATE TABLE kept AS SELECT 7 AS v");
+      await live.runSQL("CHECKPOINT");
+      await fireDrainTimer(env);
+
+      expect(fs.existsSync(file)).toBe(true);
+      expect(await tableCount(env, "x", "kept")).toBe(1);
+      // The deleted database was moved aside and is gone once released.
+      expect(fs.readdirSync(path.join(dir, ".retired"))).toEqual([]);
+   });
+
+   it("starts the recreated connection empty when the deleted one was never opened", async () => {
+      store = startedStore(new EnvironmentStore(path.join(root, "server")));
+      await store.finishedInitialization;
+      await store.addEnvironment({
+         name: ENV,
+         connections: [duck("x")],
+      } as never);
+      const env = await store.getEnvironment(parseEnvironmentName(ENV));
+      const dir = (env as unknown as { environmentPath: string })
+         .environmentPath;
+      // A database a previous run left, with no instance open on it.
+      const seed = await DuckDBInstance.create(path.join(dir, "x.duckdb"));
+      const seeding = await seed.connect();
+      await seeding.run("CREATE TABLE deleted_data AS SELECT 42 AS v");
+      seeding.disconnectSync();
+      seed.closeSync();
+
+      const service = new ConnectionService(store);
+      await service.deleteConnection(ENV, "x");
+      await service.addConnection(ENV, "x", duck("x"));
+      expect(await tableCount(env, "x", "deleted_data")).toBe(0);
+      await fireDrainTimer(env);
+      expect(fs.existsSync(path.join(dir, "x.duckdb"))).toBe(true);
+   });
+});

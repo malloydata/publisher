@@ -108,6 +108,7 @@ import {
    toPublicConnections,
 } from "./connection_public_view";
 import { recordManifestBind } from "../materialization_metrics";
+import { retireDuckDBFile } from "./duckdb_instance_sharing";
 import {
    assertSafeEnvironmentPath,
    assertSafePackageName,
@@ -9539,22 +9540,61 @@ export class Environment {
       };
    }
 
-   public async deleteDuckDBConnection(connectionName: string): Promise<void> {
+   /**
+    * Move a deleted DuckDB connection's database file, and its WAL, aside to
+    * `.retired/` now, under the connection lock: a connection recreated under
+    * the same name opens a new, empty database, never the deleted one, and
+    * the deleted one is never removed from under it. The instance still
+    * holding the file is retired too, so no later connection joins it (see
+    * retireDuckDBFile). Returns the removal of the moved files, which runs
+    * once the deleted generation's connections are released; a crash before
+    * then leaves them to the startup sweep of `.retired/`.
+    */
+   public async retireDuckDBConnectionFile(
+      connectionName: string,
+   ): Promise<() => Promise<void>> {
       const duckdbPath = path.join(
          this.environmentPath,
          `${connectionName}.duckdb`,
       );
-      try {
-         await fs.promises.rm(duckdbPath, { force: true });
+      await retireDuckDBFile(duckdbPath);
+      const retiredDir = safeJoinUnderRoot(
+         this.environmentPath,
+         RETIRED_DIR_NAME,
+         `${connectionName}.duckdb-${crypto.randomUUID()}`,
+      );
+      let moved = false;
+      for (const file of [duckdbPath, `${duckdbPath}.wal`]) {
+         try {
+            await fs.promises.mkdir(retiredDir, { recursive: true });
+            await fs.promises.rename(
+               file,
+               path.join(retiredDir, path.basename(file)),
+            );
+            moved = true;
+         } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+            logger.error(
+               `Failed to move the DuckDB file of deleted connection ${connectionName} aside in environment ${this.environmentName}`,
+               { error },
+            );
+         }
+      }
+      if (moved) {
          logger.info(
-            `Removed DuckDB connection file ${connectionName} from environment ${this.environmentName}`,
-         );
-      } catch (error) {
-         logger.error(
-            `Failed to remove DuckDB connection file ${connectionName} from environment ${this.environmentName}`,
-            { error },
+            `Moved the DuckDB file of deleted connection ${connectionName} aside in environment ${this.environmentName}`,
          );
       }
+      return async () => {
+         try {
+            await fs.promises.rm(retiredDir, { recursive: true, force: true });
+         } catch (error) {
+            logger.error(
+               `Failed to remove the DuckDB file of deleted connection ${connectionName} from environment ${this.environmentName}`,
+               { error },
+            );
+         }
+      };
    }
 }
 

@@ -274,6 +274,8 @@ const openedSecretDirectory = new WeakMap<object, string>();
  * exit leaves it, and nothing reads it again).
  */
 const secretDirectoryOf = new WeakMap<object, string>();
+/** Open instances of a file whose connection was deleted (retireDuckDBFile): never joined again; a later open of the path waits for each to close. */
+const retiredFiles = new WeakSet<OpenFile>();
 /** Dead instances by file, with the scope that held them: a file reopens only after its dead instance closes, never a second open of it. */
 const deadFiles = new Map<string, OpenFile>();
 /** The share key each no-file instance was opened under: its connection's identity once the instance is gone. */
@@ -825,6 +827,19 @@ export function installDuckDBInstanceSharing(): void {
          openFiles.delete(file);
          open = undefined;
       }
+      if (open && retiredFiles.has(open)) {
+         // Its connection was deleted and the file moved aside: never joined,
+         // and never a second instance of the path while it is open. Wait for
+         // the deleted generation to drain, then open the path afresh.
+         const held = open;
+         return releasedWithin(held, lockedReopenWaitMs).then((released) => {
+            if (!released) {
+               this.setupError = new DuckDBInstanceReplacingError();
+               return;
+            }
+            return proto.init.call(this);
+         });
+      }
       if (open && open.scope !== scope) {
          // Never aliased across scopes, and never a second instance of one
          // file: another environment, package or connection reaches this
@@ -950,6 +965,22 @@ export function installDuckDBInstanceSharing(): void {
 }
 
 let bindingWarned = false;
+
+/**
+ * Retire the instance holding a deleted connection's file, if one is open: it
+ * keeps serving the calls its draining generation still runs, but no later
+ * connection joins it, so a connection recreated under the same name never
+ * reads the deleted database. A later open of `databasePath` waits for it to
+ * close and then opens the path afresh. An open of the file in flight is
+ * waited for first, so the instance it registers is retired too.
+ */
+export async function retireDuckDBFile(databasePath: string): Promise<void> {
+   const file = canonicalDuckDBFile(databasePath);
+   if (!file) return;
+   await pendingOpens.get(file)?.catch(() => undefined);
+   const open = openFiles.get(file);
+   if (open && isLive(open)) retiredFiles.add(open);
+}
 
 /** Tie a connection's handle to `activeDB`, the instance its open joined (a dead one has left the share key), so a fatal error marks that instance only. */
 function bindHandle(
