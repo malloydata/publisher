@@ -14,7 +14,7 @@ import {
 } from "../../service/materialization/domain/types";
 import type { CatalogDriver } from "../catalog_driver";
 import { logger } from "../../logger";
-import { newId, Row, rowTimestamps, updateRowSql } from "./rows";
+import { newId, Row, rowRevision, rowTimestamps, updateRowSql } from "./rows";
 import {
    createRunLeasePolicy,
    isAbandonedAtOpen,
@@ -351,7 +351,8 @@ export class MaterializationRepository {
       const iso = new Date().toISOString();
       const rows = await this.db.all<Row>(
          `UPDATE materializations
-             SET status = 'FAILED', active_key = NULL, error = ?, completed_at = ?, updated_at = ?
+             SET status = 'FAILED', active_key = NULL, error = ?, completed_at = ?, updated_at = ?,
+                 revision = coalesce(revision, 1) + 1
            WHERE id IN (${ids.map(() => "?").join(", ")})
              AND status IN (${placeholders})
            RETURNING *`,
@@ -415,7 +416,8 @@ function updateColumns(
          metadata: jsonOrNull(updates.metadata),
          manifest: jsonOrNull(updates.manifest),
       },
-      activeKey,
+      // A change of the run moves its revision; a lease renewal does not.
+      [...activeKey, "revision = coalesce(revision, 1) + 1"],
    ];
 }
 
@@ -437,6 +439,7 @@ function mapRow(row: Row): Materialization {
       error: row.error != null ? (row.error as string) : null,
       version: row.version != null ? (row.version as string) : null,
       ...rowTimestamps(row),
+      ...rowRevision(row),
       ...leaseOf(row),
    };
 }

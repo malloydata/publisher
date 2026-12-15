@@ -504,6 +504,10 @@ export interface Materialization {
    createdAt: Date;
    updatedAt: Date;
    /**
+    * Each change of the run adds 1 (a lease renewal is not one); v1's ETag.
+    */
+   revision: number;
+   /**
     * The lease a non-terminal run holds, `<hostname>:<pid>:<bootId>` and
     * when it lapses unless renewed. Null on a run written by a release
     * without leases. Internal: no API response carries them.

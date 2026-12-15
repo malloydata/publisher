@@ -56,6 +56,17 @@ describe("applyEnvironmentChange: one request's change, and nothing else", () =>
       expect(await rows()).toEqual(before);
    });
 
+   it("moves no revision for a readme that did not change, nor for an empty readme where there was none", async () => {
+      const before = (await repo.getEnvironmentById(envId))!.revision;
+      await repo.applyEnvironmentChange(envId, { description: "" });
+      expect((await repo.getEnvironmentById(envId))!.revision).toBe(before);
+      await repo.applyEnvironmentChange(envId, { description: "hello" });
+      const changed = (await repo.getEnvironmentById(envId))!.revision;
+      expect(changed).toBe(before + 1);
+      await repo.applyEnvironmentChange(envId, { description: "hello" });
+      expect((await repo.getEnvironmentById(envId))!.revision).toBe(changed);
+   });
+
    it("a list is its desired state: changed rows update, unchanged ones stay as they are, new ones insert, unlisted ones go", async () => {
       await repo.applyEnvironmentChange(envId, {
          connections: [pg("keep", "k"), pg("change", "new"), pg("add", "a")],
