@@ -88,7 +88,11 @@ import type {
    InstructedBuildOptions,
    StoredSoFar,
 } from "./materialization_instructed_run";
-import { ExtractBuildRefusedError } from "./extract_build_errors";
+import {
+   ExtractBuildRefusedError,
+   ExtractCallerDependentError,
+} from "./extract_build_errors";
+import { EXTRACT_GATE_REFUSAL } from "../domain/gate_refusal";
 import type {
    ExtractBuildOrder,
    PlannedExtract,
@@ -383,6 +387,9 @@ async function storedReadFor(
    }
    const answered = await target.pkg.storedReadOf(p, built.entries);
    if ("notAnswered" in answered) {
+      if (answered.code === EXTRACT_GATE_REFUSAL) {
+         throw new ExtractCallerDependentError(answered.notAnswered);
+      }
       throw new ExtractBuildRefusedError(
          `${answered.notAnswered}: it is built over its stored upstreams' tables, never from the origin's raw rows`,
       );
@@ -695,10 +702,15 @@ export class MaterializationService {
          // A build's statements go in its database's `build` lane. The build's
          // own signal stays the build's: its cleanup (a staging table's
          // DROP, the swap) must still run after a cancel, which a scope
-         // signal would refuse.
+         // signal would refuse; `signal: undefined` keeps a caller's out too.
          buildOneSource: (options) =>
             withSessionScope(
-               { lane: "build", path: "build", reservations: new Map() },
+               {
+                  lane: "build",
+                  path: "build",
+                  reservations: new Map(),
+                  signal: undefined,
+               },
                () => buildSource(options),
             ),
          dropManifestEntries: (...args) =>
@@ -2170,7 +2182,12 @@ export class MaterializationService {
          ...builder,
          build: (node: ExtractNode) =>
             withSessionScope(
-               { lane: "build", path: "extract", reservations: new Map() },
+               {
+                  lane: "build",
+                  path: "extract",
+                  reservations: new Map(),
+                  signal: undefined,
+               },
                () => builder.build(node),
             ),
       };

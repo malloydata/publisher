@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { PackageRecord } from "../DatabaseInterface";
-import { DuckDBConnection } from "./DuckDBConnection";
+import type { CatalogDriver } from "../catalog_driver";
 import { newId, Row, rowTimestamps, updateRow } from "./rows";
 
 export class PackageRepository {
-   constructor(private db: DuckDBConnection) {}
+   constructor(private db: CatalogDriver) {}
 
    async listPackages(environmentId: string): Promise<PackageRecord[]> {
       const rows = await this.db.all<Row>(

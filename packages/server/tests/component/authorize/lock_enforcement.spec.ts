@@ -1657,14 +1657,14 @@ source: cp_joiner is duckdb.table('customers') extend {
       ).rejects.toBeInstanceOf(AccessDeniedError);
       await expect(
          model.assertAuthorizedForRunnable(gatedRunnable, { ROLE: "analyst" }),
-      ).resolves.toBeUndefined();
+      ).resolves.toBe(gatedRunnable as never);
       // Ungated compiled source -> unrestricted.
       const openRunnable = {
          getPreparedQuery: async () => ({ _query: { structRef: "open_src" } }),
       };
       await expect(
          model.assertAuthorizedForRunnable(openRunnable, {}),
-      ).resolves.toBeUndefined();
+      ).resolves.toBe(openRunnable as never);
    });
 
    it("assertAuthorizedForRunnable does NOT gate a joined source on the /compile path", async () => {
@@ -1683,7 +1683,7 @@ source: cp_joiner is duckdb.table('customers') extend {
       };
       await expect(
          model.assertAuthorizedForRunnable(joinerRunnable, {}),
-      ).resolves.toBeUndefined();
+      ).resolves.toBe(joinerRunnable as never);
    });
 });
 

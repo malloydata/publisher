@@ -22,6 +22,7 @@
  * It imports nothing from `service/model.ts`, so the load worker can run it.
  */
 
+import { buildTargetsOf } from "../../build_statement";
 import { parseSourceID } from "../../source_identity";
 import type { ExtractReaderStoredSource } from "../domain/plan_input";
 import { namesExtractAddress } from "../domain/extract_generation";
@@ -756,7 +757,7 @@ async function collectGeneratedMaterialize(
       const keeps = extensionKeepsMovedRowsFinding(plan, args.modelPath);
       if (keeps) addAnnotationFinding(parts, keeps);
    }
-   const targets = await generated.runtime.getBuildTargets(generated.model);
+   const targets = await buildTargetsOf(generated.runtime, generated.model);
    const planByName = new Map(
       generated.plans.map((p) => [p.buildSourceName, p]),
    );
@@ -922,7 +923,7 @@ async function collectGeneratedRollups(
       generated.plans.map((p) => [p.rollupSourceName, p]),
    );
    const targets = withoutGivenReadingTargets(
-      await generated.runtime.getBuildTargets(generated.model),
+      await buildTargetsOf(generated.runtime, generated.model),
       (source) => {
          const plan = planByName.get(source.name);
          if (!plan) return;
@@ -1239,7 +1240,7 @@ async function collectGeneratedPersistedViews(
       generated.queries.map((p) => [p.buildSourceID, p]),
    );
    const targets = withoutGivenReadingTargets(
-      await generated.runtime.getBuildTargets(generated.model),
+      await buildTargetsOf(generated.runtime, generated.model),
       (source) => {
          const plan = planByName.get(source.name);
          const query = queryByID.get(source.sourceID);
