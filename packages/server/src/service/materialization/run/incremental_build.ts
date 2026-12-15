@@ -22,7 +22,6 @@
  * ledger in the run store; logs and counts each step.
  */
 
-import { inMetadataLane } from "../../sessions/scope";
 import { captureDatabaseContract } from "./column_contract_capture";
 import { builtTableSchema } from "./database_schema_capture";
 import type { Connection as ReadConnectionSource } from "@malloydata/malloy";
@@ -1629,11 +1628,8 @@ export async function refreshOneSourceIncrementally(params: {
    // A database table's warehouse column types, read again as a full build
    // reads them (database_native_types.ts): the entry replaces the last
    // build's, and without them its big-integer columns would answer live.
-   // A read of the committed table on a fresh lease: on the connection's
-   // catalog connection (docs/database-sessions.md §4).
    const nativeSchema = await capturedNativeSchema({
-      run: (sql, options) =>
-         inMetadataLane("native-types", () => target.runner(sql, options)),
+      run: target.runner,
       physicalTableName: target.logicalTablePath,
       dialect: target.dialect,
       sourceName: persistSource.name,

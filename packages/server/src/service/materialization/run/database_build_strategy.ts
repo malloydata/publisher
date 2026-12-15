@@ -44,7 +44,7 @@ import {
 import { backupNameOf, stagingNameOf } from "./build_table_names";
 import { transactionalSwapSql } from "./warehouse_sql";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
-import { inMetadataLane, withCancelSignal } from "../../sessions/scope";
+import { withCancelSignal } from "../../sessions/scope";
 import { ContainerNotFoundError } from "../../../errors";
 import {
    containerOfTableName,
@@ -268,14 +268,9 @@ export class DatabaseTier {
       // reads a big-integer column through a cast to exactly that type and
       // never narrows one. Captured on every build: a
       // `#(materialize)` table records no other schema.
-      // A read of the committed, swapped table on a fresh lease: on the
-      // connection's catalog connection, with the build's deadline through
-      // its scope (docs/database-sessions.md §4).
       const nativeSchema = await capturedNativeSchema({
          run: (sql, options) =>
-            inMetadataLane("native-types", () =>
-               connection.runSQL(sql, { ...runOptions, ...options }),
-            ),
+            connection.runSQL(sql, { ...runOptions, ...options }),
          physicalTableName,
          dialect,
          sourceName: persistSource.name,

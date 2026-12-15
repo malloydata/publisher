@@ -466,7 +466,7 @@ const warnedSessionLimit = new Set<string>();
 
 /** The warning a connection that sets `sessionLimit` gets: it no longer sizes anything. */
 export function sessionLimitIgnoredMessage(name: string | undefined): string {
-   return `Connection '${name}' sets sessionLimit, which is ignored: pools are per connection now. Size this connection with queryPoolSize and buildPoolSize, or every connection with sessions.queryPoolSize and sessions.buildPoolSize. sessionLimit is refused in a later release.`;
+   return `Connection '${name}' sets sessionLimit, which is ignored: pools are per connection now. Size connections with sessions.queryPoolSize and sessions.buildPoolSize. sessionLimit is refused in a later release.`;
 }
 
 /**

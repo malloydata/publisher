@@ -99,7 +99,8 @@ export async function reservePostgresAttach(args: {
    let released = false;
    const reservation = held;
    return {
-      sessions: args.kind === "build" ? k : 1,
+      // What DuckDB may open for the attach: what it reserves.
+      sessions: k,
       release: () => {
          if (released) return;
          released = true;

@@ -45,6 +45,42 @@ const CATALOG_SQL_HELPERS: Record<string, readonly string[]> = {
    ],
 };
 
+/**
+ * The functions that run a catalog read: a file that calls one reads the
+ * catalog through it, and is listed with the verdict its read takes.
+ */
+const CATALOG_READ_FUNCTIONS: Record<string, readonly string[]> = {
+   "service/materialization/run/database_column_read.ts": [
+      "observedDatabaseColumns",
+      "readOneTable",
+      "readTableColumns",
+      "readTableCollations",
+   ],
+   "service/materialization/run/upstream_schema_read.ts": [
+      "readUpstreamSchemas",
+   ],
+   "service/materialization/run/target_container_read.ts": [
+      "readTargetContainers",
+      "readTargetContainerOrUnread",
+      "readTargetContainer",
+   ],
+   "service/materialization/run/table_metadata_read.ts": [
+      "readColumnCollations",
+      "readTableStats",
+   ],
+   "service/materialization/run/database_native_types.ts": [
+      "capturedNativeSchema",
+   ],
+   "service/materialization/run/table_ownership.ts": [
+      "probeAt",
+      "probeTableHolder",
+      "ownedElsewhere",
+      "tableExistsAt",
+   ],
+   "service/extracts/describe_extract.ts": ["describeExtractColumns"],
+   "service/db_utils.ts": ["getSchemasForConnection", "listTablesForSchema"],
+};
+
 const ROUTE = "route: runs on the connection's catalog connection";
 
 /**
@@ -70,6 +106,19 @@ const INVENTORY: Record<string, string> = {
    "service/materialization/run/reclaimer.ts": `${ROUTE} (the ownership probe before a drop, through probeAt)`,
    "service/materialization/serve/collation/postgres.ts": `${ROUTE} (collation reads, through catalog_io under the metadata lane)`,
    "service/materialization/serve/source_capability.ts": `${ROUTE} (collation probes, through catalog_io under the metadata lane)`,
+   // Route, through a catalog read function that routes itself.
+   "controller/connection.controller.ts": `${ROUTE} (an extract origin's describe, through describeExtractColumns)`,
+   "service/environment.ts": `${ROUTE} (an extract origin's describe, through describeExtractColumns)`,
+   "service/package.ts": `${ROUTE} (an extract origin's describe, through describeExtractColumns)`,
+   "service/materialization/binding_lifecycle.ts": `${ROUTE} (a bind's column reads, through observedDatabaseColumns)`,
+   "service/materialization/index.ts": `${ROUTE} (re-exports readUpstreamSchemas, which routes)`,
+   "service/materialization/run/column_contract_capture.ts": `${ROUTE} (a built table's columns and collations, through readOneTable)`,
+   "service/materialization/run/database_build_strategy.ts": `${ROUTE} (the native-type capture, through capturedNativeSchema)`,
+   "service/materialization/run/incremental_build.ts": `${ROUTE} (the native-type capture, through capturedNativeSchema)`,
+   "service/materialization/run/inline_uniqueness.ts": `${ROUTE} (collation reads, through readTableCollations)`,
+   "service/materialization/run/upstream_schema_read.ts": `${ROUTE} (upstream table schema reads and describes, under inMetadataLane, and readTableColumns)`,
+   "service/materialization/simulated_build.ts": `${ROUTE} (the target-container read, through readTargetContainer)`,
+   "service/materialization/simulation_facts.ts": `${ROUTE} (table stats, through readTableStats)`,
    // Stay.
    "service/materialization/run/extract_origin_read.ts":
       "stay: the extract origin's pg_type probe and value read run on the build's own DuckDB attach session, which DuckDB opens itself (unbrokered)",
@@ -138,18 +187,27 @@ function sourceFiles(): string[] {
    return out.sort();
 }
 
-/** The names `file` imports from each relative module, by the module's path. */
+/** Every name of a module: a namespace import or an `export *` takes them all. */
+const ALL = "*";
+
+/**
+ * The names `file` imports or re-exports from each relative module, by the
+ * module's path: named imports, a default beside them, a namespace import
+ * (`import * as`) and re-exports (`export { … } from`, `export * from`).
+ */
 function importsOf(file: string, text: string): Map<string, Set<string>> {
    const out = new Map<string, Set<string>>();
-   for (const m of text.matchAll(
-      /import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*"([^"]+)"/g,
-   )) {
-      const spec = m[2];
-      if (!spec.startsWith(".")) continue;
+   const add = (spec: string, names: string[]) => {
+      if (!spec.startsWith(".")) return;
       const target = path.posix.normalize(
          path.posix.join(path.posix.dirname(file), spec) + ".ts",
       );
-      const names = m[1]
+      const set = out.get(target) ?? new Set<string>();
+      for (const n of names) set.add(n);
+      out.set(target, set);
+   };
+   const named = (list: string) =>
+      list
          .split(",")
          .map((n) =>
             n
@@ -158,9 +216,16 @@ function importsOf(file: string, text: string): Map<string, Set<string>> {
                .trim(),
          )
          .filter(Boolean);
-      const set = out.get(target) ?? new Set<string>();
-      for (const n of names) set.add(n);
-      out.set(target, set);
+   for (const m of text.matchAll(
+      /(?:import|export)\s+(type\s+)?([^;]*?)\s+from\s+"([^"]+)"/g,
+   )) {
+      const clause = m[2];
+      const spec = m[3];
+      const names: string[] = [];
+      if (/\*/.test(clause)) names.push(ALL);
+      const braces = /\{([^}]*)\}/.exec(clause);
+      if (braces) names.push(...named(braces[1]));
+      if (names.length > 0) add(spec, names);
    }
    return out;
 }
@@ -187,11 +252,18 @@ function readsOfTheCatalog(): Map<string, string> {
          found.set(file, "writes catalog SQL");
       }
       for (const [module, names] of importsOf(file, text)) {
-         const helpers = CATALOG_SQL_HELPERS[module];
-         if (!helpers || module === file) continue;
-         const used = helpers.filter((h) => names.has(h));
-         if (used.length > 0 && !found.has(file)) {
-            found.set(file, `imports ${used.join(", ")} from ${module}`);
+         if (module === file) continue;
+         for (const listed of [
+            CATALOG_SQL_HELPERS[module],
+            CATALOG_READ_FUNCTIONS[module],
+         ]) {
+            if (!listed) continue;
+            const used = names.has(ALL)
+               ? [...listed]
+               : listed.filter((h) => names.has(h));
+            if (used.length > 0 && !found.has(file)) {
+               found.set(file, `imports ${used.join(", ")} from ${module}`);
+            }
          }
       }
    }
@@ -230,6 +302,31 @@ describe("the catalog-read inventory (k)", () => {
          }
       }
       expect(missing).toEqual([]);
+   });
+
+   it("names each listed catalog read function as an export of its module", () => {
+      for (const [module, names] of Object.entries(CATALOG_READ_FUNCTIONS)) {
+         const text = code(fs.readFileSync(path.join(SRC, module), "utf8"));
+         for (const name of names) {
+            expect(text).toMatch(
+               new RegExp(`^export (?:async )?function ${name}\\b`, "m"),
+            );
+         }
+      }
+   });
+
+   it("reads namespace imports, a default beside named ones, and re-exports", () => {
+      const file = "service/materialization/run/new_reader.ts";
+      const module = "service/materialization/run/warehouse_sql.ts";
+      for (const line of [
+         'import * as sql from "./warehouse_sql";',
+         'import thing, { ownedTableProbeSql } from "./warehouse_sql";',
+         'export { ownedTableProbeSql } from "./warehouse_sql";',
+         'export * from "./warehouse_sql";',
+      ]) {
+         const names = importsOf(file, line).get(module);
+         expect(names?.has(ALL) || names?.has("ownedTableProbeSql")).toBe(true);
+      }
    });
 
    it("catches a new importer of a catalog-SQL helper with no verdict", () => {

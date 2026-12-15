@@ -1432,6 +1432,31 @@ describe("per-connection pools", () => {
       await other.close();
    });
 
+   it("keeps a build's attach and its own statement in the one build pool when the attach arrives before the connection (i)", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits({ waitMs: 40 }));
+      // Cold: the build's attach registers before the connection's member.
+      const attach = attachMember(broker, f.driver, "build");
+      const reservations = new Map();
+      const held = await attach.reserve("build", 1, "attach");
+      reservations.set(held.key, held.grant);
+      const pg = member(broker, f.driver);
+      const own = await withSessionScope({ lane: "build", reservations }, () =>
+         pg.acquire("build", "b"),
+      );
+      const build = broker.connectionStatus()[0].sessions.build;
+      expect(build).toMatchObject({ inUse: 2, size: 2 });
+      // The pool is full: another build's statement waits, and is refused.
+      const other = await withSessionScope({ lane: "build" }, () =>
+         pg.acquire("build", "b"),
+      ).catch((e) => e);
+      expect(other).toBeInstanceOf(ConnectionPoolExhaustedError);
+      own.release();
+      held.release();
+      await attach.close();
+      await pg.close();
+   });
+
    it("refuses a federated build at once at build 1, with a pool-size finding (i)", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(

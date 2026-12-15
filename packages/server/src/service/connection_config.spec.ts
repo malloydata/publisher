@@ -1011,6 +1011,27 @@ describe("SSH proxy validation", () => {
       },
    );
 
+   it("warns once at load that a connection's sessionLimit is ignored, and sizes nothing from it (j)", () => {
+      const warn = spyOn(logger, "warn");
+      try {
+         for (let i = 0; i < 2; i++) {
+            assembleEnvironmentConnections([
+               { ...directPg({}), name: "pg-retired-limit", sessionLimit: 2 },
+            ]);
+         }
+         const calls = warn.mock.calls.filter(([message]) =>
+            String(message).includes(
+               "Connection 'pg-retired-limit' sets sessionLimit, which is ignored",
+            ),
+         );
+         expect(calls).toHaveLength(1);
+         expect(String(calls[0][0])).toContain("sessions.queryPoolSize");
+         expect(String(calls[0][0])).toContain("sessions.buildPoolSize");
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
    it.each([-1, 1.5, 2147483648])(
       "rejects buildStatementTimeoutMs %p, past what Postgres accepts too",
       (value) => {

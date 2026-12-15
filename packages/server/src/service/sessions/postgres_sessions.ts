@@ -585,7 +585,16 @@ export class BrokeredPgPool {
       defaultLane: Lane = "query",
       defaultPath = "query",
    ): Promise<Client & { release(err?: unknown): void }> {
-      const [lane, path] = laneOf(defaultLane, defaultPath);
+      const [scopeLane, scopePath] = laneOf(defaultLane, defaultPath);
+      // An explicit catalog read (getClient()'s `.sql()` schema read) is a
+      // catalog read whatever lane its caller's scope names: a build's or
+      // an extract's scope must not send it to the build pool.
+      const explicitCatalog = defaultLane === "metadata";
+      const lane: Lane = explicitCatalog ? "metadata" : scopeLane;
+      const path =
+         explicitCatalog && currentSessionScope()?.lane !== "metadata"
+            ? defaultPath
+            : scopePath;
       // Asked for before the caller is marked as holding it.
       const leased = this.memberFor(lane).acquire(lane, path);
       // The caller holds this lease past this call (a row stream it reads):

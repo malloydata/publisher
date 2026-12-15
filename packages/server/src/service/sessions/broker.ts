@@ -339,6 +339,8 @@ interface Gen<S> {
    reserved: number;
    /** Its own pool sizes, from the member that made it current. */
    sizes?: Partial<Record<PoolClass, number>>;
+   /** Made by a build's attach before any member of the connection: taken over by its first. */
+   attachOnly?: true;
    onRetired?: () => void;
 }
 
@@ -602,6 +604,21 @@ export class SessionBroker {
             ? conn.current.key
             : spec.groupKey;
       let gen = conn.gens.get(key);
+      const adopt = conn.current?.attachOnly ? conn.current : undefined;
+      if (!gen && !spec.probe && !spec.attach && adopt) {
+         // A build's attach that arrived before the connection's first member
+         // made a generation of its own: the connection takes it over, so
+         // its reservation and the build's own statements stay in the one
+         // `build` pool. It holds no session of its own to carry over.
+         conn.gens.delete(adopt.key);
+         adopt.key = key;
+         adopt.driver = spec.driver;
+         adopt.reuse = spec.reuse;
+         delete adopt.attachOnly;
+         if (spec.onGroupRetired) adopt.onRetired = spec.onGroupRetired;
+         conn.gens.set(key, adopt);
+         gen = adopt;
+      }
       if (!gen) {
          gen = {
             key,
@@ -619,6 +636,7 @@ export class SessionBroker {
             reserved: 0,
             ...(spec.poolSizes ? { sizes: spec.poolSizes } : {}),
             ...(spec.onGroupRetired ? { onRetired: spec.onGroupRetired } : {}),
+            ...(spec.attach === "build" ? { attachOnly: true as const } : {}),
          };
          conn.gens.set(key, gen);
       }
@@ -726,8 +744,10 @@ export class SessionBroker {
    /** The statement sessions a connection is sized for now: its current generation's two pools. */
    private capacity<S>(conn: Conn<S>): number {
       if (conn.role === "attach") return Number.POSITIVE_INFINITY;
+      // A catalog connection opens no build sessions.
       return (
-         this.sizeOf(conn.current, "query") + this.sizeOf(conn.current, "build")
+         this.sizeOf(conn.current, "query") +
+         (conn.role === "catalog" ? 0 : this.sizeOf(conn.current, "build"))
       );
    }
 
