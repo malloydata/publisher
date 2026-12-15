@@ -146,7 +146,7 @@ import {
 } from "./materialization/run/manifest_loader";
 import type { RunManifestLoad } from "./materialization/domain/types";
 import type { KeptTable } from "./materialization/domain/types";
-import type { RegisteredManifest } from "./materialization/host";
+import type { RegisteredManifest } from "./materialization";
 import { ApiConnection } from "./model";
 import {
    DESTINATION_BUILDS_INTO_MAIN,

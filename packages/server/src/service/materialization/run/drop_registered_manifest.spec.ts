@@ -20,6 +20,7 @@ import type { ManifestEntry } from "../domain/types";
 import type { RegisteredManifest } from "../host";
 import { ManifestUnusableError } from "./manifest_loader";
 import { Reclaimer } from "./reclaimer";
+import { testFileURL } from "../../../test_helpers/test_file_url";
 import { ownedTableComment } from "./table_ownership";
 
 const ENV = "e1";
@@ -281,7 +282,7 @@ for (const site of SITES) {
                   [
                      {
                         packageName: PKG,
-                        manifestLocation: "file:///m.json",
+                        manifestLocation: testFileURL("m.json"),
                         archived: false,
                         loaded: true,
                      },
