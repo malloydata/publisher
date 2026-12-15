@@ -445,6 +445,17 @@ class Roles(unittest.TestCase):
                       serve.retrieval_note({"EMBEDDING_API_KEY": "  "}))
         self.assertIsNone(serve.retrieval_note({"EMBEDDING_API_KEY": "k"}))
 
+    def test_a_server_with_no_model_to_pick_the_fields_says_so(self):
+        """Every search number of two paid runs was measured with no chat model configured, and nothing told
+        the person who started the server. The harness does not refuse: it says it, where a person will see."""
+        note = serve.picker_note({}, None)
+        self.assertEqual(note, "  ! get_context is serving each target's top 2 measures and top 5 dimensions: no model "
+                               "picks. Set PUBLISHER_RETRIEVAL_LLM_PROVIDER, _MODEL and _API_KEY to turn the picker on.")
+        self.assertIsNone(serve.picker_note({"PUBLISHER_RETRIEVAL_LLM_PROVIDER": "anthropic"}, None))
+        # The config file can name the model too (`retrieval.llm`).
+        self.assertIsNone(serve.picker_note({}, {"retrieval": {"llm": {"provider": "openai", "model": "m"}}}))
+        self.assertIsNotNone(serve.picker_note({"PUBLISHER_RETRIEVAL_LLM_PROVIDER": " "}, {"retrieval": {}}))
+
     def test_a_role_on_the_other_roles_port_is_refused(self):
         cfg = serve.config.load(a_set(TOML))
         err = serve.port_clash(cfg, "truth", 4000, 4882)

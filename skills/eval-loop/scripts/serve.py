@@ -618,6 +618,20 @@ def has_embedding_key(env: dict[str, str]) -> bool:
     return any((env.get(k) or "").strip() for k in (EMBEDDING_KEY, OLD_EMBEDDING_KEY))
 
 
+LLM_PROVIDER = "PUBLISHER_RETRIEVAL_LLM_PROVIDER"
+
+
+def picker_note(env: dict[str, str], config: dict | None) -> str | None:
+    """The line for a server with no chat model to pick the fields of a get_context answer
+    (`retrieval.llm`, by the environment or the config file), or None. With none the server serves each
+    target's top hits only, which gives other answers to the same search. A flag, never a refusal."""
+    llm = ((config or {}).get("retrieval") or {}).get("llm") if isinstance(config, dict) else None
+    if (env.get(LLM_PROVIDER) or "").strip() or (isinstance(llm, dict) and llm.get("provider")):
+        return None
+    return ("  ! get_context is serving each target's top 2 measures and top 5 dimensions: no model picks. "
+            "Set PUBLISHER_RETRIEVAL_LLM_PROVIDER, _MODEL and _API_KEY to turn the picker on.")
+
+
 def retrieval_note(env: dict[str, str]) -> str | None:
     """The warning for a server that will rank lexically, or None."""
     if has_embedding_key(env):
@@ -822,6 +836,13 @@ def main(argv: list[str] | None = None) -> int:
     note = retrieval_note(env) if a.role != "truth" else None
     if note:
         print(note)
+    if a.role != "truth":
+        try:
+            served_config = json.loads((root / "publisher.config.json").read_text())
+        except (OSError, ValueError):
+            served_config = None
+        if picker_note(env, served_config):
+            print(picker_note(env, served_config))
     cmd = server_cmd(server, root, a.port, a.mcp_port, seed, derived,
                      simulate=a.materialize_simulate)
     if a.materialize_simulate:
