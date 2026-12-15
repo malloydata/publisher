@@ -99,7 +99,7 @@ NOT_FOUND_FIRST_STATES = {
     "aimed": "a change not decided yet aims at it",
     "left": "left: no cause of it is one a search change can act on, or the search phase was ended with a "
             "written reason",
-    "open": "open: no change aims at it, and nothing says why it is left",
+    "open": "open: no change still to be decided aims at it, and nothing says why it is left",
 }
 
 
@@ -122,7 +122,7 @@ def not_found_first_state(*, aimed_by: Iterable[str], cannot: Iterable[str], rea
                 (diagnose_rules.search_fixable; "" when one can)
       reason    the written reason the search phase was ended with ("" while it was not)
 
-    Aimed when a change aims at it. Left when it has a cause and none is one a search change can act on
+    Aimed when a change not decided yet aims at it. Left when it has a cause and none is one a search change can act on
     (the rule's own words say why), or a reason was written. Open otherwise: a question nobody named a
     cause for is open, never left by default."""
     aimed, cannot = list(aimed_by), list(cannot)

@@ -425,8 +425,8 @@ class SearchRetryOptimizeTest(SearchOptimizeBase):
         # The third call came after the bar was reached, still in the search phase. The fifth asks for an
         # answer edit to stack on the edits kept at search; with none, their answer check runs alone.
         self.assertEqual([r["phase"] for r in calls], ["search"] * 4 + ["answer"])
-        # A question is open while the first search does not find it and no change aims at it: the kept
-        # region edit made the first search find q1 and q2, and left q3.
+        # A question is open while the first search does not find it and no change still to be decided
+        # aims at it: the kept region edit made the first search find q1 and q2, and q3 stayed open.
         self.assertEqual([r["show"]["phase"]["open"] for r in calls[:4]], [["q1", "q2", "q3"]] * 2 + [["q3"]] * 2)
         self.assertIn("gain reached", calls[2]["show"]["search"])
         self.assertEqual([st["candidates"][n]["search"]["result"] for n in "1234"],

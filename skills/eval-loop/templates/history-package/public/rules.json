@@ -596,7 +596,7 @@
   "not_found_first_states": {
    "aimed": "a change not decided yet aims at it",
    "left": "left: no cause of it is one a search change can act on, or the search phase was ended with a written reason",
-   "open": "open: no change aims at it, and nothing says why it is left"
+   "open": "open: no change still to be decided aims at it, and nothing says why it is left"
   },
   "outcome_order": [
    "first_search",
