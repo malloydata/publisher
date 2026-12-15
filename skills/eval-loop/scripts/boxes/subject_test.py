@@ -61,3 +61,44 @@ class Rebuild(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheSearchModeIsPinned(unittest.TestCase):
+    """Pin reads how the server searches off its own answer, and who picks the fields is part of it: a
+    server set up with a chat model is another Subject than the same model served with none. So a run
+    whose server changes mode is refused as any other change of the Subject is."""
+
+    def subject(self, answer):
+        import argparse
+        from unittest import mock
+        import run_baseline as rb
+        from boxes import pin_rules
+        server = argparse.Namespace(mcp_url="http://m/mcp", publisher="http://p", environment="e", package="p",
+                                    model_path="m.malloy", model_repo=None)
+        with mock.patch.object(rb, "mcp_call", lambda url, tool, args, timeout=None, headers=None: answer), \
+             mock.patch.object(pin_rules, "model_state", lambda *a: {"read": True, "stale": False}), \
+             mock.patch.object(pin, "served_hash", lambda server: "c0ffee"), \
+             mock.patch.object(pin.publisher_rest, "package_version", lambda *a: {"id": None}):
+            return pin.subject(server, pause=0)
+
+    def test_a_server_whose_model_picks_is_pinned_as_that(self):
+        on = self.subject({"retrieval": "semantic", "judge_model": "vertex/a-chat-model", "ranking": "relevance",
+                           "retrieval_model": "an-embedding-model", "sources": []})
+        off = self.subject({"retrieval": "semantic", "judge_model": "off", "retrieval_model": "an-embedding-model",
+                            "sources": []})
+        self.assertEqual((on.search_mode, off.search_mode), ("semantic+model", "semantic"))
+        self.assertNotEqual(on.id, off.id)
+
+    def test_a_server_with_no_embedding_provider_and_a_model_is_lexical_with_the_model(self):
+        s = self.subject({"retrieval": "lexical", "judge_model": "vertex/a-chat-model", "ranking": "relevance",
+                          "sources": []})
+        self.assertEqual(s.search_mode, "lexical+model")
+        self.assertEqual(self.subject({"retrieval": "lexical", "judge_model": "off", "sources": []}).search_mode,
+                         "lexical")
+
+    def test_the_pin_is_what_the_server_is_set_to_do_not_what_one_probe_got(self):
+        # One probe whose picking step did not answer does not unpin the model: each measurement says what
+        # its own answers got (measure_rules.search_mode_said).
+        s = self.subject({"retrieval": "semantic", "judge_model": "vertex/a-chat-model", "ranking": "search",
+                          "retrieval_model": "an-embedding-model", "sources": []})
+        self.assertEqual(s.search_mode, "semantic+model")

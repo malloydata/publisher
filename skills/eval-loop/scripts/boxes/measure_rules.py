@@ -236,6 +236,15 @@ def search_mode_said(answers: Iterable[tuple[str, str]]) -> str:
     return how + ("" if picks == {"none"} else MODEL_PICKED if picks == {"model"} else MODEL_IN_PART)
 
 
+def pinned_mode(ranking: str | None, payload: Any) -> str:
+    """The search mode Pin gives a Subject: how the server ranks (`ranking`, lexical with none), with
+    MODEL_PICKED when its answer names a model to pick the fields (`judge_model`). It is what the server is
+    set to do, read off its answer. What a measurement's own answers got is search_mode_said: a picking
+    step that did not answer for one probe does not change the pin."""
+    model = payload.get("judge_model") if isinstance(payload, dict) else None
+    return (ranking or "lexical") + (MODEL_PICKED if isinstance(model, str) and model not in ("", "off") else "")
+
+
 def ranking_of(mode: str | None) -> str:
     """How the searches of a search mode were ranked: lexical, semantic or mixed."""
     return str(mode or "").split("+", 1)[0]
@@ -245,6 +254,19 @@ def picker_of(mode: str | None) -> str:
     """Who picked the fields under a search mode (PICKED)."""
     m = str(mode or "")
     return "degraded" if m.endswith(MODEL_IN_PART) else "model" if m.endswith(MODEL_PICKED) else "none"
+
+
+# How a search was ranked, in a word a person reads in a line R or serve.py prints.
+RANKED_WORDS = {"lexical": "keywords", "semantic": "embeddings"}
+_PICKER_WORDS = {"model": "fields picked by the server's model", "none": "top hits only",
+                 "degraded": "fields picked by the server's model for some answers and not others"}
+
+
+def mode_words(mode: str | None) -> str:
+    """A search mode with what it means: "semantic+model (ranked by embeddings, fields picked by the
+    server's model)"."""
+    ranked = RANKED_WORDS.get(ranking_of(mode), ranking_of(mode) or "nothing recorded")
+    return f"{mode or 'not recorded'} (ranked by {ranked}, {_PICKER_WORDS[picker_of(mode)]})"
 
 
 def skipped(item: dict) -> bool:

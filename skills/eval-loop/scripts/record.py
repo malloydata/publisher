@@ -6768,7 +6768,17 @@ def measure_search(a, st: State) -> int:
     s = pin.with_model(s, pathlib.Path(server.model_repo) if server.model_repo else None, a.set_dir)
     store = box_store.Store(a.out, st["target"], quiet=False, workflow_run_id=st.wf)
     if oc:
-        if s.content_hash == store.subject(sr["subject"]).content_hash:
+        pinned = store.subject(sr["subject"])
+        if s.search_mode != pinned.search_mode:
+            # The base's search check pinned how the server searched. Compare refuses two search modes, and
+            # with a model picking each call is paid for, so this is refused before anything is sent.
+            raise Refused(f"the model server now searches as {measure_rules.mode_words(s.search_mode)}, and this "
+                          f"run's base search check was pinned as {measure_rules.mode_words(pinned.search_mode)}. "
+                          f"The two checks would not be compared.",
+                          "start the model server as the run began (the same embedding key and the same model "
+                          "settings, PUBLISHER_RETRIEVAL_LLM_*), then R measure --search. To measure in the new "
+                          "mode, begin a new run")
+        if s.content_hash == pinned.content_hash:
             raise Refused(f"the model server serves the base's content ({s.content_hash[:12]}), not "
                           f"{oc[1]['id']}'s edit.", "save the edit and reload the target, then R measure --search")
         # The same searches as the base's: made again from the same runs and set.

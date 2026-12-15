@@ -524,8 +524,9 @@ def probe_arguments(a: argparse.Namespace) -> dict[str, Any]:
             "scopes": [{"environment": a.environment, "package": a.package}]}
 
 
-def retrieval_probe(a: argparse.Namespace) -> tuple[str | None, str | None]:
-    """One cheap `get_context`, reduced to (mode, detail).
+def retrieval_probe(a: argparse.Namespace, seen: dict[str, Any] | None = None) -> tuple[str | None, str | None]:
+    """One cheap `get_context`, reduced to (mode, detail). `seen`, when given, receives the answer as
+    `seen["payload"]`, for a caller that reads more of it (Pin reads which model picks the fields).
 
     A server with no embedding provider is a permanent lexical server, not a
     warming one. It is reported as mode None so the gate below stops rather
@@ -549,6 +550,8 @@ def retrieval_probe(a: argparse.Namespace) -> tuple[str | None, str | None]:
         if isinstance(e.payload, dict) and e.payload.get("retrieval") == "error":
             return retrieval_of(e.payload)
         raise
+    if seen is not None:
+        seen["payload"] = payload
     return retrieval_of(payload)
 
 

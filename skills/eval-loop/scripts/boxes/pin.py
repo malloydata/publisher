@@ -189,9 +189,14 @@ def subject(server: argparse.Namespace, stall_window: float = pin_rules.STALL_WI
     """What the server is serving and how it searches. Ready is Pin's one
     check (`pin_rules.ready`): not stale, and search steady. Its mode is the
     one the check read, with a server that has no embedding provider read as
-    `lexical`, which is how every call it answers ranks."""
+    `lexical`, which is how every call it answers ranks, and with `+model`
+    when its answer names a chat model that picks the fields
+    (measure_rules.pinned_mode). So a server whose model picks is another
+    Subject than the same model served with none, and a run whose server
+    changes mode is refused as any other change of the Subject is."""
     model = pin_rules.model_state(server.publisher, server.environment, server.package)
-    ready, gate, mode = pin_rules.ready(lambda: rb.retrieval_probe(server), model=model,
+    seen: dict[str, Any] = {}
+    ready, gate, mode = pin_rules.ready(lambda: rb.retrieval_probe(server, seen), model=model,
                                         where=(server.publisher, server.environment, server.package),
                                         stall_window=stall_window, pause=pause)
     if not ready:
@@ -205,7 +210,8 @@ def subject(server: argparse.Namespace, stall_window: float = pin_rules.STALL_WI
     version = publisher_rest.package_version(server.publisher, server.environment, server.package).get("id")
     return values.Subject(content_hash=content, environment=server.environment, package=server.package,
                           model_path=server.model_path, mcp_url=ledger.public_url(server.mcp_url) or "",
-                          publisher=server.publisher, search_mode=mode or "lexical", gate=gate,
+                          publisher=server.publisher, search_mode=measure_rules.pinned_mode(mode, seen.get("payload")),
+                          gate=gate,
                           version_id=version)
 
 

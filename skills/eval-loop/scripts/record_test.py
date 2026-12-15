@@ -3528,6 +3528,29 @@ class SearchFirstTest(Base):
         d = [r for r in self.rows("opt_decision__") if r["result"] == "kept"]
         self.assertEqual([(r["rule"], r["rule_version"], r["reason"]) for r in d], [("search_check_keep", "4", "search_rule_held")])
 
+    def test_a_server_that_changed_search_mode_mid_run_is_refused_before_anything_is_sent(self):
+        # The base's search check pinned a server with no model picking. The server was started again with
+        # the model's settings, so it picks now. The two checks would not be compared (Compare refuses two
+        # search modes), and with a model each call is paid for: R refuses first, and sends nothing.
+        from boxes import pin
+        self.baseline()
+        self.R("measure", "--search")
+        self.R("candidate", "--targets", "q0,q1,q2", "--title", "good")
+        self.served = "good"
+        sent = len(self.sent)
+        plain = pin.subject
+        with mock.patch.object(pin, "subject", lambda server: dataclasses.replace(plain(server), search_mode="lexical+model")):
+            msg = self.refused("measure", "--search")
+        self.assertIn("the model server now searches as lexical+model (ranked by keywords, fields picked by the "
+                      "server's model), and this run's base search check was pinned as lexical (ranked by keywords, "
+                      "top hits only)", msg)
+        self.assertIn("start the model server as the run began", msg)
+        self.assertEqual(len(self.sent), sent)
+        self.assertEqual(self.state()["candidates"]["1"].get("search"), None)
+        # Served as the run began, the same check goes through.
+        self.R("measure", "--search")
+        self.assertEqual(self.state()["candidates"]["1"]["search"]["result"], "kept")
+
     def test_search_first_drops_for_free_keeps_tries_again_and_asks_for_the_answer_check(self):
         self.baseline()
         wf = self.state()["workflow"]

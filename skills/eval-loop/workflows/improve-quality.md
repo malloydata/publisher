@@ -129,7 +129,10 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    "top hits only (no model picked the fields)", `serve.py` and
    `R measure --search` say so in one line when no model picks, and a
    check measured one way is never compared with a check measured the
-   other. Measure the way your users' server is configured. The number says how much work
+   other. `serve.py` passes the model's settings to the model server
+   whenever they are exported and prints the mode the server ended up
+   in (`reference/setting-up-a-set.md`); the run pins it, and
+   `R measure --search` refuses a server that changed mode. Measure the way your users' server is configured. The number says how much work
    search saved the agent. It is not a count of right answers.
 
 2. **Loop** until the stop rules end it (`concepts.md`, "Candidate states"),
