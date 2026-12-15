@@ -35,7 +35,7 @@ import {
    ContractCaptureFailedError,
    SchemaIncompatibleError,
    UpstreamConnectionUnprovenError,
-   ConnectionPoolExhaustedError,
+   sessionBrokerRefusal,
    type SessionPoolExhaustion,
 } from "../../../errors";
 import {
@@ -599,23 +599,14 @@ export function brokerRefusalFields(error: unknown):
         retryable: true;
      }
    | undefined {
-   const seen = new Set<unknown>();
-   for (
-      let current: unknown = error;
-      current instanceof Error && !seen.has(current);
-      current = (current as { cause?: unknown }).cause
-   ) {
-      seen.add(current);
-      // The broker's refusal, with its account of the wait when it carries
-      // one (a check that timed out still queued carries none).
-      if (current instanceof ConnectionPoolExhaustedError) {
-         return {
-            code: "connection_pool_exhausted",
-            retryAfterSeconds: current.retryAfterSeconds,
-            ...(current.pool ? { pool: { ...current.pool } } : {}),
-            retryable: true,
-         };
-      }
-   }
-   return undefined;
+   // The broker's refusal, with its account of the wait when it carries
+   // one (a check that timed out still queued carries none).
+   const refusal = sessionBrokerRefusal(error);
+   if (!refusal) return undefined;
+   return {
+      code: "connection_pool_exhausted",
+      retryAfterSeconds: refusal.retryAfterSeconds,
+      ...(refusal.pool ? { pool: { ...refusal.pool } } : {}),
+      retryable: true,
+   };
 }

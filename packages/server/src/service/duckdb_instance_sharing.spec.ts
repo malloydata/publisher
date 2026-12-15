@@ -49,6 +49,7 @@ import {
    hardCloseOutcome,
    hardCloseWhenIdle,
    installDuckDBHardClose,
+   pendingDuckDBReleases,
    resetDuckDBDeathForTests,
 } from "./duckdb_hard_close";
 import { Environment } from "./environment";
@@ -2008,5 +2009,40 @@ describe("a real DuckDB invalidation, in a child process", () => {
       expect(result.abandoned).toBe(0);
       expect(result.unrecoverable).toBeNull();
       expect(result.next).toBe(42);
+   });
+});
+
+describe("a release under a running call", () => {
+   beforeAll(() => installDuckDBHardClose());
+
+   it("is counted as under way until the call returns and the instance closes", async () => {
+      const a = open({ databasePath: path.join(dir, "held.duckdb") });
+      await a.runSQL("SELECT 1");
+      const shared = activeDBOf(a);
+      const handle = handleOf(a);
+      const run = handle.run.bind(handle);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let entered!: () => void;
+      const started = new Promise<void>((resolve) => (entered = resolve));
+      handle.run = async (sql: string) => {
+         entered();
+         await gate;
+         return run(sql);
+      };
+      const before = pendingDuckDBReleases();
+      const call = a.runSQL("SELECT 2 AS n");
+      await started;
+      await a.close();
+      hardCloseWhenIdle(a);
+      // The call holds the instance open, so its close is still to come.
+      expect(activeDBOf(a)).toBe(shared);
+      expect(pendingDuckDBReleases()).toBe(before + 1);
+
+      release();
+      expect((await call).rows).toEqual([{ n: 2 }]);
+      await settle();
+      expect(activeDBOf(a)).toBeUndefined();
+      expect(pendingDuckDBReleases()).toBe(before);
    });
 });
