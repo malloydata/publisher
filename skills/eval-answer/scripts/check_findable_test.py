@@ -706,6 +706,22 @@ class EmbeddingIndexRead(unittest.TestCase):
 
 
 class WhatTheWordListLeavesOutOfTheIndex(unittest.TestCase):
+    def test_the_copy_matches_the_server_s_word_list(self):
+        # The patterns are a copy of the server's. In this repository the server's file is beside the skills, so
+        # a change to its word list fails here until the copy follows. Outside it (an installed skill) there is
+        # nothing to compare with.
+        import pathlib
+        import re
+        server = pathlib.Path(__file__).resolve().parents[3] / "packages/server/src/retrieval/index/doc_parts.ts"
+        if not server.exists():
+            self.skipTest("no server source beside the skills")
+        text = server.read_text()
+        rule = re.search(r"const RULE =\s*/(.+)/i;", text).group(1)
+        example = re.search(r"const EXAMPLE = /(.+)/;", text).group(1)
+        self.assertEqual(check_findable.RULE_WORDS.pattern, rule)
+        self.assertTrue(check_findable.RULE_WORDS.flags & re.I)
+        self.assertEqual(check_findable.EXAMPLE_WORDS.pattern, example)
+
     """Live, FeederWatch: `checklist_count` is written "Number of distinct checklists, valid rows only. A
     checklist that reported no birds at all has no valid row, so it is not counted." The word "only" files
     the first sentence as a rule, and the server (with no chat model) indexed only the second. A search for
