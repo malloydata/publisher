@@ -64,7 +64,19 @@ export function createMcpApp(services: McpServices): express.Express {
                });
             };
             const handler = createMcpHandler(
-               () => initializeMcpServer(services, scope),
+               ({ era }) => {
+                  const server = initializeMcpServer(services, scope);
+                  if (era === "modern") {
+                     // Each request has its own handler and cannot receive
+                     // list-change events from other requests.
+                     server.server.registerCapabilities({
+                        prompts: { listChanged: false },
+                        resources: { listChanged: false },
+                        tools: { listChanged: false },
+                     });
+                  }
+                  return server;
+               },
                { onerror },
             );
             await toNodeHandler(handler, { onerror })(req, res, req.body);

@@ -3,8 +3,11 @@
 
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
+   SkillCatalogError,
+   skillEntry,
+   SKILL_LIMITS,
    SkillsExtension,
-   type SkillSource,
+   type Skill,
 } from "@modelcontextprotocol/server/ext/skills";
 import { EnvironmentNotFoundError, PackageNotFoundError } from "../errors";
 import type { PackageLookup } from "../service/environment_ports";
@@ -15,11 +18,6 @@ import {
 } from "../service/skills/package_skills";
 import { SKILL_MD } from "../service/skills/skill_files";
 import type { PackageUrlScope } from "./package_scope";
-
-const MAX_RESOURCES = 512;
-const MAX_BYTES = 16 * 1024 * 1024;
-
-type Skill = Awaited<ReturnType<SkillSource["list"]>>["skills"][number];
 
 /** Only a package URL selects a package before the client lists its tools. */
 export function attachPackageSkills(
@@ -57,14 +55,7 @@ export function attachPackageSkills(
       const entries = [];
       for (const skill of await currentSkills()) {
          const files = skill.textResources?.();
-         const { name, description } = skill.catalog.frontmatter;
-         if (
-            !files?.has(SKILL_MD) ||
-            name !== skill.name ||
-            typeof description !== "string" ||
-            !description.trim()
-         )
-            continue;
+         if (!files?.has(SKILL_MD) || files.size > SKILL_LIMITS.files) continue;
 
          const prefix = `${baseUri}${skill.name}/`;
          const resources = [...files].map(([path, file]) => ({
@@ -72,16 +63,28 @@ export function attachPackageSkills(
             ...file,
          }));
          if (
-            resources.length > MAX_RESOURCES ||
-            resources.reduce((total, file) => total + file.size, 0) > MAX_BYTES
+            resources.reduce((total, file) => total + file.size, 0) >
+            SKILL_LIMITS.bytes
          )
             continue;
 
-         const entry: Skill = {
-            uri: prefix + SKILL_MD,
-            frontmatter: { ...skill.catalog.frontmatter, name, description },
-            resources,
-         };
+         // Validate the served SKILL.md once for all extension methods. The
+         // package reader may also serve guides that predate Agent Skills.
+         const guide = await skill.read(SKILL_MD);
+         if (!("text" in guide)) continue;
+         let entry: Skill;
+         try {
+            const manifest = await skillEntry(
+               skill.name,
+               { [SKILL_MD]: guide.text },
+               { baseUri },
+            );
+            entry = { ...manifest, resources };
+         } catch (error) {
+            if (error instanceof SkillCatalogError) continue;
+            throw error;
+         }
+
          const paths = new Map(
             [...files.keys()].map((path, index) => [
                resources[index]!.uri,

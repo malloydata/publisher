@@ -228,7 +228,7 @@ export function registerExecuteQueryTool(
                },
                new InvalidArgumentError(message),
             );
-            throw new ProtocolError(ProtocolErrorCode.InvalidParams, message);
+            throw invalidQueryParameters(message);
          }
          let refusal: ErrorDetails | undefined;
          let pkg: Package | undefined;
@@ -352,10 +352,7 @@ export function registerExecuteQueryTool(
             // The request's shape (query_target.ts), refused inside the
             // record and answered as the protocol error.
             if (queryError instanceof InvalidQueryRequestError) {
-               throw new ProtocolError(
-                  ProtocolErrorCode.InvalidParams,
-                  queryError.message,
-               );
+               throw invalidQueryParameters(queryError.message);
             }
             if (refusal) {
                return jsonToolError(
@@ -406,4 +403,8 @@ export function registerExecuteQueryTool(
          }
       },
    );
+}
+function invalidQueryParameters(message: string): ProtocolError {
+   const code = ProtocolErrorCode.InvalidParams;
+   return new ProtocolError(code, `MCP error ${code}: ${message}`);
 }

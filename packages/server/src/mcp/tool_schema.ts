@@ -10,11 +10,18 @@ export function toolInputSchema(
    shape: z.ZodRawShape,
 ): StandardSchemaWithJSON & { shape: z.ZodRawShape } {
    const schema = z.object(shape);
+   // The v1 tool list permits extra properties for tools with no arguments.
    const json = () =>
-      toJsonSchemaCompat(schema, {
-         strictUnions: true,
-         pipeStrategy: "input",
-      });
+      Object.keys(shape).length === 0
+         ? {
+              type: "object",
+              properties: {},
+              $schema: "http://json-schema.org/draft-07/schema#",
+           }
+         : toJsonSchemaCompat(schema, {
+              strictUnions: true,
+              pipeStrategy: "input",
+           });
    return {
       shape,
       "~standard": {

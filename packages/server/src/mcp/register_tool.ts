@@ -253,6 +253,9 @@ export function registerTool<Shape extends z.ZodRawShape>(
       const headers = context.http?.req?.headers;
       return instrumented(params, {
          requestId: context.mcpReq.id,
+         modernResponse:
+            (server.server.getNegotiatedProtocolVersion() ?? "") >=
+            "2026-07-28",
          _meta: context.mcpReq._meta,
          signal: context.mcpReq.signal,
          requestInfo: headers
