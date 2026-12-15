@@ -1055,6 +1055,7 @@ export class ModelServing {
       }
       const ids = [
          routed.rollupBaseSourceID,
+         ...rollupTableIdsOf(routed),
          routed.keyedTable?.tableId,
          routed.viewTable?.tableId,
       ].filter((id): id is string => id !== undefined);
@@ -1766,8 +1767,15 @@ export class ModelServing {
          // (the drift handler's failed-read trigger).
          if (answer.leg !== "live" && isMissingRelation(error)) {
             this.host.reportIncompatible([
-               ...(answer.answer.tablesRead ?? []).map((b) => b.virtualHandle),
-               ...answer.databaseRead,
+               ...new Set([
+                  ...(answer.answer.tablesRead ?? []).map(
+                     (b) => b.virtualHandle,
+                  ),
+                  ...answer.databaseRead,
+                  // A database rollup's own table, which `databaseRead`
+                  // records only after a run that succeeded.
+                  ...rollupTableIdsOf(answer.answer),
+               ]),
             ]);
          }
          if (
@@ -2660,4 +2668,22 @@ async function compiledQueryOf(
    // The one reader of a prepared query's compiled form (governance/ir).
    const compiled = await readPreparedQuery(runnable);
    return { query: compiled.query, modelDef: compiled.modelDef };
+}
+
+/**
+ * A rollup answer's own stored table ids, as its leg names them for the
+ * gate (`gateTablesRead`): its `freshness.fallback` governs a store failure
+ * as its base's does, and a missing one is failed closed. None for any other
+ * answer.
+ */
+function rollupTableIdsOf(routed: {
+   rollupMember?: string;
+   gateTablesRead?: readonly object[];
+}): string[] {
+   if (routed.rollupMember === undefined) return [];
+   return (routed.gateTablesRead ?? []).flatMap((t) => {
+      // The leg's table read carries the table's id as its handle.
+      const id = (t as { virtualHandle?: unknown }).virtualHandle;
+      return typeof id === "string" ? [id] : [];
+   });
 }
