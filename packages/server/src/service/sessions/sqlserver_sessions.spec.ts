@@ -1139,7 +1139,7 @@ describe("Malloy's SQL Server connection over the broker", () => {
          expect(FakeTds.made[0].closed).toBe(false);
          // Never reused, so the broker lends it no settings: its pool gives
          // it the query lane's, with the lane's own request timeout. The
-         // catalog-read deadline is testConnectionConfig's, for every driver.
+         // catalog-read deadline is testConnectionConfig's, for Postgres and SQL Server.
          expect(FakeTds.made[1].batches[0]).toBe(
             laneSettingsBatch("query", "test"),
          );
@@ -1240,6 +1240,57 @@ describe("Malloy's SQL Server connection over the broker", () => {
             expect(result.reason).toBe("CONNECTION_POOL_EXHAUSTED");
             expect(result.errorMessage).toContain(
                "has no free database session",
+            );
+            stop.abort();
+            await running;
+         } finally {
+            stop.abort();
+            await live.releaseConnections();
+            restore();
+         }
+      });
+
+      it("answers the same reason when the deadline passes while it still waits for a session", async () => {
+         const held = new FakeTds();
+         held.hangBatches = true;
+         original._poolCreate = async () => held;
+         // The wait outlasts the deadline, so the deadline answers first.
+         const { restore } = installSettings({
+            env: {
+               PUBLISHER_SESSIONS_PER_DATABASE: "1",
+               PUBLISHER_SESSIONS_WAIT_MS: "5000",
+               PUBLISHER_SESSIONS_METADATA_STATEMENT_TIMEOUT_MS: "100",
+            },
+         });
+         const live = buildEnvironmentMalloyConfig(
+            [
+               {
+                  name: "mssql_deadline_live",
+                  type: "sqlserver",
+                  sqlserverConnection,
+               } as never,
+            ],
+            "/tmp",
+         );
+         const stop = new AbortController();
+         try {
+            const connection =
+               (await live.malloyConfig.connections.lookupConnection(
+                  "mssql_deadline_live",
+               )) as EnvironmentSQLServerConnection;
+            const running = withSessionScope({ signal: stop.signal }, () =>
+               connection.runRawSQL("SELECT 1"),
+            ).catch((e: Error) => e);
+            await tick(50);
+            const result = await testConnectionConfig({
+               name: "mssql_deadline_probe",
+               type: "sqlserver",
+               sqlserverConnection,
+            } as never);
+            expect(result.status).toBe("failed");
+            expect(result.reason).toBe("CONNECTION_POOL_EXHAUSTED");
+            expect(result.errorMessage).toContain(
+               "Connection 'mssql_deadline_probe' has no free database session",
             );
             stop.abort();
             await running;

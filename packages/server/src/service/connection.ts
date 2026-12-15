@@ -64,6 +64,7 @@ import { components } from "../api";
 import { ConnectionOrigin } from "../config";
 import {
    BadRequestError,
+   ConnectionPoolExhaustedError,
    DuckDBInstanceReplacingError,
    errorReason,
    isLoadRefusal,
@@ -3476,7 +3477,7 @@ export async function testConnectionConfig(
                   | MySQLConnection
                   | SQLServerConnection
             ).test();
-         // The catalog-read deadline a Postgres or SQL Server test had in the metadata lane; other drivers never had one.
+         // Other drivers stay unbounded: a resuming Trino cluster or Snowflake warehouse can legitimately take longer.
          const deadlineMs =
             connectionConfig.type === "postgres" ||
             connectionConfig.type === "sqlserver"
@@ -3484,13 +3485,14 @@ export async function testConnectionConfig(
                : 0;
          await withSessionScope({ lane: "query", path: "test" }, () =>
             deadlineMs > 0
-               ? withStatementDeadline(
-                    deadlineMs,
-                    test,
-                    () =>
-                       new Error(
-                          `The connection test did not answer within ${deadlineMs / 1000} s`,
-                       ),
+               ? withStatementDeadline(deadlineMs, test, (waitingForSession) =>
+                    waitingForSession
+                       ? new ConnectionPoolExhaustedError(
+                            `Connection '${connectionConfig.name}' has no free database session for its query lane: none came free within ${deadlineMs / 1000} s.`,
+                         )
+                       : new Error(
+                            `The connection test did not answer within ${deadlineMs / 1000} s`,
+                         ),
                  )
                : test(),
          );
