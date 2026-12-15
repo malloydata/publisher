@@ -80,7 +80,7 @@ describe("contracts from v0.25.0, checked by this release", () => {
             json("duckdb/data.json") as Record<string, string>,
          )) {
             await writer.runSQL(
-               `COPY (${select}) TO '${path.join(data, `${table}.parquet`)}' (FORMAT PARQUET)`,
+               `COPY (${select}) TO '${path.join(data, `${table}.parquet`).replace(/'/g, "''")}' (FORMAT PARQUET)`,
             );
          }
       } finally {
@@ -99,12 +99,19 @@ describe("contracts from v0.25.0, checked by this release", () => {
       );
       loaded.push(pkg);
       expect(refusals(pkg.getInputFindings())).toEqual([]);
-      // Every input of the old contract was checked, none left out.
+      // Every check finished: one that ran out of time reports only that,
+      // and would pass the rest of this gate without comparing anything.
+      expect(
+         pkg
+            .getInputFindings()
+            .filter((f) => f.code === "load-check-incomplete"),
+      ).toEqual([]);
+      // Every input of the old contract was checked and bound, none left out.
       const checked = pkg.inputsAnswer().inputs ?? [];
       expect(checked.map((r) => r.handle).sort()).toEqual(
          contract.inputs.map((i) => i.handle).sort(),
       );
-      expect(checked.every((r) => r.verdict !== "refused")).toBe(true);
+      expect(checked.map((r) => r.verdict)).toEqual(checked.map(() => "bound"));
    });
 
    it("records this release in a contract it captures over the same data", async () => {

@@ -812,8 +812,9 @@ A test in the repository holds this release's reader to contracts from earlier r
 (`packages/server/src/service/inputs/testdata/release_skew`). DuckDB's contract was captured by a
 real load of v0.25.0 over the fixture's data. Each other dialect's is modelled, not captured: built
 by v0.25.0's capture code over v0.25.0's Malloy type mapping of a hand-written catalog, with no
-warehouse behind it. Both are a forward gate: a later Malloy, driver or reader change that would
-refuse any of their inputs fails it. Hand-written columns spelled by one reader against another's
+warehouse behind it. The DuckDB load gates a later Malloy, driver or catalog-reader change that
+would refuse one of its inputs; the modelled contracts gate only Malloy's type mapping and this
+release's comparison, since no other dialect's driver or catalog reader runs in the test. Hand-written columns spelled by one reader against another's
 spelling of the same type cover the folds above. If a release's reading still refuses on upgrade,
 observe mode (`refuseOnDrift` off) reports the findings without refusing while the version is
 republished.

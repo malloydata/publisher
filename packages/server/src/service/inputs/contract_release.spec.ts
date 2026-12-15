@@ -259,6 +259,46 @@ describe("a difference only a release's reading makes", () => {
       }
    });
 
+   it("refuses a member gone or renamed, though the column's native type reads alike", () => {
+      const record = (members: { name: string; type: string }[]) => ({
+         name: "payload",
+         type: "record",
+         join: "one",
+         fields: members,
+      });
+      const native = "STRUCT(h HUGEINT)";
+      const codes = (after: { name: string; type: string }[]) =>
+         checkInferred(
+            {
+               connectionName: "c",
+               handle: "t",
+               kind: "table",
+               origin: "inferred",
+               columns: [
+                  { name: "payload", type: "record", nativeType: native },
+               ],
+               schema: {
+                  type: "table",
+                  dialect: "duckdb",
+                  fields: [record([{ name: "h", type: "sql native" }])],
+               },
+            } as InputContract,
+            {
+               schema: { dialect: "duckdb", fields: [record(after)] },
+               nativeTypes: new Map([["payload", native]]),
+            },
+            ["s"],
+         ).map((f) => f.code);
+      // The same member read another way is the release's.
+      expect(codes([{ name: "h", type: "number" }])).toEqual([
+         "load-type-field-remapped",
+      ]);
+      expect(codes([{ name: "g", type: "sql native" }])).toEqual([
+         "load-type-field-mismatch",
+      ]);
+      expect(codes([])).toEqual(["load-type-field-mismatch"]);
+   });
+
    it("is reported as remapped: a nested raw type in another case or synonym", () => {
       const record = (raw: string) => ({
          name: "payload",
@@ -438,6 +478,13 @@ describe("the native synonym table", () => {
          ["snowflake", "TIMESTAMP_TZ", "TIMESTAMP_NTZ"],
          ["duckdb", "STRUCT(a INTEGER)", "STRUCT(b INTEGER)"],
          ["duckdb", "ENUM('INT')", "ENUM('INTEGER')"],
+         // A phrase inside a label is the label's, never a type's spelling.
+         ["duckdb", "ENUM('DOUBLE PRECISION')", "ENUM('DOUBLE')"],
+         ["postgres", "ENUM('character varying')", "ENUM('varchar')"],
+         // A label's case is its own.
+         ["duckdb", "ENUM('a')", "ENUM('A')"],
+         // A DuckDB GEOMETRY's CRS is part of an input's type.
+         ["duckdb", "GEOMETRY('OGC:CRS84')", "GEOMETRY"],
       ]) {
          expect(`${dialect} ${a} ${sameTypeOnDialect(a, b, dialect)}`).toBe(
             `${dialect} ${a} false`,

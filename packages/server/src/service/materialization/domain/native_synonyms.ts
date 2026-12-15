@@ -19,8 +19,6 @@
  * An unknown dialect folds only case and spacing. No I/O.
  */
 
-import { spelledType } from "./column_contract";
-
 /** One dialect's synonyms: the canonical spelling of each alias. */
 interface DialectSynonyms {
    /**
@@ -277,9 +275,16 @@ const SYNONYMS: Readonly<Record<string, DialectSynonyms>> = {
 const TOKEN =
    /'(?:[^']|'')*'|"[A-Z_][A-Z0-9_]*"|[A-Z_][A-Z0-9_]*(\([0-9,]*\))?/g;
 
+/** `text` with `change` applied to each part outside a single-quoted span. */
+function outsideQuotes(text: string, change: (part: string) => string): string {
+   return text
+      .split(/('(?:[^']|'')*')/g)
+      .map((part, i) => (i % 2 === 1 ? part : change(part)))
+      .join("");
+}
+
 /**
- * `nativeType` spelled one way per type on `dialect`: its case and spacing
- * ({@link spelledType}), a simple struct member's quotes, each synonym (in a
+ * `nativeType` spelled one way per type on `dialect`: its case and spacing, a simple struct member's quotes, each synonym (in a
  * type's position, never a member's name), and a parameter list the dialect
  * defaults to. Two spellings of one type on `dialect` fold alike; a fold
  * never makes two types alike that hold different values.
@@ -288,13 +293,21 @@ export function releaseSpelling(
    nativeType: string,
    dialect: string | undefined,
 ): string {
-   let text = spelledType(nativeType, dialect)
-      // One spelling of a nested type's punctuation.
-      .replace(/\s*([<>:[\]])\s*/g, "$1");
+   // Case and spacing, as written: never a stored table's committed form
+   // (which drops a DuckDB GEOMETRY's CRS), and never inside a quoted span,
+   // whose text is a value (an enum label) and not the type's spelling.
+   let text = outsideQuotes(nativeType, (part) =>
+      part
+         .replace(/\s+/g, " ")
+         .replace(/\s*([(),])\s*/g, "$1")
+         // One spelling of a nested type's punctuation.
+         .replace(/\s*([<>:[\]])\s*/g, "$1")
+         .toUpperCase(),
+   ).trim();
    const synonyms = dialect !== undefined ? SYNONYMS[dialect] : undefined;
    if (!synonyms) return text.replace(/"([A-Z_][A-Z0-9_]*)"/g, "$1");
    for (const [phrase, word] of synonyms.phrases ?? []) {
-      text = text.replace(phrase, word);
+      text = outsideQuotes(text, (part) => part.replace(phrase, word));
    }
    return text.replace(TOKEN, (token, params: string | undefined, at) => {
       if (token.startsWith("'")) return token;

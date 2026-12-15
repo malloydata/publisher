@@ -399,6 +399,33 @@ function nativeRelation(
 }
 
 /**
+ * A record's or an array's members by name and nesting alone, in order,
+ * with no type: two readings of the same members spell it alike.
+ */
+function memberNames(field: unknown): string {
+   const names = (f: unknown): unknown => {
+      const x = f as {
+         name?: unknown;
+         fields?: unknown;
+         elementTypeDef?: unknown;
+         type?: unknown;
+      };
+      return {
+         ...(x?.type === "array" ? { element: names(x.elementTypeDef) } : {}),
+         ...(Array.isArray(x?.fields)
+            ? {
+                 fields: (x.fields as unknown[]).map((m) => ({
+                    name: (m as { name?: unknown })?.name,
+                    ...(names(m) as object),
+                 })),
+              }
+            : {}),
+      };
+   };
+   return JSON.stringify(names(field));
+}
+
+/**
  * A record's or array's nested fields, by name, type and kind, as text. The
  * field's own name is left out: the column was matched by name already (a
  * case-only rename matches), and only its members' names are its shape.
@@ -666,10 +693,13 @@ export function checkInferred(
             // spells its members, holds their native types: any other
             // reading of them is the release's. Without it, each member's
             // raw type must show it.
+            // Only a reading of the same members: one gone, added or
+            // renamed is the table's change, whatever the native type says.
             if (
-               !wholeNative &&
-               nestedShape(before, { dialect, exact }) !==
-                  nestedShape(now, { dialect, exact })
+               memberNames(before) !== memberNames(now) ||
+               (!wholeNative &&
+                  nestedShape(before, { dialect, exact }) !==
+                     nestedShape(now, { dialect, exact }))
             ) {
                mismatched.push(want.name);
                continue;
