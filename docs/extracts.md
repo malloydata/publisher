@@ -1409,15 +1409,23 @@ own). It keeps, whatever their age, a generation that any of these names:
 - a registered manifest, loaded or not: every unarchived version's manifest in the environment, a
   host-owned version's included, and every unversioned slot's `manifestLocation`, loaded or not. A
   manifest that cannot be read drops nothing, and nothing is dropped when the registered manifests
-  change while they are read.
+  change while they are read. A manifest is judged by its bytes as read before the run lock: one
+  rewritten in place at the same location while the reclaim runs is not seen, as with a table drop.
+  A host that rewrites a manifest in place, rather than writing a new location and rebinding, owns
+  ordering that rewrite against this server's runs.
 
 A table holding a kept generation stays, so an incremental chain's base table stays while any
 generation on it is kept, and its superseded deltas keep their snapshots. A generation is dropped
 only once the run that first superseded it committed longer ago than the longest a query may run,
 and never sooner than an hour: the larger of `query.maxTimeoutMs`, `query.timeoutMs` and one hour,
-where a 0 (no limit) leaves the hour. So a statement that began on it has ended. Each generation dropped logs `Reclaimed a superseded extract generation`
-and counts in `publisher_materialization_drop_tables_total{tier="extract",occasion="reclaim"}`, and
-its snapshots are expired; the files go at the next storage file cleanup, whose cut-off protects a
+where a 0 (no limit) leaves the hour. With a finite `query.maxTimeoutMs`, a statement that began on
+it has ended by then. With `query.maxTimeoutMs` 0, a request may set a longer timeout of its own,
+and the hour (or `query.timeoutMs`, if longer) is only a fallback: set `query.maxTimeoutMs` to keep
+the guarantee. Each generation dropped logs `Reclaimed a superseded extract generation`; each
+generation table dropped counts once in
+`publisher_materialization_drop_tables_total{tier="extract",occasion="reclaim"}`, so an incremental
+chain whose generations share one table logs each generation and counts one drop. Its snapshots are
+expired; the files go at the next storage file cleanup, whose cut-off protects a
 read of a just-expired snapshot. Rolling back further than one generation, by deleting more runs,
 names a generation that may be gone: a loaded copy then keeps serving the newer generation it served
 last, while that table exists, and logs that the named one is not in the destination; the next run
