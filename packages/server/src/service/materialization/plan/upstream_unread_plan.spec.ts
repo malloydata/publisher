@@ -107,6 +107,64 @@ describe("R-13: a source whose upstream table has no reading", () => {
       });
 });
 
+describe("a source whose upstream read this server's session broker turned away", () => {
+   // A full metadata lane (sessions/lanes.ts) refuses the catalog read with
+   // ConnectionPoolExhaustedError; the read is marked brokerRefused
+   // (upstream_schema_read.ts). It says nothing of the table, so the check
+   // is incomplete: never an upstream_unread refusal a host records.
+   const refused: UpstreamSchemaReading = {
+      unread: "catalog_query_failed",
+      brokerRefused: true,
+   };
+
+   it("is left out unrefused, as upstream_check_incomplete, for a re-check to plan", async () => {
+      const plan = await planWith(refused);
+      expect(names(plan)).toEqual(["plain"]);
+      expect(
+         (plan.annotationFindings ?? []).filter((f) => f.refused !== undefined),
+      ).toEqual([]);
+      expect(
+         (plan.omittedSources ?? []).map((o) =>
+            "sourceID" in o ? [o.sourceID.split("@")[0], o.reason] : [],
+         ),
+      ).toEqual([["by_cat", "upstream_check_incomplete"]]);
+   });
+
+   it("leaves a downstream of it out the same way, never refused", async () => {
+      const pkg = await packages.create(
+         `##! experimental.persistence
+source: t is duckdb.table('t')
+
+#(materialize) name="by_cat"
+source: by_cat is t -> { group_by: cat; aggregate: s is amt.sum() }
+
+#(materialize) name="top"
+source: top is by_cat -> { group_by: cat; aggregate: n is count() }
+`,
+         {
+            readUpstreamSchemas: async (tables: UpstreamTable[]) =>
+               Object.fromEntries(
+                  tables.map((t) => [upstreamTableKey(t), refused]),
+               ),
+         },
+      );
+      const duckdb = await pkg.getMalloyConnection("duckdb");
+      await duckdb.runSQL(
+         "CREATE OR REPLACE TABLE t AS SELECT 'a' AS cat, 1 AS amt",
+      );
+      const plan = await compilePackageBuildPlan(pkg);
+      expect(names(plan)).toEqual([]);
+      expect(
+         (plan.annotationFindings ?? []).filter((f) => f.refused !== undefined),
+      ).toEqual([]);
+      expect(
+         (plan.omittedSources ?? [])
+            .map((o) => ("sourceID" in o ? o.sourceID.split("@")[0] : ""))
+            .sort(),
+      ).toEqual(["by_cat", "top"]);
+   });
+});
+
 describe("a stored source over an extract's table, with no reading of it", () => {
    it("says it is answered from the extract, never live, and never built: no reload plans it", async () => {
       const pkg = await packages.create(

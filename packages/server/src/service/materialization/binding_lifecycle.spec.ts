@@ -172,6 +172,52 @@ describe("every read goes through the one source, with its trigger", () => {
       expect(b.hasUnreadDatabaseTables()).toBe(false);
    });
 
+   it("a bind that reads a table a query's read failed on judges it: no longer withdrawn, unless the broker turned the read away", async () => {
+      const refused: ObservedColumns = {
+         unread: "catalog_query_failed",
+         transient: true,
+         brokerRefused: true,
+      };
+      const { source } = recordingSource(() => READ);
+      const b = await lifecycle(source);
+      const withdrawn = () =>
+         (b as unknown as { readFailed: Set<string> }).readFailed;
+      const bind = (observed: ObservedColumns) =>
+         b.bindCompiled({
+            database: database(),
+            databaseAsGiven: true,
+            observed: new Map([[ADDRESS, observed]]),
+         });
+      (b as unknown as { readFailed: Set<string> }).readFailed = new Set([
+         ADDRESS,
+      ]);
+      await bind(refused);
+      expect(withdrawn().has(ADDRESS)).toBe(true);
+      await bind(READ);
+      expect(withdrawn().has(ADDRESS)).toBe(false);
+   });
+
+   it("never abandons a table whose reads the broker keeps turning away", async () => {
+      const refused: ObservedColumns = {
+         unread: "catalog_query_failed",
+         transient: true,
+         brokerRefused: true,
+      };
+      const { source, reads } = recordingSource(() => refused);
+      const b = await lifecycle(source);
+      await b.bindCompiled({
+         database: database(),
+         databaseAsGiven: true,
+         observed: new Map([[ADDRESS, refused]]),
+      });
+      // Ten retries back off to a minute; then it keeps reading, a minute
+      // apart, rather than give up.
+      for (let i = 0; i < 20; i++) await advance(60_000);
+      const retries = reads.filter((r) => r.startsWith("database:retry:"));
+      expect(retries.length).toBeGreaterThan(12);
+      b.dispose();
+   });
+
    it("a run's hold of the tables it would carry, never a storage destination's entry", async () => {
       const { source, reads } = recordingSource(() => READ);
       const b = await lifecycle(source);
