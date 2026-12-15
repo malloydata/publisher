@@ -172,7 +172,7 @@ class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
              mock.patch.object(serve.urllib.request, "urlopen", urlopen), \
              mock.patch.object(serve.time, "sleep", lambda _s: None), \
              mock.patch.object(serve.time, "monotonic", side_effect=itertools.count(0, 10)):
-            return serve.warm_retrieval(4811, 4040, "e", "p")
+            return serve.warm_retrieval(47915, 47912, "e", "p")
 
     def test_an_early_failure_is_retried_rather_than_ending_the_warm_up(self):
         # The expected case at startup, not the exotic one: a 503, then the
@@ -363,16 +363,18 @@ def a_set(toml: str, truth_package: bool = True) -> pathlib.Path:
     return d.resolve()
 
 
+# Ports nothing uses. A test here starts only a dummy process, but a default port (4000, 4040) may be a
+# person's own server, and a test must never take one for its own or wait on it.
 TOML = """
 [model]
 environment = "examples"
 package = "storefront"
 repo = "pkg"
-port = 4000
-mcp_port = 4040
+port = 47911
+mcp_port = 47912
 [truth]
-port = 4881
-mcp_port = 4882
+port = 47913
+mcp_port = 47914
 """
 
 
@@ -387,7 +389,7 @@ class Roles(unittest.TestCase):
     def test_the_model_role_takes_its_connections_and_destinations_from_the_environment_file(self):
         env = {"connections": [{"name": "lake", "type": "ducklake", "managed": True}],
                "storageDestinations": [{"name": "lake", "type": "ducklake"}]}
-        d = a_set(TOML.replace('mcp_port = 4040', 'mcp_port = 4040\nenvironment_file = "env.json"'))
+        d = a_set(TOML.replace('mcp_port = 47912', 'mcp_port = 47912\nenvironment_file = "env.json"'))
         (d / "env.json").write_text(json.dumps(env))
         (e,) = serve.role_config(serve.config.load(d), "model")["environments"]
         self.assertEqual((e["connections"], e["storageDestinations"]),
@@ -460,9 +462,9 @@ class Roles(unittest.TestCase):
 
     def test_a_role_on_the_other_roles_port_is_refused(self):
         cfg = serve.config.load(a_set(TOML))
-        err = serve.port_clash(cfg, "truth", 4000, 4882)
+        err = serve.port_clash(cfg, "truth", 47911, 47914)
         self.assertIn("which the model server uses", err)
-        self.assertIsNone(serve.port_clash(cfg, "truth", 4881, 4882))
+        self.assertIsNone(serve.port_clash(cfg, "truth", 47913, 47914))
 
     def test_a_changed_config_forces_init(self):
         root = pathlib.Path(tempfile.mkdtemp(prefix="serve-root-"))
@@ -494,7 +496,7 @@ class Roles(unittest.TestCase):
         d = a_set(TOML)
         with self.assertRaises(SystemExit) as e:
             serve.main(["--role", "model", "--set", str(d), "--port", "4999"])
-        self.assertIn("every later step reads [model] port = 4000", str(e.exception))
+        self.assertIn("every later step reads [model] port = 47911", str(e.exception))
         self.assertIn("Fix: set `port = 4999` under [model]", str(e.exception))
 
     def test_a_taken_mcp_port_is_refused_not_shared(self):
@@ -505,12 +507,12 @@ class Roles(unittest.TestCase):
         server = root / "pub" / "dist" / "server.mjs"
         server.parent.mkdir(parents=True)
         server.write_text("")
-        with mock.patch.object(serve, "listening", side_effect=lambda p: p == 4040):
+        with mock.patch.object(serve, "listening", side_effect=lambda p: p == 47912):
             with self.assertRaises(SystemExit) as e:
                 serve.main(["--role", "model", "--set", str(d),
                             "--server-root", str(root),
                             "--publisher-dir", str(root / "pub")])
-        self.assertIn("port 4040 is already in use", str(e.exception))
+        self.assertIn("port 47912 is already in use", str(e.exception))
         self.assertIn("change `mcp_port` under [model]", str(e.exception))
 
     def test_listening_sees_a_bound_socket(self):
