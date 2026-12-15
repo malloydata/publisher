@@ -658,17 +658,29 @@ export class BindingLifecycle implements BoundTables {
       // A bind that replaced the entries meanwhile discards what was read
       // of them: the tables stay failed closed, for another rebind.
       if (observed && this.databaseEntries !== database) return false;
+      // A table a query's read failed on whose re-read the session broker
+      // turned away was not judged: it stays withdrawn, and the unread
+      // retry clears it once a read completes.
+      const unjudged = new Set(
+         [...judged].filter((h) => {
+            const o = observed?.get(h);
+            return o !== undefined && "unread" in o && o.brokerRefused === true;
+         }),
+      );
       await this.commit(() => {
          if (observed) this.observedColumns = observed;
          this.readFailed = new Set(
-            [...this.readFailed].filter((h) => !judged.has(h)),
+            [...this.readFailed].filter(
+               (h) => !judged.has(h) || unjudged.has(h),
+            ),
          );
       });
       this.logObservedOutcome();
       // A table still unread (a swap's rename window outlasting the read) is
       // read again with backoff, as a bind's are, and serves once it is.
       if (observed) this.scheduleUnreadRetry(1);
-      return this.readFailed.size === 0;
+      // The unjudged are the unread retry's, not another rebind's.
+      return [...this.readFailed].every((h) => unjudged.has(h));
    }
 
    /**
@@ -1491,8 +1503,18 @@ export class BindingLifecycle implements BoundTables {
       if (!current()) return;
       const next = new Map(observed);
       for (const [id, o] of reread) next.set(id, o);
+      // A table a query's read failed on, kept withdrawn while the broker
+      // turned its re-read away, is judged by a read that completed.
+      const judged = [...reread]
+         .filter(([, o]) => !("unread" in o && o.brokerRefused))
+         .map(([id]) => id);
       await this.retryCommit(() => {
          this.observedColumns = next;
+         if (judged.some((id) => this.readFailed.has(id))) {
+            this.readFailed = new Set(
+               [...this.readFailed].filter((h) => !judged.includes(h)),
+            );
+         }
       });
       // Only what this retry read: the rest was logged and counted already.
       this.logObservedOutcome(new Set(unread));

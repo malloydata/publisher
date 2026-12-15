@@ -14656,8 +14656,10 @@ components:
             server had no free database session to read the catalog of a
             table the source, or a source it reads, reads, and holds no
             earlier reading of it: a check that did not finish, never a
-            refusal, so a host keeps what it holds; a timed re-check reads it
-            again and plans the source);
+            refusal, so a host keeps what it holds; Publisher reads it again on
+            its own timer, re-checking a published version or re-deriving an
+            unversioned package's plan, and plans the source once a read
+            succeeds);
             `rollup_companion_failed` (the generated `#(rollup)` rollup
             companion did not plan or compile); `rollup_companion_blanking_failed` (that companion was
             not built because a `#@` line of the author's files could not be

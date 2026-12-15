@@ -1835,6 +1835,30 @@ describe("what a version's binding check reports", () => {
       expect(refreshed).toBe(2);
    });
 
+   it("arms the incomplete-upstream timer when a plan is derived again", () => {
+      const env = Object.create(Environment.prototype) as Record<
+         string,
+         unknown
+      > & { reconcileIncompleteUpstream(pkg: unknown): void };
+      const calls: string[] = [];
+      const unversioned = {
+         getVersionId: () => undefined,
+         getPackageName: () => "p",
+      };
+      Object.assign(env, {
+         packages: new Map([["p", unversioned]]),
+         scheduleIncompleteUpstreamRefresh: () => calls.push("refresh"),
+         reconcileRefusedRecheck: (name: string) =>
+            calls.push(`recheck ${name}`),
+      });
+      env.reconcileIncompleteUpstream(unversioned);
+      env.reconcileIncompleteUpstream({
+         getVersionId: () => "1.0.0",
+         getPackageName: () => "v",
+      });
+      expect(calls).toEqual(["refresh", "recheck v"]);
+   });
+
    it("stops re-checking a version on its timer once it unloads", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));
       fs.rmSync(path.join(envPath, PKG, "1.0.0", "data", "t.csv"));

@@ -1504,6 +1504,10 @@ export class Environment {
                   const backoff = this.planRefreshBackoff.get(next);
                   if (backoff?.timer) clearTimeout(backoff.timer);
                   this.planRefreshBackoff.delete(next);
+                  // A plan derived while the session broker turned an
+                  // upstream read away left a source out as incomplete: its
+                  // timed re-check (a version) or re-derivation reads it.
+                  this.reconcileIncompleteUpstream(next);
                   return;
                }
                if (
@@ -4297,6 +4301,22 @@ export class Environment {
       );
       timer.unref?.();
       this.incompleteUpstreamRefreshes.set(pkg, { attempt, timer });
+   }
+
+   /**
+    * Start or stop `pkg`'s timer for a plan that leaves a source out as
+    * `upstream_check_incomplete`, after its plan was derived again: a
+    * version's timed re-check, or an unversioned package's re-derivation.
+    */
+   private reconcileIncompleteUpstream(pkg: Package): void {
+      const versionId = pkg.getVersionId();
+      if (versionId === undefined) {
+         if (this.packages.get(pkg.getPackageName()) === pkg) {
+            this.scheduleIncompleteUpstreamRefresh(pkg);
+         }
+         return;
+      }
+      this.reconcileRefusedRecheck(pkg.getPackageName(), pkg);
    }
 
    /** The timed re-checks running now: at most {@link REFUSED_RECHECK_CONCURRENCY}. */

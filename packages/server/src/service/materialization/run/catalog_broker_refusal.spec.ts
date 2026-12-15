@@ -27,11 +27,15 @@ import { readUpstreamSchemas } from "./upstream_schema_read";
  * session (the lane's ceiling at that cap) a catalog read holds, and a
  * Postgres connection whose catalog read asks that broker for a session.
  */
-async function fullMetadataLane(answer: () => Record<string, unknown>[]) {
+async function fullMetadataLane(
+   answer: () => Record<string, unknown>[],
+   waitMs = 50,
+   dialectName = "postgres",
+) {
    const broker = new SessionBroker(() => ({
       perDatabase: 3,
       total: 64,
-      waitMs: 50,
+      waitMs,
       queueMax: 100,
       idleMs: 10_000,
       maxLifetimeMs: 0,
@@ -58,7 +62,7 @@ async function fullMetadataLane(answer: () => Record<string, unknown>[]) {
    const held = await member.acquire("metadata", "load");
    let reads = 0;
    const connection = {
-      dialectName: "postgres",
+      dialectName,
       runSQL: async () => {
          reads++;
          const lease = await member.acquire("metadata", "bind");
@@ -169,6 +173,84 @@ describe("a collation read the broker turns away, then fails on its own", () => 
       });
       expect(calls).toBe(2);
       expect([...refusedKeys]).toEqual([]);
+   });
+
+   it("is no longer marked brokerRefused once a read is admitted, a table absent from its result included", async () => {
+      let calls = 0;
+      const refusedKeys = new Set<string>();
+      await readTableCollations({
+         tables: [{ key: "t", connectionName: "pg", tableName: TABLE }],
+         connection: async () =>
+            ({
+               dialectName: "postgres",
+               runSQL: async () => {
+                  calls++;
+                  if (calls === 1) {
+                     throw ConnectionPoolExhaustedError.forSessions({
+                        connection: "pg",
+                        lane: "metadata",
+                        cap: 3,
+                        inUse: 1,
+                        waiting: 1,
+                        waitedMs: 50,
+                        cause: "lane",
+                     });
+                  }
+                  return { rows: [], totalRows: 0 };
+               },
+            }) as never,
+         timeoutMs: 3_000,
+         brokerRefused: refusedKeys,
+      });
+      expect(calls).toBe(2);
+      expect([...refusedKeys]).toEqual([]);
+   });
+});
+
+describe("a catalog read whose other batches the broker turns away", () => {
+   it("leaves a batch the read's deadline then left unsent incomplete, never a verdict", async () => {
+      // Two schemas, two batches, read one at a time. The first is turned
+      // away as the shared deadline passes (the clock moved past it), so the
+      // second is never sent.
+      const realNow = Date.now;
+      const deadline = realNow() + 5_000;
+      let sent = 0;
+      try {
+         const observed = await readTableColumns({
+            tables: [
+               { key: "a", connectionName: "w", tableName: "db1.s.t" },
+               { key: "b", connectionName: "w", tableName: "db2.s.t" },
+            ],
+            connection: async () =>
+               ({
+                  dialectName: "snowflake",
+                  runSQL: async () => {
+                     sent++;
+                     Date.now = () => realNow() + 10_000;
+                     throw ConnectionPoolExhaustedError.forSessions({
+                        connection: "w",
+                        lane: "metadata",
+                        cap: 3,
+                        inUse: 1,
+                        waiting: 1,
+                        waitedMs: 50,
+                        cause: "lane",
+                     });
+                  },
+               }) as never,
+            concurrency: 1,
+            timeoutMs: 5_000,
+            deadline,
+         });
+         expect(sent).toBe(1);
+         expect(observed.get("a")).toMatchObject({ brokerRefused: true });
+         expect(observed.get("b")).toMatchObject({
+            unread: "timed_out",
+            brokerRefused: true,
+         });
+      } finally {
+         Date.now = realNow;
+      }
    });
 });
 

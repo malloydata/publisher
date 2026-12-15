@@ -228,6 +228,10 @@ export async function readTableColumns(args: {
       byConnection.set(name, [...(byConnection.get(name) ?? []), id]);
    }
    const tasks: (() => Promise<void>)[] = [];
+   // Set once the session broker turned a batch of this read away: a batch
+   // the read's deadline then left unsent waited on those retries, not on
+   // its tables.
+   const turnedAway = { seen: false };
    for (const [name, ids] of byConnection) {
       let connection: ReadConnection;
       try {
@@ -274,11 +278,16 @@ export async function readTableColumns(args: {
                // Never sent: nothing about these tables was learnt, so a
                // refresh keeps what it has, as for a read that ran out of
                // time waiting for a session.
+               // A batch left unsent behind the broker's refusals of the
+               // others is incomplete as they are, never a verdict.
                for (const key of batch.keys) {
                   out.set(key, {
                      unread: "timed_out",
                      detail: OUT_OF_TIME,
                      transient: true,
+                     ...(turnedAway.seen
+                        ? { brokerRefused: true as const }
+                        : {}),
                   });
                }
                return Promise.resolve();
@@ -292,6 +301,7 @@ export async function readTableColumns(args: {
                timeoutMs,
                args.deadline,
                out,
+               turnedAway,
             );
          });
       }
@@ -374,8 +384,10 @@ export async function readTableCollations(args: {
                      result.rows as Record<string, unknown>[],
                   )) {
                      out.set(key, read);
-                     args.brokerRefused?.delete(key);
                   }
+                  // Admitted: no key of it is the broker's any more, a
+                  // table the result does not hold included.
+                  for (const t of batch.keys) args.brokerRefused?.delete(t);
                   return;
                } catch (err) {
                   // Unread: the collations stay unknown. One the session
@@ -616,6 +628,8 @@ async function readBatchUntilAdmitted(
    firstTimeoutMs: number,
    deadline: number | undefined,
    out: Map<string, ObservedColumns>,
+   /** Set when the broker turns this batch away. */
+   turnedAway: { seen: boolean },
 ): Promise<void> {
    const until = brokerRetryUntil(boundMs, deadline);
    let timeoutMs = firstTimeoutMs;
@@ -626,6 +640,7 @@ async function readBatchUntilAdmitted(
          return read !== undefined && "unread" in read && read.brokerRefused;
       });
       if (!refused) return;
+      turnedAway.seen = true;
       const left = until - Date.now() - BROKER_RETRY_DELAY_MS;
       if (left <= 0) return;
       await new Promise((resolve) =>
