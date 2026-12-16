@@ -389,7 +389,7 @@ FALLBACK_LABEL = {"small_set": f"the set has fewer than {FOCUS_MIN_SET} question
                   "base_kept_on_all": "the candidate it builds on was measured on every question"}
 # The 95% Wilson score interval around a pass rate (concepts.md, "How sure a
 # pass rate is").
-WILSON_Z = 1.959963984540054
+WILSON_Z = score_rules.WILSON_Z
 ROLES = ("baseline", "candidate", "confirm")
 # What a latency prediction is stated in. The default goal is per-query
 # latency, so `p95_ms` (or `p50_ms`); the others are for a cost goal.
@@ -5100,22 +5100,7 @@ def choose_selection(a, st: State, role: str, cand: int | None) -> dict:
     return {"selection": "focus", "requested": "focus", "params": params, "members": members, "confirm": None}
 
 
-def wilson(passed: int, n: int) -> tuple[float, float] | None:
-    """The 95% Wilson score interval for `passed` of `n`, as fractions.
-
-    None when nothing was scored: there is no rate to put a range around.
-    Wilson, not the plain normal range, because a small split is often all
-    pass, where the normal range shrinks to a single point.
-    """
-    if n <= 0:
-        return None
-    p, z2 = passed / n, WILSON_Z ** 2
-    centre = (p + z2 / (2 * n)) / (1 + z2 / n)
-    half = WILSON_Z * math.sqrt(p * (1 - p) / n + z2 / (4 * n * n)) / (1 + z2 / n)
-    # At 0 of n and n of n the bound is exactly 0 or 1; say so, not 0.9999999999999999.
-    low = 0.0 if passed == 0 else max(0.0, centre - half)
-    high = 1.0 if passed == n else min(1.0, centre + half)
-    return low, high
+wilson = score_rules.wilson
 
 
 split_counts = score_rules.split_counts

@@ -1007,3 +1007,23 @@ def try_totals(parts: Iterable[dict[str, Any]]) -> dict[str, Any]:
     counted = [p for p in parts if p.get("questions") is not None]
     return {"passed": sum(int(p.get("passed") or 0) for p in counted),
             "questions": sum(int(p["questions"]) for p in counted), "parts": len(counted)}
+
+
+# ---- A replay's shares ----
+REPLAY_SHARES_VERSION = 1
+INSTANT_MS = 1000
+SLOW_MS = 5000
+
+
+def replay_shares(rows: Iterable[dict[str, Any]]) -> dict[str, float | None]:
+    """Of a replay's timed queries, each counted as often as the workload
+    runs it (`count`, 1 when it does not say): the share under INSTANT_MS
+    (`share_instant`) and the share over SLOW_MS (`share_slow`). None for a
+    share no query is in, so "none were slow" is told from 0% by the reader
+    that needs to."""
+    timed = [(float(r["median_ms"]), r.get("count") or 1) for r in rows if r.get("median_ms") is not None]
+    total = sum(c for _, c in timed)
+    instant = [c for ms, c in timed if ms < INSTANT_MS]
+    slow = [c for ms, c in timed if ms > SLOW_MS]
+    return {"share_instant": sum(instant) / total if instant and total else None,
+            "share_slow": sum(slow) / total if slow and total else None}

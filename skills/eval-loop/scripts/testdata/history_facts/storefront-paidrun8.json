@@ -1188,6 +1188,8 @@
    "measured_again": false,
    "role": "baseline",
    "run_id": "",
+   "share_instant": "",
+   "share_slow": "",
    "started_at": "2026-12-13T14:27:22.000Z",
    "state_n": null,
    "try_run_ids": "q-261213142557_9efa75-1a,q-261213142557_9efa75-1b"
@@ -1201,12 +1203,52 @@
    "measured_again": false,
    "role": "candidate",
    "run_id": "",
+   "share_instant": "",
+   "share_slow": "",
    "started_at": "2026-12-13T14:47:07.000Z",
    "state_n": 3,
    "try_run_ids": "q-261213142557_9efa75-2a,q-261213142557_9efa75-2b"
   }
  ],
  "model_quality_not_kept": [],
+ "model_quality_points": [
+  {
+   "check_n": 1,
+   "high": 0.9469034451594526,
+   "low": 0.703186733179637,
+   "passed": 26,
+   "scored": 30,
+   "split": "all",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "check_n": 1,
+   "high": 0.9469034451594526,
+   "low": 0.703186733179637,
+   "passed": 26,
+   "scored": 30,
+   "split": "dev",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "check_n": 2,
+   "high": 1,
+   "low": 0.8864866068260312,
+   "passed": 30,
+   "scored": 30,
+   "split": "all",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "check_n": 2,
+   "high": 1,
+   "low": 0.8864866068260312,
+   "passed": 30,
+   "scored": 30,
+   "split": "dev",
+   "workflow_run_id": "261213142557_9efa75"
+  }
+ ],
  "model_run_measurements": [
   {
    "check_n": 1,
@@ -1768,6 +1810,7 @@
   "261213142557_9efa75_c3": null
  },
  "record": "storefront-paidrun8",
+ "replay_items": {},
  "replays": {},
  "search_scorecards": {
   "s-261213142557_9efa75-base1": "sc-eeb6210d01eb076c",

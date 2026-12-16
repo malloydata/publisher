@@ -2222,6 +2222,8 @@
    "measured_again": false,
    "role": "baseline",
    "run_id": "",
+   "share_instant": "",
+   "share_slow": "",
    "started_at": "2026-12-15T22:11:05.000Z",
    "state_n": null,
    "try_run_ids": "q-261215220907_c688cd-1a,q-261215220907_c688cd-1b"
@@ -2237,9 +2239,40 @@
    "measured_again": "",
    "role": "",
    "run_id": "",
+   "share_instant": "",
+   "share_slow": "",
    "started_at": "2026-12-15T23:12:45.000Z",
    "state_n": "",
    "try_run_ids": ""
+  }
+ ],
+ "model_quality_points": [
+  {
+   "check_n": 1,
+   "high": 0.9297920521485094,
+   "low": 0.8375504777938719,
+   "passed": 157,
+   "scored": 176,
+   "split": "all",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "check_n": 1,
+   "high": 0.9387077300932523,
+   "low": 0.8314622980954791,
+   "passed": 113,
+   "scored": 126,
+   "split": "dev",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "check_n": 1,
+   "high": 0.9438239984906773,
+   "low": 0.7619518261679701,
+   "passed": 44,
+   "scored": 50,
+   "split": "holdout",
+   "workflow_run_id": "261215220907_c688cd"
   }
  ],
  "model_run_measurements": [
@@ -2943,6 +2976,7 @@
   "261215220907_c688cd_c2": null
  },
  "record": "feederwatch-paidrun10",
+ "replay_items": {},
  "replays": {},
  "search_scorecards": {
   "s-261215220907_c688cd-base1": "sc-57e1b3ab2594c758",

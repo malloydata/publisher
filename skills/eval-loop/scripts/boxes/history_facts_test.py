@@ -426,5 +426,45 @@ class SearchAnswers(unittest.TestCase):
         self.assertEqual(compare_rules.model_key("", "1.2.0"), "1.2.0")
 
 
+class Ranges(unittest.TestCase):
+    """Facts 41 and 14: one Wilson range, and a replay's shares."""
+
+    def test_a_pass_rates_range_is_the_models(self):
+        seen = 0
+        for name in ("feederwatch-paidrun10", "storefront-paidrun8"):
+            for r in record(name)["model_quality_points"]:
+                low, high = score_rules.wilson(r["passed"], r["scored"])
+                self.assertAlmostEqual(low, r["low"], places=12)
+                self.assertAlmostEqual(high, r["high"], places=12)
+                seen += 1
+        self.assertEqual(seen, 7)
+
+    def test_one_wilson_takes_its_z(self):
+        self.assertIsNone(score_rules.wilson(0, 0))
+        self.assertEqual(score_rules.wilson(0, 10)[0], 0.0)
+        self.assertEqual(score_rules.wilson(10, 10)[1], 1.0)
+        low95, high95 = score_rules.wilson(5, 10)
+        low90, high90 = score_rules.wilson(5, 10, 1.645)
+        self.assertLess(low95, low90)
+        self.assertGreater(high95, high90)
+        self.assertEqual((round(low90, 4), round(high90, 4)), (0.2693, 0.7307))
+        import predictions
+        import record as record_py
+        self.assertIs(record_py.wilson, score_rules.wilson)
+        self.assertFalse(hasattr(predictions, "wilson"))
+
+    def test_a_replays_shares_are_the_models(self):
+        fx = record("latency-run-3")
+        for h in fx["model_latency_history"]:
+            got = measure_rules.replay_shares({"median_ms": ms, "count": n} for ms, n in fx["replay_items"][h["run_id"]])
+            self.assertAlmostEqual(got["share_instant"], h["share_instant"], places=12)
+            self.assertAlmostEqual(got["share_slow"], h["share_slow"], places=12)
+        self.assertEqual(len(fx["model_latency_history"]), 3)
+        self.assertEqual(measure_rules.replay_shares([{"median_ms": 2000, "count": 3}, {"median_ms": None}]),
+                         {"share_instant": None, "share_slow": None})
+        self.assertEqual(measure_rules.replay_shares([{"median_ms": 10}, {"median_ms": 6000, "count": 3}]),
+                         {"share_instant": 0.25, "share_slow": 0.75})
+
+
 if __name__ == "__main__":
     unittest.main()

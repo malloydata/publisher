@@ -1326,3 +1326,27 @@ def search_split(answers: Iterable[dict[str, Any]]) -> dict[str, int]:
             "answers": len(rows), "passed": sum(1 for a in rows if a.get("outcome") == "pass"),
             "scored": sum(1 for a in rows if a.get("outcome") in ("pass", "fail")),
             "unsure": sum(1 for a in rows if a.get("outcome") == "unsure")}
+
+
+# ---- The range a pass rate is consistent with ----
+WILSON_VERSION = 1
+# 95%, two sided. A caller that wants another level passes its own z (a prediction's 90% is 1.645).
+WILSON_Z = 1.959963984540054
+
+
+def wilson(passed: int, n: int, z: float = WILSON_Z) -> tuple[float, float] | None:
+    """The Wilson score interval for `passed` of `n`, as fractions: 95% unless
+    `z` says otherwise.
+
+    None when nothing was scored: there is no rate to put a range around.
+    Wilson, not the plain normal range, because a small split is often all
+    pass, where the normal range shrinks to a single point."""
+    if n <= 0:
+        return None
+    p, z2 = passed / n, z ** 2
+    centre = (p + z2 / (2 * n)) / (1 + z2 / n)
+    half = z * math.sqrt(p * (1 - p) / n + z2 / (4 * n * n)) / (1 + z2 / n)
+    # At 0 of n and n of n the bound is exactly 0 or 1; say so, not 0.9999999999999999.
+    low = 0.0 if passed == 0 else max(0.0, centre - half)
+    high = 1.0 if passed == n else min(1.0, centre + half)
+    return low, high
