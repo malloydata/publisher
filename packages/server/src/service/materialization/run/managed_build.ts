@@ -41,6 +41,7 @@ import {
 import { managedSearchPathSql } from "../../dialects/ducklake";
 import {
    managedCatalogRefusal,
+   modelTextOutOfScope,
    moveTableReferences,
 } from "../../managed_catalog_scope";
 import { runInternalSQL } from "../../duckdb_lockdown";
@@ -460,9 +461,10 @@ async function namesReadIn(
 
 /**
  * Refuse a build whose SQL reads what its managed connection could not:
- * anything the serve connection's own check refuses
+ * anything the serve connection's own checks refuse
  * (`managedCatalogRefusal`: another catalog, a replacement scan, a table or
- * catalog function, a schema it does not read), a view of the catalog, or a
+ * catalog function, a schema it does not read; `modelTextOutOfScope`: a
+ * table at a version), a view of the catalog, or a
  * base table
  * holding a file outside the connection's storage scope
  * (`fileOutsideScope`). The build's session attaches the catalog with a
@@ -497,6 +499,13 @@ async function refuseOutOfScopeReads(
       params.readable,
    );
    if (refused) throw refuse(`names ${refused}`);
+   // Nor any table at a version (`AT (VERSION => n)`, `AT (TIMESTAMP => t)`),
+   // which model text on a managed connection never reads: a past snapshot
+   // holds rows the table no longer serves. The serve side's own check
+   // (`modelTextOutOfScope`); the destination schemas it also refuses are
+   // already outside `readable` here.
+   const atVersion = await modelTextOutOfScope(selectSQL, alias, new Set());
+   if (atVersion) throw refuse(`names ${atVersion}`);
    const names = await namesReadIn(selectSQL, alias);
    if (!names) throw refuse("reads SQL it cannot parse");
    if (names.length === 0) return;
