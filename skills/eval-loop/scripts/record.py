@@ -201,6 +201,7 @@ import argparse
 import base64
 import contextlib
 import csv
+import io
 import datetime
 import hashlib
 import json
@@ -209,6 +210,7 @@ import pathlib
 import re
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -223,6 +225,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 from boxes import compare_rules, diagnose_rules, golden_rules, propose_rules, score_rules  # noqa: E402
+from boxes import facts as fact_columns  # noqa: E402
 from boxes import decide_rules  # noqa: E402  (the keep rules, their numbers and words)
 from boxes import loop_rules, measure_rules  # noqa: E402
 EVAL_PY = HERE / "eval.py"
@@ -1458,6 +1461,14 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("picked_by_model", "boolean", V), ("cut_by", "varchar", (*measure_rules.CUT_WORDS, ""))]),
 }
 
+# The stored facts (boxes/facts.py): each a column on the row of the box that owns it, worked out by one
+# rule of that box, and `fact_rules` naming each rule and version that made the row's facts. `check_item`
+# is one row a question of a check. fill_facts writes them; the loop fills them when a run ends.
+for _table, _cols in fact_columns.COLUMNS.items():
+    SCHEMA[_table][1].extend([*((c, t, V) for c, t, _, _ in _cols), (fact_columns.FACT_RULES, "varchar", V)])
+SCHEMA[fact_columns.CHECK_ITEM[0]] = (fact_columns.CHECK_ITEM[1], [
+    *((c, t, V) for c, t in fact_columns.CHECK_ITEM[2]), (fact_columns.FACT_RULES, "varchar", V)])
+
 # The package that holds every target's history in an environment (the history
 # package): the history model over these tables, its app, and each quality
 # target's frozen truth model under truth/<target>/. One per environment,
@@ -1989,6 +2000,73 @@ def set_aside_unfinished(a, run: pathlib.Path, asked: int = 0) -> None:
     run.rename(aside / f"{run.name}-{k}")
     print(f"# {run.name} was {status!r}: moved to {aside / f'{run.name}-{k}'} and run again.",
           file=sys.stderr)
+
+
+def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str | None = None) -> dict[str, int]:
+    """Work out every stored fact of the record in `rows_dir` from its stored
+    rows (boxes/facts.derive) and write it on the row that owns it, with the
+    rules and versions that made it (`fact_rules`). Returns how many rows of
+    each table changed.
+
+    With no `to`, the rows are written where they are: each batch file that
+    holds a changed row is written again under its own name, as any writer
+    writes a row again, so a later write of the row by its own writer still
+    comes after it. Only R's batches can be written that way. With `to`, the
+    whole record is written to that folder: each table that holds a fact as
+    one batch, facts filled, and every other table's files as they are. That
+    is how a stored record (a Parquet store, which is one file a table) is
+    rebuilt after a rule changed."""
+    got = fact_columns.derive(lambda t: read_rows(rows_dir, t), at or now())
+    changed: dict[str, int] = {}
+
+    def filled(table: str, r: dict) -> dict:
+        key = tuple(str(r.get(k) or "") for k in SCHEMA[table][0])
+        facts_ = got.get(table, {}).get(key)
+        row = {c: (None if r.get(c) in ("", None) else r.get(c)) for c in columns(table)[1:]}
+        if facts_ is None:
+            return row
+        new = {**row, **facts_, fact_columns.FACT_RULES: fact_columns.rules_of(table)}
+        if any(cell(new[c]) != cell(row[c]) for c in new):
+            changed[table] = changed.get(table, 0) + 1
+        return new
+
+    def cell(v: object) -> str:
+        # A value as its file holds it, and a number in one form: 1, 1.0 and "1.0" are the same cell.
+        if v is None or isinstance(v, bool):
+            return "" if v is None else "true" if v else "false"
+        if isinstance(v, str) and not re.fullmatch(r"-?\d+(\.\d+)?(e-?\d+)?", v):
+            return v  # text, a name that only looks like a number ("nan", "inf") included
+        n = float(v)  # type: ignore[arg-type]
+        return str(v) if not math.isfinite(n) else str(int(n)) if n == int(n) else repr(n)
+    item = fact_columns.CHECK_ITEM[0]
+    items = [{**r, fact_columns.FACT_RULES: fact_columns.rules_of(item)} for _, r in sorted(got[item].items())]
+    with contextlib.redirect_stdout(io.StringIO() if to else sys.stdout):
+        if to:
+            to.mkdir(parents=True, exist_ok=True)
+            for f in sorted(f for f in rows_dir.rglob("*") if f.is_file() and not f.name.startswith(".")):
+                # A table that holds no fact is copied as it is stored: its rows are not written again, so
+                # what the set sealed by content (a case, a golden) is byte for byte what it was.
+                if table_of(f) and table_of(f) not in fact_columns.COLUMNS and table_of(f) != item:
+                    shutil.copy2(f, to / f.name)
+            for table in fact_columns.COLUMNS:
+                write(to, table, "rebuilt", [filled(table, r) for r in read_rows(rows_dir, table)])
+            write(to, item, "rebuilt", items)
+            changed[item] = len(items)
+            return changed
+        for table in fact_columns.COLUMNS:
+            for f in sorted(f for f in rows_dir.glob(f"{PREFIX}{table}__*.csv") if table_of(f) == table):
+                with f.open(newline="") as fh:
+                    rows = list(csv.DictReader(fh))
+                before = changed.get(table, 0)
+                rows = [filled(table, r) for r in rows]
+                if changed.get(table, 0) > before:
+                    write(rows_dir, table, f.stem[len(PREFIX) + len(table) + 2:], rows)
+        was = read_rows(rows_dir, item)
+        if [{k: cell(v) for k, v in r.items()} for r in items] != [{k: r.get(k, "") for k in x} for r, x in zip(was, items)] \
+                or len(was) != len(items):
+            write(rows_dir, item, "facts", items)
+            changed[item] = len(items)
+    return changed
 
 
 def need_dir(path: pathlib.Path, what: str) -> pathlib.Path:
@@ -4244,6 +4322,19 @@ def cmd_end(a) -> int:
     st["after_end"] = []
     st["ended"] = {"status": status, "reason": reason, "why": (st.get("void") or {}).get("found", "") if strong else ""}
     st.save()
+    # The run's facts, each on the row that owns it (boxes/facts.py), worked out from what the run stored.
+    # What the run did is stored already: a fact that cannot be worked out is said, and does not undo it.
+    # Only for a local record, whose batches nobody loads: a hosted record's tables do not hold these
+    # columns yet, and each batch written again is a load. Its facts are filled from a copy of the record
+    # (fill_facts.py --to).
+    try:
+        if (read_rows(a.out, "workflow", workflow_run_id=st.wf) or [{}])[-1].get("origin") == "local" \
+                and not (a.out / BATCHING).exists():
+            with contextlib.redirect_stdout(io.StringIO()):
+                fill_facts(a.out)
+    except (KeyError, ValueError, TypeError, OSError) as exc:
+        print(f"# The stored facts were not filled ({type(exc).__name__}: {exc}). Fix: python3 "
+              f"{HERE / 'fill_facts.py'} {shlex.quote(str(a.out))}", file=sys.stderr)
     record_commits(a, st)
     release_lock(a)
     if held:

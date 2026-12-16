@@ -36,11 +36,15 @@ import history_freeze as hf  # noqa: E402
 # What the model measures today. It started the rebuild at 341 sources (2026-12-16, main df3a7e809). A count
 # may go down, never up: lower the number here in the change that lowers it. Raised once, by the loop
 # follow-ups merged on 2026-12-16 (#2626): four stored columns, one join and three queries of the app, one of
-# which reads a stored table as stored (stored_measurement).
+# which reads a stored table as stored (stored_measurement). Raised a second time, on purpose, by step S2 of
+# the rebuild (2026-12-16): the facts the model worked out are now stored, each a column on the row of the
+# box that owns it (boxes/facts.py: 88 columns on nine tables, a `fact_rules` column on each included), and
+# one table of 9 columns, check_item, with its source in the record files. These are the columns that let steps S3 and S4
+# delete the derived sources; sources, joins and depth are the numbers that must then come down.
 BUDGET = {
-    "stored_tables": 63,
-    "stored_columns": 1059,
-    "sources": 324,                   # 341 less the 17 sources that had no reader
+    "stored_tables": 64,
+    "stored_columns": 1156,
+    "sources": 325,                   # 341 less the 17 sources that had no reader, and check_item
     "joins": 283,
     "deepest_base_chain": 8,          # sources under latency_history, down its base chain
     "deepest_chain_with_joins": 22,   # sources under quality_tries, counting joined sources

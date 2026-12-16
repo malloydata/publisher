@@ -1,0 +1,336 @@
+"""The stored facts: every number or state a reader needs that is worked out from other stored rows.
+
+Each fact is a column on the row of the box that owns it (COLUMNS), worked out by one rule of that box
+(RULES names the rule and its version, and each row says so in `fact_rules`). `derive` makes all of them
+from a record's stored rows and changes nothing; record.py's `fill_facts` writes them. The loop fills
+them when a run ends, and `R facts` fills them for a stored record: a rule that changed is run again
+from what is stored, and the row then says the new version.
+
+A fact is keyed on names the run gave (a run's label, a check's number, a candidate's id), never on a
+Measurement's id: that id holds the time the run was recorded, so it changes when R records the same
+run again. Stdlib only, and no import of record.py: `derive` is handed a reader.
+
+A `case` or a `golden` row holds no fact. The set seals each by its content (`content_sha`), and a run
+stores which content it measured: a column filled later would change what was sealed. A golden's status
+after its newest review is golden_rules.effective_status, read where it is needed."""
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Callable
+
+from boxes import (compare_rules, decide_rules, loop_rules, measure_rules, propose_rules, score_rules,
+                   search_loop)
+
+# table -> the columns the facts add: (name, type, the rule that makes it, the rule's version).
+COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
+    "measurement": [
+        ("made_by", "varchar", "measure_rules.made_by", measure_rules.MADE_BY_VERSION),
+        ("voided", "boolean", "measure_rules.voided_measurements", measure_rules.MEASUREMENT_VOID_VERSION),
+        ("usable", "boolean", "measure_rules.usable_replay", measure_rules.USABLE_REPLAY_VERSION),
+        ("try_key", "varchar", "measure_rules.try_key", measure_rules.TRY_VERSION),
+        ("scorecard_id", "varchar", "store.run_scorecard_row", 1),
+        ("in_use", "boolean", "decide_rules.measured_change", decide_rules.MEASURED_CHANGE_VERSION),
+        ("change_n", "integer", "decide_rules.measured_change", decide_rules.MEASURED_CHANGE_VERSION),
+        ("search_state", "varchar", "search_loop.check_states", search_loop.CHECK_STATE_VERSION),
+        ("search_current", "boolean", "search_loop.check_states", search_loop.CHECK_STATE_VERSION)],
+    "scorecard": [
+        *[(c, "integer", "score_rules.search_split", score_rules.SEARCH_SPLIT_VERSION)
+          for c in ("passed", "scored", "unsure", *score_rules.SEARCH_SPLIT_GROUPS, "not_checkable", "not_scored",
+                    "nothing_right", "nothing_wrong", "nothing_neither")],
+        *[(c, "double", "score_replay.totals", 1) for c in ("p50_ms", "p95_ms", "total_ms")],
+        ("share_instant", "double", "measure_rules.replay_shares", measure_rules.REPLAY_SHARES_VERSION),
+        ("share_slow", "double", "measure_rules.replay_shares", measure_rules.REPLAY_SHARES_VERSION)],
+    "verdict": [
+        ("outcome_now", "varchar", "score_rules.outcome_now", score_rules.OUTCOME_NOW_VERSION),
+        ("overridden_by", "varchar", "score_rules.outcome_now", score_rules.OUTCOME_NOW_VERSION)],
+    "check": [
+        *[(c, "integer", "compare_rules.check_reading", compare_rules.CHECK_READING_VERSION)
+          for c in ("right_every", "right_some", "right_none", "no_reading")],
+        ("recent_n", "integer", "score_rules.recently_asked", score_rules.RECENTLY_ASKED_VERSION),
+        ("recent_passed", "integer", "score_rules.recently_asked", score_rules.RECENTLY_ASKED_VERSION),
+        ("recent_low", "double", "score_rules.recently_asked", score_rules.RECENTLY_ASKED_VERSION),
+        ("recent_high", "double", "score_rules.recently_asked", score_rules.RECENTLY_ASKED_VERSION)],
+    "candidate": [
+        ("status", "varchar", "decide_rules.standing", decide_rules.CANDIDATE_STANDING_VERSION),
+        ("tried_at", "timestamp", "decide_rules.kept_changes", decide_rules.KEPT_CHANGES_VERSION),
+        ("kept_at", "timestamp", "decide_rules.kept_changes", decide_rules.KEPT_CHANGES_VERSION),
+        ("change_n", "integer", "decide_rules.kept_changes", decide_rules.KEPT_CHANGES_VERSION),
+        ("effect_kind", "varchar", "decide_rules.quality_effect", decide_rules.EFFECT_VERSION),
+        ("effect_before", "double", "decide_rules.quality_effect", decide_rules.EFFECT_VERSION),
+        ("effect_before_of", "integer", "decide_rules.quality_effect", decide_rules.EFFECT_VERSION),
+        ("effect_after", "double", "decide_rules.quality_effect", decide_rules.EFFECT_VERSION),
+        ("effect_after_of", "integer", "decide_rules.quality_effect", decide_rules.EFFECT_VERSION),
+        ("confirm_run_id", "varchar", "decide_rules.latest_confirm", decide_rules.LATEST_CONFIRM_VERSION),
+        ("baseline_run_id", "varchar", "decide_rules.side_baseline", decide_rules.LATEST_CONFIRM_VERSION),
+        ("baseline_basis", "varchar", "decide_rules.side_baseline", decide_rules.LATEST_CONFIRM_VERSION)],
+    "model_edit": [("undone_by", "varchar", "propose_rules.undone_by", propose_rules.UNDONE_BY_VERSION)],
+    "option": [
+        ("candidate_id", "varchar", "propose_rules.option_writers", propose_rules.OPTION_WRITER_VERSION),
+        ("candidates", "integer", "propose_rules.option_writers", propose_rules.OPTION_WRITER_VERSION),
+        ("shown", "boolean", "propose_rules.shown_simulation", propose_rules.OPTION_WRITER_VERSION)],
+    "step": [("reading", "varchar", "loop_rules.step_readings", loop_rules.STEP_READING_VERSION)],
+    "workflow": [
+        ("ended_at", "timestamp", "loop_rules.run_ended_at", loop_rules.STEP_READING_VERSION),
+        *[(c, "varchar" if c == "latency_run_id" else "double" if c.endswith("_ms") else "integer",
+           "loop_rules.run_numbers", loop_rules.RUN_NUMBERS_VERSION)
+          for c in ("quality_right_every", "quality_right_some", "quality_low", "quality_high", "quality_out_of",
+                    "baseline_right_every", "baseline_right_some", "baseline_low", "baseline_high", "baseline_out_of",
+                    "baseline_valid", "baseline_checks", "checks_valid", "checks_invalid", "checks_unverified",
+                    "checks_total", "latency_run_id", "latency_p50_ms", "latency_p95_ms", "latency_total_ms",
+                    "steps_stopped", "steps_running", "workflows_done")]],
+}
+# One row a question of a check: a table of its own, every column a fact.
+CHECK_ITEM = ("check_item", ("workflow_run_id", "check_n", "qid"),
+              [("workflow_run_id", "varchar"), ("target", "varchar"), ("check_n", "integer"), ("qid", "varchar"),
+               ("split", "varchar"), ("tries", "integer"), ("right_tries", "integer"), ("reading", "varchar")])
+CHECK_ITEM_RULE = ("compare_rules.check_reading", compare_rules.CHECK_READING_VERSION)
+FACT_RULES = "fact_rules"
+
+
+def rules_of(table: str) -> str:
+    """What a row's `fact_rules` says: each rule that made one of its facts, with its version."""
+    if table == CHECK_ITEM[0]:
+        return f"{CHECK_ITEM_RULE[0]}={CHECK_ITEM_RULE[1]}"
+    return ",".join(sorted({f"{rule}={v}" for _, _, rule, v in COLUMNS[table]}))
+
+
+def yes(v: Any) -> bool:
+    return v in (True, "true", "True", "1", 1)
+
+
+def num(v: Any) -> float | None:
+    return None if v in (None, "") else float(v)
+
+
+def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) -> dict[str, dict[tuple, dict[str, Any]]]:
+    """Every fact of a record, from its stored rows: table -> the row's key -> its fact columns. `read`
+    gives a table's stored rows (record.read_rows). `now` is the time to read an unfinished step at."""
+    out: dict[str, dict[tuple, dict[str, Any]]] = {t: {} for t in (*COLUMNS, CHECK_ITEM[0])}
+
+    def put(table: str, key: tuple, **cols: Any) -> None:
+        out[table].setdefault(key, {}).update(cols)
+    meas = read("measurement")
+    by_run = {m["run_id"]: m for m in meas}
+    cards = sorted(read("scorecard"), key=lambda s: (s.get("at") or "", s["scorecard_id"]))
+    first_card: dict[str, dict[str, Any]] = {}
+    for s in cards:
+        first_card.setdefault(s["measurement_id"], s)
+    totals = {s["scorecard_id"]: json.loads(s.get("totals_json") or "{}") for s in cards if s.get("instrument") == "replay"}
+
+    # The run: each step as a reader takes it, and when the run's last step ended.
+    steps: dict[str, list[dict[str, Any]]] = {}
+    for r in read("step"):
+        steps.setdefault(r["workflow_run_id"], []).append(r)
+    ended = {wf: loop_rules.run_ended_at(rows) for wf, rows in steps.items()}
+    for wf, rows in steps.items():
+        for seq, reading in loop_rules.step_readings(rows, now).items():
+            put("step", (wf, str(seq), "started"), reading=reading)
+
+    # Measure: whose row it is, voided, the Scorecard that counts, and a replay that measured something.
+    voided = measure_rules.voided_measurements(read("measurement_void"))
+    made, card_of, usable = {}, {}, {}
+    for m in meas:
+        r = m["run_id"]
+        made[r] = "box" if m.get("made_by") == "box" else measure_rules.made_by(
+            r, m.get("measurement_id"), m.get("started_at"), ended.get(m.get("workflow_run_id") or ""))
+        card = first_card.get(m.get("measurement_id") or "") if made[r] != "box" else None
+        card_of[r] = card["scorecard_id"] if card else None
+        p50 = (totals.get(card_of[r]) or {}).get("p50_ms")
+        usable[r] = measure_rules.usable_replay(m.get("kind"), m.get("status"), p50, r in voided)
+        put("measurement", (r,), made_by=made[r], voided=r in voided, scorecard_id=card_of[r],
+            usable=usable[r] if m.get("kind") == "latency" else None,
+            try_key=measure_rules.try_key(m.get("workflow_run_id"), m.get("check_n"), m.get("side"), r))
+    own = {r for r, m in by_run.items() if made[r] == "run" and r not in voided
+           and measure_rules.loop_measurement(m.get("kind"), m.get("instrument"), r, m.get("measurement_id"))}
+
+    # Score: each answer after a person's override, an answer run's counts, a replay's times and shares.
+    over = {(o["run_id"], o["qid"]): o for o in read("answer_override")}
+    run_of_card = {c: r for r, c in card_of.items() if c}
+    answers: dict[str, dict[str, dict[str, Any]]] = {}
+    for v in read("verdict"):
+        if v.get("instrument") not in ("answer", "", None):
+            continue
+        r = run_of_card.get(v["scorecard_id"])
+        a = score_rules.outcome_now({**v, "counts": None if v.get("counts") in (None, "") else yes(v["counts"])},
+                                    over.get((r, v["qid"])) if r else None)
+        put("verdict", (v["scorecard_id"], v["qid"]), outcome_now=a["outcome"], overridden_by=a["overridden_by"])
+        if r:
+            answers.setdefault(r, {})[v["qid"]] = {**a, "retrieval": v.get("retrieval"), "split": v.get("split"),
+                                                   "try_outcome": v.get("try_outcome")}
+    for r, qs in answers.items():
+        n = score_rules.search_split(qs.values())
+        put("scorecard", (card_of[r],), **{c: n[c] for c, _, rule, _ in COLUMNS["scorecard"] if rule.endswith("search_split")})
+    items: dict[str, list[dict[str, Any]]] = {}
+    for it in read("measurement_item"):
+        if it.get("median_ms") not in (None, ""):
+            items.setdefault(it["run_id"], []).append(it)
+    replay = {}
+    for r, m in by_run.items():
+        t = totals.get(card_of[r] or "")
+        if t is None or made[r] == "box":
+            continue
+        shares = measure_rules.replay_shares({"median_ms": num(i["median_ms"]), "count": num(i.get("times_run")) or 1}
+                                             for i in items.get(r, []))
+        replay[r] = {"run_id": r, "started_at": m.get("started_at"), "p50_ms": t.get("p50_ms"), "p95_ms": t.get("p95_ms"),
+                     "total_ms": t.get("total_ms"), "usable": usable[r],
+                     "from_storage": sum(1 for i in items.get(r, []) if re.search("storage|database|extract", i.get("served_from") or ""))}
+        put("scorecard", (card_of[r],), p50_ms=t.get("p50_ms"), p95_ms=t.get("p95_ms"), total_ms=t.get("total_ms"), **shares)
+
+    # Decide: where each change stands, and the kept ones numbered across each target.
+    events: dict[str, list[dict[str, Any]]] = {}
+    for e in sorted(read("candidate_event"), key=lambda e: str(e.get("at") or "")):
+        events.setdefault(e["candidate_id"], []).append(e)
+    cands = {c["candidate_id"]: c for c in read("candidate")}
+    kept_by_target: dict[str, list[dict[str, Any]]] = {}
+    for target in {c.get("target") or "" for c in cands.values()}:
+        mine = [e for cid, es in events.items() for e in es if (cands.get(cid) or {}).get("target", "") == target]
+        kept_by_target[target] = decide_rules.kept_changes(mine)
+    kept = {k["candidate_id"]: k for ks in kept_by_target.values() for k in ks}
+    for cid, c in cands.items():
+        es = events.get(cid) or []
+        k = kept.get(cid) or {}
+        put("candidate", (cid,), status=decide_rules.standing(e["event"] for e in es) if es else None,
+            tried_at=str(es[0]["at"]) if es else None, kept_at=k.get("kept_at"), change_n=k.get("change_n"))
+
+    # Which kept change's model each of the loop's measurements measured.
+    for r in own:
+        m = by_run[r]
+        target = m.get("target") or ""
+        ks = kept_by_target.get(target) or []
+        models = [{"change_n": k["change_n"], "package": x.get("package") or target, "content_hash": x.get("content_hash"),
+                   "model_sha": x.get("model_sha")}
+                  for k in ks for x in (by_run[y] for y in own) if x.get("candidate_id") == k["candidate_id"]
+                  and x.get("role") in ("candidate", "confirm")]
+        point = {"in_use": decide_rules.measures_model_in_use(m.get("role"), m.get("candidate_id"), m.get("candidate_id") in kept),
+                 # A change's baseline measured the model before the change: it is not a measurement of it.
+                 "candidate_id": m.get("candidate_id") if m.get("role") in ("candidate", "confirm") else "",
+                 "package": m.get("package") or target,
+                 "content_hash": m.get("content_hash"), "model_sha": m.get("model_sha"), "started_at": m.get("started_at")}
+        put("measurement", (r,), in_use=point["in_use"], change_n=decide_rules.measured_change(point, ks, models))
+
+    # Compare: each question across the tries of a check, and the check's counts.
+    tries_of: dict[tuple[str, str], dict[str, list[str]]] = {}
+    for r in own:
+        m = by_run[r]
+        if m.get("kind") == "quality" and m.get("check_n") not in (None, "") and m.get("rerun") in (None, "") and r in answers:
+            tries_of.setdefault((m["workflow_run_id"], str(int(float(m["check_n"])))), {}).setdefault(
+                out["measurement"][(r,)]["try_key"], []).append(r)
+    check_counts: dict[tuple[str, str], dict[str, Any]] = {}
+    results: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+    for (wf, n), tries in tries_of.items():
+        merged = [{q: a for r in runs for q, a in answers[r].items()} for _, runs in sorted(tries.items())]
+        count = {"right_every": 0, "right_some": 0, "right_none": 0, "no_reading": 0}
+        for q in sorted({q for t in merged for q in t}):
+            got = compare_rules.check_reading([t[q]["outcome"] if q in t else None for t in merged])
+            split = next((t[q].get("split") for t in merged if q in t and t[q].get("split")), None)
+            count[{"every": "right_every", "some": "right_some", "no_try": "right_none", "none": "no_reading"}[got["reading"]]] += 1
+            put(CHECK_ITEM[0], (wf, n, q), workflow_run_id=wf, check_n=n, qid=q, split=split,
+                target=by_run[next(iter(tries.values()))[0]].get("target"), **got)
+            scored = [t[q]["outcome"] for t in merged if q in t and t[q]["outcome"] in ("pass", "fail")]
+            if scored:
+                results.setdefault((wf, n), {})[q] = {"split": split or "none", "fails": sum(1 for o in scored if o != "pass")}
+        check_counts[(wf, n)] = count
+    asks, samples = read("case_ask"), read("log_sample")
+    checks: dict[str, list[dict[str, Any]]] = {}
+    for c in read("check"):
+        wf, n = c["workflow_run_id"], str(int(float(c["check_n"])))
+        count = check_counts.get((wf, n)) or {}
+        first = by_run.get(min((r for runs in (tries_of.get((wf, n)) or {}).values() for r in runs), default=""), {})
+        recent = score_rules.recently_asked(c["at"], [a for a in asks if a.get("target") == c.get("target")],
+                                            results.get((wf, n)) or {},
+                                            [s for s in samples if s.get("target") == c.get("target")]) if c.get("at") else {}
+        put("check", (wf, n), **count, recent_n=recent.get("n"), recent_passed=recent.get("passed"),
+            recent_low=recent.get("low"), recent_high=recent.get("high"))
+        checks.setdefault(wf, []).append({
+            **c, "verdict": loop_rules.check_verdict(c.get("result")), "selection": first.get("selection") or "all",
+            "right_every": count.get("right_every"), "right_some": count.get("right_some"),
+            "voided": any(r in voided for r in by_run if by_run[r].get("workflow_run_id") == wf
+                          and str(by_run[r].get("check_n") or "") not in ("",) and str(int(float(by_run[r]["check_n"]))) == n)})
+
+    # A change's effect: questions right on every try on both sides; for latency, its confirm against its base.
+    runs_of: dict[str, dict[str, list[str]]] = {}
+    for cr in read("candidate_run"):
+        runs_of.setdefault(cr["candidate_id"], {}).setdefault(cr.get("role") or "", []).append(cr["run_id"])
+    comparisons = read("comparison")
+    for cid, c in cands.items():
+        roles = runs_of.get(cid) or {}
+        if c.get("kind") == "latency":
+            confirm = decide_rules.latest_confirm(replay[r] for r in roles.get("confirm", []) if r in replay and r in own)
+            base, basis = decide_rules.side_baseline(comparisons, confirm)
+            before = base or next((r for r in sorted(roles.get("baseline", []), reverse=True) if r in replay), None)
+            put("candidate", (cid,), confirm_run_id=confirm, baseline_run_id=base, baseline_basis=basis,
+                effect_kind="measured" if confirm else None,
+                effect_before=replay[before]["total_ms"] if confirm and before in replay else None,
+                effect_after=replay[confirm]["total_ms"] if confirm else None)
+            continue
+
+        def side(role: str) -> list[dict[str, Any]]:
+            full = [r for r in sorted(roles.get(role, [])) if r in own and r in answers
+                    and by_run[r].get("rerun") in (None, "") and (by_run[r].get("status") or "complete") == "complete"]
+            by_try: dict[str, dict[str, Any]] = {}
+            for r in full:
+                by_try.setdefault(out["measurement"][(r,)]["try_key"], {}).update(
+                    {q: (a["try_outcome"], a["outcome"]) for q, a in answers[r].items()})
+            return [t for _, t in sorted(by_try.items())]
+        cand = side("candidate")
+        focus = any(by_run[r].get("selection") == "focus" for r in roles.get("candidate", []) if r in by_run)
+        e = decide_rules.quality_effect(side("baseline"), cand, sorted({q for t in cand for q in t}) if focus else None)
+        if e:
+            put("candidate", (cid,), effect_kind=e["kind"], effect_before=e["before"], effect_before_of=e["before_of"],
+                effect_after=e["after"], effect_after_of=e["after_of"])
+
+    # The search loop: where each search check of a run stands, and the one the run stands on.
+    last_event = {cid: max(es, key=lambda e: (str(e.get("at") or ""), e["event"] == "dropped", e["event"] != "open"))["event"]
+                  for cid, es in events.items()}
+    search_card = {}
+    for s in cards:
+        if s.get("instrument") == "search":
+            search_card.setdefault(s["measurement_id"], s["scorecard_id"])
+    cmp_by_id = {c["comparison_id"]: c for c in comparisons}
+    decisions = sorted((d for d in read("decision") if d.get("instrument") == "search" and d.get("comparison_id") in cmp_by_id),
+                       key=lambda d: str(d.get("at") or ""))
+    for wf in {m.get("workflow_run_id") for m in meas if m.get("instrument") == "search"}:
+        mine = sorted((m for m in meas if m.get("instrument") == "search" and m.get("workflow_run_id") == wf
+                       and search_card.get(m.get("measurement_id") or "")), key=lambda m: (m.get("started_at") or "", m["run_id"]))
+        paid = [by_run[r] for r in own if by_run[r].get("kind") == "quality"]
+        asked = [{"scorecard_id": search_card[m["measurement_id"]], "candidate_id": m.get("candidate_id") or "",
+                  "made_by": made[m["run_id"]], "last_event": last_event.get(m.get("candidate_id") or ""),
+                  "answer_checked": bool(m.get("candidate_id")) and any(
+                      p.get("candidate_id") == m["candidate_id"] or f'"{m["candidate_id"]}"' in (p.get("selection_params") or "")
+                      for p in paid)} for m in mine]
+        states = search_loop.check_states(asked, [
+            {"result": d["result"], "base_scorecard_id": cmp_by_id[d["comparison_id"]]["base_scorecard_id"],
+             "candidate_scorecard_id": cmp_by_id[d["comparison_id"]]["candidate_scorecard_id"]}
+            for d in decisions if cmp_by_id[d["comparison_id"]].get("workflow_run_id") == wf])
+        for m in mine:
+            st = states.get(search_card[m["measurement_id"]])
+            put("measurement", (m["run_id"],), search_state=st["state"] if st else None,
+                search_current=st["current"] if st else False)
+
+    # Propose: the edit that undoes an edit; the candidate a simulated option is shown with.
+    edits = read("model_edit")
+    undone = propose_rules.undone_by(edits)
+    for e in edits:
+        put("model_edit", (e["edit_id"],), undone_by=undone.get(e.get("candidate_id") or ""))
+    sims: dict[str, dict[str, str]] = {}
+    for d in read("domain_result"):
+        if d.get("recorded_from") == "forecast":
+            sims.setdefault(d.get("target") or "", {})[d["simulation_id"]] = d.get("simulated_at") or ""
+    with_kept = [{**c, "kept": cid in kept} for cid, c in cands.items()]
+    for o in read("option"):
+        target = o.get("target") or ""
+        mine = [c for c in with_kept if (c.get("target") or "") == target]
+        w = propose_rules.option_writers(mine).get((o["simulation_id"], o["option"]))
+        shown = propose_rules.shown_simulation([{"simulation_id": s, "simulated_at": at} for s, at in sims.get(target, {}).items()], mine)
+        put("option", (o["simulation_id"], o["option"]), candidate_id=w and w["candidate_id"],
+            candidates=w["candidates"] if w else 0, shown=o["simulation_id"] == shown)
+
+    # The run's numbers.
+    for w in read("workflow"):
+        wf = w["workflow_run_id"]
+        numbers = loop_rules.run_numbers([c for c in checks.get(wf, []) if not c["voided"]],
+                                         [x for r, x in replay.items() if x["usable"] and by_run[r].get("workflow_run_id") == wf
+                                          and r in own], steps.get(wf, []))
+        put("workflow", (wf,), ended_at=ended.get(wf), **numbers)
+    return out

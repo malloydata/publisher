@@ -642,6 +642,26 @@ class ImproveQualityTest(Base):
                 self.assertNotIn("Say which year", f.read_text())
         self.R("end")
         self.assertIsNone(self.state()["step"])
+        # The run's end filled its facts, each on the row that owns it, with the rules that made it.
+        read = lambda t, **w: record.read_rows(self.out, t, **w)
+        m = {r["run_id"]: r for r in read("measurement")}
+        self.assertEqual({r["made_by"] for r in m.values()}, {"run"})
+        self.assertTrue(all(m[f"q-{wf}-{x}"]["scorecard_id"].startswith("sc-") for x in ("1a", "1b", "2a", "2b")))
+        self.assertEqual(m[f"q-{wf}-1a"]["try_key"], f"{wf}|1|a")
+        (c,) = read("candidate")
+        self.assertEqual((c["status"], c["change_n"], c["effect_kind"]), ("pr_opened", "1", "measured"))
+        self.assertIn("decide_rules.kept_changes=1", c["fact_rules"])
+        checks = {r["check_n"]: r for r in read("check")}
+        items = read("check_item")
+        for n in ("1", "2"):
+            mine = [i for i in items if i["check_n"] == n]
+            self.assertEqual(sum(1 for i in mine if i["reading"] == "every"), int(checks[n]["right_every"]))
+            self.assertEqual(len(mine), int(checks[n]["cases"]))
+        (w,) = read("workflow")
+        self.assertEqual((w["checks_valid"], w["quality_right_every"], w["workflows_done"]),
+                         ("2", checks["1"]["right_every"] if int(checks["1"]["right_every"]) < int(checks["2"]["right_every"])
+                          else checks["2"]["right_every"], "1"))
+        self.assertEqual({s["reading"] for s in read("step") if s["event"] == "started"}, {"done"})
 
     def overfit_run(self, kind, sibling_rests=True):
         """A run whose one edit, of `kind`, aims at q1 and is kept. The edit attests the set's convention
@@ -9028,7 +9048,7 @@ class NamesTest(unittest.TestCase):
         cid = record.candidate_id(wf, 3)
         labels = [record.quality_label(wf, 12, "b", "half-a"), record.latency_label(wf, 99)]
         rerun = record.rerun_label(wf, 3, 2, "baseline", 3, {record.rerun_label(wf, 3, 2, "baseline", 3)})
-        names = [record.table_name("workflow", wf)]
+        names = [record.table_name("workflow", wf), record.table_name("check_item", "facts")]
         names += [record.table_name("measurement_void", f"{lab}_v") for lab in (*labels, rerun)]
         for seq in (99,):
             names += [record.table_name("step", record.step_batch(wf, seq, "started", t, c))

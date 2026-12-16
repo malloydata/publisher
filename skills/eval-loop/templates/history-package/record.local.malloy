@@ -328,3 +328,8 @@ source: search_candidate is duckdb.table('rows/search_candidate.parquet') extend
 // because Malloy has no union. A source that lists rows of different kinds together joins each kind
 // to its own slot (`on slot = 1`, `on slot = 2`, ...), so each slot's rows come back once.
 source: slots is duckdb.sql("""select 1 as slot union all select 2 union all select 3 union all select 4 union all select 5 union all select 6 union all select 7 union all select 8""")
+
+#(doc) Every stored check_item row: one per workflow_run_id, check_n and qid.
+source: check_item is duckdb.table('rows/check_item.parquet') extend {
+  primary_key: `key`
+}

@@ -393,7 +393,11 @@ class Store:
                "package": s.package, "environment": s.environment, "host": record.host_of(s.publisher),
                "full": m.finished, "instrument": m.instrument, "subject_id": m.subject_id,
                "workload_id": m.workload_id, "settings_json": j(m.settings) if m.settings else "",
-               "finishes": m.finishes}
+               "finishes": m.finishes,
+               # Who made the row, said when it is written (measure_rules.MADE_BY): the workflow that named
+               # the run, or a box alone. A row a script stores later under a run's name says `run` too, and
+               # is told apart by its start time (measure_rules.made_by, `after_run`).
+               "made_by": "run" if run_id else "box"}
         self.put("measurement", batch or rid, [{**own, **(bookkeeping or {}),
                                        # The Measurement's own fields win: what is read back is the value
                                        # written (its search mode is its Subject's, whatever the run's pin said).

@@ -1,0 +1,193 @@
+"""The stored facts: boxes/facts.derive and record.fill_facts, on made rows.
+
+The three real records prove each fact against the history model (boxes/history_facts_test.py, and the
+proof of step S2). They hold no void, no override, no review, no second revision, no try in parts and no
+question a person asked: these fixtures do."""
+import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
+
+import contextlib
+import io
+import pathlib
+import tempfile
+import unittest
+
+import fill_facts
+import record
+from boxes import facts, golden_rules
+
+WF, T = "wf1", "t"
+AT = "2026-03-10T00:00:00+00:00"
+
+
+def rows() -> dict[str, list[dict]]:
+    """One quality run: a baseline check of two tries, try b measured in two parts; a third, voided run."""
+    def m(run, side, **more):
+        return {"run_id": run, "measurement_id": f"ms-{run}", "workflow_run_id": WF, "target": T, "kind": "quality",
+                "instrument": "answer", "role": "baseline", "check_n": 1, "side": side, "status": "complete",
+                "selection": "all", "started_at": "2026-03-09T10:00:00+00:00", "candidate_id": "", **more}
+
+    def card(run):
+        return {"scorecard_id": f"sc-{run}", "measurement_id": f"ms-{run}", "instrument": "answer", "target": T,
+                "at": "2026-03-09T11:00:00+00:00", "workflow_run_id": WF}
+
+    def v(run, qid, outcome, split="dev", group="found_right"):
+        return {"scorecard_id": f"sc-{run}", "qid": qid, "instrument": "answer", "outcome": outcome, "split": split,
+                "search_group": group, "retrieval": "complete", "target": T,
+                "try_outcome": "right" if outcome == "pass" else "wrong"}
+    return {
+        "workflow": [{"workflow_run_id": WF, "target": T, "started_at": "2026-03-09T09:00:00+00:00"}],
+        "step": [{"workflow_run_id": WF, "seq": 1, "event": "started", "at": "2026-03-09T09:00:00+00:00",
+                  "task": "measure-quality", "kind": "measure_quality", "target": T},
+                 {"workflow_run_id": WF, "seq": 1, "event": "ended", "at": "2026-03-09T12:00:00+00:00",
+                  "task": "measure-quality", "kind": "measure_quality", "status": "done", "target": T}],
+        "measurement": [m("a", "a"), m("b1", "b", slice="s1"), m("b2", "b", slice="s2"), m("x", "a", check_n=2)],
+        "measurement_void": [{"run_id": "x", "workflow_run_id": WF, "target": T, "at": AT, "by": "ana", "why": "wrong model"}],
+        "scorecard": [card("a"), card("b1"), card("b2"), card("x")],
+        "verdict": [v("a", "q1", "pass", "holdout"), v("a", "q2", "fail"), v("a", "q3", "pass"),
+                    v("b1", "q1", "pass", "holdout"), v("b1", "q2", "fail"), v("b2", "q3", "fail"),
+                    v("x", "q1", "pass", "holdout")],
+        # A person overrode q2 on try a: the judges said fail.
+        "answer_override": [{"run_id": "a", "qid": "q2", "attempt": 0, "workflow_run_id": WF, "target": T, "at": AT,
+                             "outcome": "pass", "reviewer": "ana", "reason": "the golden allows it",
+                             "search_group": "found_right"}],
+        "check": [{"workflow_run_id": WF, "target": T, "check_n": 1, "role": "baseline", "result": "valid", "cases": 3,
+                   "passed_a": 3, "passed_b": 1, "at": AT}],
+        # A golden at its second revision, waiting for review, and the review that accepted that revision.
+        "golden": [{"target": T, "qid": "q1", "revision": 2, "status": "needs_review", "content_sha": "g2"},
+                   {"target": T, "qid": "q2", "revision": 1, "status": "verified", "content_sha": "g1"}],
+        "review": [{"target": T, "qid": "q1", "revision": 2, "decision": "accept", "reviewer": "ana", "at": AT,
+                    "golden_sha": "g2"},
+                   {"target": T, "qid": "q1", "revision": 1, "decision": "reject", "reviewer": "ana",
+                    "at": "2026-03-01T00:00:00+00:00", "golden_sha": "g1"}],
+        # People asked q1 in the week before the check.
+        "case_ask": [{"target": T, "qid": "q1", "sample_id": "ls1", "first_seen": "2026-03-05T00:00:00+00:00",
+                      "last_seen": "2026-03-08T00:00:00+00:00", "asks": 4, "users": 3}],
+        "log_sample": [{"sample_id": "ls1", "target": T, "log_kind": "questions", "window_start": "2026-03-01T00:00:00+00:00",
+                        "window_end": "2026-03-09T00:00:00+00:00", "asks": 40}],
+    }
+
+
+def derive(stored: dict[str, list[dict]]) -> dict:
+    return facts.derive(lambda t: [{k: ("" if v is None else str(v).lower() if isinstance(v, bool) else str(v))
+                                    for k, v in r.items()} for r in stored.get(t, [])], AT)
+
+
+class TheRulesTheRecordsNeverExercise(unittest.TestCase):
+    def setUp(self):
+        self.got = derive(rows())
+
+    def test_a_voided_measurement_is_marked_and_is_in_no_number(self):
+        m = self.got["measurement"]
+        self.assertEqual({k[0]: v["voided"] for k, v in m.items()}, {"a": False, "b1": False, "b2": False, "x": True})
+        # Its check has no item: the voided run was its only try.
+        self.assertEqual({k[1] for k in self.got["check_item"]}, {"1"})
+
+    def test_an_override_replaces_the_judges_outcome_in_every_count(self):
+        v = self.got["verdict"]
+        self.assertEqual(v[("sc-a", "q2")], {"outcome_now": "pass", "overridden_by": "ana"})
+        self.assertEqual(v[("sc-b1", "q2")], {"outcome_now": "fail", "overridden_by": None})
+        self.assertEqual(self.got["scorecard"][("sc-a",)]["passed"], 3)  # q1, q3, and q2 as the person decided
+
+    def test_a_try_in_parts_is_one_try(self):
+        m = self.got["measurement"]
+        self.assertEqual(m[("b1",)]["try_key"], m[("b2",)]["try_key"])
+        items = {k[2]: (v["tries"], v["right_tries"], v["reading"]) for k, v in self.got["check_item"].items()}
+        # q1 right on both tries; q2 right on a (overridden) and wrong on b; q3 right on a and wrong on b's part 2.
+        self.assertEqual(items, {"q1": (2, 2, "every"), "q2": (2, 1, "some"), "q3": (2, 1, "some")})
+        self.assertEqual({c: self.got["check"][(WF, "1")][c] for c in ("right_every", "right_some", "right_none", "no_reading")},
+                         {"right_every": 1, "right_some": 2, "right_none": 0, "no_reading": 0})
+        w = self.got["workflow"][(WF,)]
+        self.assertEqual((w["quality_right_every"], w["quality_right_some"], w["quality_low"], w["quality_high"],
+                          w["checks_valid"], w["workflows_done"]), (1, 2, 1, 3, 1, 1))
+
+    def test_a_review_settles_the_revision_it_saw(self):
+        """A golden row holds no stored fact (the set seals it by its content): its status after review is
+        the rule, read where it is needed."""
+        stored = rows()
+        g = {r["qid"]: r for r in stored["golden"]}
+        self.assertEqual(golden_rules.effective_status(g["q1"], stored["review"]), "verified")
+        self.assertEqual(golden_rules.effective_status(g["q2"], stored["review"]), "verified")
+        # Without the review of revision 2, the older review of revision 1 does not settle it.
+        self.assertEqual(golden_rules.effective_status(g["q1"], stored["review"][1:]), "needs_review")
+        self.assertNotIn("golden", self.got)
+        self.assertNotIn("case", self.got)
+
+    def test_a_question_a_person_asked(self):
+        c = self.got["check"][(WF, "1")]
+        self.assertEqual((c["recent_n"], c["recent_passed"]), (1, 1))  # q1, held out, right on every try
+        self.assertEqual((c["recent_low"], c["recent_high"]), facts.score_rules.wilson(1, 1))
+
+    def test_a_measurement_stored_after_the_run_ended_is_not_the_runs(self):
+        stored = rows()
+        stored["measurement"].append({**stored["measurement"][0], "run_id": "late", "measurement_id": "ms-late",
+                                      "started_at": "2026-03-11T00:00:00+00:00", "check_n": 1, "side": "a"})
+        stored["scorecard"].append({"scorecard_id": "sc-late", "measurement_id": "ms-late", "instrument": "answer",
+                                    "at": "2026-03-11T01:00:00+00:00"})
+        stored["verdict"].append({"scorecard_id": "sc-late", "qid": "q1", "instrument": "answer", "outcome": "fail"})
+        got = derive(stored)
+        self.assertEqual(got["measurement"][("late",)]["made_by"], "after_run")
+        self.assertEqual(got["check_item"][(WF, "1", "q1")]["reading"], "every")  # it is no try of the check
+
+
+class Fill(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = pathlib.Path(self.tmp.name) / "opt"
+        with contextlib.redirect_stdout(io.StringIO()):
+            for table, stored in rows().items():
+                record.write(self.out, table, "one", stored)
+
+    def fill(self, *args: str) -> tuple[int, str]:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            rc = fill_facts.main([str(self.out), *args])
+        return rc, buf.getvalue()
+
+    def test_the_facts_are_written_on_the_rows_that_own_them_with_the_rules_that_made_them(self):
+        rc, said = self.fill()
+        self.assertEqual(rc, 0, said)
+        (check,) = record.read_rows(self.out, "check")
+        self.assertEqual((check["right_every"], check["right_some"], check["passed_a"]), ("1", "2", "3"))
+        self.assertEqual(check["fact_rules"], "compare_rules.check_reading=1,score_rules.recently_asked=1")
+        m = {r["run_id"]: r for r in record.read_rows(self.out, "measurement")}
+        self.assertEqual((m["x"]["voided"], m["a"]["voided"], m["a"]["scorecard_id"], m["a"]["made_by"]),
+                         ("true", "false", "sc-a", "run"))
+        self.assertEqual(len(record.read_rows(self.out, "check_item")), 3)
+        # The row's own batch was written again: no second batch shadows a later write by its writer.
+        self.assertEqual(sorted(f.name for f in self.out.glob("opt_measurement__*")), ["opt_measurement__one.csv"])
+        # A second fill changes nothing.
+        self.assertIn("nothing to change", self.fill()[1])
+
+    def test_a_rule_that_changed_is_run_again(self):
+        self.fill()
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(self.out, "review", "one", [r for r in rows()["review"] if r["revision"] == 1])
+            record.write(self.out, "answer_override", "one", [{**rows()["answer_override"][0], "outcome": "fail"}])
+        rc, said = self.fill()
+        self.assertIn("check row", said)
+        (check,) = record.read_rows(self.out, "check")
+        self.assertEqual((check["right_every"], check["right_some"], check["right_none"]), ("1", "1", "1"))
+
+    def test_a_whole_record_is_written_to_another_folder(self):
+        to = pathlib.Path(self.tmp.name) / "rebuilt"
+        rc, said = self.fill("--to", str(to))
+        self.assertEqual(rc, 0, said)
+        self.assertEqual(record.read_rows(self.out, "check")[0]["right_every"], "")  # the record itself is untouched
+        self.assertEqual(record.read_rows(to, "check")[0]["right_every"], "1")
+        self.assertEqual({t: len(record.read_rows(to, t)) for t in ("verdict", "golden", "step")},
+                         {"verdict": 7, "golden": 2, "step": 2})
+        self.assertEqual(record.read_rows(to, "golden"), record.read_rows(self.out, "golden"))  # the set is as it was
+        rc, said = self.fill("--to", str(to))
+        self.assertEqual(rc, 2)
+        self.assertIn("Fix: name a new folder", said)
+
+    def test_a_folder_that_is_not_there_is_refused(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            self.assertEqual(fill_facts.main([str(self.out / "nothing")]), 2)
+        self.assertIn("Fix:", buf.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

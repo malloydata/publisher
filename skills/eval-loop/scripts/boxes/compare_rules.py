@@ -597,3 +597,22 @@ def answers_on_model(outcomes: Iterable[str | None]) -> dict[str, Any]:
     right = sum(1 for o in tried if o == "pass")
     return {"tries": len(tried), "right_tries": right,
             "answers_right": None if not tried else "every" if right == len(tried) else "none" if not right else "some"}
+
+
+# ---- One question across the tries of a check ----
+CHECK_READING_VERSION = 1
+CHECK_READINGS = ("every", "some", "no_try", "none")
+
+
+def check_reading(outcomes: Iterable[str | None]) -> dict[str, Any]:
+    """One question over the tries of one check, from each try's outcome now
+    (pass, fail, unsure; None where a try has no answer): `tries` had an
+    outcome, `right_tries` passed, and `reading` (CHECK_READINGS) is `none`
+    when no try was right or wrong (every one was left for a person),
+    `every` when every try was right, `no_try` when none was, else `some`.
+    A check's answers right are its questions that read `every`."""
+    got = answers_on_model(outcomes)
+    decided = sum(1 for o in outcomes if o in ("pass", "fail"))
+    reading = "none" if not decided else "every" if got["right_tries"] == got["tries"] else \
+        "no_try" if not got["right_tries"] else "some"
+    return {"tries": got["tries"], "right_tries": got["right_tries"], "reading": reading}
