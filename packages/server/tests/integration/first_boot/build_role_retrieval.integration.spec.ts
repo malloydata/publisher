@@ -7,6 +7,9 @@
  */
 
 import { describe, expect, it, spyOn } from "bun:test";
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import { buildApp } from "../../../src/main_server";
 import { RetrievalService } from "../../../src/retrieval/service";
 import { Settings } from "../../../src/settings";
@@ -25,8 +28,14 @@ type Hooked = {
 };
 
 async function indexedWhen(role: "serve" | "build"): Promise<number> {
+   // Its own root, or the store opens publisher.db in the working directory.
+   const root = mkdtempSync(join(tmpdir(), "publisher-role-"));
    const { restore } = installSettings({
-      env: { PUBLISHER_ROLE: role, PUBLISHER_ADMIN_API_ENABLED: "false" },
+      env: {
+         PUBLISHER_ROOT: root,
+         PUBLISHER_ROLE: role,
+         PUBLISHER_ADMIN_API_ENABLED: "false",
+      },
    });
    let closing = async (): Promise<void> => undefined;
    const indexed = spyOn(
@@ -50,6 +59,7 @@ async function indexedWhen(role: "serve" | "build"): Promise<number> {
       await closing();
       indexed.mockRestore();
       restore();
+      rmSync(root, { recursive: true, force: true });
    }
 }
 
