@@ -1,10 +1,10 @@
-<!-- What an arriving item maps to, and how to read the four formats questions actually arrive in. The file shapes themselves are in eval-answer/reference/ledger-schema.md; this is only what is specific to an import. -->
+<!-- What an arriving item maps to, and how to read the four formats questions arrive in. The file shapes are in eval-answer/reference/ledger-schema.md. -->
 
 # Reading an arriving question list
 
-`reference/ledger-schema.md` in `skill:eval-answer` defines `set.json`,
-`cases.jsonl` and every golden field. This covers two things it does not: what
-an arriving item maps onto, and how the four formats break.
+The eval-answer skill's `reference/ledger-schema.md` defines `set.json`,
+`cases.jsonl` and every field of a golden. This file covers what an arriving
+item maps onto, and how the four formats break.
 
 ## What an import fills in
 
@@ -12,128 +12,95 @@ On the case:
 
 | field | from the source | when it is missing |
 |---|---|---|
-| `qid` | their id, if they gave one, prefixed with the set name | derive from the question: a slug of its first words plus a counter. Stable, because scores are keyed on it |
-| `question` | the question text, byte for byte. One exception: a source hard-wrapped at a column width cannot be one line byte for byte, so a line break inside a question becomes one space, the seal is on the unwrapped text, and `sourceNote` says so | it is not a case. Do not reconstruct a question from a criterion |
-| `questionSha` | never from the source | stamped at conversion by `import_cases.py --stamp` |
-| `split` | rarely present | you choose, and freeze it at import: under about 100 questions every case is `dev`, or about 2/3 `dev` and 1/3 `holdout` to show that edits carry over; from about 100, by family, balanced by pattern (`skill:eval-loop` `reference/sizing-a-set.md`) |
-| `patterns` | almost never present; their `category` or `tags` may suggest it | propose a list of pattern names the question exercises, such as `["rank", "bird-sum", "season"]`, from the model's surface, and show them to the person. The set audit reads them |
-| `family` | almost never present | propose the template the question was written from, shared by its paraphrases and other instances, such as `top-species`. A family never spans two splits |
-| `source` | how it arrived: the filename, or the log query | say `unknown` rather than guessing a provenance |
-| `golden` | see the classification table in `SKILL.md` | absent. A case with no golden is legitimate |
-| `expectedEntities` | almost never present | leave it out. Guessing which fields an answer needs invents a retrieval expectation nobody stated, and it scores as a retrieval miss forever. The one exception is a key you derived yourself (`SKILL.md`, Deriving a key yourself): then you are not guessing, you are recording what you used |
-| `searchTargets` | almost never present | leave it out on arrival, for the same reason. Propose it only when you derive a key yourself (`SKILL.md`, Proposing search targets) |
+| `qid` | their id, prefixed with the set name | a slug of the question's first words plus a counter. Keep it stable: scores are keyed on it |
+| `question` | the text, byte for byte. Exception: a source hard-wrapped at a column width has each line break inside a question made one space, the seal is on the unwrapped text, and `sourceNote` says so | not a case. Never reconstruct a question from a criterion |
+| `questionSha` | never | stamped by `import_cases.py --stamp` |
+| `split` | rarely | you choose and freeze it at import (the eval-loop skill's `reference/sizing-a-set.md`) |
+| `patterns` | almost never; their `category` or `tags` may suggest it | propose the pattern names the question exercises (`["rank", "season"]`) from the model's surface, and show them to the person. The set audit reads them |
+| `family` | almost never | propose the template the question was written from (`top-species`), shared by its paraphrases. A family never spans two splits |
+| `source` | the filename, or the log query | `unknown`, never a guess |
+| `golden` | the classification table in `SKILL.md` | absent. A case with no golden is legitimate |
+| `expectedEntities` | almost never | leave it out. A guessed `required` id can never be delivered, so it scores as a retrieval miss on every run. The exception is a golden you derived yourself (`reference/deriving-a-golden.md`) |
+| `searchTargets` | almost never | leave it out, for the same reason. Propose it only when you derive a golden (`SKILL.md`, Proposing search targets) |
 
-`expectedEntities` is the one most worth leaving empty. A wrong `required` id
-cannot be delivered by any run, so it reads as a model failure on every case
-it touches: five copied ids cost a real set two days.
+On `set.json`: `name`, `description`, `datasetVersion: 1`, `targetModelPath`,
+`targetPackage` (the package under test; it arms the guard that refuses a truth
+server also serving it), and a `sourceNote` saying where the questions came from
+and in what shape. `truthPackage` is usually absent at import. Until it exists
+no golden can be promoted. `init_truth_package.py` (eval-answer skill) scaffolds
+one.
 
-On `set.json`: `name`, `description`, `datasetVersion: 1`,
-`targetModelPath`, `targetPackage` (the package under test -- it arms the
-guard that refuses a "truth" server also serving it), and a `sourceNote` saying
-where the questions came from and what shape they arrived in. `truthPackage` is
-usually absent at import, and until it exists no golden can reach `verified`;
-`verify_goldens.py --promote` is what takes it there afterwards. `init_truth_package.py` in
-`skill:eval-answer` scaffolds one.
+## A set that arrives with goldens
 
-## A set that arrives with keys
+Before `verify_goldens.py --promote` can verify a golden with a value, the golden holds the result:
+`golden.value` (or for rows, `golden.path` naming a file under `gold/`) is the truth query's result, the
+rows or `{"column": value}` for a scalar. With the query alone, the value check fails with "kind=rows but
+value is not a list". A query someone ran to get the number is provenance: put it in `sourceNote`.
 
-Two things must hold before `verify_goldens.py --promote` can verify a key
-with a value:
+Who has the authority over each answer, and so what makes it verified, is the golden agent's to state:
+`reference/deriving-a-golden.md` says both, once. Run `convert_set.py --set <set> --write` on a set written
+before goldens stated an authority: it marks what is still to supply (`toSupply`) and guesses none of it.
 
-- **A `rows` or `scalar` key holds the result in the key.** `golden.value`
-  (or, for rows, `golden.path` naming a file under `gold/`) is the truth
-  query's result: the rows, or `{"column": value}` for a scalar. With the
-  query alone and no value, the value check fails with "kind=rows but value
-  is not a list" and the key stays `provisional`.
-- **Both queries read the truth package, over raw sources.**
-  `golden.canonicalQuery` and `golden.verification.verifyQuery` run on the
-  truth package's raw tables, never on the model under test: a key derived
-  through the model would carry the model's flaw. A query someone ran on the
-  model to get the number is provenance, not a key: put it in the case's
-  `sourceNote`.
-
-`conventions` is optional: a list of strings, each defining one term the way
-the business uses it, for a term the question does not define itself. The
-coverage check (`check_coverage.py` in `skill:eval-answer`) shows them to its
-judge as definitions it may not replace with its own reading. End each one with
-the questions it governs, as an "Applies to questions that ..." sentence:
+`conventions` in set.json defines terms the way the business uses them, one object each:
 
 ```json
 "conventions": [
-  "\"Summer\" means 25 May to 15 September inclusive. Applies to questions that ask about summer."
+  {"id": "summer", "term": "summer", "means": "25 May to 15 September inclusive.",
+   "source": {"document": "as-received/questions.md", "by": "the business", "when": "2026-09-21"},
+   "questions": ["shop-summer-sales"]}
 ]
 ```
 
-The scope sentence is what stops the judge applying a definition to every
-question. Without it, one set came back with nine of twelve cases as gaps, and
-the check warns about any convention that has none. Record only a definition
-someone gave you. A convention you invent turns your guess into the business's
-rule, and scores the model against it.
+`source` says who or which document attested it, and when. A golden that rests on it names it in its
+`definitions`, and `import_cases.py --stamp` writes `questions` from those goldens. The coverage check
+(`check_coverage.py`, eval-answer skill) shows each question only the conventions it rests on. Record only a
+definition someone gave you. An invented one makes your guess the business's rule.
+
+`unclearPolicy` in set.json says what a right answer does with an unclear question (eval-loop
+`reference/framework.md`, "An unclear question"). With none, the default applies, and the loop says so.
 
 ## Their field names will not be your field names
 
-An arriving JSONL is somebody else's schema. Map it explicitly rather than
-trusting a name that looks familiar, and write down the mapping you used in
-`sourceNote`. Names seen in real sets:
+Map an arriving JSONL explicitly, and write the mapping in `sourceNote`:
 
 | theirs | usually means | trap |
 |---|---|---|
-| `prompt`, `query`, `input`, `nl_question` | the question | `query` is the trap: in half of these it is the SQL or Malloy they ran, not the question |
-| `answer`, `expected`, `output`, `ground_truth` | a golden value, prose, or both mixed in one string | a paragraph under `answer` is criteria, not a value. Classify it, do not store it as a number |
-| `sql`, `malloy`, `gold_query` | their derivation | Malloy: run it (`SKILL.md` step 3). SQL: keep it as evidence of how they got the number, but do not run it; derive the number in Malloy over the truth package instead. Either way, this is the field that upgrades a typed number into something checkable |
-| `criteria`, `rubric`, `assertions`, `must_include` | prose criteria | apply the query test in `SKILL.md` step 4 to EACH one, not to the field |
-| `id`, `case_id`, `uuid` | their id | keep it, prefixed. Two sets from one customer collide otherwise |
-| `difficulty`, `category`, `tags` | their own labels | keep as-is: copy them into the case's `tags` (a `category` of `joins` becomes the tag `joins`), so a slice in `slices.json` can select them. Never let one become `split` |
+| `prompt`, `query`, `input`, `nl_question` | the question | `query` is often the SQL or Malloy they ran |
+| `answer`, `expected`, `output`, `ground_truth` | a golden value, prose, or both | a paragraph is criteria, not a value. Classify it |
+| `sql`, `malloy`, `gold_query` | their derivation | Malloy: run it (`SKILL.md` step 3). SQL: keep it as evidence, do not run it, and derive the number in Malloy over the truth package |
+| `criteria`, `rubric`, `assertions`, `must_include` | prose criteria | apply `SKILL.md` step 4 to EACH one |
+| `id`, `case_id`, `uuid` | their id | keep it, prefixed, or two sets collide |
+| `difficulty`, `category`, `tags` | their labels | copy into the case's `tags` (a `category` of `joins` becomes the tag `joins`) so a slice can select them. Never make one the `split` |
 | `critical`, `must_pass`, a priority | a question that must stay right | add the tag `critical` only when they said so. The keep rule asks for judgement before keeping an edit that loses it |
 
-A field you cannot map is a question for its author. Keep it verbatim under a
-`sourceFields` object on the case rather than discarding it or forcing it into
-a field it does not mean.
+A field you cannot map goes verbatim under `sourceFields` on the case, and is a
+question for its author.
 
 ## The four formats
 
-**JSONL.** One object per line, and the easy one. The failures are all in the
-mapping above, plus two mechanical ones: a trailing incomplete line, and a
-`\n` inside a question that a naive line split breaks. Parse it as JSON per
-line, and count the lines you produced against the lines they sent. Report the
-count in the import summary: an import that silently dropped 3 of 50 is a
-measurement on 47 cases claiming to be one on 50.
+**JSONL.** Parse JSON per line. Watch for a trailing incomplete line and a `\n`
+inside a question. Count the lines you produced against the lines sent, and
+report it: a silent drop of 3 of 50 is a 47-case measurement claiming 50.
 
-**CSV or a spreadsheet export.** Questions contain commas, quotes and newlines,
-so use a real CSV reader, never a split on `,`. Watch for a header row that is
-not row one (an exported sheet often has a title and a blank line above it), for
-merged cells arriving as empty strings that belong to the row above, and for a
-number that arrived as text with a thousands separator or a currency symbol. A
-number you cannot parse cleanly is a string; keep it as their text and say so,
-rather than reading `1,234` as `1.234` or as `1234` without checking.
+**CSV or a spreadsheet export.** Use a real CSV reader, never a split on `,`.
+Watch for a header that is not row one, merged cells arriving empty, and numbers
+as text (`1,234`, a currency sign). A number you cannot parse cleanly stays as
+their text, and you say so.
 
-**A markdown doc or an email thread.** The questions are prose among other
-prose, so the hard part is deciding what IS a question. Rules that hold up:
-a heading or a numbered list item is usually a case boundary; a sentence
-ending in a question mark inside a paragraph about something else usually is
-not. Criteria attached to a question tend to follow it as a bullet list or a
-"should" sentence. Quote a boundary you are unsure of and ask, rather than
-splitting on your best guess: a question invented by a bad split is
-indistinguishable, later, from one a human asked. Nothing in this format is
-byte-clean, which makes the verbatim copy in `as-received/` load-bearing.
+**A markdown doc or an email thread.** A heading or numbered item is usually a
+case boundary; a question mark inside a paragraph about something else usually
+is not. Criteria tend to follow as bullets or "should" sentences. Quote a
+boundary you are unsure of and ask: a question invented by a bad split cannot be
+told apart later from one a person asked.
 
-**A pull from production logs.** The best source, because real traffic asks
-what people actually ask, and the messiest. Three things to do:
-de-duplicate near-identical prompts before you import 40 of one question;
-strip the parts that are not the question (a system preamble, a UI-injected
-scope line, a pasted table); and keep the trace or request id on the case as
-`source`, so a case can be taken back to the session it came from. Almost
-none of these arrive with a golden, which is fine: bare questions are a
-coverage measurement. One kind gets a key from the data itself: a question
-about something the data does not hold (a season after its last one). Once two
-different queries confirm the gap, the key is `kind: unanswerable`, with a
-rubric naming what is missing and both queries kept as its evidence;
-`derive_keys.py` in `skill:eval-loop` writes it that way, `provisional`.
-`verify_goldens.py --promote` marks it `verified` because it has that rubric,
-and from then on the question is scored like any other. A value-free key
-with no rubric is never promoted. Where the log also holds the query the agent ran, that
-is NOT a golden. It is what an unevaluated agent did, and importing it as a
-key scores the model against its own past behavior.
+**A pull from production logs.** De-duplicate near-identical prompts; strip what
+is not the question (a system preamble, a scope line, a pasted table); keep the
+trace or request id as `source`. Most arrive with no golden, which is fine. A
+question about something the data does not hold gets a `kind: unanswerable`
+golden once two different queries confirm the gap, with a rubric naming what is
+missing and both queries as evidence (`derive_keys.py` writes it, provisional,
+and `--promote` verifies it). A query the agent ran, found in the log, is never
+a golden: it is what an unevaluated agent did.
 
 ## A worked line
 
@@ -145,58 +112,50 @@ Theirs:
  "difficulty": "hard"}
 ```
 
-Yours, after applying step 3 and step 4:
+Yours:
 
 ```json
 {"qid": "ecom-q-014", "question": "How did denim sell last quarter versus the one before?",
  "questionSha": "<stamped>", "split": "dev", "source": "questions.jsonl",
  "golden": {"status": "provisional", "kind": "scalar", "value": {"denim_change": 1830000},
-            "canonicalQuery": "SELECT ...", "verifiedBy": "authored_query",
-            "rubric": "Reports the quarter-over-quarter change for denim, and breaks the figure out by channel."},
- "sourceFields": {"difficulty": "hard"}}
+            "authority": "attested_value", "definitions": [],
+            "rubric": {"readings": [{"reading": "their figure", "value": {"denim_change": 1830000}}],
+                       "notes": "Reports the quarter-over-quarter change for denim, and breaks the figure out by channel."}},
+ "sourceFields": {"difficulty": "hard", "sql": "SELECT ..."}}
 ```
 
-And one that arrived as criteria alone, with no number anywhere:
+Their number is an attested value until it is derived in Malloy over the truth
+package, which can make its authority the data; their SQL is kept as evidence. "Should break out by channel" is a shape
+no query settles, so it is rubric prose. "Up 12.4%" is a second figure the
+rubric must state consistently with the value.
+
+Criteria alone, no number:
 
 ```json
 {"qid": "ecom-q-021", "question": "Which channels are underperforming?",
  "questionSha": "<stamped>", "split": "dev", "source": "questions.jsonl",
- "golden": {"status": "verified", "kind": "criteria",
-            "verifiedBy": "authored_criteria",
-            "rubric": "Names the channels and says what it measured underperformance against. Does not use list price.",
+ "golden": {"status": "verified", "kind": "criteria", "verifiedBy": "authored_criteria",
+            "authority": "nobody", "definitions": [{"term": "underperforming", "source": "nobody"}],
+            "rubric": {"notes": "Names the channels and says what it measured underperformance against."},
             "mustNotUse": ["retail_price"]}}
 ```
 
-No query settles "underperforming", so there is nothing to derive and nothing
-that can be numerically wrong: the clauses are the whole key, and this case
-scores on the first run.
-
-`criteria` and `unanswerable` are the two kinds an import may mark `verified`,
-and they arrive looking alike. A criterion reading "PASS: a refusal that names
-the missing data" belongs to the second: the key is that the data is absent,
-so `kind: unanswerable`, and filing it as `criteria` beside a value would make
-a correct refusal fail.
-
-What happened to that one `answer` string: the number became a provisional
-value, checkable because they sent the query that produced it; "should break
-out by channel" is a shape nothing can settle with a query, so it became
-rubric prose and scores on day one; and "Up 12.4%" is a second figure the
-rubric now has to state consistently with the value, which
-`verify_goldens.py` reads the accepting clause for.
+No query settles "underperforming", so the clauses are the whole golden and the
+case scores on the first run. A criterion reading "PASS: a refusal that names
+the missing data" is `kind: unanswerable`, not `criteria`.
 
 ## A question asked mid-conversation
 
 Two optional fields under `context`:
 
 - `context.priorQuestions`: the earlier questions a follow-up needs, oldest
-  first, at most three. A run answers them first, in the same session, and
-  judges only the case's own question. `eval.py build-set` writes it from what
-  production judging recorded in `depends_on`; write it by hand for a
-  hand-authored follow-up. The key answers the case's question as asked after
-  those, so derive it with them in mind.
-- `context.earlierMessages` and `context.nextMessage`: written only on a
-  judging set (`eval.py judge-sample pick`). The session's earlier user
-  messages, each with `question`, `kind` and an `answer` excerpt, and what the
-  person said next. The judge reads both. When you derive a key for a judging
-  case, read the earlier messages first: "all summers, year over year" after
-  "Ray-Ban summer sales" is about Ray-Ban.
+  first, at most three. A run asks them first, in the same session, and judges
+  only the case's own question. `eval.py build-set` writes it from what
+  production judging recorded in `depends_on`; write it by hand otherwise. Derive
+  the golden with them in mind.
+- `context.earlierMessages` and `context.nextMessage`: written only on a judging
+  set (`eval.py judge-sample pick`): the session's earlier user messages (each
+  with `question`, `kind` and an `answer` excerpt) and what the person said next.
+  The judge reads both. Read the earlier messages before you derive a golden for
+  such a case: "all summers, year over year" after "Ray-Ban summer sales" is
+  about Ray-Ban.

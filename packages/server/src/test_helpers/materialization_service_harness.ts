@@ -109,6 +109,7 @@ export function createMocks(
       path: "/test",
       createdAt: new Date(),
       updatedAt: new Date(),
+      revision: 1,
    });
    setPackage(environmentStore, { getBuildPlan: () => null });
 
