@@ -47,6 +47,7 @@ import { compileFacts, type CompileFacts } from "../../compile_facts";
 import { parseSourceID } from "../../source_identity";
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
+import { surfaceOf } from "../../surface_view";
 import { runTargetName } from "./run_target";
 import type {
    ModelDef,
@@ -721,7 +722,9 @@ export async function readStoredVariant(args: {
       throw new Error("a compiled variant has no graft cache scope of its own");
    }
    const cacheScope = args.cacheScope;
-   const runnable = variant.materializer.loadRestrictedQuery(args.queryString);
+   const runnable = (await surfaceOf(variant.materializer)).loadRestrictedQuery(
+      args.queryString,
+   );
    let compiled: CompileFacts;
    try {
       compiled = await compileFacts(runnable, {

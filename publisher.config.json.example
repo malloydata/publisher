@@ -100,7 +100,9 @@
     "targetFileSizeBytes": null
   },
   "store": {
-    "onUnusable": "refuse"
+    "onUnusable": "refuse",
+    "backend": "duckdb",
+    "postgresUrl": null
   },
   "materialization": {
     "schedulerEnabled": false,
