@@ -304,7 +304,9 @@ jobs:
       || github.event.pull_request.head.repo.full_name == github.repository
 
     services:
-      postgres:
+        # AWS's public mirror of the official image: this job runs on GitHub's
+        # runners, whose shared IPs Docker Hub rate-limits.
+        image: public.ecr.aws/docker/library/postgres:15
         image: postgres:15
         env:
           POSTGRES_USER: postgres
