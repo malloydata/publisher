@@ -61,6 +61,12 @@ describe("a stored table's freshness status", () => {
       ).toEqual({ freshnessWindow: "24h", freshnessOrigin: "table" });
    });
 
+   it("names the table as its window's origin when no declaration writes it and it is not the package default's (an extension's folded keys)", () => {
+      expect(
+         tableFreshnessStatus({ window: "1h", packageWindow: "24h", now: NOW }),
+      ).toEqual({ freshnessWindow: "1h", freshnessOrigin: "table" });
+   });
+
    it("names the package default as its window's origin", () => {
       expect(
          tableFreshnessStatus({
