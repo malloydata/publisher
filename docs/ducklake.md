@@ -626,7 +626,9 @@ write leaves the package serving the new rows. An extract's generation tables an
 table, and a table PUT or load into a table whose comment is not a mark, are not affected.
 
 Not covered: an extract generation or head table an earlier release built, which carries no mark until a build
-of its address writes one (a head table at any build, a generation table at its next delta); a table whose
+of its address writes one (a head table at any build, an incremental generation table at its next delta). A full
+generation is written once, so a legacy full-generation table stays unmarked until a later generation replaces it
+and it is reclaimed; a table whose
 build could not write its mark (the mark is best-effort); and a compaction or a schema DELETE, which only
 `SCHEMA_IS_DESTINATION` refuses. The check is not atomic with the write, in two
 ways. It is its own query before the write's transaction begins, with the session's setup (attach, settings,

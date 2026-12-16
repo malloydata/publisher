@@ -1,9 +1,10 @@
 # The build runner
 
-> **Status: proposed skeleton; nothing here ships.** A build runner is a Publisher started for
-> exactly one build. This page records what existing docs already say about an instructed build,
-> and lists everything else as an open decision for the maintainers. It invents no design. Proposals
-> from the [ingest](ingest-design.md) design sit under the decisions they answer, each still open.
+> **Status: Decision 1 is decided and ships; the rest is a proposed skeleton.** A build runner is a
+> Publisher started for exactly one build, as `role: build`. This page records what existing docs
+> already say about an instructed build, and lists everything else as an open decision for the
+> maintainers. Proposals from the [ingest](ingest-design.md) design sit under the decisions they
+> answer, each still open.
 
 ## 1. What it is
 
@@ -129,26 +130,55 @@ manifest and status as the others ([shared contracts](materialization-architectu
 
 ## 9. Open decisions
 
-**Decision 1 (open, for the maintainers): how a runner is started.** Options: (a) a command-line
-mode of the server, like the existing one-shot check mode, given the version location and the
-instructions; (b) a server that accepts one run request and exits when it settles; (c) another
-entry point.
+**Decision 1 (decided): how a runner is started.** A Publisher server the host starts for one build
+with `role: build`. `role` is `serve` (the default, which serves queries and the whole API),
+`build` or `admin`; it replaces `servingApiEnabled`, which `false` still maps to `admin`, deprecated. (The
+name `role` is pending sign-off: Kyle.) A runner also runs with `adminApiEnabled: false`, and refuses to start with the admin API
+on, since the admin API's catalog credential reaches every catalog. The host drives it over today's
+API: it publishes the version from a location the host names and starts the run with
+`buildInstructions` in the run request body. With `role: build` a method-and-path allowlist,
+`BUILD_ROUTES` (`routes/role_guard.ts`), keeps open exactly the routes a host drives a build through,
+and every other route answers 403 `ROLE_NOT_SERVING`:
 
-*Proposed (by the ingest design's authors; see [ingest
-§10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* a Publisher server the host starts for one build
-with `role: build`. `role` (`serve` | `build` | `admin`, name pending: Kyle) is the setting a separate Publisher PR adds, in place of
-`servingApiEnabled`. A runner also runs with `adminApiEnabled: false`, since the admin API's catalog credential
-reaches every catalog. The host drives it over today's API:
-it publishes the version from a location the host names and starts the run with `buildInstructions`
-in the run request body. With `role: build`, an explicit allowlist keeps open every route a host
-drives a build through: the environment push, the package publish and read, the build plan a host
-reads before it builds, the run's start, read and cancel, a manifest bind, and the health, status
-and metrics reads; every other route answers 403. This is closest to (b), except
-that the host ends the process rather than the process exiting when the run settles, which keeps
-Decision 2 on today's API. It departs from §1 in four places: it gets its version and instructions
-over the API rather than at start, the runner binds the main API listener (behind the role guard,
-with no MCP and no Console), it does not exit when its run settles, and it binds a manifest if the
-host sends one, while still serving no query.
+| Method and path | What for |
+| --- | --- |
+| `GET /health`, `/health/liveness`, `/health/readiness`, `/metrics` | health and metrics reads |
+| `GET /api/v0/status` | the server status, read after an install |
+| `POST /api/v0/environments`, `PATCH …/environments/{env}` | the environment push, and a re-push of a storage destination |
+| `POST …/environments/{env}/packages` | the package publish |
+| `GET …/packages/{pkg}/build-plan` | the plan a host reads before it builds |
+| `PUT …/packages/{pkg}/versions/{version}/manifest` | the manifest bind |
+| `POST …/packages/{pkg}/materializations`, `GET` and `POST …/materializations/{id}` | the run's start, read and cancel |
+
+This is closest to option (b), except that the host ends the process rather than the process exiting
+when the run settles, which keeps Decision 2 on today's API. It departs from §1 in four places: it
+gets its version and instructions over the API rather than at start, the runner binds the main API
+listener (behind the role guard, with no MCP and no Console), it does not exit when its run settles,
+and it binds a manifest if the host sends one, while still serving no query. Options considered and
+not taken: (a) a command-line mode of the server, like the existing one-shot check mode; (c)
+another entry point.
+
+*Open (publisher-v1.md, step 4):* v1 moves the manifest bind into `PATCH …/versions/{v}`, beside
+`archived` and `pinned`, so a method-and-path allowlist cannot admit the v1 bind alone: it would
+admit `archived` and `pinned` with it. The rule that admits only the bind (for example one that
+reads the PATCH body) is not decided; it is an open item for the v1 step, and `BUILD_ROUTES`
+stays method and path until then.
+
+**What a host does with a failed install.** A failed install or manifest bind carries a status the
+host acts on:
+
+| Answer | Reason | The host |
+| --- | --- | --- |
+| any 4xx but 408 and 429 | any | terminal for the install, but see the two rows below |
+| 424 | `PACKAGE_FETCH_FAILED` (archive) | the location refused (nothing there, or an expired or refused signed URL): re-sign it and send again, a bounded number of times |
+| 502 | `PACKAGE_FETCH_FAILED` (archive) | the location could not be reached: send again, within the start bound |
+| 400 | `MANIFEST_UNAVAILABLE` (manifest bind) | the location refused the read: re-sign and send again, bounded |
+| 503 | `MANIFEST_UNAVAILABLE` (manifest bind) | the location could not be reached, or the database was busy: send again |
+| 422 | `MANIFEST_UNAVAILABLE` | what is at the location is not a build manifest: terminal |
+| 400 | `PACKAGE_ARCHIVE_INVALID`, `INVALID_REQUEST` | the archive or location is malformed: terminal |
+| 408, 429, 5xx | none | transient: send again, within the start bound |
+
+A 413 (an archive over its size limit, or expanding past its bound) answers with no `reason`, and is terminal.
 
 **Decision 2 (open, for the maintainers): where the manifest and run status go.** Options: (a) to a
 location the host names on the instructions, and the process exit code; (b) to the host by a

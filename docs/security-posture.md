@@ -374,6 +374,31 @@ worth building when it closes a boundary, not when it decorates one of several o
 is why the custom JSX dashboard sandbox was cut after it was built and working — see
 [malloyyo-dashboards-design.md](malloyyo-dashboards-design.md#custom-jsx-components-cut).
 
+## A package location's fetch
+
+A package location, and a signed `manifestLocation`, is a URL the server fetches (an https `.zip`, a
+`gs://` or `s3://` prefix). Who names it, and what the fetch refuses:
+
+- **The URL comes from an admin route.** A publish, a configured package and a manifest bind are made by
+  the gateway's operator or by the host it authenticates, never by a tenant's model, so the caller is
+  already trusted to name where a package comes from.
+- **Metadata ranges are refused.** An https fetch refuses link-local addresses (`169.254.0.0/16`, which
+  holds the AWS, GCP, Azure and EKS Pod Identity endpoints, and `fe80::/10`), Alibaba's metadata address,
+  the EC2 and GCP IPv6 metadata addresses, and `metadata.google.internal`, on the first request and on
+  every redirect hop, whether the address is written or reached by name.
+- **DNS rebinding is closed.** The guard checks the address the connection is made to, not a lookup made
+  beforehand, so a host that answers one address to a check and another to the connection reaches only
+  the checked one.
+- **Private ranges are allowed, by design.** Packages are hosted on internal servers, so a loopback,
+  RFC 1918 or other private address is fetched. This differs from `allow.proxyConnections`, whose
+  Publisher-to-Publisher connections are denied unless an operator turns them on: those connections are
+  authored by tenants in their own connection config, where a private address is an attack on the network
+  the server sits in, while this URL is supplied by the admin who runs the server. A deployment that
+  cannot trust the callers of the admin routes does not expose them.
+- **The answer names no upstream status.** A refused or unreachable location is answered with its class
+  (`PACKAGE_FETCH_FAILED`, 424 or 502) and never the status, errno or response body the host gave, so the
+  route is no probe of what an internal host answers; the server log keeps the detail.
+
 ## Row-level access: rows are protected, the schema is not
 
 This section is about `#(access_filter)` specifically. It is a row filter (see

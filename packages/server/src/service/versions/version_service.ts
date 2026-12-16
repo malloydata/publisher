@@ -307,7 +307,10 @@ export interface RecordedContractLocation<P> {
 }
 
 export interface PublishOptions<P> {
-   /** The location the version is fetched from, recorded without a URL's userinfo, query and fragment. */
+   /**
+    * The location the version is fetched from, recorded as `redactLocation` leaves it: a URL's
+    * userinfo, query and fragment are dropped (a GitHub location keeps its ref).
+    */
    sourceLocation: string;
    /**
     * Where the version's host keeps its input contract (docs/inputs.md,
@@ -2463,7 +2466,8 @@ export class VersionService<P = unknown> {
       ) {
          throw missing;
       }
-      // Recorded without its signature, so there is nothing to fetch it with.
+      // The recorded location lost its query, which held the signature, so an
+      // unsigned fetch of it would be refused: the restore refuses instead.
       if (
          row.sourceLocation !== null &&
          isHttpsArchiveURL(row.sourceLocation)

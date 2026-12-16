@@ -322,10 +322,10 @@ There is no directory scan: a package on disk serves only once it is registered.
   https redirect is followed). Publisher answers and records a location without its userinfo, query
   and fragment, since a signed URL's query is a credential, so a package installed from one cannot be
   fetched again: publish it again. A `manifestLocation` may be an `https://` URL the same way: the
-  request that names it reads it once, and after a restart it is bound again by naming it again.
-  The server keeps the manifest that request read, with the version, so an unload under memory pressure
-  and a reload bind from it rather than from the recorded location, which has lost the signature; a restart
-  is the one case that loses it, so name the manifest again after one.
+  request that names it reads it once.
+  The server keeps the manifest that request read, beside the version's folder, so an unload under memory
+  pressure, a reload and a restart bind from it rather than from the recorded location, which has lost
+  the signature; deleting the version deletes it. A `PATCH` or `PUT` that names the location again reads it afresh.
   The download connects to the host directly and does not use `HTTPS_PROXY`, so a server whose only
   egress is a proxy cannot fetch an https location. See
   [configuration.md](configuration.md#bring-your-own-config) for the full recipe.
@@ -482,8 +482,9 @@ follow from how an install is recorded:
   is refused (409 `PACKAGE_NOT_VERSIONED`), so a `PATCH` never changes the recorded location. To
   fetch the same location again, reload the package.
 - A `PATCH` naming a `manifestLocation` that cannot be fetched or bound is refused with `reason`
-  `MANIFEST_UNAVAILABLE`: 400 when nothing is at it, 422 when what is there is not a build
-  manifest, 503 when it failed on a transient database error (send it again shortly), and
+  `MANIFEST_UNAVAILABLE`: 400 when nothing is at it or the location refused the read (an
+  expired signed URL, say), 422 when what is there is not a build manifest, 503 when the location
+  could not be reached or the bind failed on a transient database error (send it again shortly), and
   otherwise 500; nothing of that `PATCH` is applied: `publisher.json` and the
   package's metadata stay as they were, and it serves what it served before. A manifest that binds
   with a table declined (one the warehouse does not hold) answers 200, with that source live.

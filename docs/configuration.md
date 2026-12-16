@@ -1445,6 +1445,7 @@ PUBLISHER_READY url=http://localhost:4000 mcp=http://localhost:4040 environments
   `/api/v0/status` names each one under `.loadErrors`.
 - `url=` reads `localhost` when the server binds every interface (the default); a configured `--host`
   shows as itself.
+- `mcp=` is left out on a `role: build` process, which binds no MCP server.
 - If initialization fails, `PUBLISHER_INIT_FAILED` is printed in its place. A startup failure outside
   initialization — a port already in use, say — crashes without either token.
 - A setting whose value does not parse, or a `publisher.config.json` that cannot be read or parsed,

@@ -12,4 +12,4 @@ An extract build now marks the generation table it writes, and the `<address>__h
 
 **Now:** the write answers `409 TABLE_OWNED_ELSEWHERE`. A build also fails, not retryable, when the address's head table no longer holds its one row.
 
-**Migrate:** stop writing an extract's tables from outside its build: change the source and run the extract. An extract table an earlier release built carries no mark until a build of its address writes one: a head table at any build, a generation table at its next incremental generation, so until then the write is still accepted.
+**Migrate:** stop writing an extract's tables from outside its build: change the source and run the extract. An extract table an earlier release built carries no mark until a build of its address writes one: a head table at any build, an incremental generation table at its next generation. A full generation is written once, so a legacy full-generation table stays unmarked until a later generation replaces it and it is reclaimed; until then a write to it is still accepted.
