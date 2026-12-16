@@ -1,0 +1,90 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import fs from "fs/promises";
+import os from "os";
+import path from "path";
+import { writePackageFiles } from "../test_helpers/temp_package";
+import { Environment } from "./environment";
+
+/**
+ * compile_model's diagnostics carry the schema read's error, which Malloy
+ * wraps in its own words (`Invalid SQL, …`), so a check anchored at the
+ * start of the message never saw it. A DuckDB INTERNAL or FATAL error's text,
+ * which can quote a value or a server path, is fixed words there, as a load
+ * records it (#2379); a Catalog or Binder Error keeps the text that says
+ * what to fix.
+ */
+const VALUE = "alice@example.com";
+const FATAL = `INTERNAL Error: Attempted to compare '${VALUE}'\nThis error signals an assertion failure within DuckDB.`;
+const MODEL = `source: base is duckdb.sql("select 1 as id")`;
+
+describe("a compile diagnostic for a DuckDB error", () => {
+   let rootDir: string;
+   let env: Environment;
+   let fetch: ReturnType<typeof spyOn>;
+
+   beforeEach(async () => {
+      rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "publisher-fatal-"));
+      const envPath = path.join(rootDir, "env");
+      await fs.mkdir(envPath, { recursive: true });
+      env = await Environment.create("testEnv", envPath, []);
+      await env.installPackage("pkg", async (stagingPath) =>
+         writePackageFiles(stagingPath, { "m.malloy": MODEL }),
+      );
+      const real = DuckDBConnection.prototype.fetchSchemaForSQLStruct;
+      fetch = spyOn(
+         DuckDBConnection.prototype,
+         "fetchSchemaForSQLStruct",
+      ).mockImplementation(function (
+         this: DuckDBConnection,
+         ...args: Parameters<typeof real>
+      ) {
+         const [sql] = args;
+         if (sql.selectStr.includes("fatal_marker"))
+            return Promise.resolve({ error: FATAL });
+         if (sql.selectStr.includes("catalog_marker"))
+            return Promise.resolve({
+               error: 'Catalog Error: Table with name "ordrs" does not exist!',
+            });
+         return real.apply(this, args);
+      });
+   });
+
+   afterEach(async () => {
+      fetch.mockRestore();
+      await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
+   });
+
+   // File scope compiles the submitted text against this thread's
+   // connections, which the spy answers; append refuses raw SQL first.
+   const messages = async (marker: string) => {
+      const { problems } = await env.compileSource(
+         "pkg",
+         "m.malloy",
+         `${MODEL}\nsource: probe is duckdb.sql("select 1 as ${marker}")`,
+         false,
+         undefined,
+         "file",
+      );
+      return problems.map((p) => p.message);
+   };
+
+   it("is fixed words after Malloy's own", async () => {
+      const found = await messages("fatal_marker");
+      expect(found.length).toBeGreaterThan(0);
+      expect(JSON.stringify(found)).not.toContain(VALUE);
+      expect(JSON.stringify(found)).not.toContain("assertion failure");
+      expect(found).toContainEqual(
+         expect.stringMatching(/^Invalid SQL, INTERNAL Error: .*withheld/),
+      );
+   });
+
+   it("keeps a Catalog Error's text", async () => {
+      expect(await messages("catalog_marker")).toContainEqual(
+         'Invalid SQL, Catalog Error: Table with name "ordrs" does not exist!',
+      );
+   });
+});
