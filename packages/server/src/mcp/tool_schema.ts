@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import type { StandardSchemaWithJSON } from "@modelcontextprotocol/server";
+// Keeps @modelcontextprotocol/sdk as a runtime dependency of @malloy-publisher/server
+// (not only a test dependency) so v1 tool JSON Schemas stay identical.
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 import { z } from "zod/v3";
 

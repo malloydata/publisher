@@ -112,7 +112,7 @@ function register(
       {
          registerTool: (
             _n: string,
-            { inputSchema: s }: { inputSchema: z.ZodObject<z.ZodRawShape> },
+            { inputSchema: s }: { inputSchema: { shape: z.ZodRawShape } },
             h: Handler,
          ) => {
             shape = s.shape;

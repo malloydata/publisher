@@ -1,9 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { logs, type LogRecord } from "@opentelemetry/api-logs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -14,7 +15,9 @@ import { dirname, join } from "node:path";
 import request from "supertest";
 import { FCJ_MAX_CHARS } from "../constants";
 import { PackageNotFoundError } from "../errors";
+import { logger } from "../logger";
 import { createMcpApp } from "../routes/mcp";
+import type { AccessRecord } from "../service/access_record";
 import {
    BUNDLED_SKILL_NAMES,
    advertisedSkills,
@@ -25,7 +28,9 @@ import {
    readPackageWorkflows,
    workflowsToWire,
 } from "../service/skills/package_workflows";
+import { withAuthorizeModel } from "../test_helpers/authorize_fixture";
 import { mcpServicesFor } from "../test_helpers/mcp_services";
+import { withSettings } from "../test_helpers/settings_env";
 
 describe("package skills over the Publisher MCP endpoint", () => {
    const packageUrl = "/mcp/environments/catalog/packages/library";
@@ -376,5 +381,276 @@ describe("package skills over the Publisher MCP endpoint", () => {
          server.closeAllConnections();
          await new Promise<void>((resolve) => server.close(() => resolve()));
       }
+   });
+
+   it("classifies, redacts and logs package load errors across extension methods", async () => {
+      const credential = "AKIAIOSFODNN7EXAMPLE";
+      const signature = "secret-sig";
+      const archiveUrl = `https://storage.example.com/pkg/1.0.0.zip?X-Amz-Credential=${credential}&X-Amz-Signature=${signature}`;
+      const failingApp = createMcpApp(
+         mcpServicesFor({
+            getEnvironment: async () => ({
+               getPackage: async () => {
+                  throw new Error(
+                     `Failed to fetch package archive ${archiveUrl}`,
+                  );
+               },
+            }),
+         }),
+      );
+      const errorSpy = spyOn(logger, "error").mockImplementation(() => logger);
+      try {
+         const calls = [
+            ["skills/list", {}],
+            ["skills/get", { uri: skillUri }],
+            ["resources/read", { uri: skillUri }],
+         ] as const;
+         for (const [method, params] of calls) {
+            const response = await modern(
+               packageUrl,
+               method,
+               params,
+               failingApp,
+            ).expect(200);
+            expect(response.body.error.code).toBe(-32603);
+            expect(response.body.error.message).toContain(
+               `An unexpected internal error occurred during ${method}.`,
+            );
+            expect(response.body.error.message).not.toContain(
+               "storage.example.com",
+            );
+            expect(response.body.error.message).not.toContain(credential);
+            expect(response.body.error.message).not.toContain(signature);
+         }
+         const logged = (errorSpy.mock.calls as unknown[][]).filter(
+            ([summary]) =>
+               typeof summary === "string" &&
+               summary.startsWith("Unhandled internal error during "),
+         );
+         expect(logged).toHaveLength(calls.length);
+         const loggedText = JSON.stringify(logged);
+         expect(loggedText).toContain("storage.example.com");
+         expect(loggedText).not.toContain(credential);
+         expect(loggedText).not.toContain(signature);
+      } finally {
+         errorSpy.mockRestore();
+      }
+   });
+
+   it("warns once per loaded package when a guide cannot be published", async () => {
+      const warnSpy = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const firstLoad: DefaultSkills = { ...defaults };
+         const firstApp = appWithSkills(firstLoad);
+         await modern(packageUrl, "skills/list", {}, firstApp).expect(200);
+         await modern(packageUrl, "skills/list", {}, firstApp).expect(200);
+
+         const omittedCalls = (warnSpy.mock.calls as unknown[][]).filter(
+            ([message]) =>
+               message === "Package skill omitted from MCP Skills extension",
+         );
+         expect(omittedCalls).toHaveLength(1);
+         expect(omittedCalls[0]![1]).toMatchObject({
+            environment: "catalog",
+            package: "library",
+            skill: "Reading_Rules",
+            reason: expect.any(String),
+         });
+
+         const reloaded: DefaultSkills = { ...defaults };
+         const reloadedApp = appWithSkills(reloaded);
+         await modern(packageUrl, "skills/list", {}, reloadedApp).expect(200);
+
+         const afterReload = (warnSpy.mock.calls as unknown[][]).filter(
+            ([message]) =>
+               message === "Package skill omitted from MCP Skills extension",
+         );
+         expect(afterReload).toHaveLength(2);
+      } finally {
+         warnSpy.mockRestore();
+      }
+   });
+
+   it("forwards caller and traceparent headers to access records and tool_call events on 2025-11-25 and 2026-07-28", async () => {
+      const caller = "alice@example.com";
+      const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+      const traceparent = `00-${traceId}-00f067aa0ba902b7-01`;
+      const modelSource = `
+source: open_src is duckdb.table('accounts') extend {
+   measure: n is count()
+}
+`;
+
+      await withSettings(
+         { env: { PUBLISHER_LOGS_ENABLED: "true" } },
+         async () => {
+            await withAuthorizeModel(modelSource, async ({ model }) => {
+               const pkg = {
+                  getModel: (path: string) =>
+                     path === "m.malloy" ? model : undefined,
+                  getDeclaredQueryMetadata: () => null,
+                  getVersionId: () => "v1",
+                  defaultSkills: () => defaults,
+               };
+               const routedApp = createMcpApp(
+                  mcpServicesFor({
+                     getEnvironment: async (name: string) => ({
+                        assertCanAdmitQuery: () => {},
+                        getPackage: async (pkgName: string) => {
+                           if (name !== "catalog" || pkgName !== "library") {
+                              throw new PackageNotFoundError(
+                                 "Package not found",
+                              );
+                           }
+                           return pkg;
+                        },
+                        getApiConnection: () => {
+                           throw new Error("no such connection");
+                        },
+                     }),
+                     mcpIncludeHiddenFilesAndSources: false,
+                  }),
+               );
+
+               const emitted: LogRecord[] = [];
+               const infoSpy = spyOn(logger, "info").mockImplementation(
+                  () => logger,
+               );
+               const otelSpy = spyOn(logs, "getLogger").mockImplementation(
+                  () =>
+                     ({
+                        emit: (record: LogRecord) => {
+                           emitted.push(record);
+                        },
+                     }) as never,
+               );
+
+               const accessRecords = () =>
+                  (infoSpy.mock.calls as unknown[][])
+                     .filter(([message]) => message === "Access record")
+                     .map(([, record]) => record as AccessRecord);
+               const toolCallEvents = () =>
+                  emitted.filter(
+                     (record) => record.eventName === "publisher.tool_call",
+                  );
+
+               async function callExecuteQuery(
+                  version: "2025-11-25" | "2026-07-28",
+                  args: Record<string, unknown>,
+               ) {
+                  const headers = {
+                     Accept: "application/json, text/event-stream",
+                     "MCP-Protocol-Version": version,
+                     "x-publisher-caller": caller,
+                     traceparent,
+                     ...(version === "2026-07-28"
+                        ? {
+                             "Mcp-Method": "tools/call",
+                             "Mcp-Name": "execute_query",
+                          }
+                        : {}),
+                  };
+                  const params =
+                     version === "2026-07-28"
+                        ? {
+                             name: "execute_query",
+                             arguments: args,
+                             _meta: {
+                                "io.modelcontextprotocol/protocolVersion":
+                                   version,
+                                "io.modelcontextprotocol/clientInfo": {
+                                   name: "fixture",
+                                   version: "1.0.0",
+                                },
+                                "io.modelcontextprotocol/clientCapabilities":
+                                   {},
+                             },
+                          }
+                        : { name: "execute_query", arguments: args };
+                  return request(routedApp)
+                     .post(packageUrl)
+                     .set(headers)
+                     .send({
+                        jsonrpc: "2.0",
+                        id: 1,
+                        method: "tools/call",
+                        params,
+                     })
+                     .expect(200);
+               }
+
+               try {
+                  for (const version of ["2025-11-25", "2026-07-28"] as const) {
+                     const beforeRecords = accessRecords().length;
+                     const beforeEvents = toolCallEvents().length;
+
+                     await callExecuteQuery(version, {
+                        modelPath: "m.malloy",
+                        query: "run: open_src -> { aggregate: n }",
+                     });
+
+                     expect(accessRecords().slice(beforeRecords)).toMatchObject(
+                        [
+                           {
+                              environment: "catalog",
+                              package: "library",
+                              outcome: "ok",
+                              caller,
+                              traceId,
+                           },
+                        ],
+                     );
+                     expect(
+                        toolCallEvents()
+                           .slice(beforeEvents)
+                           .map((record) => record.attributes),
+                     ).toMatchObject([
+                        {
+                           "publisher.tool_call.tool": "execute_query",
+                           "publisher.tool_call.outcome": "ok",
+                           "publisher.tool_call.caller": caller,
+                        },
+                     ]);
+
+                     const beforeRefusalRecords = accessRecords().length;
+                     const beforeRefusalEvents = toolCallEvents().length;
+
+                     await callExecuteQuery(version, {
+                        environmentName: "other",
+                        packageName: "other",
+                        modelPath: "m.malloy",
+                        query: "run: open_src -> { aggregate: n }",
+                     });
+
+                     expect(
+                        accessRecords().slice(beforeRefusalRecords),
+                     ).toMatchObject([
+                        {
+                           environment: "other",
+                           package: "other",
+                           outcome: "bad_request",
+                           caller,
+                           traceId,
+                        },
+                     ]);
+                     expect(
+                        toolCallEvents()
+                           .slice(beforeRefusalEvents)
+                           .map((record) => record.attributes),
+                     ).toMatchObject([
+                        {
+                           "publisher.tool_call.tool": "execute_query",
+                           "publisher.tool_call.outcome": "error",
+                           "publisher.tool_call.caller": caller,
+                        },
+                     ]);
+                  }
+               } finally {
+                  infoSpy.mockRestore();
+                  otelSpy.mockRestore();
+               }
+            });
+         },
+      );
    });
 });
