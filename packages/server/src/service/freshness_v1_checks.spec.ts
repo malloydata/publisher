@@ -780,6 +780,41 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
    });
 });
 
+describe("a package-scope compile runs the #(index) checks the load runs", () => {
+   it("reports an index's fallback and refresh, as the load does", async () => {
+      const pkg = await load(`${HEAD}
+#(materialize)
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+source: plain is ${ROWS} extend {
+  #(index) freshness.fallback="live" refresh="full"
+  dimension: cat is category
+}
+`);
+      expect(warnings(pkg, FALLBACK_NOT_ALLOWED)).toHaveLength(1);
+      const { env, name } = loaded!;
+      const problems = (
+         await env.compileSource(
+            name,
+            "model.malloy",
+            undefined,
+            false,
+            undefined,
+            "package",
+         )
+      ).problems;
+      expect(
+         problems.filter((p) => p.code === FALLBACK_NOT_ALLOWED),
+      ).toHaveLength(1);
+      expect(
+         problems.filter(
+            (p) =>
+               p.code === FRESHNESS_KEY_UNKNOWN &&
+               p.message.includes('refresh="full"'),
+         ),
+      ).toHaveLength(1);
+   });
+});
+
 describe("the checks are cheap on every package read", () => {
    it("answers a package's findings once per plan generation", async () => {
       const pkg = await load(

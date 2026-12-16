@@ -15,6 +15,7 @@
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import type { components } from "../api";
 import { indexPolicyOf } from "./index_note";
+import { parseSourceID } from "./source_identity";
 import type {
    FreshnessFacts,
    IndexFreshnessFact,
@@ -38,6 +39,30 @@ export interface ModelAnnotationFacts {
     * against the plan entries' names and package-relative `modelPath`s.
     */
    declarationOf(name: string): { name: string; url: string } | undefined;
+}
+
+/**
+ * A compile's {@link ModelAnnotationFacts}, from its source infos and its
+ * model definition: what `Model.annotationFacts` holds for a loaded model,
+ * and what a package compile reads off the worker's serialized models.
+ */
+export function modelAnnotationFactsOf(
+   infos: readonly Malloy.SourceInfo[],
+   modelDef: { contents?: Record<string, unknown> } | undefined,
+): ModelAnnotationFacts {
+   return {
+      indexed: indexedFieldsOf(infos),
+      declarationOf: (name) => {
+         const def = modelDef?.contents?.[name] as
+            | { sourceID?: string; location?: { url?: string } }
+            | undefined;
+         // `<declared name>@<declaring file URL>`, whatever name an import
+         // gives the source here.
+         const id = parseSourceID(def?.sourceID);
+         if (!id) return undefined;
+         return { name: id.name, url: def?.location?.url ?? id.url };
+      },
+   };
 }
 
 /** Each source's `#(index)` dimensions, by source name. */
