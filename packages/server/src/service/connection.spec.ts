@@ -3674,7 +3674,7 @@ describe("resolveProxiedTls", () => {
          "verify-full",
       );
       const { default: ConnectionParameters } = await import(
-         "pg/lib/connection-parameters.js"
+         "pg/lib/connection-parameters"
       );
       const params = new (ConnectionParameters as unknown as new (
          c: unknown,

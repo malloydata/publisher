@@ -2558,7 +2558,12 @@ export class QueryCompileError extends MalloyError {
  * A problem as the query surface returns it: the `/compile` shape minus the
  * document URL, which for query text is a per-request identifier.
  */
-function toQueryTextProblem(problem: LogMessage) {
+function toQueryTextProblem(problem: LogMessage): Pick<
+   LogMessage,
+   "message" | "severity" | "code"
+> & {
+   at?: Pick<NonNullable<LogMessage["at"]>, "range">;
+} {
    return {
       message: problem.message,
       severity: problem.severity,
