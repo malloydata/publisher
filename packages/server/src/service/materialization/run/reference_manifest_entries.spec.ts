@@ -1,16 +1,19 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
+import * as fsp from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import type { ManifestEntry } from "../domain/types";
 import { MANIFEST_HTTPS_FOR_TESTS } from "./manifest_loader";
 import {
    ManifestCommitter,
+   movedReferences,
    referenceManifestToEntries,
 } from "./manifest_committer";
+import * as manifestLoader from "./manifest_loader";
 
 describe("referenceManifestToEntries", () => {
    it("seeds a reference as a table on its warehouse connection", () => {
@@ -419,5 +422,134 @@ describe("seedFromBoundManifest", () => {
          [],
       );
       expect(carried).toEqual({});
+   });
+});
+
+describe("a reference built at another address than its own", () => {
+   let dir: string;
+   beforeEach(async () => {
+      dir = await fsp.mkdtemp(path.join(os.tmpdir(), "ref-built-address-"));
+   });
+   afterEach(async () => {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+   });
+
+   // `moved`: the pre-edit table of a source whose filter edit moved its
+   // address, sent under the new one. `legacy` predates the field; `own`
+   // was built at its key.
+   const refs = [
+      {
+         sourceEntityId: "moved",
+         physicalTableName: "t_old",
+         builtAddress: "before",
+      },
+      { sourceEntityId: "legacy", physicalTableName: "t_legacy" },
+      {
+         sourceEntityId: "own",
+         physicalTableName: "t_own",
+         builtAddress: "own",
+      },
+   ];
+
+   it("seeds no build and is not carried; one with no builtAddress or its own is", () => {
+      const entries = referenceManifestToEntries(refs);
+      expect(Object.keys(entries).sort()).toEqual(["legacy", "own"]);
+      // Carried onto the run's manifest with the entry.
+      expect(entries.own.builtAddress).toBe("own");
+      expect([...movedReferences(refs)]).toEqual(["moved"]);
+   });
+
+   it("reads a null builtAddress, which the schema allows, as absent: it seeds, and carries no address", () => {
+      const nulled = [
+         {
+            sourceEntityId: "nulled",
+            physicalTableName: "t_n",
+            builtAddress: null,
+         },
+      ];
+      const entries = referenceManifestToEntries(nulled);
+      expect(Object.keys(entries)).toEqual(["nulled"]);
+      expect(entries.nulled).not.toHaveProperty("builtAddress");
+      expect([...movedReferences(nulled)]).toEqual([]);
+   });
+
+   it("is not stood in for by the bound manifest, which never seeds a moved entry either", async () => {
+      const file = path.join(dir, "manifest.json");
+      await fsp.writeFile(
+         file,
+         JSON.stringify({
+            entries: {
+               // A bound entry at the declined reference's address.
+               moved: {
+                  sourceEntityId: "moved",
+                  physicalTableName: "t_bound",
+                  connectionName: "warehouse",
+               },
+               // A bound entry itself filed under another address.
+               stale: {
+                  sourceEntityId: "stale",
+                  physicalTableName: "t_stale",
+                  connectionName: "warehouse",
+                  builtAddress: "elsewhere",
+               },
+               // A bound entry built at its own.
+               up: {
+                  sourceEntityId: "up",
+                  physicalTableName: "t_up",
+                  connectionName: "warehouse",
+                  builtAddress: "up",
+               },
+            },
+         }),
+         "utf8",
+      );
+      // As an orchestrated run seeds; this worker's store holds nothing.
+      const committer = new ManifestCommitter({} as never);
+      (
+         committer as unknown as { mostRecentEntries: () => Promise<object> }
+      ).mostRecentEntries = async () => ({});
+      const carried = await committer.seedFromReferences(
+         refs,
+         { getPackageMetadata: () => ({ manifestLocation: file }) },
+         undefined,
+         [],
+         { environmentId: "e", packageName: "p", excludeId: "r" },
+      );
+      expect(Object.keys(carried).sort()).toEqual(["legacy", "own", "up"]);
+      expect(carried.up.builtAddress).toBe("up");
+   });
+});
+
+describe("seedFromBoundManifest's fetch", () => {
+   it("is bounded by the manifest fetch deadline, so a blackholed store cannot hold the run", async () => {
+      const fetch = spyOn(
+         manifestLoader,
+         "fetchManifestEntries",
+      ).mockImplementation(async () => {
+         throw new manifestLoader.ManifestFetchTimeoutError(
+            "gs://bucket/m.json",
+            manifestLoader.MANIFEST_FETCH_TIMEOUT_MS,
+         );
+      });
+      try {
+         const carried: Record<string, ManifestEntry> = {};
+         // Best-effort: the timeout is logged and the run goes on unseeded.
+         await new ManifestCommitter({} as never).seedFromBoundManifest(
+            carried,
+            {
+               getPackageMetadata: () => ({
+                  manifestLocation: "gs://bucket/m.json",
+               }),
+            },
+            undefined,
+            [],
+         );
+         expect(carried).toEqual({});
+         expect(fetch).toHaveBeenCalledWith("gs://bucket/m.json", {
+            timeoutMs: manifestLoader.MANIFEST_FETCH_TIMEOUT_MS,
+         });
+      } finally {
+         fetch.mockRestore();
+      }
    });
 });

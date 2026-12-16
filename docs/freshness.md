@@ -1,34 +1,41 @@
 # Freshness and scheduling
 
-This page has two parts. [§2](#2-in-0250) describes what Publisher 0.25.0 does.
-[§3](#3-planned-freshness-design-v1) is the approved freshness design, version 1, which is **planned and not built**: nothing in §3
-happens on a 0.25.0 server. [§4](#4-0250-as-built-vs-v1) lists where the two differ, so an author
-can tell which of today's behaviours will change.
+This page has two parts. [§2](#2-as-built) describes what Publisher does as built: 0.25.0, and the
+declaration half of freshness design v1 that 0.26.0 adds (resolution, the follow rules, and the
+nine checks, each a warning until 0.27.0). [§3](#3-planned-freshness-design-v1) is the approved
+freshness design, version 1, whose run half (schedule semantics, skipping a table whose inputs have
+no new data, refreshing an index, and status) is **planned and not built**.
+[§4](#4-0250-as-built-vs-v1) lists where 0.25.0, 0.26.0 and v1 differ, so an author can tell which
+of today's behaviours will change.
 
 ## 1. Scope
 
 Freshness applies to anything that stores data. A plain source that reads the warehouse directly
 has none. Every annotation that carries a freshness or a schedule today:
 
-| Annotation | Carries in 0.25.0 | Where it is documented |
+| Annotation | Carries | Where it is documented |
 | --- | --- | --- |
 | `#(materialize)` on a source, a view or a named query, and `#@ persist` | `freshness.window`, `freshness.max`, `freshness.fallback` | [materialization](materialization.md#freshness-a-window-and-a-fallback) |
 | `#(rollup)` | `freshness.window`, `freshness.max`, `freshness.fallback` | [preaggregation](preaggregation.md#freshness) |
 | `#(extract)` | `freshness.window`, `freshness.max` (no fallback: an extract is never live) | [extracts](extracts.md#the-build-plan) |
-| `#(index)` | `freshness.window`, `freshness.fallback`, `refresh` (checked and reported; see §2.6) | [annotation reference](annotation-reference.md#index) |
-| A model file's `##` notes | `freshness.window`, `freshness.fallback` (as `## freshness.*` or `## materialization.freshness.*`) | [materialization](materialization.md#freshness-a-window-and-a-fallback) |
+| `#(index)` | `freshness.window`; `freshness.fallback` and `refresh` are checked and reported, and warn from 0.26.0 (§2.6) | [annotation reference](annotation-reference.md#index) |
+| A model file's `##` notes | before 0.26.0, `freshness.window`, `freshness.fallback` (as `## freshness.*` or `## materialization.freshness.*`); from 0.26.0 nothing: they are not read, and warn `freshness-key-unknown` | [materialization](materialization.md#freshness-a-window-and-a-fallback) |
 | `publisher.json` `materialization` | `freshness.window`, `freshness.fallback`; `schedule` (a cron); `scope` | [the publish gate](materialization.md#the-persistence-policy-the-publish-gate) |
 | `#(pipeline) dlt=`, `#(pipeline) dbt=` (reserved) | nothing yet: the route is read by nothing | [ingest](ingest-design.md#2-declaring-a-stream), [dbt roadmap](dbt-roadmap.md#who-fills-a-shape), [dbt](dbt.md#8-freshness-and-scheduling) |
 
-## 2. In 0.25.0
+## 2. As built
 
 ### 2.1 The keys and a table's states
 
 - **`freshness.window`** is how old the table's data may get: a whole number and one unit, `s`, `m`,
   `h`, `d` or `w`. Age counts from the table's `dataAsOf`, the start of the run that built it.
-- **`freshness.max`** is the bound. With none, the bound is twice the window. It is read from the
-  table's own declaration only, never from the model file or `publisher.json`. One shorter than the
-  window the same declaration gives fails the load.
+- **`freshness.max`** is the bound. With none, the bound is twice the window, except that a rollup
+  over a stored base that writes no `freshness.max` takes that base table's bound. It is read from
+  the table's own declaration only (or, for that rollup, its base's), never from the model file or
+  `publisher.json`. One shorter than the window the same declaration gives fails the load. From
+  0.26.0, one shorter than a window the table takes from the package default, or from the stored
+  table it follows, warns `freshness-max-below-window`, as does a rollup's own window longer than
+  the bound it takes from its base.
 - **`freshness.fallback`** is what the source answers once no stored table can serve it: `live`
   (the default) or `refuse`. `stale_ok` is retired: it is read as `refuse`, with the load warning
   `freshness-stale-ok-retired`. `fail` is retired and fails the load.
@@ -42,21 +49,54 @@ failed stored read does, are in [materialization](materialization.md#freshness-a
 
 ### 2.2 Where a window comes from
 
-`freshness.window` and `freshness.fallback` each resolve on their own, most specific first:
+From 0.26.0 a table's freshness is its own declaration, else the package default
+(`materialization.freshness` in `publisher.json`), else none, each key on its own. Nothing else is
+consulted. A model file's `## freshness` (and `## materialization.freshness`) is not read, and warns
+`freshness-key-unknown`. Before 0.26.0 the model file's `##` notes were a layer between the two
+(`## materialization.freshness.*`, then `## freshness.*`).
 
-1. the table's own declaration;
-2. the model file's `##` notes (`## materialization.freshness.*`, then `## freshness.*`);
-3. `materialization.freshness` in `publisher.json`.
+| Table | Over a source with a stored table | Over a live source |
+| --- | --- | --- |
+| Rollup | follows that table: each key it does not write is the table's | its own `window`, `max` and `fallback`, else the package default |
+| Index | follows that table's builds | its own window, else the package default window, else the package schedule, else every 24 hours |
+| Extension with no table of its own | follows that table | does not apply |
 
-A rollup puts its base's own declaration between 1 and 2, so a rollup goes stale with its base
-unless it says otherwise ([preaggregation](preaggregation.md#freshness)). An extract resolves its
-window through the same layers, and reads `freshness.max` from its tag only.
+A rollup, index or extension over a stored table that writes a freshness key of its own warns
+`freshness-key-on-follower`. In 0.26.0 a rollup's and an extension's own keys are still read: a
+rollup's over the table it follows, and an extension's folded into that table, as before (the
+narrowest window and bound, and the strictest fallback, each completed by the package default).
+From 0.27.0 they fail the load. Before 0.26.0 a rollup put its base's own declaration, and then the
+model file's, between its own and the package's ([preaggregation](preaggregation.md#freshness)). An
+extract resolves its window from its tag, else the package default, and reads `freshness.max` from
+its tag only.
 
-**One table, several sources.** When several sources share one table (two sources with the same
-SQL, or an extension served through its base's table), their declarations fold together: the
-narrowest window, the narrowest bound, and the strictest fallback, `refuse` when any of them
-refuses ([materialization](materialization.md#freshness-a-window-and-a-fallback)). An extension's
-own `#@ freshness` folds into its base's table this way. The build plan carries the folded value.
+**One table, one freshness.** Sources that build the same SQL into one table must declare the same
+freshness, compared after resolution (`24h` equals `1d`). From 0.26.0 nothing folds them together:
+each keeps its own declaration on the build plan, the table is held to the declaration of the
+source whose `sourceID` sorts first, and the package warns `freshness-shared-table-mismatch`.
+Before 0.26.0 their declarations folded: the narrowest window, the narrowest bound, and the
+strictest fallback.
+
+**The checks (0.26.0).** Each is a package warning in 0.26.0 and fails the load from 0.27.0, except
+a structural chain link, which stays a warning:
+
+| # | Code | Fires on |
+| --- | --- | --- |
+| 1 | `freshness-schedule-with-window` | `materialization.schedule` together with any window: the package default, or one on a source, rollup or index |
+| 2 | `freshness-reader-fresher-than-input` | a stored table with a shorter window than the stored table it is built from, or a window when that table has none (§2.5) |
+| 3 | `freshness-key-on-follower` | a freshness key on a rollup, index or extension whose source has a stored table |
+| 4 | `freshness-shared-table-mismatch` | sources sharing one table with different resolved freshness |
+| 5 | `freshness-max-below-window` | `freshness.max` shorter than the window the table takes from the package default or the table it follows |
+| 6 | `freshness-fallback-not-allowed` | `freshness.fallback` on `#(index)` |
+| 7 | `materialization-key-unknown` | a key under `materialization` other than `scope`, `schedule`, `freshness` and the deprecated `queryMetadata`; `freshness.max` there has its own message, pointing to the table's annotation |
+| 8 | `freshness-key-unknown` | a key in `materialization.freshness` other than `window` and `fallback` (`check` included), `refresh=` on `#(index)`, and a model file's `## freshness` |
+| 9 | `freshness-max-below-schedule-gap` | under a schedule, `freshness.max` shorter than the longest gap between firings |
+
+Some cases already fail the load with an older code, unchanged: `freshness.max` shorter than the
+window the same declaration gives (the route's `-invalid` code, and `extract-invalid` for an
+extract against its own tag's window; against the package default an extract warns
+`freshness-max-below-window` in 0.26.0, as a table does), an unknown key in an annotation's `freshness` group (the
+route's unknown-key code), and `freshness.fallback` on `#(extract)` (`extract-unknown-key`).
 
 ### 2.3 What refreshes a table
 
@@ -65,15 +105,26 @@ A run refreshes tables. It is started on demand, by the opt-in
 a table the moment its window passes.
 
 - A run carries forward a table whose definition is unchanged and which is inside its window. It
-  rebuilds a table past its window, and a table that declares a window and whose entry has no
-  `dataAsOf`. It also rebuilds a carried table when the run rebuilds a stored table it was built
-  from.
-- A run does not check whether a table's inputs have new data. A scheduled fire rebuilds every
-  table, carrying none forward (an incremental table still takes its delta).
+  rebuilds a table past its window, and a stored table whose entry has no `dataAsOf` (built before
+  tables were stamped), window or none. It also rebuilds a carried table when the run rebuilds a
+  stored table it was built from.
+- An extract is never carried: every standalone run over the package builds a new generation of
+  each extract it does not refuse ([extracts](extracts.md#stored-tables-over-an-extract)). A run
+  that names `sourceNames` (a non-empty list; an empty one names nothing and builds every extract)
+  builds only the extracts it names. The others keep the generation they have while their address
+  is still planned; one whose definition changed has a new address, so its old entry is dropped and
+  it waits for a run that builds it.
+- A table built only from the package's own stored tables is skipped when it is due but none of
+  its inputs was rebuilt in that run (`lastSkipReason: inputs_unchanged`, [§3.3](#33-triggers-windows-or-a-schedule-never-both)).
+  A run does not otherwise check whether an input has new data: a table that reads a warehouse table
+  of its own is rebuilt when due, and a scheduled fire rebuilds every input, so nothing built over
+  them is skipped (an incremental table still takes its delta).
 - When a host drives builds, the host decides when to build and its manifest supplies each table's
   `dataAsOf`, and nothing else about its freshness. The declaration alone decides the window, the
   fallback and the bound: a window, fallback or max the host still sends on an entry is ignored,
-  neither obeyed nor refused.
+  neither obeyed nor refused. An entry with no `dataAsOf`, or one that does not parse, is aged from
+  the epoch: under a window or max it is expired, so its source answers live (`live`) or is
+  refused (`refuse`). A host must send `dataAsOf` on every entry it binds.
 
 ### 2.4 The package schedule
 
@@ -82,26 +133,46 @@ cannot set its own: `schedule=` on a source is a retired key that fails the load
 ([the publish gate](materialization.md#the-persistence-policy-the-publish-gate)):
 
 - a schedule requires `"scope": "version"`;
-- a schedule cannot sit beside any freshness: the package's `materialization.freshness`, or the
-  resolved freshness of any planned or refused source, a model file's `##` layer included;
+- a schedule cannot sit beside a window: the package's `materialization.freshness.window`, or the
+  resolved window of any planned or refused source (from 0.26.0 a fallback with no window is
+  allowed; before, any freshness was refused);
 - the cron must be valid.
 
 A breach fails a publish with 400. A package that is already published still loads, with a logged
-warning, and the scheduler skips it.
+warning, and the scheduler skips it. From 0.26.0 a schedule beside any window, an index's
+included, also warns `freshness-schedule-with-window` on the package, and a `freshness.max`
+shorter than the longest gap between firings warns `freshness-max-below-schedule-gap`.
 
 ### 2.5 Chains
 
 A table built from another stored table is anchored at that table's `dataAsOf` when it is older,
 so it never looks fresher than what it read. When a run rebuilds a table that declares a window, a
 carried input whose age is unknown or past that window is rebuilt in the same run. A rollup reads
-its base's table only when the base was built in this run or is inside the rollup's window. No
-pairing of windows is a finding: a `1h` table over a `24h` table loads.
+its base's table only when the base was built in this run or is inside the rollup's window.
+
+From 0.26.0 a reader with a shorter window than the stored table it is built from, or with a window
+when that table has none, warns `freshness-reader-fresher-than-input`, naming both tables and the
+two fixes: tighten the input, or loosen the reader. A `1h` table over a `24h` table still loads.
+The link comes from the build plan's edges:
+
+- **Certain:** a source built directly on a stored source, through `extend` or a rename. It fails
+  the load from 0.27.0.
+- **Structural:** a link through a persisted view, a named query or a rollup's join. It stays a
+  warning, with the same message.
+- **None:** a reference join reads the joined source at query time, and an inlined join inlines
+  the joined source's warehouse SQL, so neither builds the reader from the joined stored table, and
+  neither is checked. A `#(materialize)` source built on a query over a stored source builds from
+  the warehouse, so it has no link either.
+
+A source the plan omits or refuses is not checked, and nor is a package whose plan fails.
 
 ### 2.6 Indexes
 
 `#(index)` takes `refresh`, `freshness.window` and `freshness.fallback`. The load checks each value
 (`index-invalid`), and the API reports them as the dimension's `indexPolicy`. Publisher itself acts
-on none of them.
+on none of them. From 0.26.0, `freshness.fallback` warns `freshness-fallback-not-allowed` and
+`refresh` warns `freshness-key-unknown` on an index over a live source, and any of the three
+warns `freshness-key-on-follower` on an index over a stored table.
 
 A value index re-reads a dimension's values when the index is built (at load, reload or restart,
 and after a run binds new data for a stored table the dimension reads), and only when the stored
@@ -111,8 +182,9 @@ dimension over a live source is not re-read on any clock between builds.
 
 ## 3. Planned: freshness design v1
 
-> **Planned (freshness design v1).** Approved, not built. Nothing in this section happens on a
-> 0.25.0 server. Each new load failure warns for one release before it fails.
+> **Freshness design v1.** Approved. 0.26.0 builds its declaration half: resolution, the follow
+> rules, and the checks of §3.6 as warnings, which fail the load from 0.27.0 (§2). Its run half
+> (§3.3's triggers, skipping, the index refresh, and status) is planned and not built.
 
 An author states how old each stored table's data may get, and the engine keeps the table inside
 that limit. A package whose settings contradict each other fails to load. A source that extends a
@@ -176,6 +248,28 @@ was first built; use a schedule when the time of day matters.
 Status explains each table: its window and where it came from (the table or the package default),
 its state, when it is next due, and why its last refresh was skipped.
 
+**Built in 0.26.0:** a schedule in either scope, `freshness.fallback` and `freshness.max` beside a
+schedule, the skip of a table whose stored inputs have no new data (recorded as
+`lastSkipReason: inputs_unchanged` and logged as `materialization.refresh.skipped`), and these status
+fields on each serve verdict and materialization summary item: `freshnessWindow`,
+`freshnessOrigin` (`table` or `package`), `freshnessState` (`fresh`, `stale` or `expired`),
+`nextDueAt` and `lastSkipReason`. Under a schedule, `nextDueAt` is the first fire after the table
+was last built, so a missed fire shows as past due, and it is absent when this server does not arm
+the schedule (its scheduler is off, a host owns the binding, or the policy disarms it). A
+`scope: "package"` schedule fires once, for the package's newest active version, since its versions
+share their tables; a `scope: "version"` schedule fires for each version. See
+[upgrading to 0.26.0](upgrading-to-0.26.md).
+
+**The skip in 0.26.0 is narrow.** A run checks its inputs before anything else. Every stored table
+it reads that is past the reader's window is rebuilt first, and then the reader is rebuilt too: a
+rebuilt input always counts as new data. So in windows mode a table is skipped only when none of its
+inputs is rebuilt in that run, for example the upstreams a run of named sources pulls in and
+carries. Under a schedule every input is rebuilt when the cron fires, so nothing built over them is
+skipped. A run that names a table and forces it always rebuilds that table; only what it pulls in
+can be skipped. Publisher cannot yet tell that an input's source data is unchanged without rebuilding it.
+The skip becomes useful with `freshness.check` in 0.27.0 (§3.8), which can confirm that an input has
+not changed without rebuilding it.
+
 ### 3.4 Chains
 
 A stored table that reads another stored table must have a window at least as long as its input's.
@@ -207,13 +301,20 @@ newest active version's declaration.
 | | Over a source with a stored table | Over a live source |
 | --- | --- | --- |
 | Rollup | follows the table; any freshness key fails the load | its own `window`, `max` and `fallback`, else the package default, else the package schedule |
-| Index | follows the table's builds; a window fails the load | its own window, else the package default, else the package schedule; no other key |
+| Index | follows the table's builds; a window fails the load | its own window, else the package default, else the package schedule, else every 24 hours; no other key |
 | Extension with no table | follows the table; any freshness key fails the load | does not apply |
 
 A rollup over a stored table is built from it in the same run, and skipped when the table has not
 advanced. A rollup that should refresh more slowly than its base is written as its own
 materialized source, with a longer window. An index refresh re-reads the dimension's values, and
 embeds only the new ones.
+
+The 24-hour default is the value index's alone: a stored table with no window and no schedule is
+built once, but a live-source index that declares nothing, in a package with no default window and no schedule, is
+read again every 24 hours. **Built in 0.26.0:** a read comes due on that rule, and the first request
+that reaches the index after it is answered from the index it has while the index is rebuilt
+behind it, re-reading only the dimensions that are due
+([configuration](configuration.md#dimension-value-search)).
 
 ### 3.6 Load failures
 
@@ -234,6 +335,13 @@ before it fails.
    warning. `freshness.max` there gets its own message, pointing to the table's annotation.
 8. Any other key in the freshness group, `freshness.check` included.
 9. Under a schedule, `freshness.max` shorter than the longest gap between cron firings.
+
+**Checks before enforcement** (before 0.27.0 turns the warnings into load failures): scan schedule
+packages for per-source, rollup or index windows; scan for tables shared with different freshness;
+confirm nothing acts on an index's `fallback` or `refresh`; count packages that index a live source
+under a default window or a schedule; run the chain check on real build plans; check whether drafts
+refresh on windows; and scan production for unknown keys under `materialization` (such as
+`"$comment"`), which check 7 fails from 0.27.0.
 
 ### 3.7 Use cases
 
@@ -275,25 +383,28 @@ In order:
 
 ## 4. 0.25.0 as built vs v1
 
-| Topic | 0.25.0 | v1 (planned) |
-| --- | --- | --- |
-| Model-file `## freshness` | a resolution layer between the table and the package (§2.2) | removed |
-| Rollup with no freshness of its own | takes its base's own declaration, then the model file's, then the package's | over a stored table: follows that table, and a key of its own fails the load |
-| Shared table | folds: narrowest window and bound, strictest fallback (§2.2) | sources must agree, else the load fails |
-| Extension's own `#@ freshness` | folds into its base's table | any freshness key fails the load |
-| `freshness.max` in `publisher.json` | not read, and not reported | fails the load, with a message pointing to the table's annotation |
-| Any other key under `materialization`, or in `materialization.freshness` | not read, and not reported | fails the load, after one release of warnings; `queryMetadata` stays allowed, deprecated |
-| Schedule beside a window | fails a publish; a published version loads with a warning, and the scheduler skips it | fails the load; an index window counts too |
-| Schedule beside `freshness.fallback` (no window) | fails a publish | allowed |
-| `freshness.max` shorter than the window | fails the load only against the window the same declaration gives | fails the load against the resolved window, the package default included |
-| Under a schedule, `freshness.max` shorter than the gap between firings | nothing checks it | fails the load |
-| Schedule and `scope` | a schedule requires `"scope": "version"` | no longer required |
-| Reader fresher than its input | loads; anchored at the input's age (§2.5) | fails the load on a direct link; a warning on a link through a view, a named query or a rollup's join |
-| Table built only from stored tables, inputs unchanged | rebuilt when past its window, when it declares a window and has no `dataAsOf`, when the run rebuilds an input, or on every scheduled fire | skipped |
-| `#(index)` `freshness.fallback`, `refresh` | accepted, checked, reported; Publisher acts on none of them | `fallback` fails the load; `refresh` removed |
-| `#(index)` window | reported; Publisher does not act on it | over a live source: refreshes the index; over a stored table: fails the load |
-| Live-source index values | re-read at an index build once the read is 24 hours old or its definition or bound data changed | its window, else the package default window, else the package schedule |
-| Status | `stale` on the path report; no next-due or skip reason | window and origin, state, next due, why a refresh was skipped |
+The 0.26.0 column is v1 as built: the declaration half (each new rule warns, and fails the load
+from 0.27.0) and the refresh and status half.
+
+| Topic | 0.25.0 | 0.26.0 | v1 (planned) |
+| --- | --- | --- | --- |
+| Model-file `## freshness` | a resolution layer between the table and the package (§2.2) | not read; warns `freshness-key-unknown` | removed |
+| Rollup with no freshness of its own | takes its base's own declaration, then the model file's, then the package's | over a stored table: follows that table; over a live source: the package default | over a stored table: follows that table, and a key of its own fails the load |
+| Shared table | folds: narrowest window and bound, strictest fallback (§2.2) | no fold: each keeps its own; held to the first `sourceID`'s; warns `freshness-shared-table-mismatch` | sources must agree, else the load fails |
+| Extension's own `#@ freshness` | folds into its base's table | still folds into its base's table, and warns `freshness-key-on-follower` | any freshness key fails the load |
+| `freshness.max` in `publisher.json` | not read, and not reported | warns `materialization-key-unknown` | fails the load, with a message pointing to the table's annotation |
+| Any other key under `materialization`, or in `materialization.freshness` | not read, and not reported | warns `materialization-key-unknown` or `freshness-key-unknown` | fails the load, after one release of warnings; `queryMetadata` stays allowed, deprecated |
+| Schedule beside a window | fails a publish; a published version loads with a warning, and the scheduler skips it | fails a publish; also warns `freshness-schedule-with-window`, an index window included | fails the load; an index window counts too |
+| Schedule beside `freshness.fallback` (no window) | fails a publish | allowed | allowed |
+| `freshness.max` shorter than the window | fails the load only against the window the same declaration gives | also warns `freshness-max-below-window` against the package default or a followed table | fails the load against the resolved window, the package default included |
+| Under a schedule, `freshness.max` shorter than the gap between firings | nothing checks it | warns `freshness-max-below-schedule-gap` | fails the load |
+| Schedule and `scope` | a schedule requires `"scope": "version"` | no longer required | no longer required |
+| Reader fresher than its input | loads; anchored at the input's age (§2.5) | warns `freshness-reader-fresher-than-input` | fails the load on a direct link; a warning on a link through a view, a named query or a rollup's join |
+| Table built only from stored tables, inputs unchanged | rebuilt when past its window, when its entry has no `dataAsOf` (window or none), when the run rebuilds an input, or on every scheduled fire | skipped, with the reason on status | skipped |
+| `#(index)` `freshness.fallback`, `refresh` | accepted, checked, reported; Publisher acts on none of them | warns `freshness-fallback-not-allowed`, `freshness-key-unknown` | `fallback` fails the load; `refresh` removed |
+| `#(index)` window | reported; Publisher does not act on it | over a live source: refreshes the index (next row); over a stored table: warns `freshness-key-on-follower` | over a live source: refreshes the index; over a stored table: fails the load |
+| Live-source index values | re-read at an index build once the read is 24 hours old or its definition or bound data changed | its window, else the package default window, else the package schedule, else every 24 hours; the first request after a read is due rebuilds the index behind it | the same |
+| Status | `stale` on the path report; no next-due or skip reason | `freshnessWindow`, `freshnessOrigin`, `freshnessState`, `nextDueAt` and `lastSkipReason` on each serve verdict and summary item | the same |
 
 ## 5. Open decisions
 

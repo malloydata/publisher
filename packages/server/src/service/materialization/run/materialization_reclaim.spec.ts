@@ -429,6 +429,24 @@ describe("reclaiming an archived version's tables", () => {
       expect(await answerOf("2.0.0")).toBe(2);
    });
 
+   it("asks for the superseded extract generations after an auto-run commits and binds, and never after a host's run", async () => {
+      await publish("1.0.0", 1, "version");
+      await publish("2.0.0", 2, "version");
+      const asked = spyOn(service.reclaimer, "reclaimSupersededGenerations");
+      try {
+         const auto = await build({ versionId: VersionRef.parse("1.0.0") });
+         expect(auto.status).toBe("MANIFEST_FILE_READY");
+         expect(asked.mock.calls).toEqual([
+            [ENV, PKG, auto.id, { versionId: "1.0.0", owned: "1.0.0" }, true],
+         ]);
+         const host = await buildInstructed("2.0.0", "summary", TABLE_V2);
+         expect(host.status).toBe("MANIFEST_FILE_READY");
+         expect(asked).toHaveBeenCalledTimes(1);
+      } finally {
+         asked.mockRestore();
+      }
+   });
+
    it("keeps an archived version's table a loaded copy is bound to in its database", async () => {
       await publish("1.0.0", 1, "version");
       await publish("2.0.0", 2, "version");
@@ -684,11 +702,102 @@ describe("reclaiming an archived version's tables", () => {
       expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
       delete (loaded as { boundTableNames?: unknown }).boundTableNames;
 
+      // A registered version that is not loaded binds a host manifest that
+      // names `only_aborted`: its next load binds it, so it is kept; and
+      // while such a manifest cannot be read, nothing is dropped.
+      const registered = spyOn(env, "registeredManifests").mockImplementation(
+         async () => [
+            {
+               packageName: "other",
+               versionId: "9.0.0",
+               manifestLocation: "gs://host/m.json",
+               archived: false,
+               loaded: false,
+            },
+         ],
+      );
+      const read = spyOn(env, "readRegisteredManifest").mockImplementation(
+         async () =>
+            ({
+               tableNameManifest: {
+                  d: { tableName: "only_aborted", connectionName: "warehouse" },
+               },
+               extractEntries: {},
+            }) as never,
+      );
+      try {
+         await retire(aborted.id);
+         expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
+         read.mockImplementation(async () => {
+            throw new Error("Service Unavailable");
+         });
+         await retire(aborted.id);
+         expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
+         // Read from the one listing the keep-set took: a registry that
+         // fails when listed again still keeps what the first listing names.
+         read.mockImplementation(
+            async () =>
+               ({
+                  tableNameManifest: {
+                     d: {
+                        tableName: "only_aborted",
+                        connectionName: "warehouse",
+                     },
+                  },
+                  extractEntries: {},
+               }) as never,
+         );
+         const first = await env.registeredManifests();
+         registered.mockImplementationOnce(async () => first);
+         registered.mockImplementation(async () => {
+            throw new Error("registry unavailable");
+         });
+         await retire(aborted.id);
+         expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
+      } finally {
+         registered.mockRestore();
+         read.mockRestore();
+      }
+
       await retire(aborted.id);
       expect(await tablesIn(env)).toEqual(["summary"]);
       // 1.0.0 still serves the shared table its run built.
       await tamper("summary", 101);
       expect(await answerOf("1.0.0")).toBe(101);
+   });
+
+   it("a retired run whose record is already terminal drops nothing: it committed before the abort reached it, so its record serves its tables", async () => {
+      await publish("1.0.0", 1, "package");
+      const committed = await repo.createMaterialization(
+         ENV_ID,
+         PKG,
+         "PENDING",
+         { scope: "package", mode: "auto" },
+         { version: "1.0.0", lockVersion: "1.0.0" },
+      );
+      const warehouse = await env.getMalloyConnection("warehouse");
+      await warehouse.runSQL(
+         "CREATE TABLE only_committed AS SELECT 3 AS answer",
+      );
+      await repo.updateMaterialization(committed.id, {
+         status: "MANIFEST_FILE_READY",
+      });
+      await service.reclaimer.reclaimRetiredRunTables({
+         environment: env,
+         environmentName: ENV,
+         environmentId: ENV_ID,
+         packageName: PKG,
+         runId: committed.id,
+         targets: [
+            {
+               sourceEntityId: "committed",
+               physicalTableName: "only_committed",
+               connectionName: "warehouse",
+            },
+         ],
+         connectionFor: async (name) => env.getMalloyConnection(name),
+      });
+      expect(await tablesIn(env)).toContain("only_committed");
    });
 
    it("the startup sweep reclaims an archived version whose reclaim never ran, in every package, and leaves versions in service alone", async () => {

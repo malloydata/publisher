@@ -7,7 +7,10 @@ import { inputKey } from "./governance/ir/column_reads";
 import { coverVerdict } from "./inputs/verdict";
 import { settings } from "../settings";
 import {
+   bindingRecordPassedOver,
+   contractAbsent,
    contractUnreadable,
+   storedTableWidened,
    finishFinding,
    modelRefused,
    incompleteInputCount,
@@ -27,6 +30,7 @@ import {
    contractForms,
    inferredContractsOf,
    inputRowsOf,
+   skippedInputsText,
    type ContractForms,
    type PackageLoadInputs,
    type InferredContractWire,
@@ -60,10 +64,12 @@ import type {
 import {
    ExtractBinder,
    extractBinderOf,
-   plannedExtractGenerationBound,
    type ExtractEnvironment,
-   type ExtractManifestEntry,
 } from "./extracts/extract_binding";
+import {
+   plannedExtractGenerationBound,
+   type ExtractManifestEntry,
+} from "./materialization/domain/extract_resolution";
 import { describeExtractColumns } from "./extracts/describe_extract";
 import { extractRefinedLines } from "./extracts/extract_query_checks";
 import type { BoundTableContract } from "./materialization/domain/plan_input";
@@ -83,6 +89,7 @@ import {
    reportRefusedLoadPlan,
    withNameProblems,
    withheldKeysOf,
+   addressMoved,
    connectionMismatch,
    connectionsByAddress,
    withoutWithheldKeys,
@@ -138,6 +145,7 @@ import { isUnconditionalDenyAuthorize } from "./entities/access_gates";
 import { splitSourcePath } from "./entities/explore_walk";
 import { components } from "../api";
 import {
+   adoptOutcomeExtracts,
    getPackageLoadPool,
    type LoadPackageOutcome,
 } from "../package_load/package_load_pool";
@@ -816,6 +824,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private checkedInputs: ReadonlySet<string> | undefined;
    /** The binding check's findings at this load. */
    private inputFindings: LoadFinding[] = [];
+   /**
+    * The `load-contract-unreadable` finding for the inputs of a handed
+    * contract this release could not decode, which compile live: kept
+    * across a manifest bind, whose check covers only the rest
+    * (docs/inputs.md, §2).
+    */
+   private skippedInputsFinding: LoadFinding | undefined;
    /** The `contractLocation` this load read its contract from, if any. */
    private loadedContractLocation: string | undefined;
    /** What a query the warehouse rejects calls, to check this version's inputs again. */
@@ -852,6 +867,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          plannedExtractGenerationBound(
             entries as readonly ExtractManifestEntry[],
             planned,
+            Date.now(),
          ),
    });
    /**
@@ -2286,6 +2302,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // The bind that follows reports a failed read; this load serves live.
          database?.catch(() => undefined),
       ]);
+      // A first load's copy is its binder's only user: what it compiled
+      // under serves from now, and a cancelled load discards both.
+      adoptOutcomeExtracts(outcome);
       enterLoadPhase("checking the compiled package");
       assertOutcomeStagesAvailable(outcome);
       if (outcome.refused) {
@@ -2502,6 +2521,36 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                ),
             );
          }
+      } else if (inputs?.contractAbsent !== undefined) {
+         pkg.inputFindings.push(
+            finishFinding(
+               contractAbsent(inputs.contractAbsent),
+               {
+                  environment: environmentName,
+                  package: packageName,
+                  versionId,
+               },
+               detectedAt,
+               pkg.findingPhase,
+            ),
+         );
+      } else if (inputs?.skippedInputs?.length) {
+         // Part of the contract could not be read: those inputs compile
+         // live, and the rest are held to it (docs/inputs.md, §2).
+         pkg.skippedInputsFinding = finishFinding(
+            contractUnreadable(
+               skippedInputsText(inputs.skippedInputs),
+               inputs.skippedInputs.length,
+            ),
+            {
+               environment: environmentName,
+               package: packageName,
+               versionId,
+            },
+            detectedAt,
+            pkg.findingPhase,
+         );
+         pkg.inputFindings.push(pkg.skippedInputsFinding);
       } else if (inputs?.unreadable !== undefined) {
          pkg.inputFindings.push(
             finishFinding(
@@ -2736,7 +2785,32 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
    /** The binding check's findings at this load (docs/inputs.md, §4); reported only. */
    public getInputFindings(): readonly LoadFinding[] {
-      return this.inputFindings;
+      const widened = this.storedWidenedFindings();
+      return widened.length > 0
+         ? [...this.inputFindings, ...widened]
+         : this.inputFindings;
+   }
+
+   /**
+    * `load-type-field-widened` for each stored table the last bind kept
+    * whose columns read now as a lossless widening of what its build
+    * recorded (docs/materialization.md): it serves as built, and reports the
+    * widening as an input's check does.
+    */
+   private storedWidenedFindings(): LoadFinding[] {
+      const tables = this.mz?.widenedTables() ?? [];
+      return tables.map((t) =>
+         finishFinding(
+            storedTableWidened(t.tableName, t.columns, t.sourceName),
+            {
+               environment: this.environmentName,
+               package: this.packageName,
+               versionId: this.getVersionId(),
+            },
+            new Date(t.detectedAt ?? 0),
+            this.findingPhase,
+         ),
+      );
    }
 
    /**
@@ -2810,6 +2884,30 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             },
          );
       }
+   }
+
+   /**
+    * Report `load-binding-record-passed-over` for a placement's or bind's
+    * binding record this copy could not apply, having no input contract
+    * (docs/inputs.md, §3): one finding, the latest record's, in place of any
+    * earlier one.
+    */
+   public notePassedOverRecord(generation: number, at: Date): void {
+      this.inputFindings = [
+         ...this.inputFindings.filter(
+            (f) => f.code !== "load-binding-record-passed-over",
+         ),
+         finishFinding(
+            bindingRecordPassedOver(generation),
+            {
+               environment: this.environmentName,
+               package: this.packageName,
+               versionId: this.getVersionId(),
+            },
+            at,
+            this.findingPhase,
+         ),
+      ];
    }
 
    /**
@@ -3015,6 +3113,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.loadedContractLocation = location;
    }
 
+   /**
+    * Whether this copy was handed a contract with inputs it could not
+    * decode, which compile live: such a copy never stands for a contract
+    * read whole (docs/inputs.md, §2).
+    */
+   public leftContractInputsOut(): boolean {
+      return this.skippedInputsFinding !== undefined;
+   }
+
    /** Whether this load captured its contract (a strict load), rather than being handed one. */
    public capturedInputContract(): boolean {
       return this.capturedContract;
@@ -3071,8 +3178,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public noteRunOutcome(
       built: Iterable<string>,
       failures: Readonly<Record<string, { reason: string }>>,
+      skipped?: Readonly<Record<string, string>>,
    ): void {
-      this.mz.noteRunOutcome(built, failures);
+      this.mz.noteRunOutcome(built, failures, skipped);
    }
 
    /**
@@ -3793,6 +3901,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             : []),
          // Legal but probably unintended, e.g. a typo'd merge_key=.
          ...this.mz.incrementalPolicyAdvisories(),
+         // Freshness settings that contradict each other (freshness v1):
+         // each warns for one release, then fails the load.
+         ...this.mz.freshnessCheckWarnings(),
          ...materializationConfigWarnings({
             declarations: this.queryMetadataDeclarations(),
             effectiveMerges: this.queryMetadataEffectiveMerges(),
@@ -4910,6 +5021,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             leaveOut(`is not this package's table: ${mismatch}`);
             continue;
          }
+         // Built for another definition than the one at its key (a host
+         // filed the pre-edit table under the source's new address): Malloy
+         // would substitute it by its key alone, and a `#@ persist` leg read
+         // its old rows as current. Every manifest a package compiles or
+         // serves over is quoted here first, so none holds it.
+         const moved = addressMoved(sourceEntityId, entry);
+         if (moved !== undefined) {
+            recordSourceDeclined("address_moved");
+            leaveOut(`is not this package's table: ${moved}`);
+            continue;
+         }
          if (!connectionName) {
             leaveOut(
                "names no connection, and the build plan has no source at its " +
@@ -5001,8 +5123,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // load (a bind before that load commits), whose deadline bounds it and
       // which commits it.
       const ownLoad = packageLoadSignal() === undefined;
-      return withPackageLoadDeadline(this.packageName, () =>
-         this.reloadAllModelsBounded(entries, options, ownLoad),
+      // A rebind that compiles nothing dispatches no worker job, so no
+      // worker would start its clock: it counts from its own start.
+      const rebindOnly =
+         options.ifChanged === true &&
+         this.isCompiledFor(Package.compileKeyOf(entries));
+      return withPackageLoadDeadline(
+         this.packageName,
+         () => this.reloadAllModelsBounded(entries, options, ownLoad),
+         rebindOnly ? { startedAt: performance.now() } : {},
       );
    }
 
@@ -5161,6 +5290,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // Nothing has changed yet: a cancelled reload stops here, and one that
       // passes installs.
       commit();
+      // The extract binding the new models compiled under serves with them,
+      // and only with them: a reload stopped before here, or one that binds
+      // over the models served (bindOverGatedModels), keeps the binding the
+      // served models were compiled under.
+      adoptOutcomeExtracts(outcome);
       this.models = nextModels;
       // A kept model was hydrated under the policy being replaced.
       this.modelPolicy.handOffTo(nextModelPolicy);
@@ -5199,6 +5333,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          });
          this.inputFindings = [
             ...stillRefused,
+            // The inputs the contract left out still compile live: the
+            // bind's check never covered them either.
+            ...(this.skippedInputsFinding ? [this.skippedInputsFinding] : []),
             ...outcome.inputs.findings.map((draft) =>
                finishFinding(
                   draft,
@@ -5843,6 +5980,39 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       } catch {
          return undefined;
       }
+   }
+
+   /**
+    * The version-relative paths of the files `modelPath` imports, directly,
+    * in the order it names them; empty when it imports none (or is not a
+    * model here). A model read's `imports`.
+    */
+   public importedModelPaths(modelPath: string): string[] {
+      const imports = this.models.get(modelPath)?.getModelDef()?.imports;
+      if (!imports?.length) return [];
+      const paths = new Set<string>();
+      for (const imported of imports) {
+         // Its path under the package, as a model of the package is keyed (a
+         // file that did not compile included), never a path outside it.
+         try {
+            const relative = path.relative(
+               this.packagePath,
+               fileURLToPath(imported.importURL),
+            );
+            // Outside the package: `..` itself or `..` and a separator (a
+            // file named `..notes.malloy` at the root is inside).
+            if (
+               relative &&
+               relative !== ".." &&
+               !relative.startsWith(`..${path.sep}`) &&
+               !path.isAbsolute(relative)
+            )
+               paths.add(relative.split(path.sep).join("/"));
+         } catch {
+            // Not a file URL: nothing under the package to name.
+         }
+      }
+      return [...paths];
    }
 
    /** Each `.malloy` / `.malloynb` in the package by the file URL an import names it with. */

@@ -4762,13 +4762,57 @@
   },
   {
     "text": "source: s is t /* never closed\nsource: u is s\nrun: s -> v",
-    "view": null,
-    "query": null
+    "view": {
+      "source": "s",
+      "view": "v",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "closed",
+        "is",
+        "never",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u"
+      ]
+    },
+    "query": {
+      "query": "s",
+      "refined": false,
+      "laterStages": 1,
+      "otherNames": [
+        "closed",
+        "is",
+        "never",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u",
+        "v"
+      ]
+    }
   },
   {
     "text": "source: s is t /* never closed\nsource: u is s\nrun: q",
     "view": null,
-    "query": null
+    "query": {
+      "query": "q",
+      "refined": false,
+      "laterStages": 0,
+      "otherNames": [
+        "closed",
+        "is",
+        "never",
+        "run",
+        "s",
+        "source",
+        "t",
+        "u"
+      ]
+    }
   },
   {
     "text": "#(doc) a doc\n# label\nsource: s is t\n## model\nsource: u is s",

@@ -34,6 +34,7 @@ import {
    onShutdownBegin,
    registerSignalHandlers,
    whenListening,
+   setCatalogReachableProbe,
    setMemoryStuckProbe,
    type StoreCloser,
 } from "./health";
@@ -424,6 +425,9 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    memoryGovernor?.start();
    environmentStore.setMemoryGovernor(memoryGovernor);
    setMemoryStuckProbe(memoryGovernor ? () => memoryGovernor.isStuck() : null);
+   setCatalogReachableProbe(() =>
+      environmentStore.storageManager.catalogReachable(),
+   );
    observePackageStates(environmentStore);
    observeDuckDBAbandonedInstances(abandonedDuckDBInstanceCount);
    observeDuckDBInstances(openDuckDBInstancesByOwner);
@@ -550,6 +554,16 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             ),
          );
       },
+   );
+   // An unarchive first re-checks the destination tables the version's kept
+   // runs name: a host may have dropped one while it was archived.
+   environmentStore.setVersionUnarchivedHook(
+      (environment, packageName, versionId) =>
+         materializationService.reclaimer.recheckUnarchivedVersion(
+            environment,
+            packageName,
+            versionId,
+         ),
    );
    // A publish of a version id a delete freed first reclaims what the deleted
    // version still owes, if that delete's cleanup has not run yet.

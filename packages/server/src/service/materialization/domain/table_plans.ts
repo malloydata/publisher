@@ -18,6 +18,7 @@
  * Pure.
  */
 
+import type { BaseChainHop } from "./freshness_facts";
 import { parseSourceID } from "../../source_identity";
 import { contractKeyName } from "./column_contract";
 import type { KeyTypeProbeSides } from "./key_type_probe";
@@ -980,6 +981,13 @@ interface TablePlanFacts {
     * (`deriveContract`). Held in memory with the plan, never on the wire.
     */
    columnOrigins?: ReadonlyMap<string, UpstreamColumn>;
+   /**
+    * The planned source's base chain, hop by hop, read from its own
+    * definition at plan: what the freshness checks classify a reader's
+    * links by (plan/freshness_facts.ts). Absent when it has no base or its
+    * definition could not be read.
+    */
+   baseChain?: readonly BaseChainHop[];
    /**
     * Why the plan found this table cannot be built over its upstreams'
     * tables, as it must be (a downstream is never built by recomputing its

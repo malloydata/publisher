@@ -99,7 +99,10 @@ unless it asks for the `canary` tag or names an exact prerelease version.
 Publisher versions as `0.MINOR.PATCH`. **A minor is a breaking release; everything else is a
 patch**, features included. npm's caret already reads 0.x that way: `^0.19.0` means
 `>=0.19.0 <0.20.0`, so a range, Dependabot, Renovate and the Docker tag `:0.19` all mean "no
-breaking changes" with nothing extra to configure.
+breaking changes" with nothing extra to configure. The one exception is a narrow breaking fix a
+maintainer ships in a patch because hosts need it promptly
+([below](#what-counts-as-breaking)): it is marked `[breaking]` in the release notes and has its
+own `(x.y.z)` row in the minor's upgrade guide, so read each patch's notes before taking it.
 
 1.0 is a milestone, not a schedule: it comes when the maintainers commit to Publisher's REST, MCP and
 configuration surfaces as stable. From 1.0 on, the scheme becomes standard semver, with features in
@@ -348,6 +351,16 @@ changing anything:
   key or environment variable is removed or renamed, or changes meaning.
 - A default changes, for a config key, a request parameter, an SDK component prop, or a tool argument.
 - A status code changes for a request that was succeeding.
+- A failure changes how it is reported: the HTTP status or the `reason` of an existing error changes,
+  or a reason stops being sent. Hosts and routers branch on both. In 0.25, folding
+  `EXTRACT_EXPIRED`, `EXTRACT_AWAITING_BUILD` and `EXTRACT_REFUSED` into `409 SOURCE_REFUSED` was
+  breaking, and so is answering a package-load timeout `504 PACKAGE_LOAD_TIMEOUT` where it answered
+  `503 ADMISSION_REFUSED` (#2473, shipped in the 0.25.1 patch; see below). A new `reason` for a new condition, or a `reason` added to an
+  error that had none, is not breaking. Nor is a status corrected to the one the docs already
+  promised (a `500` that the docs said answers `400`): that is a fix, below.
+- A response field is removed, even one documented as optional, and even from an error or a
+  `/status` problem entry: a client that read it gets nothing and no error. 0.25 removed
+  `loadErrors[].sources` from `/status` this way.
 - The minimum Node.js version rises.
 
 Not breaking: additions, new warnings, new optional fields, a fix that makes behavior match what
@@ -357,14 +370,20 @@ Experimental surfaces can change in any release; that is what the label is for.
 ### Landing a breaking change
 
 A breaking change is a PR into `main` with a `!` title and a changeset whose note is the migration
-step: what stops working, and what to do instead. The next release is a minor, with the break
-first in its notes. Split anything in the PR that is not breaking, such as a fix or an additive field,
+step: what stops working, and what to do instead. By default the next release is a minor, with the
+break first in its notes.
+
+A maintainer may ship a narrow breaking fix in a **patch** when hosts need it promptly. Its
+changeset is still marked `[breaking]`, and the change gets a row, marked `(x.y.z)` with the patch's
+version, in the upgrade guide of the minor it belongs to. 0.25.1 is the example: it shipped such
+fixes, each with a `(0.25.1)` section or row in `docs/upgrading-to-0.25.md`. Split anything in the PR that is not breaking, such as a fix or an additive field,
 into its own PR, so it ships as a patch and is not read as part of the break.
 
 ### Fixes for older versions
 
 **Within a line, the fix is to upgrade.** A user on 0.19.2 when 0.19.6 is current gets the fix by
-moving to 0.19.6, which breaks nothing 0.19.2 relied on. `main` releases on a schedule, so a fix
+moving to 0.19.6, which breaks nothing 0.19.2 relied on, except a narrow breaking fix a patch
+marks `[breaking]` (see its release notes). `main` releases on a schedule, so a fix
 always ships from `main`.
 
 **Only the current line is supported.** A breaking release can follow any day, so the fix for an
@@ -518,8 +537,10 @@ Docker Hub under its own number, and the image's tag for a bad minor line (`0.20
 of what shipped.
 
 **A gate keeps failing for reasons that are not the code.**
-Re-run the gate run; the newest mark on a commit wins. A runner outage on macOS or Windows holds
-releases until it ends. If a fix cannot wait, a repository admin can release past the gates: run the
+Re-run the gate run; the newest mark on a commit wins. A run takes seven hosted runners, two of them
+macOS, whose capacity is the scarcer: a macOS job that waits too long for one is cancelled ("The job
+was not acquired by Runner of type hosted"), which fails the run. A runner outage on macOS or Windows
+holds releases until it ends. If a fix cannot wait, a repository admin can release past the gates: run the
 `Release` workflow with the task `release` and `skip_gates` checked. It releases `main`'s newest
 commit without its gate marks, and the release notes say so and name who started it. Everything
 else runs as always: the hold, staging, signing, the record. Anyone else's `skip_gates` run fails,

@@ -108,6 +108,16 @@ export function packageLoadSignal(): AbortSignal | undefined {
 }
 
 /**
+ * When the load the current call runs in must end, as epoch ms (`Date.now()`
+ * time), or undefined outside a load or before its deadline is armed: how
+ * long a catalog read the session broker turned away may keep retrying.
+ */
+export function packageLoadDeadlineEpochMs(): number | undefined {
+   const at = activeLoad()?.deadlineAt;
+   return at === undefined ? undefined : Date.now() + (at - performance.now());
+}
+
+/**
  * What the pool calls when a worker takes the current load's job, from the
  * dispatch's own async context: the load enters `compiling`, a load nobody
  * waits on starts its deadline now, and it returns when the deadline passes
@@ -220,7 +230,8 @@ export async function withPackageLoadDeadline<T>(
       if (
          controller.signal.aborted &&
          !load.committed &&
-         load.failure !== error
+         load.failure !== error &&
+         !namesWhatStays(error, controller.signal.reason)
       ) {
          throw controller.signal.reason;
       }
@@ -229,6 +240,20 @@ export async function withPackageLoadDeadline<T>(
       load.settled = true;
       load.disarm();
    }
+}
+
+/**
+ * Whether `error` is the load's own timeout with what it leaves behind named
+ * (a stored contract, say), which the bare timeout the abort carried would
+ * lose.
+ */
+function namesWhatStays(error: unknown, reason: unknown): boolean {
+   return (
+      error instanceof PackageLoadTimeoutError &&
+      reason instanceof PackageLoadTimeoutError &&
+      error.retained !== undefined &&
+      reason.retained === undefined
+   );
 }
 
 /**

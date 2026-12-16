@@ -68,7 +68,7 @@ export function versionManifestRequest(value: unknown): ManifestRequest {
       location,
       preread: {
          location,
-         read: (signal) => fetchManifestEntries(sent, signal),
+         read: (options) => fetchManifestEntries(sent, options),
       },
    };
 }

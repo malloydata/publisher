@@ -35,6 +35,7 @@
  * fail-closed deny.
  */
 
+import type { IndexFreshnessFact } from "../service/materialization/domain/freshness_facts";
 import type { CheckFile, VersionContract } from "../service/inputs/contract";
 import type { FindingDraft } from "../service/inputs/binding_check";
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
@@ -131,8 +132,10 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  * 19: a version's input contracts: `LoadPackageRequest.inputs`,
  * `LoadPackageResult.inputs` and `UpstreamSchemasRequest.current`
  * (docs/inputs.md).
+ *
+ * 20: `LoadPackageResult.indexFreshness`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 19;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 20;
 
 /**
  * What a load does about a published version's input contracts
@@ -545,6 +548,14 @@ export interface LoadPackageResult {
     * thread walks any source it lacks.
     */
    indexReach?: WorkerIndexReach;
+   /**
+    * Each `#(index)` dimension the compiled models declare, with its
+    * freshness keys and whether its source has a stored table, for the
+    * freshness checks a package compile runs (`indexFreshnessFactsOf`),
+    * walked here rather than on the main thread. Absent when the worker
+    * derived no build plan.
+    */
+   indexFreshness?: IndexFreshnessFact[];
    /**
     * Set for a `refuseInvalidAnnotations` job the load gate refuses, with
     * `models` empty: what the main thread fails the load with.

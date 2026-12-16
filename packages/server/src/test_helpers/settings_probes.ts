@@ -46,6 +46,7 @@ import {
    isDuckDBMemoryLimitDisabled,
    isDuckdbSetupSqlAllowed,
    isMcpIncludeHiddenFilesAndSources,
+   isRestIncludeHiddenFilesAndSources,
    isPackageInlineFieldsEnabled,
    isPublisherConfigFrozen,
    schemaEmbeddingEnabled,
@@ -128,6 +129,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "mcp.configFileEnabled": () => mcpConfigEnabled(),
    "mcp.includeHiddenFilesAndSources": () =>
       isMcpIncludeHiddenFilesAndSources(),
+   "rest.includeHiddenFilesAndSources": () =>
+      isRestIncludeHiddenFilesAndSources(),
    "mcp.trace": () => settings.get("mcp.trace") === "retrieval",
    "mcp.appOrigin": () => reportAppOrigin(),
 
@@ -214,6 +217,9 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       return getDuckDBBulkDeallocationFlushThreshold();
    },
    "store.onUnusable": () => settings.get("store.onUnusable"),
+   "store.backend": () => settings.get("store.backend"),
+   // As EnvironmentStore reads it: blank keeps the catalog in publisher.db.
+   "store.postgresUrl": () => settings.get("store.postgresUrl") || undefined,
    "duckdb.tempDirectory": () => {
       assertDuckDBResourceConfig();
       return getDuckDBTempDirectory();

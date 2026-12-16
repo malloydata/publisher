@@ -234,7 +234,7 @@ describe("fetchManifestEntries over https", () => {
       };
       try {
          const pending = failure(
-            fetchManifestEntries(SIGNED, controller.signal),
+            fetchManifestEntries(SIGNED, { signal: controller.signal }),
          );
          controller.abort();
          const error = await pending;

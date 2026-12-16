@@ -3,6 +3,7 @@
 
 import { describe, expect, it, spyOn } from "bun:test";
 import * as metrics from "./metrics";
+import { logger } from "../../logger";
 import {
    ConnectionPoolExhaustedError,
    SessionLoginTimeoutError,
@@ -22,7 +23,7 @@ import {
    SessionsCapTooSmallError,
    type SessionDriver,
 } from "./broker";
-import { laneAdmits, laneLimits } from "./lanes";
+import { laneAdmits, laneLimits, probeAdmits } from "./lanes";
 import { type Lane, withSessionScope } from "./scope";
 import { withCancelRecord } from "../statement_cancel";
 
@@ -111,9 +112,11 @@ function member(
       name?: string;
       sessionLimit?: number;
       reuse?: boolean;
+      probe?: boolean;
    } = {},
 ) {
    return broker.register<FakeSession>({
+      ...(extra.probe ? { probe: true as const } : {}),
       databaseKey: extra.db ?? "db1",
       groupKey: extra.group ?? "g1",
       connectionName: extra.name ?? "pg",
@@ -2039,5 +2042,307 @@ describe("SessionBroker", () => {
       expect(lease.session.id).toBe(held.session.id);
       lease.release();
       await m.close();
+   });
+});
+
+describe("connection test probes", () => {
+   /** Two catalog reads holding the metadata lane at a cap of 4, as the service's log showed. */
+   async function saturatedMetadata(perDatabase: number) {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits({ perDatabase, waitMs: 60 }));
+      const live = member(broker, f.driver);
+      const reads = [
+         await live.acquire("metadata", "schema"),
+         await live.acquire("metadata", "schema"),
+      ];
+      const probe = member(broker, f.driver, {
+         name: "probe",
+         group: "probe:1",
+         reuse: false,
+         probe: true,
+      });
+      return { live, reads, probe };
+   }
+
+   it("admits a probe beside the lane's ceiling and catalog limit, a free session under the cap", () => {
+      // Cap 4: metadata's ceiling is 2 and both are held; the probe takes
+      // the session past it, leaving direct queries one of their floor.
+      expect(
+         laneAdmits("metadata", 1, 4, { query: 0, metadata: 2, build: 0 }),
+      ).toBe(false);
+      expect(probeAdmits(1, 4, { query: 0, metadata: 2, build: 0 })).toBe(true);
+      // Never the last direct-query slot of a floor, never past the cap.
+      expect(probeAdmits(1, 4, { query: 0, metadata: 3, build: 0 })).toBe(
+         false,
+      );
+      expect(probeAdmits(1, 2, { query: 0, metadata: 2, build: 0 })).toBe(
+         false,
+      );
+      expect(probeAdmits(1, 2, { query: 0, metadata: 1, build: 0 })).toBe(true);
+   });
+
+   it("serves a connection test at once while two catalog reads hold the metadata lane", async () => {
+      const { live, reads, probe } = await saturatedMetadata(4);
+      // A third catalog read waits behind them; the probe passes it.
+      let third = false;
+      const queuedRead = live.acquire("metadata", "schema").then((l) => {
+         third = true;
+         return l;
+      });
+      const lease = await probe.acquire("metadata", "test");
+      expect(lease).toBeDefined();
+      expect(third).toBe(false);
+      lease.release();
+      await tick();
+      // The probe's session never counted as a catalog read's.
+      expect(third).toBe(false);
+      reads[0].release();
+      (await queuedRead).release();
+      reads[1].release();
+      live.close();
+      probe.close();
+   });
+
+   it("serves the probe when the metadata statement limit, not the lane's ceiling, binds", async () => {
+      // Cap 10: metadata's ceiling is 4, METADATA_STATEMENT_LIMIT is 2.
+      const { live, reads, probe } = await saturatedMetadata(10);
+      const lease = await probe.acquire("metadata", "test");
+      lease.release();
+      for (const r of reads) r.release();
+      live.close();
+      probe.close();
+   });
+
+   it("still holds a probe to the database's cap, and to its own allowance of one", async () => {
+      const cap = await saturatedMetadata(2);
+      const err = (await cap.probe
+         .acquire("metadata", "test")
+         .catch((e) => e)) as ConnectionPoolExhaustedError;
+      expect(err).toBeInstanceOf(ConnectionPoolExhaustedError);
+      expect(err.pool?.cause).toBe("cap");
+      for (const r of cap.reads) r.release();
+      cap.live.close();
+      cap.probe.close();
+
+      const allowance = await saturatedMetadata(10);
+      const first = await allowance.probe.acquire("metadata", "test");
+      const second = (await allowance.probe
+         .acquire("metadata", "test")
+         .catch((e) => e)) as ConnectionPoolExhaustedError;
+      expect(second.pool?.cause).toBe("statements");
+      first.release();
+      for (const r of allowance.reads) r.release();
+      allowance.live.close();
+      allowance.probe.close();
+   });
+});
+
+describe("connection test probes beside catalog reads", () => {
+   function setup(overrides: Partial<BrokerLimits>) {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits({ waitMs: 60, ...overrides }));
+      const live = member(broker, f.driver);
+      const probe = member(broker, f.driver, {
+         name: "probe",
+         group: "probe:1",
+         reuse: false,
+         probe: true,
+      });
+      return { live, probe };
+   }
+   /** "served" (the lease given back at once), or the refusal's cause. */
+   const cause = (p: Promise<{ release: () => void }>) =>
+      p.then(
+         (lease) => (lease.release(), "served"),
+         (e: ConnectionPoolExhaustedError) => e.pool?.cause,
+      );
+
+   it("keeps the catalog lane's floor while a probe holds a session", async () => {
+      // Cap 4: query's floor 2, metadata's 1. A probe's session is not a
+      // catalog read's: queries still leave the catalog floor's slot.
+      const { live, probe } = setup({ perDatabase: 4 });
+      const test = await probe.acquire("metadata", "test");
+      const queries = [
+         await live.acquire("query", "q"),
+         await live.acquire("query", "q"),
+      ];
+      expect(await cause(live.acquire("query", "q"))).toBe("lane");
+      expect(await cause(live.acquire("metadata", "schema"))).toBe("served");
+      for (const q of queries) q.release();
+      test.release();
+      live.close();
+      probe.close();
+   });
+
+   it("leaves a direct query room to enter beside a probe and a build", () => {
+      // Cap 3, an in-warehouse build holds one session: a probe would leave
+      // the one free session that query admission keeps for the catalog
+      // floor, so no direct query could enter.
+      expect(probeAdmits(1, 3, { query: 0, metadata: 0, build: 1 })).toBe(
+         false,
+      );
+      expect(probeAdmits(1, 3, { query: 0, metadata: 0, build: 0 })).toBe(true);
+      // A direct query already holding a session needs nothing kept.
+      expect(probeAdmits(1, 3, { query: 1, metadata: 0, build: 1 })).toBe(true);
+   });
+
+   it("tells a probe at once in the breaker's cool-down, with the cool-down left", async () => {
+      let refuse = false;
+      const f = fakeDriver({ refuse: () => refuse });
+      const broker = new SessionBroker(
+         limits({ perDatabase: 5, waitMs: 2_000 }),
+         "throw",
+         undefined,
+         { breakerCooldownMs: 3_000 },
+      );
+      const live = member(broker, f.driver);
+      const held = [
+         await live.acquire("query", "q"),
+         await live.acquire("query", "q"),
+      ];
+      // A refused login lowers the cap below the sessions held.
+      refuse = true;
+      const pooled = member(broker, f.driver, { group: "g3", reuse: false });
+      await pooled.acquire("query", "q").catch(() => undefined);
+      const probe = member(broker, f.driver, {
+         name: "probe",
+         group: "probe:1",
+         reuse: false,
+         probe: true,
+      });
+      const started = performance.now();
+      const refused = (await probe
+         .acquire("metadata", "test")
+         .catch((e) => e)) as ConnectionPoolExhaustedError;
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(refused.pool?.cause).toBe("breaker");
+      expect(refused.retryAfterSeconds).toBe(3);
+      for (const l of held) l.release();
+      await live.close();
+      await pooled.close();
+      await probe.close();
+   });
+
+   it("gives a freed session to an older catalog read that may take it before a newer probe", async () => {
+      // Cap 2: no floors. Two queries fill it; a catalog read, then a test,
+      // wait for the cap.
+      const { live, probe } = setup({ perDatabase: 2, waitMs: 2_000 });
+      const queries = [
+         await live.acquire("query", "q"),
+         await live.acquire("query", "q"),
+      ];
+      const order: string[] = [];
+      const read = live.acquire("metadata", "schema").then((l) => {
+         order.push("read");
+         return l;
+      });
+      await tick();
+      const test = probe.acquire("metadata", "test").then((l) => {
+         order.push("test");
+         return l;
+      });
+      await tick();
+      // Destroyed, not reset: either waiter could log in to its slot.
+      queries[0].release(true);
+      (await read).release();
+      (await test).release();
+      expect(order).toEqual(["read", "test"]);
+      queries[1].release();
+      live.close();
+      probe.close();
+   });
+
+   it("bounds catalog reads' queue by catalog waiters, and probes' by probes", async () => {
+      const { live, probe } = setup({ perDatabase: 4, queueMax: 1 });
+      const reads = [
+         await live.acquire("metadata", "schema"),
+         await live.acquire("metadata", "schema"),
+      ];
+      const test = await probe.acquire("metadata", "test");
+      // One probe waits for the allowance: it does not fill the catalog queue.
+      const waitingProbe = cause(probe.acquire("metadata", "test"));
+      const waitingRead = cause(live.acquire("metadata", "schema"));
+      // A second of each kind finds its own kind's queue full.
+      expect(await cause(live.acquire("metadata", "schema"))).toBe(
+         "queue_full",
+      );
+      expect(await cause(probe.acquire("metadata", "test"))).toBe("queue_full");
+      test.release();
+      expect(await waitingProbe).toBe("served");
+      reads[0].release();
+      expect(await waitingRead).toBe("served");
+      reads[1].release();
+      live.close();
+      probe.close();
+   });
+});
+
+describe("the exhaustion log", () => {
+   type Line = {
+      holders: Record<string, unknown>[];
+      holdersNotListed?: number;
+   };
+   /** The holders the next refusal on `m` logs, and the refusal. */
+   async function refusedLine(m: ReturnType<typeof member>) {
+      const warn = spyOn(logger, "warn");
+      try {
+         const err = (await m
+            .acquire("query", "query")
+            .catch((e) => e)) as ConnectionPoolExhaustedError;
+         const calls = warn.mock.calls as unknown as [string, Line][];
+         const line = calls.find(
+            ([message]) => message === "Database sessions exhausted",
+         )![1];
+         return { err, line };
+      } finally {
+         warn.mockRestore();
+      }
+   }
+
+   it("names who holds the database's sessions, oldest first, never in the 503's pool", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits({ perDatabase: 2, waitMs: 40 }));
+      const m = member(broker, f.driver);
+      const duck = member(broker, f.driver, { group: "g2", name: "duck" });
+      const read = await m.acquire("metadata", "schema");
+      await tick();
+      const release = await duck.reserve("query", 1, "attach");
+      const { err, line } = await refusedLine(m);
+      expect(err).toBeInstanceOf(ConnectionPoolExhaustedError);
+      expect(err.pool).not.toHaveProperty("holders");
+      expect(JSON.stringify(err.pool)).not.toContain("schema");
+      expect(line.holders).toEqual([
+         {
+            lane: "metadata",
+            path: "schema",
+            connection: "pg",
+            ageMs: expect.any(Number),
+         },
+         {
+            lane: "query",
+            path: "attach",
+            connection: "duck",
+            ageMs: expect.any(Number),
+            reservation: true,
+         },
+      ]);
+      expect(line.holders[0].ageMs as number).toBeGreaterThan(
+         line.holders[1].ageMs as number,
+      );
+      expect(line.holdersNotListed).toBeUndefined();
+
+      // Given back, a session leaves the list.
+      read.release();
+      release();
+      await tick();
+      const held = [
+         await m.acquire("query", "query"),
+         await m.acquire("query", "query"),
+      ];
+      const again = await refusedLine(m);
+      expect(again.line.holders.map((h) => h.path)).toEqual(["query", "query"]);
+      for (const l of held) l.release();
+      m.close();
+      duck.close();
    });
 });

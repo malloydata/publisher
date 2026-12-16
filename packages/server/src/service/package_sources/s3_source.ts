@@ -93,45 +93,42 @@ export class S3PackageSource implements PackageSource {
       if (!objects.Contents || objects.Contents.length === 0) {
          throw nothingAt(s3Path);
       }
-      // Every file's task settles before a failure is answered (see
+      // Every file's directory work settles before a failure is answered,
+      // and the first failure aborts the others' requests (see
       // settledOrThrow).
-      await settledOrThrow(
-         objects.Contents.map(async (object) => {
-            const key = object.Key;
-            if (!key) {
-               return;
-            }
-            // Strip a leading `/`, as for GCS.
-            const relativeFilePath = key
-               .replace(prefix, "")
-               .replace(/^\/+/, "");
-            if (!relativeFilePath || relativeFilePath.endsWith("/")) {
-               return;
-            }
-            const absoluteFilePath = safeJoinUnderRoot(
-               absoluteDirPath,
-               relativeFilePath,
-            );
-            await fs.promises.mkdir(path.dirname(absoluteFilePath), {
-               recursive: true,
-            });
-            const command = new GetObjectCommand({
-               Bucket: bucketName,
-               Key: key,
-            });
-            // Before the request: a cancel during the mkdir above starts no
-            // credential lookup or request.
-            signal?.throwIfAborted();
-            const item = await unlessAborted(
-               s3Client.send(command, abort),
-               signal,
-            ).catch(failed);
-            if (!item.Body) {
-               return;
-            }
-            await writeBody(item.Body, absoluteFilePath).catch(failed);
-         }),
-      );
+      await settledOrThrow(objects.Contents, signal, async (object, group) => {
+         const key = object.Key;
+         if (!key) {
+            return;
+         }
+         // Strip a leading `/`, as for GCS.
+         const relativeFilePath = key.replace(prefix, "").replace(/^\/+/, "");
+         if (!relativeFilePath || relativeFilePath.endsWith("/")) {
+            return;
+         }
+         const absoluteFilePath = safeJoinUnderRoot(
+            absoluteDirPath,
+            relativeFilePath,
+         );
+         await fs.promises.mkdir(path.dirname(absoluteFilePath), {
+            recursive: true,
+         });
+         const command = new GetObjectCommand({
+            Bucket: bucketName,
+            Key: key,
+         });
+         // Before the request: a cancel during the mkdir above starts no
+         // credential lookup or request.
+         group.throwIfAborted();
+         const item = await unlessAborted(
+            s3Client.send(command, { abortSignal: group }),
+            group,
+         ).catch(failed);
+         if (!item.Body) {
+            return;
+         }
+         await writeBody(item.Body, absoluteFilePath).catch(failed);
+      });
       logger.info(`Downloaded S3 directory ${s3Path} to ${absoluteDirPath}`);
    }
 }

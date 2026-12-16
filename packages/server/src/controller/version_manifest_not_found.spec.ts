@@ -193,7 +193,7 @@ describe("PUT …/versions/{v}/manifest answers what is missing", () => {
       }
    });
 
-   it("a refusal that names its own reason keeps it: an unreadable contract is CONTRACT_UNREADABLE, one outside the roots is INVALID_REQUEST", async () => {
+   it("a refusal that names its own reason keeps it: an unreadable contract is CONTRACT_UNREADABLE, one outside the roots is CONTRACT_LOCATION_NOT_ALLOWED", async () => {
       await publish("1.0.0");
       const missing = await put(ENV, PKG, "1.0.0", {
          contractLocation: path.join(root, "env", "no-such-contract.json"),
@@ -205,7 +205,7 @@ describe("PUT …/versions/{v}/manifest answers what is missing", () => {
          contractLocation: path.join(os.tmpdir(), "elsewhere.json"),
       });
       expect(outside.status).toBe(400);
-      expect(outside.body.reason).toBe("INVALID_REQUEST");
+      expect(outside.body.reason).toBe("CONTRACT_LOCATION_NOT_ALLOWED");
    });
 
    it("a version id that is no version keeps VERSION_ID_INVALID, and an unreadable manifest keeps MANIFEST_UNAVAILABLE", async () => {

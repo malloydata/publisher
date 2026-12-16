@@ -103,7 +103,7 @@ const KEPT: Record<string, number> = {
    // Not a note: a database's "not authorized" error text, and
    // credential-redaction patterns.
    "errors.ts": 1,
-   "redaction.ts": 1,
+   "redaction.ts": 2,
    "relation_errors.ts": 3,
    // A fail-closed gate prefilter and the egress scrub, wider than the routes.
    "retrieval/model/catalog.ts": 1,
