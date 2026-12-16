@@ -45,7 +45,8 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   an unlabelled PR merge without them. The free plan runs at most five macOS jobs at a time
   across the organization and GitHub's macOS capacity is the scarcer (a macOS job that waits
   too long for a runner is cancelled: "The job was not acquired by Runner of type hosted"), so
-  macOS gets two jobs to Windows' five. The Windows shards are the long pole; the unit and
+  macOS gets two jobs to Windows' five. In a gate run that cancellation is retried, never passed:
+  `rerun-preempted.yml` reruns it (see *Publishing*). The Windows shards are the long pole; the unit and
   component shards are balanced by Linux's `shard-timings.json`, so refreshing it (below) is
   how to rebalance these too.
 
@@ -331,7 +332,13 @@ it is the merge base and not the tag.
 - **`release-gates.yml`** runs the gates: `cross-platform` calls `cross-platform-tests.yml` (macOS
   and Windows) and `main-thread` calls `main-thread-regression.yml`. Both check out `github.sha`, the
   commit the run started on, and **`mark`** marks that commit `publisher/cross-platform` and
-  `publisher/main-thread` with the result. A cancelled gate leaves no mark. It runs on a push to
+  `publisher/main-thread` with the result. A cancelled gate leaves no mark, and so does a gate whose
+  only failure is its roll-up over a cancelled job: a macOS job GitHub found no runner for never ran
+  a test. **`rerun-preempted.yml`** reruns such a run's failed and cancelled jobs, up to twice (one
+  shortage on 2026-12-15 outlasted the first rerun), and only while no other gate run on the branch
+  is queued or running: that run tests a newer commit, and the rerun would wait in the same group and
+  could push it out. The rerun's `mark` then marks the commit. A run with a test failure in it is
+  never rerun and is marked failed. It runs on a push to
   `main` that ships something or changes a test it runs (its `paths-ignore` is
   `scripts/release/paths.mjs`'s not-shipped list without the spec and `tests/` patterns) and on
   dispatch. Its workflow-level `concurrency` group (`release-gates-<ref>`,
@@ -437,7 +444,8 @@ them with `GITHUB_TOKEN`.
 The gates' `mark` judges a gate by its jobs, not by the called workflow's result: a called workflow
 whose macOS or Windows leg was skipped still reports success, so `publisher/cross-platform` is a
 success only when both `Platform:` jobs ran and passed. To take a platform out of the gate, drop its
-job name from that list.
+job name from that list. A gate that failed only because a job of it was cancelled (no runner) gets
+no mark rather than a failure: the commit was not tested, and the rerun marks it.
 
 | Context | Posted by | Means |
 |---|---|---|

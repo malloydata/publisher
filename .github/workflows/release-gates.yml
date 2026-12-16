@@ -91,7 +91,11 @@ jobs:
       # The gates tested github.sha, the commit this run started on. A gate is a
       # success only when its own jobs ran and passed: a called workflow whose
       # legs were skipped also reports success. A gate that was cancelled says
-      # nothing about the commit, so it leaves no mark.
+      # nothing about the commit, so it leaves no mark. Nor does a gate whose
+      # only failure is its roll-up over a cancelled job: that is a macOS job
+      # GitHub found no runner for ("The job was not acquired by Runner of
+      # type hosted"), which never ran a test. rerun-preempted.yml reruns it,
+      # and the rerun marks the commit.
       - name: Mark the commit
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
@@ -101,14 +105,26 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          passed="$(GH_TOKEN="$RUN_TOKEN" gh api --paginate \
+          jobs="$(GH_TOKEN="$RUN_TOKEN" gh api --paginate \
             "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
-            --jq '.jobs[] | select(.conclusion == "success") | .name')"
-          verdict() {  # the gate's result, then the jobs that must each have passed
-            local result="$1"; shift
+            --jq '.jobs[] | "\(.conclusion)\t\(.name)"')"
+          passed="$(awk -F'\t' '$1 == "success" { print $2 }' <<<"$jobs")"
+          verdict() {  # the gate's result, its job-name prefix, then the jobs that must each have passed
+            local result="$1" prefix="$2"; shift 2
             case "$result" in
               success) ;;
-              failure) echo failure; return ;;
+              failure)
+                local failed cancelled
+                failed="$(awk -F'\t' -v p="$prefix" '$1 == "failure" && index($2, p) == 1 { print $2 }' <<<"$jobs" \
+                  | grep -vxF -f <(printf '%s\n' "$@") || true)"
+                cancelled="$(awk -F'\t' -v p="$prefix" '$1 == "cancelled" && index($2, p) == 1 { print $2 }' <<<"$jobs")"
+                if [ -z "$failed" ] && [ -n "$cancelled" ]; then
+                  echo "Cancelled, not failed: $cancelled" >&2
+                  echo none
+                else
+                  echo failure
+                fi
+                return ;;
               *) echo none; return ;;
             esac
             for name in "$@"; do
@@ -123,9 +139,9 @@ jobs:
           }
           # The roll-up passes only when every macOS and Windows job (the
           # client suites and each server shard) ran and passed.
-          mark publisher/cross-platform "$(verdict "$CROSS_PLATFORM" \
+          mark publisher/cross-platform "$(verdict "$CROSS_PLATFORM" "Gate (macOS, Windows) / " \
             "Gate (macOS, Windows) / Platform: (macOS, Windows)")"
-          mark publisher/main-thread "$(verdict "$MAIN_THREAD" \
+          mark publisher/main-thread "$(verdict "$MAIN_THREAD" "Gate (main thread) / " \
             "Gate (main thread) / main-thread regression")"
 
   preview:
