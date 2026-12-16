@@ -50,7 +50,7 @@ source that cannot be built never omits its siblings.
 There is **no runtime switch** (D3). The v1-to-v2 comparison runs only in CI and in the service's
 conformance job:
 
-- the required `--plan-diff` on the service PR that bumps `publisher_version`;
+- the required `--plan-diff` on the managed host's PR that bumps `publisher_version`;
 - a `publisher_ref` dispatch input for shadowing candidates;
 - the daily job on Publisher `main` as the early warning.
 
@@ -738,7 +738,7 @@ each fixture with a base and a candidate Publisher.
 **The bases for the flip.** No released Publisher carries `--plan-snapshot` before the flip, so the
 flip's bump PR diffs against two bases:
 
-- **A `main` commit.** Credible's service#8131 reads `.github/publisher-plan-diff-base`, a file
+- **A `main` commit.** The managed host's plan-diff check reads `.github/publisher-plan-diff-base`, a file
   holding one line: a 40-hex SHA. That commit is a `main` commit after #2078 merges and before the
   flip lands.
 - **The pinned release tag, with `--plan-snapshot` cherry-picked onto it.** The `main` base alone
@@ -839,7 +839,7 @@ therefore checked for equal answers, not only equal plans.
 
 **Where it runs** (settled by Credible):
 
-- **The gate is the bump PR.** The plan-diff runs in the service PR that bumps `publisher_version`
+- **The gate is the bump PR.** The plan-diff runs in the managed host's PR that bumps `publisher_version`
   in `infrastructure/malloy-versions.json`. The base is the version being replaced and the candidate
   is the new one, so it runs exactly the release under test. It is required on every PR that touches
   that file.
@@ -869,7 +869,7 @@ refusal, and phase 2.
    - the conformance runner's `--plan-diff` and `--plan-snapshot` (the interface above).
 
    On the service side: the required bump-PR check, the `publisher_ref` input and
-   `.github/publisher-plan-diff-base` (service#8131).
+   `.github/publisher-plan-diff-base` (the managed host's plan-diff check).
 
 1. **★ `StoredParent`, the persist companion generator, and two baselines.** `chainVerdict` and the
    cross-file walk take `StoredParent` (3.3); with no persist parent planned yet, this changes
