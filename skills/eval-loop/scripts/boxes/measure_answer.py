@@ -1350,7 +1350,12 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                                       # sources' docs: an entity there has
                                       # reached the answerer without being
                                       # a ranked entity (score_retrieval)
-                                      "docTokens": doc_tokens(payload or {})}})
+                                      "docTokens": doc_tokens(payload or {}),
+                                      # each source card with the joins it
+                                      # lists: Score reads a field on a
+                                      # joined source's own card by them
+                                      # (measure_rules.cards_of)
+                                      "cards": measure_rules.cards_of(payload or {})}})
 
     res = next((e for e in reversed(events) if e.get("type") == "result"), {})
     usage = res.get("usage") or {}

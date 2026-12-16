@@ -79,6 +79,8 @@ def calls_of(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     order, how the server ranked it, and whether its response was recorded.
     A call that errored returned nothing and is left out."""
     return [{"mode": search_rows.mode(e), "ids": list(((e.get("rankedSummary") or {}).get("entityIds")) or []),
+             # The joins each source's card listed (measure_rules.card_joins).
+             "joins": measure_rules.card_joins(e),
              "retrieval_mode": e.get("retrieval_mode"), "unmeasured": search_rows.unmeasured(e),
              # Who picked the fields of the answer, as the call says it (measure_rules.call_picked).
              "picked": measure_rules.call_picked(e),
@@ -103,15 +105,16 @@ def search_words(e: dict[str, Any]) -> str:
 
 
 def reading(events: list[dict[str, Any]], routes: dict[str, Any] | None,
-            guides: Iterable[str] = ()) -> dict[str, Any]:
+            guides: Iterable[str] = (), joins: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
     """ONE try's search reading, for the search check and the answer run
     alike: score_rules.search_outcome over the try's calls, with the words of
     the first search, and, when a later search or a listing was needed, the
     search that fell short just before it and the first fields it returned.
     `guides` are the field names of the guides an answerer fetched
-    (measure_answer.guide_tokens): a field no call returned may be named there."""
+    (measure_answer.guide_tokens): a field no call returned may be named there.
+    `joins` is what the model version says each join reads (score_rules.joins_of)."""
     calls = calls_of(events)
-    got = score_rules.search_outcome(calls, routes)
+    got = score_rules.search_outcome(calls, routes, joins)
     ranked = [(k, c) for k, c in enumerate(calls) if c["mode"] == score_rules.RANKED_CALL]
     docs = {d for c in calls for d in c["docs"]} | set(guides)
     out = {**got, "first_search": ranked[0][1]["searched"] if ranked else "", "fell_short": None,
@@ -155,16 +158,17 @@ def hazards(lacked: list[str], calls: list[dict[str, Any]], routes: dict[str, An
     return out
 
 
-def need_rows_of(events: list[dict[str, Any]], got: dict[str, Any]) -> list[dict[str, Any]]:
+def need_rows_of(events: list[dict[str, Any]], got: dict[str, Any],
+                 joins: dict[str, dict[str, str]] | None = None) -> list[dict[str, Any]]:
     """Each need of the route a try's reading names, as a `search_need` row: whether any call delivered
-    it, and which kind of call did first (score_rules.need_delivery)."""
+    it, which kind of call did first, and which card held it (score_rules.need_delivery)."""
     asked = {str(t.get("target_type") or "").lower() for e in events for t in search_rows.targets_of(e)}
     out = []
-    for d in score_rules.need_delivery(calls_of(events), got.get("needs") or []):
+    for d in score_rules.need_delivery(calls_of(events), got.get("needs") or [], joins):
         kind = score_rules.split_id(d["need"])[0]
         missing = d["delivery"] == "no_call"
         out.append({"need": d["need"], "kind": kind, "found": not missing,
-                    "delivery": "missing" if missing else d["delivery"],
+                    "delivery": "missing" if missing else d["delivery"], "found_on": d["found_on"],
                     "miss_reason": "never_asked" if missing and kind not in asked and kind != "field" else "",
                     "unmeasured": False})
     return out
@@ -177,9 +181,10 @@ def undecided(qid: str, why: str, error: str | None = None) -> dict[str, Any]:
 
 
 def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, Any] | None,
-            mode: str = "") -> dict[str, Any]:
+            mode: str = "", joins: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
     """`mode` is the Measurement's search mode: under one whose server picks the fields, a try an answer
-    was served unpicked for is not judged (measure_rules.unpicked)."""
+    was served unpicked for is not judged (measure_rules.unpicked). `joins` is what the model version
+    says each join reads (score_rules.joins_of)."""
     from boxes import measure_rules, measure_search
     qid = item["qid"]
     if measure_rules.skipped(item):
@@ -188,7 +193,8 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, 
         return undecided(qid, "the request failed", item["error"])
     if key is None:
         return undecided(qid, "no golden for this item")
-    tries = [{"run": t.get("run") or "", **reading(t.get("calls") or [], routes), "events": t.get("calls") or []}
+    tries = [{"run": t.get("run") or "", **reading(t.get("calls") or [], routes, joins=joins),
+              "events": t.get("calls") or []}
              for t in measure_search.tries(item)]
     for t in tries:
         if measure_rules.unpicked(mode, t.get("picked_by")):
@@ -197,7 +203,8 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, 
             t.update(unpicked=True, read_as=t["search_outcome"], search_outcome=UNDECIDED,
                      note=score_rules.UNPICKED_NOTE,
                      # Nothing it missed is read as a miss: no need row, no finding, comes of it.
-                     needs=[], missing=[], first_missing=[], by_listing=[], route=None, source="", rank=None,
+                     needs=[], missing=[], first_missing=[], by_listing=[], by_join=[], route=None, source="",
+                     rank=None,
                      fell_short=None)
     status = score_rules.question_search_outcome([t["search_outcome"] for t in tries])
     # The try that decides the status: the first with the worst search outcome (for an item not judged, the first not judged).
@@ -216,7 +223,11 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, 
                 "never": f"no call returned {', '.join(worst['missing'])} on {worst['source']}"}[status]
         why = f"{words['label']}: {said}" + (f" (try {worst['run']})" if len(tries) > 1 and status != "first_search"
                                            else "")
-    rows = need_rows_of(worst["events"], worst)
+        if worst.get("by_join"):
+            # Which way: these fields were on the own card of a source the route joins (score_rules.found_on).
+            why += ("; with " + ", ".join(score_rules.split_id(n)[2] for n in worst["by_join"])
+                    + " on the card of a source it joins")
+    rows = need_rows_of(worst["events"], worst, joins)
     said_by = {t["ranked_by"] for t in tries} - {""}
     picks = {t.get("picked_by") or "" for t in tries} - {""}
     return {"qid": qid, "status": status, "score": score_rules.search_outcome_score([t["search_outcome"] for t in tries]),
@@ -248,7 +259,12 @@ def try_counts(verdicts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def totals(verdicts: list[dict[str, Any]]) -> dict[str, Any]:
+# Whether Score had the model version's joins (score_rules.joins_of), as a Scorecard's `settings` total
+# says it. Compare refuses a pair that differs (compare_rules.SETTING_RULES).
+JOINS_KNOWN = {True: "known", False: "not_known"}
+
+
+def totals(verdicts: list[dict[str, Any]], settings: dict[str, Any] | None = None) -> dict[str, Any]:
     n = len(verdicts)
     count = {s: sum(1 for v in verdicts if v["status"] == s) for s in (*STATUSES, UNDECIDED)}
     judged = [v["score"] for v in verdicts if v["score"] is not None]
@@ -260,7 +276,8 @@ def totals(verdicts: list[dict[str, Any]]) -> dict[str, Any]:
             "tries": try_counts(verdicts),
             "ranked_by": "" if not said else said.pop() if len(said) == 1 else "mixed",
             "picked_by": "" if not picks else picks.pop() if len(picks) == 1 else "degraded",
-            **unpicked_totals(verdicts, sum(len(v.get("tries") or []) for v in verdicts))}
+            **unpicked_totals(verdicts, sum(len(v.get("tries") or []) for v in verdicts)),
+            **({"settings": dict(settings)} if settings else {})}
 
 
 def unpicked_totals(verdicts: list[dict[str, Any]], tries: int) -> dict[str, Any]:
@@ -281,12 +298,16 @@ def model_use(m: values.Measurement) -> dict[str, Any]:
 
 
 def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
-          by: values.Scorer | None = None, routes: values.Routes | None = None) -> values.Scorecard:
+          by: values.Scorer | None = None, routes: values.Routes | None = None,
+          joins: dict[str, dict[str, str]] | None = None) -> values.Scorecard:
     """One verdict per measured item, in the measurement's order: none is
     dropped. `routes` is Golden's Routes for the Measurement's Subject (None,
     or an item missing from it: no routes on this model version, undecided).
-    Each verdict carries its item's `split`, so the totals can say the
-    headline over the working questions."""
+    `joins` is what the Subject's model version says each join reads
+    (score_rules.joins_of over the fields Pin stored; None: not known, and
+    the Scorecard says so in its `settings` total). Each verdict carries its
+    item's `split`, so the totals can say the headline over the working
+    questions."""
     by = by or scorer()
     if m.instrument != INSTRUMENT:
         raise ValueError(f"Refused: this scorer is for the {INSTRUMENT} instrument, got a {m.instrument} "
@@ -297,13 +318,13 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
     by_qid = {x["qid"]: x for x in k.items}
     by_route = {x["qid"]: x for x in (routes.items if routes else [])}
     split = {x["qid"]: x.get("split") for x in workload.items}
-    verdicts = [{**verdict(it, by_qid.get(it["qid"]), by_route.get(it["qid"]), m.search_mode),
+    verdicts = [{**verdict(it, by_qid.get(it["qid"]), by_route.get(it["qid"]), m.search_mode, joins),
                  "split": split.get(it["qid"])} for it in m.items]
     return values.Scorecard(
         instrument=INSTRUMENT, measurement_id=m.id, golden_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
         statuses=list(STATUSES), items=values.stamp(verdicts, workload),
-        totals={**totals(verdicts), **model_use(m)}, at=ledger.now(),
+        totals={**totals(verdicts, {"joins": JOINS_KNOWN[joins is not None]}), **model_use(m)}, at=ledger.now(),
         scorer_id=by.id, items_version=workload.items_version, goldens_version=workload.goldens_version,
         routes_id=routes.id if routes else "")
 
@@ -344,7 +365,8 @@ def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Sco
     from boxes import pin
     return score(m, goldens(pathlib.Path(ctx["set"]), w.id), w, by,
                  st.routes(ctx["routes_id"]) if ctx.get("routes_id") else
-                 pin.routes_for(st, ctx.get("set"), w, m.subject_id))
+                 pin.routes_for(st, ctx.get("set"), w, m.subject_id),
+                 joins=score_rules.joins_of(st.fields_of_version(m.subject_id)))
 
 
 def sentences(t: dict[str, Any], working: bool = True) -> list[str]:
@@ -446,6 +468,8 @@ def try_row(t: dict[str, Any]) -> dict[str, Any]:
             "source": t.get("source") or "",
             "source_rank": t.get("rank"), "missing": ",".join(t.get("missing") or []),
             "first_missing": ",".join(t.get("first_missing") or []), "by_listing": ",".join(t.get("by_listing") or []),
+            # The needs held by the own card of a source the route joins (score_rules.found_on).
+            "by_join": ",".join(t.get("by_join") or []),
             "ranked_by": t.get("ranked_by") or "", "picked_by": t.get("picked_by") or "",
             "searches": t.get("searches"), "listings": t.get("listings"),
             "first_search": t.get("first_search") or "", "fell_short": short.get("searched") or "",
@@ -491,7 +515,7 @@ def _spec():
         context=lambda a: {"set": str(a.set) if a.set else None},
         context_of=lambda sc, w: {"set": w.set_dir, "routes_id": sc.routes_id}, score=score_cli, line=line,
         headline=("the search outcome score", "search_outcome_score"), keep_rule=keep_rule,
-        rest_totals=lambda vs, t: totals(vs), extra_rows=need_rows, columns=verdict_columns,
+        rest_totals=lambda vs, t: totals(vs, t.get("settings")), extra_rows=need_rows, columns=verdict_columns,
         diagnose="boxes.diagnose_search",
         # A question moved when its status did, or its score on the same status (compare.score_move). Two
         # statuses on which the try got no field (never, and no route) are not ranked against each other:

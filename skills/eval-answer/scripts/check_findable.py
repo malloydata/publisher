@@ -272,16 +272,44 @@ def notes(field: dict[str, Any]) -> list[str]:
             for a in field.get("annotations") or []]
 
 
-def field_rows(source: str, fields: list[Any], model_path: str, prefix: str = "") -> list[dict[str, Any]]:
+def join_sources(rest_url: str, environment: str, package: str) -> dict[tuple[str, str], str]:
+    """Which source each join reads: {(the source declaring the join, the join's name): the source it
+    reads}, from the server's entities route (`GET .../packages/{package}/entities`: a field of kind
+    `join` carries `join.sourceName`). The compiled model's own join field carries the joined source's
+    fields and not its name, so nothing else says it, and a join's name is not its source's
+    (`join_one: buyer is customers`). A join that reads no named source (a table read, a source declared
+    inside the join, a record column) is left out: it has no source of its own to return. {} when the
+    route cannot be read, which says nothing of any join."""
+    url = (f"{rest_url.rstrip('/')}/api/v0/environments/{urllib.parse.quote(environment)}/packages/"
+           f"{urllib.parse.quote(package)}/entities")
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url), timeout=30) as r:
+            models = json.loads(r.read())
+    except (urllib.error.URLError, OSError, ValueError):
+        return {}
+    out: dict[tuple[str, str], str] = {}
+    for m in models if isinstance(models, list) else []:
+        for f in (m.get("fields") if isinstance(m, dict) else None) or []:
+            join = f.get("join") if isinstance(f, dict) and f.get("kind") == "join" else None
+            if isinstance(join, dict) and join.get("sourceName") and not join.get("nested") \
+                    and f.get("source") and f.get("name"):
+                out.setdefault((f["source"], f["name"]), join["sourceName"])
+    return out
+
+
+def field_rows(source: str, fields: list[Any], model_path: str, prefix: str = "",
+               joins: dict[tuple[str, str], str] | None = None) -> list[dict[str, Any]]:
     """One row per dimension and measure, and per field a join reaches by its
-    dotted path, as get_context names it (`customers.customer_id`)."""
+    dotted path, as get_context names it (`customers.customer_id`). A field
+    reached through a join says which source its first join reads
+    (`joined_source`, from `joins`: `join_sources`), or "" when nothing says."""
     out = []
     for f in fields:
         if not (isinstance(f, dict) and f.get("name") and f.get("kind")):
             continue
         if f["kind"] == "join":
             out += field_rows(source, (f.get("schema") or {}).get("fields") or [], model_path,
-                              f"{prefix}{f['name']}.")
+                              f"{prefix}{f['name']}.", joins)
             continue
         n = notes(f)
         doc = doc_of(f)
@@ -290,7 +318,8 @@ def field_rows(source: str, fields: list[Any], model_path: str, prefix: str = ""
                     "kind": f["kind"], "described": any(DOC_NOTE.match(x) for x in n),
                     "indexed": f["kind"] == "dimension" and any(INDEX_NOTE.match(x) for x in n),
                     "doc": doc, "rule_sentences": " | ".join(s for s, _ in rules),
-                    "rule_words": ", ".join(dict.fromkeys(w for _, w in rules))})
+                    "rule_words": ", ".join(dict.fromkeys(w for _, w in rules)),
+                    "joined_source": (joins or {}).get((source, prefix.split(".", 1)[0]), "") if prefix else ""})
     return out
 
 
@@ -298,10 +327,11 @@ def field_facts(rest_url: str, environment: str, package: str,
                 model_path: str = "") -> list[dict[str, Any]] | None:
     """Every field of every source in the COMPILED model: its source, name and
     kind, whether it carries its own `#(doc)` line (`described`), and whether a
-    dimension is tagged `#(index)` (`indexed`). A source declared in several
-    model files is read once, from `model_path` when it declares it, else
-    from the first file the server lists. None when the server cannot be
-    reached.
+    dimension is tagged `#(index)` (`indexed`). A field reached through a join
+    also says which source that join reads (`joined_source`: `join_sources`).
+    A source declared in several model files is read once, from `model_path`
+    when it declares it, else from the first file the server lists. None when
+    the server cannot be reached.
 
     What it does not see: a doc a dimension inherits from the field it
     aliases, and a column description the database supplies. The server adds
@@ -309,13 +339,15 @@ def field_facts(rest_url: str, environment: str, package: str,
     docs = model_docs(rest_url, environment, package)
     if docs is None:
         return None
+    joins = join_sources(rest_url, environment, package)
     out: dict[tuple[str, str], dict[str, Any]] = {}
     for doc in sorted(docs, key=lambda d: d["path"] != model_path):
         for si in doc.get("sourceInfos") or []:
             info = json.loads(si) if isinstance(si, str) else si
             if not (isinstance(info, dict) and info.get("name")):
                 continue
-            for r in field_rows(info["name"], (info.get("schema") or {}).get("fields") or [], doc["path"]):
+            for r in field_rows(info["name"], (info.get("schema") or {}).get("fields") or [], doc["path"],
+                                joins=joins):
                 out.setdefault((r["source"], r["name"]), r)
     return list(out.values()) or None
 

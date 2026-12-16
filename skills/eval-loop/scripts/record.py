@@ -1255,7 +1255,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # words (exact, copy, alias, in_docs) are a converted record's.
         ("delivery", "varchar", ("first_search", "later_search", "listing", "exact", "copy", "alias", "in_docs",
                                  "missing", "")),
-        ("miss_reason", "varchar", search_rows.MISS_REASONS), ("unmeasured", "boolean", V)]),
+        ("miss_reason", "varchar", search_rows.MISS_REASONS), ("unmeasured", "boolean", V),
+        # Which card held the need (score_rules.FOUND_ON): the route's own source's, or the own card of a
+        # source the route joins, whose join the route's source's card listed. Empty when none did.
+        ("found_on", "varchar", (*score_rules.FOUND_ON, ""))]),
     # A Finding (boxes/diagnose_search.py): items that miss or are shaky on
     # one needed field for one cause, its eval-diagnose code and owner, and
     # per item what was searched and what came back instead, as JSON.
@@ -1352,7 +1355,12 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # as rules (check_findable.rule_sentences), joined by " | ", with the words that did it. With no
         # chat model configured a rule sentence is not embedded or keyword-indexed, so search cannot find
         # the field by it. With a model configured the model splits the doc and this does not say how.
-        ("doc", "varchar", V), ("rule_sentences", "varchar", V), ("rule_words", "varchar", V)]),
+        ("doc", "varchar", V), ("rule_sentences", "varchar", V), ("rule_words", "varchar", V),
+        # For a field reached through a join: the source its first join reads, as the server's entities
+        # route names it (check_findable.join_sources). Empty for a field of the source itself, and for a
+        # join that reads no named source. Score reads it to say a field on that source's own card was
+        # within reach (score_rules.joins_of).
+        ("joined_source", "varchar", V)]),
     # Each query an answer ran (ME1; boxes/measure_rules.query_record), keyed by its Measurement's run
     # and the question: what it entered and read, as the served model reports it (`known` False when the
     # server sent no report), whether it failed and its error, and whether it is the final query, whose
@@ -1404,6 +1412,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("search_outcome", "varchar", (*score_rules.SEARCH_STATUSES, score_rules.SEARCH_UNDECIDED)),
         ("route_seq", "integer", V), ("source", "varchar", V), ("source_rank", "integer", V),
         ("missing", "varchar", V), ("first_missing", "varchar", V), ("by_listing", "varchar", V),
+        # The needs held by the own card of a source the route joins (score_rules.found_on), joined by commas.
+        ("by_join", "varchar", V),
         ("ranked_by", "varchar", V), ("searches", "integer", V), ("listings", "integer", V),
         # The words of the first search; and, when a later search or a listing was needed, the search that
         # fell short just before it, the scope it was sent under and the first fields it returned.
@@ -1427,7 +1437,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("scorecard_id", "varchar", V), ("measurement_id", "varchar", V), ("workflow_run_id", "varchar", V),
         ("target", "varchar", V), ("qid", "varchar", V), ("source", "varchar", V), ("field", "varchar", V),
         ("delivery", "varchar", ("first_search", "later_search", "listing", "no_call")),
-        ("call_seq", "integer", V)]),
+        ("call_seq", "integer", V),
+        # Which card held the field when a call delivered it (score_rules.FOUND_ON).
+        ("found_on", "varchar", (*score_rules.FOUND_ON, ""))]),
     # The server's own trace of each ranked call a search check sent (boxes/measure_rules.trace_of): one
     # row per candidate of each target, in the server's fused rank order. `run_id`, `qid`, `attempt` and
     # `seq` name the call as its `tool_call` row does. `cosine` is the closeness of the target's words to
@@ -7922,19 +7934,11 @@ def reach_tries(a, store, m, sc, aimed: list[str]) -> dict[str, list[dict]]:
 
 
 def version_fields(store, subject_id: str, content_hash: str | None = None) -> list[dict] | None:
-    """The fields of a Subject's model version: those Pin stored for it, else those stored for another
-    Subject of the same content (an answer run's Subject and the search check's pin of the same model
-    are two Subjects, and the fields are stored once). None when no Subject of that content has any.
-    An edit that stands directly on the base stands on a run's Subject: read by its id alone, its
-    fields were missing, and every field of the edit read as one the edit added."""
-    got = store.subject_fields(subject_id)
-    if got:
-        return got
-    content = content_hash or next((r.get("content_hash") for r in store.rows("subject", subject_id=subject_id)), None)
-    if not content:
-        return None
-    return next((fs for fs in (store.subject_fields(r["subject_id"])
-                               for r in store.rows("subject", content_hash=content)) if fs), None)
+    """The fields of a Subject's model version (Store.fields_of_version): those Pin stored for it, else
+    those stored for another Subject of the same content. An edit that stands directly on the base stands
+    on a run's Subject: read by its id alone, its fields were missing, and every field of the edit read
+    as one the edit added."""
+    return store.fields_of_version(subject_id, content_hash)
 
 
 def then_out_of_reach(a, store, label: str):

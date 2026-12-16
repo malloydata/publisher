@@ -194,6 +194,10 @@ def forecast_refusal(base_measurement: str, cand_measurement: str, base_scorer: 
 # settings (the answerer, its turns and effort, the judge and its prompts) reach the keep rule, whose "one
 # change" fails when anything but the model moved (keep_answer.settings_moved).
 SETTING_RULES: dict[str, dict[str, tuple[str, str]]] = {
+    "search": {
+        "joins": ("refuse", "Score counts a field on a joined source's own card only when it has the model's "
+                            "joins, so the side read without them would show a gain or a loss no edit made"),
+    },
     "replay": {
         "cold": ("refuse", "a cold replay times the warehouse and a warm one may time its cache"),
         "as_of": ("refuse", "two replays cut off at different times read different rows"),
