@@ -203,6 +203,16 @@ describe("VersionService.publish", () => {
       expect(log).toEqual(["load sales@1.0.0", "retire unversioned sales"]);
    });
 
+   it("records a local source path as written, even one that holds `://`, which a restore fetches again", async () => {
+      const spelled = "/tmp/team://sales";
+      const result = await service().publish(
+         PKG,
+         copyFrom(source("v1", { version: "1.0.0" })),
+         { sourceLocation: spelled, promotion: "on-publish" },
+      );
+      expect(result.version.sourceLocation).toBe(spelled);
+   });
+
    it("moves an unversioned tree aside for the first version, and drops it once committed", async () => {
       fs.mkdirSync(path.join(envPath, PKG));
       fs.writeFileSync(path.join(envPath, PKG, "publisher.json"), "{}");

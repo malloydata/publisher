@@ -155,6 +155,25 @@ describe("changedFields", () => {
       ).toEqual(["location"]);
    });
 
+   it("tells two local paths that hold `://` apart, since redaction leaves a path as written", () => {
+      expect(
+         changedFields(
+            { location: "/tmp/team://returns" },
+            current,
+            "sales",
+            "/tmp/team://sales",
+         ),
+      ).toEqual(["location"]);
+      expect(
+         changedFields(
+            { location: "/tmp/team://sales" },
+            current,
+            "sales",
+            "/tmp/team://sales",
+         ),
+      ).toEqual([]);
+   });
+
    it("leaves the fields the PATCH applies to the PATCH", () => {
       expect(
          changed({ description: "new", manifestLocation: "gs://m/x.json" }),

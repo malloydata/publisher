@@ -858,6 +858,8 @@ export function redactLocation(
       const opener = /^[^/?@#]*:\/\//.exec(text)?.[0];
       if (opener !== undefined) return unparsedHostAndPath(text, opener);
       if (text.startsWith("//")) return unparsedHostAndPath(text, "//");
+      // A POSIX path holds a credential only where a URL would: past an `@`, `?` or `#`.
+      if (text.startsWith("/") && !/[@?#]/.test(text)) return location;
       return text.includes("://") ? "<unparsed>" : location;
    }
    let url: URL;

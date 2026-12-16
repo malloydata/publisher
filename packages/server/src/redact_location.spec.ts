@@ -53,8 +53,19 @@ describe("redactLocation reads a location as the URL parser does", () => {
          "s3://bucket/pkg?x=1",
          "git@github.com:o/r.git",
          "/abs/path/pkg.zip",
+         // A POSIX path may hold `://`; with no `@`, `?` or `#` it has no userinfo, query or fragment to cut.
+         "/tmp/team://sales",
       ]) {
          expect(redactLocation(location)).toBe(location);
+      }
+   });
+
+   it("still cuts a path-shaped location that could hold a credential", () => {
+      for (const location of [
+         `/tmp/team://u:${SECRET}@h.test/x`,
+         `/tmp/team://h.test/x?sig=${SECRET}`,
+      ]) {
+         expect(redactLocation(location)).not.toContain(SECRET);
       }
    });
 
