@@ -41,7 +41,8 @@ on:
       - Image Scan
       - skills
       - hammer-nightly
-      # A macOS job GitHub found no runner for (release-gates.yml).
+      # The release gates: a macOS job GitHub found no runner for. A trigger names a workflow by its
+      # `name:` only; the job's `if:` and IS_GATE below hold it to the gate's path in this repository.
       - Release gates
     types: [completed]
 
@@ -58,7 +59,10 @@ jobs:
     if: >-
       github.event.workflow_run.conclusion == 'failure'
       && (github.event.workflow_run.run_attempt == 1
-        || (github.event.workflow_run.name == 'Release gates' && github.event.workflow_run.run_attempt == 2))
+        || (github.event.workflow_run.path == '.github/workflows/release-gates.yml'
+          && github.event.workflow_run.repository.full_name == github.repository
+          && github.event.workflow_run.head_repository.full_name == github.repository
+          && github.event.workflow_run.run_attempt == 2))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -73,7 +77,11 @@ jobs:
           HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
-          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          # The release gates, by path and in this repository, not by a name any workflow could take.
+          IS_GATE: >-
+            ${{ github.event.workflow_run.path == '.github/workflows/release-gates.yml'
+              && github.event.workflow_run.repository.full_name == github.repository
+              && github.event.workflow_run.head_repository.full_name == github.repository }}
         run: |
           set -euo pipefail
           # Every job that did not pass. A job GitHub found no runner for concludes `cancelled`.
@@ -129,7 +137,7 @@ jobs:
             fi
           fi
 
-          if [ "$WORKFLOW_NAME" = "Release gates" ]; then
+          if [ "$IS_GATE" = "true" ]; then
             newer=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs?branch=$HEAD_BRANCH&per_page=20" \
               --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status != \"completed\")] | length")
             if [ "$newer" != "0" ]; then
