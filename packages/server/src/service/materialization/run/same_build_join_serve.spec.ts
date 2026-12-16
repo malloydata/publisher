@@ -251,6 +251,25 @@ for (const [label, keys, apart] of [
                return;
             }
             expect(stored.size).toBe(1);
+            // Every entry the build wrote, a stored source's, a persisted
+            // view's, a named query's and a rollup's, records the address it
+            // was built at, its key: a bind declines one filed under another
+            // (`address_moved`).
+            expect(
+               entries
+                  .map((e) => [
+                     (e.sourceName ?? "").replace(/__[0-9a-f]{8}$/, ""),
+                     e.builtAddress === e.sourceEntityId,
+                  ])
+                  .sort(),
+            ).toEqual(
+               [
+                  ["a", true],
+                  ["j__by_k__view", true],
+                  ["jm", true],
+                  ["r__rollup__k", true],
+               ].sort(),
+            );
             expect(served.jm?.servedBy).toBe("materialized");
             expect(served.view.servedBy).toBe("view");
             expect(served.query.servedBy).toBe("query");

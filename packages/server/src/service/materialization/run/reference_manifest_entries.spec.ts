@@ -8,6 +8,7 @@ import * as path from "path";
 import type { ManifestEntry } from "../domain/types";
 import {
    ManifestCommitter,
+   movedReferences,
    referenceManifestToEntries,
 } from "./manifest_committer";
 import * as manifestLoader from "./manifest_loader";
@@ -282,6 +283,100 @@ describe("a bound manifest's repeated merge key on an entry a run carries", () =
       );
       expect(carried.up?.builtAt).toBe("2026-11-20T00:00:00.000Z");
       expect(carried.up?.mergeKeyNotUnique).toBeUndefined();
+   });
+});
+
+describe("a reference built at another address than its own", () => {
+   let dir: string;
+   beforeEach(async () => {
+      dir = await fs.mkdtemp(path.join(os.tmpdir(), "ref-built-address-"));
+   });
+   afterEach(async () => {
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+   });
+
+   // `moved`: the pre-edit table of a source whose filter edit moved its
+   // address, sent under the new one. `legacy` predates the field; `own`
+   // was built at its key.
+   const refs = [
+      {
+         sourceEntityId: "moved",
+         physicalTableName: "t_old",
+         builtAddress: "before",
+      },
+      { sourceEntityId: "legacy", physicalTableName: "t_legacy" },
+      {
+         sourceEntityId: "own",
+         physicalTableName: "t_own",
+         builtAddress: "own",
+      },
+   ];
+
+   it("seeds no build and is not carried; one with no builtAddress or its own is", () => {
+      const entries = referenceManifestToEntries(refs);
+      expect(Object.keys(entries).sort()).toEqual(["legacy", "own"]);
+      // Carried onto the run's manifest with the entry.
+      expect(entries.own.builtAddress).toBe("own");
+      expect([...movedReferences(refs)]).toEqual(["moved"]);
+   });
+
+   it("reads a null builtAddress, which the schema allows, as absent: it seeds, and carries no address", () => {
+      const nulled = [
+         {
+            sourceEntityId: "nulled",
+            physicalTableName: "t_n",
+            builtAddress: null,
+         },
+      ];
+      const entries = referenceManifestToEntries(nulled);
+      expect(Object.keys(entries)).toEqual(["nulled"]);
+      expect(entries.nulled).not.toHaveProperty("builtAddress");
+      expect([...movedReferences(nulled)]).toEqual([]);
+   });
+
+   it("is not stood in for by the bound manifest, which never seeds a moved entry either", async () => {
+      const file = path.join(dir, "manifest.json");
+      await fs.writeFile(
+         file,
+         JSON.stringify({
+            entries: {
+               // A bound entry at the declined reference's address.
+               moved: {
+                  sourceEntityId: "moved",
+                  physicalTableName: "t_bound",
+                  connectionName: "warehouse",
+               },
+               // A bound entry itself filed under another address.
+               stale: {
+                  sourceEntityId: "stale",
+                  physicalTableName: "t_stale",
+                  connectionName: "warehouse",
+                  builtAddress: "elsewhere",
+               },
+               // A bound entry built at its own.
+               up: {
+                  sourceEntityId: "up",
+                  physicalTableName: "t_up",
+                  connectionName: "warehouse",
+                  builtAddress: "up",
+               },
+            },
+         }),
+         "utf8",
+      );
+      // As an orchestrated run seeds; this worker's store holds nothing.
+      const committer = new ManifestCommitter({} as never);
+      (
+         committer as unknown as { mostRecentEntries: () => Promise<object> }
+      ).mostRecentEntries = async () => ({});
+      const carried = await committer.seedFromReferences(
+         refs,
+         { getPackageMetadata: () => ({ manifestLocation: file }) },
+         [],
+         { environmentId: "e", packageName: "p", excludeId: "r" },
+      );
+      expect(Object.keys(carried).sort()).toEqual(["legacy", "own", "up"]);
+      expect(carried.up.builtAddress).toBe("up");
    });
 });
 

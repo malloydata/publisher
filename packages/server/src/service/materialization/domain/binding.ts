@@ -1141,3 +1141,30 @@ export function storeFailureFallbackOfBinding(
       storeFailureFallbackOf(b.kind, b.freshnessFallback)
    );
 }
+
+/**
+ * Why an entry filed under `sourceEntityId` is not the table of the
+ * definition at that address; undefined when it is, or when the entry does
+ * not say (no `builtAddress`, an entry written before 0.26.0, which binds as
+ * before). Malloy substitutes a table by its key alone, so a host that files
+ * the table built for a source's pre-edit definition under the source's new
+ * address would serve the old rows as current; the build's own record of
+ * the address it built at says it is not.
+ */
+export function addressMoved(
+   sourceEntityId: string,
+   entry: { builtAddress?: string | null },
+): string | undefined {
+   // A reference's `null` (accepted on the wire) is no address, as absent.
+   if (
+      entry.builtAddress === undefined ||
+      entry.builtAddress === null ||
+      entry.builtAddress === sourceEntityId
+   ) {
+      return undefined;
+   }
+   return (
+      "its table was built at another content address than the one it is " +
+      "filed under, so it holds another definition's rows"
+   );
+}

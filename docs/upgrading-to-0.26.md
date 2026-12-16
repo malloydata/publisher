@@ -181,6 +181,13 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | A placement or manifest bind with a `bindingRecord`, for a version with no contract | A placement used its own capture; a bind of a host-owned version with none answered 400 | Passed over, its generation not applied, with the warning `load-binding-record-passed-over` on `/status` `inputFindings`, reported again on each later load until a record applies; the placement or bind goes on | Send `contractLocation` beside the record |
 | A stored table whose column reads now as a synonym of its recorded type (`INT8` for `BIGINT`) or a lossless widening of it (not an integer read as a float), or, off Postgres, its collation in another case | `incompatible` (`column_retyped` or `collation_changed`): withdrawn, answered live or refused `load-table-withdrawn`, and rebuilt | Holds as built and keeps serving; a widening is reported as the warning `load-type-field-widened` on `/status` | Nothing |
 
+### Manifest entries: `builtAddress`
+
+| Field | 0.25.x | 0.26.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| `builtAddress` on a stored `ManifestEntry` (a stored source's, a persisted view's or query's, a rollup's) | Absent | Every build writes it: the content address the table was built at. A bind declines an entry whose `builtAddress` is not its `sourceEntityId` (`address_moved`), so the source is unbound and follows its declared fallback (live, or `409 SOURCE_REFUSED` under `freshness.fallback=refuse`); an entry without it binds as before. An extract's entry has none | A host that stores manifests keeps `builtAddress` as written and echoes it unchanged, and never files an entry under another `sourceEntityId` | #2605 |
+| `builtAddress` on a `ManifestReference` (`buildInstructions.referenceManifest`) | Not read | Optional: the upstream entry's `builtAddress`, echoed. A reference whose `builtAddress` is not its `sourceEntityId` seeds no build and is not carried (logged `address_moved`); a build that reads it fails as one whose upstream is missing. A non-string other than `null` is a 400. A reference without it behaves as before | Echo each upstream entry's `builtAddress` on its reference | #2605 |
+
 ## 3. Operators
 
 ### Logs
