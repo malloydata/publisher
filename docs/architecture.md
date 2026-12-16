@@ -207,9 +207,9 @@ package.
 | Table (`TableClaims.withTableLock`)               | the package                         | which tables a run writes, drop claims, run metadata                                                             |
 | Owned name (`withOwnedNameLock`)                  | the table's leaf name, process-wide | a `name=` table's build and mark; a caller drop takes it only when free                                          |
 
-Below these sit leaf locks that take nothing further: the catalog-admin advisory locks on Postgres (per table, and
-per schema since 0.26.0), the theme store, a DuckDB instance's open, the store connection's mutex and a connection's
-statement gate. `service/materialization/run/README.md` lists which run path takes which of the package, version,
+Below these sit leaf locks: the catalog-admin advisory locks on Postgres (per table, and per schema since 0.26.0),
+the theme store, a DuckDB instance's open, the store connection's mutex and a connection's statement gate. Each
+takes nothing further, except the theme store's, which goes on to take the store connection's mutex. `service/materialization/run/README.md` lists which run path takes which of the package, version,
 table and owned-name locks. Two rules hold today and are kept by the design:
 
 - **Long work stays outside the package and version locks.** A download, a build's warehouse work and a reclaim's
@@ -219,8 +219,9 @@ table and owned-name locks. Two rules hold today and are kept by the design:
   `MANIFEST_FILE_READY` reads the new tables. Two paths hold a version's locks across slow work and move out in
   0.27.0: `PUT …/versions/{v}/manifest` on a cold version, which holds the version lock across the load, and a lazy
   load's restore, which holds the files lock.
-- **Runs settle before locks.** A delete or reclaim aborts and waits for the target's runs with no lock held, then
-  takes its locks.
+- **Runs settle before locks.** A package delete and a version reclaim abort and wait for the target's runs with no
+  lock held, then take their locks. An environment delete does not settle its packages' runs yet; that is F7,
+  planned for 0.27.0.
 
 These locks are maps keyed by name, and the order is enforced by review, comments and one test-only check (the table
 lock refuses to be taken under an owned-name lock). 0.26.0 and 0.26.1 fixed the races found against them: folded
