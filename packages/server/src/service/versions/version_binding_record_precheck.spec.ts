@@ -7,7 +7,9 @@
  * contract location the request names does not stay serving once that
  * location is put back, and a bind whose record is refused before its
  * manifest is written leaves the copy under the manifest it serves now as it
- * is, never rebound.
+ * is, never rebound. A signed manifest's read is held back until its record
+ * passes, and a request carrying one binds it even at the URI already
+ * recorded.
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
@@ -21,6 +23,7 @@ import {
    openTempStorage,
 } from "../../test_helpers/temp_storage";
 import type { BindingRecord } from "../inputs/binding_record";
+import type { ManifestPreread } from "../materialization/domain/types";
 import { type VersionHost, VersionService } from "./version_service";
 import { VersionStore } from "./version_store";
 
@@ -40,6 +43,10 @@ let store: VersionStore;
 let log: string[];
 /** The contract location the host holds for the version now. */
 let contractLocation: string | undefined;
+/** The fetch scopes open now, innermost last, as the environment's shared fetches nest. */
+let scopes: { preread?: ManifestPreread; named?: string | null }[];
+/** For each load, whether a request's signed read was armed while it ran. */
+let loadsSeeingPreread: boolean[];
 
 /** A contract location a bind names. */
 const C2 = "gs://host/c2.json";
@@ -56,6 +63,7 @@ function host(): VersionHost<Loaded> {
    return {
       loadVersion: async (_packageName, _versionPath, version) => {
          log.push(`load ${version.versionId} ${version.manifestPath}`);
+         loadsSeeingPreread.push(scopes.some((scope) => scope.preread));
          return {
             versionId: version.versionId,
             manifest: version.manifestPath,
@@ -68,6 +76,14 @@ function host(): VersionHost<Loaded> {
          log.push(`bind ${loaded.versionId} ${manifestPath}`);
       },
       boundManifestOf: (loaded) => loaded.manifest,
+      shareManifestFetches: async (fn, preread, named) => {
+         scopes.push({ preread, named });
+         try {
+            return await fn();
+         } finally {
+            scopes.pop();
+         }
+      },
       loadedContractLocationOf: (loaded) => loaded.contract,
       recordContractLocation: async (_packageName, _version, location) => {
          const before = contractLocation;
@@ -118,6 +134,8 @@ beforeEach(async () => {
    }));
    store = new VersionStore(envPath);
    log = [];
+   scopes = [];
+   loadsSeeingPreread = [];
    contractLocation = undefined;
 });
 
@@ -213,5 +231,87 @@ describe("a binding record refused before the manifest changes", () => {
       expect((await svc.getVersion(PKG, "1.0.0")).manifestPath).toBe(
          "gs://m/2.json",
       );
+   });
+});
+
+describe("a signed manifest's read", () => {
+   const SIGNED = "https://h.example.test/m.json";
+   const read = async () => ({ tableNameManifest: {}, extractEntries: {} });
+   const preread: ManifestPreread = { location: SIGNED, read };
+
+   async function publishedAtSigned(svc: VersionService<Loaded>) {
+      const location = source();
+      await svc.publish(PKG, copyFrom(location), {
+         sourceLocation: location,
+         promotion: "on-publish",
+         manifestLocation: SIGNED,
+         manifestPreread: preread,
+      });
+      return location;
+   }
+
+   it("is not armed for the load that checks a bind's record, so a refused record binds nothing", async () => {
+      const svc = new VersionService<Loaded>(repo, ENV_ID, store, host());
+      await publishedAtSigned(svc);
+      svc.cache.evict(PKG, "1.0.0");
+      loadsSeeingPreread = [];
+      await expect(
+         svc.setManifest(PKG, "1.0.0", SIGNED, undefined, REFUSED, preread),
+      ).rejects.toThrow(/reads no handle absent/);
+      expect(loadsSeeingPreread).toEqual([false]);
+   });
+
+   it("is not armed for the load that checks a placement's record", async () => {
+      const svc = new VersionService<Loaded>(repo, ENV_ID, store, host());
+      const location = await publishedAtSigned(svc);
+      svc.cache.evict(PKG, "1.0.0");
+      loadsSeeingPreread = [];
+      await expect(
+         svc.publish(PKG, copyFrom(location), {
+            sourceLocation: location,
+            promotion: "on-publish",
+            manifestLocation: SIGNED,
+            manifestPreread: preread,
+            bindingRecord: REFUSED,
+         }),
+      ).rejects.toThrow(/reads no handle absent/);
+      expect(loadsSeeingPreread).toEqual([false]);
+   });
+
+   it("is armed for the load and the bind of a request whose record passes, and binds a cold version at the recorded URI", async () => {
+      const svc = new VersionService<Loaded>(repo, ENV_ID, store, host());
+      await publishedAtSigned(svc);
+      svc.cache.evict(PKG, "1.0.0");
+      log = [];
+      loadsSeeingPreread = [];
+      await svc.setManifest(
+         PKG,
+         "1.0.0",
+         SIGNED,
+         undefined,
+         undefined,
+         preread,
+      );
+      // A load that reads the recorded URI is not the request's read of it: the bind is.
+      expect(log).toEqual(["load 1.0.0 " + SIGNED, "bind 1.0.0 " + SIGNED]);
+      expect(loadsSeeingPreread).toEqual([true]);
+   });
+
+   it("binds a placement of a loaded version at the recorded URI, which a request with no read leaves alone", async () => {
+      const svc = new VersionService<Loaded>(repo, ENV_ID, store, host());
+      const location = await publishedAtSigned(svc);
+      const again = {
+         sourceLocation: location,
+         promotion: "on-publish" as const,
+         manifestLocation: SIGNED,
+      };
+      log = [];
+      await svc.publish(PKG, copyFrom(location), again);
+      expect(log).toEqual([]);
+      await svc.publish(PKG, copyFrom(location), {
+         ...again,
+         manifestPreread: preread,
+      });
+      expect(log).toEqual(["bind 1.0.0 " + SIGNED]);
    });
 });
