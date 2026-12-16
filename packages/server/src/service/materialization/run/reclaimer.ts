@@ -58,6 +58,7 @@ import {
    newestServingEntries,
    readsRun,
    type ServingReader,
+   SUPERSEDED_TABLES_KEY,
    tableNamesIn,
    WRITES_TABLES_KEY,
    WRITES_TARGETS_KEY,
@@ -1638,8 +1639,10 @@ export class Reclaimer {
     *   to, in a database (`boundTableNames`) or a storage destination
     *   (`boundStorageTableNames`): a host's manifest, an extract generation.
     *
-    * `unknownCopy` instead when a loaded copy cannot say which tables it is
-    * bound to: the occasion then drops nothing.
+    * `boundOnly` holds the keys of the tables only a binding keeps (no run
+    * references or writes them), which a version's reclaim retries once
+    * nothing binds them. `unknownCopy` instead when a loaded copy cannot
+    * say which tables it is bound to: the occasion then drops nothing.
     */
    private async keepSet(
       environment: MaterializationEnvironment,
@@ -1650,7 +1653,9 @@ export class Reclaimer {
          writer?: string;
          inFlight?: readonly string[];
       },
-   ): Promise<{ keep: Set<string> } | { unknownCopy: string }> {
+   ): Promise<
+      { keep: Set<string>; boundOnly: Set<string> } | { unknownCopy: string }
+   > {
       const keep = options.references
          ? tablesStillReferenced(listed, options.references)
          : new Set<string>();
@@ -1677,10 +1682,15 @@ export class Reclaimer {
       ];
       const unknown = copies.find((c) => c.names === undefined);
       if (unknown) return { unknownCopy: unknown.label };
+      const boundOnly = new Set<string>();
       for (const copy of copies) {
-         for (const name of copy.names!) keep.add(leafReferenceKey(name));
+         for (const name of copy.names!) {
+            const key = leafReferenceKey(name);
+            if (!keep.has(key)) boundOnly.add(key);
+         }
       }
-      return { keep };
+      for (const key of boundOnly) keep.add(key);
+      return { keep, boundOnly };
    }
 
    /**
@@ -2747,7 +2757,10 @@ export class Reclaimer {
     * then deleted, whether or not every drop succeeded, so an unarchived
     * version serves live until it is built again rather than binding to
     * tables that are gone; a table that could not be dropped is named in one
-    * warning and left.
+    * warning and left. A table only a loaded copy's binding kept is the one
+    * exception: its run stays, naming only such tables, and the reclaim is
+    * tried again (retryVetoedReclaims, the startup sweep) until nothing
+    * binds them.
     *
     * Waits for the version's builds to settle (a delete stops its auto-runs), then runs
     * under the version's lock, and only while the version is still archived,
@@ -2759,6 +2772,27 @@ export class Reclaimer {
       environmentName: string,
       packageName: string,
       versionId: string,
+   ): Promise<void> {
+      return this.reclaimVersion(
+         environmentName,
+         packageName,
+         versionId,
+         false,
+      );
+   }
+
+   /**
+    * {@link reclaimVersionTables}; with `retry` (retryVetoedReclaims, a
+    * retry of tables a binding kept), decided and dropped under the
+    * package's lock as well, then the version's and the table lock, as a
+    * caller's drop holds them, so the bindings it reads are the ones at the
+    * drop.
+    */
+   private async reclaimVersion(
+      environmentName: string,
+      packageName: string,
+      versionId: string,
+      retry: boolean,
    ): Promise<void> {
       return withReclaimReport(
          "version_archived",
@@ -2775,25 +2809,55 @@ export class Reclaimer {
                const environmentId =
                   await this.resolveEnvironmentId(environmentName);
                await environment.versionBuildsSettled(packageName, versionId);
-               await versions.withVersionLock(
+               const reclaim = async () => {
+                  const row = await this.repository.getVersion(
+                     environmentId,
+                     packageName,
+                     versionId,
+                  );
+                  if (row !== null && !row.archived) return;
+                  await this.reclaimOwnedRuns(
+                     environment,
+                     environmentName,
+                     environmentId,
+                     packageName,
+                     versionId,
+                     row === null ? "deleted" : "archived",
+                     true,
+                  );
+               };
+               if (!retry) {
+                  await versions.withVersionLock(
+                     packageName,
+                     versionId,
+                     reclaim,
+                  );
+                  return;
+               }
+               // The package's lock, then the version's and the table lock,
+               // in the run lock order (run/README.md).
+               const withRunLock =
+                  this.deps.withRunLock ??
+                  (<T>(
+                     _e: MaterializationEnvironment,
+                     _i: string,
+                     _p: string,
+                     _v: string | undefined,
+                     fn: () => Promise<T>,
+                  ) => fn());
+               await withRunLock(
+                  environment,
+                  environmentId,
                   packageName,
-                  versionId,
-                  async () => {
-                     const row = await this.repository.getVersion(
-                        environmentId,
-                        packageName,
-                        versionId,
-                     );
-                     if (row !== null && !row.archived) return;
-                     await this.reclaimOwnedRuns(
+                  undefined,
+                  () =>
+                     withRunLock(
                         environment,
-                        environmentName,
                         environmentId,
                         packageName,
                         versionId,
-                        row === null ? "deleted" : "archived",
-                     );
-                  },
+                        reclaim,
+                     ),
                );
             } catch (err) {
                logger.warn("Failed to reclaim a version's tables", {
@@ -2840,6 +2904,7 @@ export class Reclaimer {
                packageName,
                versionId,
                "deleted",
+               false,
             );
          } catch (err) {
             logger.warn("Failed to reclaim what a deleted version owed", {
@@ -2930,6 +2995,13 @@ export class Reclaimer {
       packageName: string,
       versionId: string,
       ended: "archived" | "deleted",
+      /**
+       * Keep a run whose tables only a binding kept, to be retried (an
+       * archive or a delete). False before a publish of a freed version id
+       * (reclaimOwedNow), which deletes every run it tried, so the new
+       * version never binds the old version's tables.
+       */
+      keepVetoed: boolean,
    ): Promise<void> {
       // Read once, the references with the runs they exclude: the version is
       // out of service, so it starts no run, and its tables carry its name,
@@ -2993,7 +3065,52 @@ export class Reclaimer {
                   !owed.includes(e),
             ),
          );
-         await this.repository.deleteMaterialization(m.id);
+         // A table only a loaded copy's binding kept stays owed: the run
+         // stays, naming only those tables, so a later reclaim of the
+         // version (retryVetoedReclaims, or the startup sweep) drops them
+         // once nothing binds them. They are marked superseded on it, so
+         // the run is a cleanup record only: an unarchived version neither
+         // serves nor extends them (newestServingEntries,
+         // newestIncrementalEntries): until a build, its stored sources
+         // follow their fallback and its extracts are refused unbuilt.
+         const vetoed = keepVetoed
+            ? skipped.filter((e) =>
+                 kept.boundOnly.has(leafReferenceKey(e.physicalTableName)),
+              )
+            : [];
+         if (vetoed.length > 0) {
+            await this.repository.updateMaterialization(m.id, {
+               manifest: {
+                  ...(m.manifest ?? {}),
+                  entries: Object.fromEntries(
+                     vetoed.map((e) => [e.sourceEntityId, e]),
+                  ),
+               } as Materialization["manifest"],
+               metadata: {
+                  ...(m.metadata ?? {}),
+                  [WRITES_TARGETS_KEY]: [],
+                  [SUPERSEDED_TABLES_KEY]: [
+                     ...new Set([
+                        ...tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY),
+                        ...vetoed.map((e) => e.physicalTableName),
+                     ]),
+                  ],
+               },
+            });
+            logger.info(
+               "Reclaiming a version kept tables a loaded copy is bound to; they are tried again once nothing binds them",
+               {
+                  environmentName,
+                  packageName,
+                  versionId,
+                  cause: ended,
+                  runId: m.id,
+                  tables: vetoed.map((e) => e.physicalTableName),
+               },
+            );
+         } else {
+            await this.repository.deleteMaterialization(m.id);
+         }
          if (owed.length > 0) {
             logger.warn(
                "Reclaiming a version left tables it could not drop; they are not tried again",
@@ -3025,13 +3142,97 @@ export class Reclaimer {
    }
 
    /**
+    * Once an auto-run of the package committed, and its loaded copies may
+    * have rebound off a table: reclaim again each archived or deleted
+    * version of the package whose own auto-runs are still recorded, which
+    * is a version whose reclaim kept tables a loaded copy was bound to
+    * (reclaimOwnedRuns), or one whose reclaim has not run yet. Started off
+    * the run's path; best-effort, never throws.
+    */
+   async retryVetoedReclaims(
+      environmentName: string,
+      packageName: string,
+   ): Promise<void> {
+      if (simulationActive()) return;
+      try {
+         const environmentId = await this.resolveEnvironmentId(environmentName);
+         const runs =
+            (await readRunHistory(
+               this.repository,
+               environmentId,
+               packageName,
+            )) ?? [];
+         for (const { versionId } of await this.versionsOwingReclaim(
+            environmentId,
+            runs,
+         )) {
+            await this.reclaimVersion(
+               environmentName,
+               packageName,
+               versionId,
+               true,
+            );
+         }
+      } catch (err) {
+         logger.warn("Failed to retry a version's kept tables", {
+            environmentName,
+            packageName,
+            code: errorCodeOf(err),
+         });
+      }
+   }
+
+   /**
+    * Each version, once, with its own auto-runs still recorded among `runs`
+    * while it is archived, or deleted (it has no row, even when its package
+    * went with it): a reclaim that has not run, or kept tables a loaded copy
+    * was bound to.
+    */
+   private async versionsOwingReclaim(
+      environmentId: string,
+      runs: Materialization[],
+   ): Promise<{ packageName: string; versionId: string }[]> {
+      const rows =
+         await this.repository.listVersionsByEnvironment(environmentId);
+      const held = new Set(
+         rows.map((row) => `${row.packageName}@${row.versionId}`),
+      );
+      const archived = new Set(
+         rows
+            .filter((row) => row.archived)
+            .map((row) => `${row.packageName}@${row.versionId}`),
+      );
+      const owing = new Map<
+         string,
+         { packageName: string; versionId: string }
+      >();
+      for (const m of runs) {
+         if (
+            !isVersionOwnedRun(m) ||
+            m.version === null ||
+            m.metadata?.mode !== "auto"
+         ) {
+            continue;
+         }
+         const key = `${m.packageName}@${m.version}`;
+         if (archived.has(key) || !held.has(key)) {
+            owing.set(key, {
+               packageName: m.packageName,
+               versionId: m.version,
+            });
+         }
+      }
+      return [...owing.values()];
+   }
+
+   /**
     * Finish, once the environments have loaded, a reclaim that a crash cut
-    * short: every archived version that still has its own auto-runs, and
-    * every deleted version whose own auto-runs are still recorded, across
-    * the environments this server holds. A reclaim deletes the runs it
-    * tried, whatever came of its drops, so this finds only reclaims that
-    * never ran, and finds nothing on a later start. Best-effort, one at a
-    * time.
+    * short, or one that kept tables a loaded copy was bound to: every
+    * archived version that still has its own auto-runs, and every deleted
+    * version whose own auto-runs are still recorded, across the
+    * environments this server holds. A reclaim deletes the runs it tried,
+    * whatever came of its drops, except a run naming a table a binding
+    * kept. Best-effort, one at a time.
     */
    async reclaimArchivedVersions(): Promise<void> {
       return withReclaimReport("startup", {}, async () => {
@@ -3041,44 +3242,13 @@ export class Reclaimer {
             try {
                const environmentId =
                   await this.resolveEnvironmentId(environmentName);
-               const rows =
-                  await this.repository.listVersionsByEnvironment(
-                     environmentId,
-                  );
-               const held = new Set(
-                  rows.map((row) => `${row.packageName}@${row.versionId}`),
-               );
-               const archived = new Set(
-                  rows
-                     .filter((row) => row.archived)
-                     .map((row) => `${row.packageName}@${row.versionId}`),
-               );
-               // Each version with its own auto-runs still recorded, once:
-               // archived (it was not reclaimed), or deleted (it has no row,
-               // even when its package went with it).
-               const toFinish = new Map<
-                  string,
-                  { packageName: string; versionId: string }
-               >();
-               for (const m of await this.repository.listEnvironmentMaterializations(
+               const toFinish = await this.versionsOwingReclaim(
                   environmentId,
-               )) {
-                  if (
-                     !isVersionOwnedRun(m) ||
-                     m.version === null ||
-                     m.metadata?.mode !== "auto"
-                  ) {
-                     continue;
-                  }
-                  const key = `${m.packageName}@${m.version}`;
-                  if (archived.has(key) || !held.has(key)) {
-                     toFinish.set(key, {
-                        packageName: m.packageName,
-                        versionId: m.version,
-                     });
-                  }
-               }
-               for (const { packageName, versionId } of toFinish.values()) {
+                  await this.repository.listEnvironmentMaterializations(
+                     environmentId,
+                  ),
+               );
+               for (const { packageName, versionId } of toFinish) {
                   await this.reclaimVersionTables(
                      environmentName,
                      packageName,

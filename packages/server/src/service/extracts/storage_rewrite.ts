@@ -51,6 +51,7 @@
  * destination.
  */
 
+import { markTurnedAwayAs } from "./describe_turned_away";
 import { freshnessFallbackProblem } from "../materialization/domain/freshness";
 import { createHash } from "crypto";
 import { Annotations } from "@malloydata/malloy";
@@ -1321,12 +1322,17 @@ export function inferFromDescribe(
          out.casts.push({ column, type: cast });
          continue;
       }
-      out.refusals.push({
-         code: f.code,
-         message: f.message,
-         why: f.why,
-         ...(f.detail !== undefined ? { detail: f.detail } : {}),
-      });
+      out.refusals.push(
+         markTurnedAwayAs(
+            {
+               code: f.code,
+               message: f.message,
+               why: f.why,
+               ...(f.detail !== undefined ? { detail: f.detail } : {}),
+            },
+            f,
+         ),
+      );
    }
    for (const n of description.notices) {
       const column = rootColumn(n.path.replace(/^[^.]*\./, ""));

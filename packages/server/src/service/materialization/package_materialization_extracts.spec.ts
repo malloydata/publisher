@@ -14,7 +14,7 @@ import { PackageMaterialization } from "./package_materialization";
 import {
    plannedExtractGenerationBound,
    type ExtractManifestEntry,
-} from "../extracts/extract_binding";
+} from "./domain/extract_resolution";
 
 function facade(
    surface?: { modelPath: string; names: string[] }[],
@@ -35,6 +35,7 @@ function facade(
          plannedExtractGenerationBound(
             entries as readonly ExtractManifestEntry[],
             planned,
+            Date.now(),
          ),
    });
 }

@@ -646,9 +646,18 @@ describe("a migration rewritten after it shipped", () => {
       await db.run(
          `UPDATE ${LEDGER_TABLE} SET checksum = 'edited-elsewhere' WHERE version = 2`,
       );
-      await expect(
-         migrate(db, MIGRATIONS, migrationChecksum, earlierOf2),
-      ).rejects.toBeInstanceOf(StoreMigrationChangedError);
+      const refused = await migrate(
+         db,
+         MIGRATIONS,
+         migrationChecksum,
+         earlierOf2,
+      ).catch((e: unknown) => e);
+      expect(refused).toBeInstanceOf(StoreMigrationChangedError);
+      // The repair it names is the original, what every store records, not
+      // the rewritten copy's checksum.
+      expect((refused as Error).message).toContain(
+         `this release records ${EARLIER}`,
+      );
    });
 
    it("accepts an earlier checksum only for the migration that lists it", async () => {

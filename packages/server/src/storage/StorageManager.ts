@@ -17,12 +17,25 @@ import { createDuckDBRepository } from "./duckdb/DuckDBRepository";
 import { MaterializationRepository } from "./duckdb/MaterializationRepository";
 import { initializeSchema } from "./duckdb/schema";
 import { createRunLeasePolicy, RunLeasePolicy } from "./duckdb/run_lease";
+import type { CatalogDriver } from "./catalog_driver";
+import {
+   isConnectionFailure,
+   recordStoreBackend,
+} from "./postgres/catalog_health";
+import { PostgresCatalogDriver } from "./postgres/PostgresCatalogDriver";
 
 export interface StorageConfig {
    type: "duckdb";
    duckdb?: {
       path?: string;
    };
+   /**
+    * `store.postgresUrl`: a Postgres catalog. Unset, the catalog is the DuckDB file
+    * above; set, that file keeps only what is rebuilt from the models.
+    */
+   postgresUrl?: string;
+   /** How often the Postgres catalog is pinged (5s); a spec's own pace. */
+   catalogPingMs?: number;
 }
 
 /**
@@ -36,7 +49,7 @@ export interface StorageConfig {
  * version's archive or delete.
  */
 export async function failInterruptedMaterializations(
-   connection: DuckDBConnection,
+   connection: CatalogDriver,
    lease?: RunLeasePolicy,
 ): Promise<Materialization[]> {
    const settled = await new MaterializationRepository(
@@ -149,6 +162,18 @@ function recordOpen(previous: PreviousClose): void {
    }
 }
 
+// Failures that came from the Postgres catalog, not from publisher.db: a
+// store set-aside (store.onUnusable=recreate) moves local files, which cannot
+// repair a remote catalog, so it must never act on one of these.
+const remoteCatalogFailures = new WeakSet<object>();
+
+/** Whether `error` came from the Postgres catalog (store.postgresUrl) rather than publisher.db. */
+export function isRemoteCatalogFailure(error: unknown): boolean {
+   return typeof error === "object" && error !== null
+      ? remoteCatalogFailures.has(error)
+      : false;
+}
+
 /**
  * Owns the storage backend (DuckDB) and exposes the resource repository. Only
  * the publisher's own control records live here; build manifests are returned
@@ -156,6 +181,97 @@ function recordOpen(previous: PreviousClose): void {
  */
 export class StorageManager {
    private connection: DuckDBConnection | null = null;
+   /** Where the catalog's records live: `connection`, or a Postgres catalog. */
+   private catalog: CatalogDriver | null = null;
+   private stopCatalogPing: (() => void) | null = null;
+   /** The Postgres catalog the boot is still trying to open. */
+   private opening: PostgresCatalogDriver | null = null;
+   /** Ends the boot's wait between catalog attempts, for close(). */
+   private wakeBackoff: (() => void) | null = null;
+
+   /**
+    * Migrate the Postgres catalog, waiting out an outage: while the server
+    * cannot reach it, the boot retries with backoff (1s, doubling, at most
+    * 30s), not ready meanwhile and alive, and goes on once it answers. Any
+    * other failure (a refused password, a store too new) fails the boot as
+    * before, and so does a close while it waits.
+    */
+   private async initializeRemoteCatalog(
+      remote: PostgresCatalogDriver,
+      reinit: boolean,
+   ): Promise<void> {
+      this.opening = remote;
+      try {
+         await this.retryRemoteCatalog(remote, reinit);
+      } finally {
+         this.opening = null;
+      }
+   }
+
+   private async retryRemoteCatalog(
+      remote: PostgresCatalogDriver,
+      reinit: boolean,
+   ): Promise<void> {
+      let toldLocked = false;
+      for (let delayMs = 1_000; ; delayMs = Math.min(delayMs * 2, 30_000)) {
+         try {
+            // One process opens a store, as DuckDB's file lock makes it for
+            // publisher.db: the store's lock first, then the migrations. A
+            // process that finds it held waits, not ready, as a rolling
+            // update's new pod does until the old one stops.
+            if (await remote.holdStoreLock()) {
+               await initializeSchema(remote, reinit);
+               return;
+            }
+            if (!toldLocked) {
+               toldLocked = true;
+               logger.warn(
+                  "Another Publisher process holds this Postgres store; waiting for it to stop (one process per store)",
+                  { code: "store_locked" },
+               );
+            }
+         } catch (error) {
+            if (!isConnectionFailure(error) || this.closing) throw error;
+         }
+         // A close ends the wait at once: the shutdown has seconds, the
+         // wait up to 30.
+         await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, delayMs);
+            this.wakeBackoff = () => {
+               clearTimeout(timer);
+               resolve();
+            };
+         });
+         this.wakeBackoff = null;
+         if (this.closing) {
+            throw new Error(
+               "Storage closed while waiting for the Postgres catalog",
+            );
+         }
+      }
+   }
+
+   /** Whether store.backend=postgres (the URL arrives only then): the catalog's records live in Postgres. */
+   usesRemoteCatalog(): boolean {
+      return Boolean(this.config.postgresUrl);
+   }
+
+   /**
+    * Whether the catalog's records share publisher.db with the derived data
+    * (retrieval, caches), so one transaction can hold both. False on a
+    * Postgres catalog, from the configuration, so before it opens too.
+    */
+   catalogIsEmbedded(): boolean {
+      return !this.usesRemoteCatalog();
+   }
+
+   /** Whether the catalog answers: always, for the DuckDB file; for Postgres, its last query or ping. */
+   catalogReachable(): boolean {
+      const remote = this.catalog ?? this.opening;
+      return remote instanceof PostgresCatalogDriver
+         ? remote.reachability.reachable
+         : true;
+   }
    private repository: ResourceRepository | null = null;
    private stopLeaseSweep: (() => void) | null = null;
 
@@ -194,6 +310,25 @@ export class StorageManager {
       if (this.config.type !== "duckdb") {
          throw new Error(`Unsupported storage type: ${this.config.type}`);
       }
+      // The Postgres store first: its lock is what lets one process open the
+      // store, so a replacement on the same server root waits here for the
+      // old process to stop, before publisher.db's own lock would refuse it.
+      let remote: PostgresCatalogDriver | null = null;
+      if (this.config.postgresUrl) {
+         remote = new PostgresCatalogDriver(this.config.postgresUrl);
+         const opened = remote;
+         recordStoreBackend("postgres", () => opened.reachability.reachable);
+         try {
+            await this.initializeRemoteCatalog(opened, reinit);
+         } catch (error) {
+            if (typeof error === "object" && error !== null) {
+               remoteCatalogFailures.add(error);
+            }
+            await opened.close().catch(() => undefined);
+            throw error;
+         }
+      }
+
       const connection = new DuckDBConnection(this.config.duckdb?.path);
       const previous =
          connection.path === ":memory:" ? null : previousClose(connection.path);
@@ -201,6 +336,7 @@ export class StorageManager {
          await connection.initialize();
          await initializeSchema(connection, reinit);
       } catch (error) {
+         await remote?.close().catch(() => undefined);
          // Never assigned, so close() would not reach it: release it here.
          await connection.close().catch((closeError: unknown) => {
             // Kept for close(): a shutdown must not report a clean close of
@@ -214,10 +350,21 @@ export class StorageManager {
          throw error;
       }
 
+      let catalog: CatalogDriver = connection;
+      if (remote) {
+         catalog = remote;
+         this.stopCatalogPing = remote.startHealthPing(
+            this.config.catalogPingMs,
+         );
+         logger.info("Store records: Postgres (store.postgresUrl)");
+      }
+
+      if (!this.config.postgresUrl) recordStoreBackend("duckdb");
       this.connection = connection;
+      this.catalog = catalog;
       if (previous) recordOpen(previous);
       const lease = this.leases.policy ?? createRunLeasePolicy();
-      this.repository = createDuckDBRepository(connection, lease);
+      this.repository = createDuckDBRepository(catalog, lease);
 
       // Skipped under simulated materialization (`materialize.simulate`),
       // which makes no materialization write: the runs a previous server
@@ -237,7 +384,7 @@ export class StorageManager {
       let openSweepDone = false;
       try {
          this.deliverSwept(
-            await failInterruptedMaterializations(connection, lease),
+            await failInterruptedMaterializations(catalog, lease),
          );
          openSweepDone = true;
       } catch (error) {
@@ -248,7 +395,7 @@ export class StorageManager {
          );
       }
       this.startLeaseSweep(
-         connection,
+         catalog,
          lease,
          () => openSweepDone,
          () => {
@@ -268,7 +415,7 @@ export class StorageManager {
     * tick is counted, logged and retried at the next.
     */
    private startLeaseSweep(
-      connection: DuckDBConnection,
+      connection: CatalogDriver,
       lease: RunLeasePolicy,
       openSweepDone: () => boolean,
       markOpenSweepDone: () => void,
@@ -331,6 +478,14 @@ export class StorageManager {
       return this.connection;
    }
 
+   /** The catalog's database: the DuckDB file, or the Postgres catalog. */
+   getCatalogDriver(): CatalogDriver {
+      if (!this.catalog) {
+         throw new Error("Storage not initialized");
+      }
+      return this.catalog;
+   }
+
    getRepository(): ResourceRepository {
       if (!this.repository) {
          throw new Error("Storage not initialized. Call initialize() first.");
@@ -381,6 +536,7 @@ export class StorageManager {
 
    async close(): Promise<void> {
       this.closing = true;
+      this.wakeBackoff?.();
       // A close during startup (SIGTERM while the store opens) waits for the
       // open, so it closes the handle the open made rather than finding none.
       // A failed open already closed its own handle.
@@ -395,10 +551,22 @@ export class StorageManager {
          this.startupCloseError = undefined;
          throw error;
       }
-      if (this.connection) {
-         await this.connection.close();
-         this.connection = null;
-         this.repository = null;
+      this.stopCatalogPing?.();
+      this.stopCatalogPing = null;
+      const remote = this.catalog !== this.connection ? this.catalog : null;
+      this.catalog = null;
+      try {
+         if (remote) {
+            await (remote as PostgresCatalogDriver).close();
+         }
+      } finally {
+         // publisher.db closes even when the Postgres pool's close fails, so
+         // its file lock and log are released for the next boot.
+         if (this.connection) {
+            await this.connection.close();
+            this.connection = null;
+            this.repository = null;
+         }
       }
    }
 

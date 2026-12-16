@@ -26,6 +26,8 @@ import { runBounded } from "../domain/bounded_pool";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
 import type { Connection } from "@malloydata/malloy";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
+import { sessionBrokerRefusal } from "../../../errors";
+import { packageLoadDeadlineEpochMs } from "../../package_load_deadline";
 import { errMessage } from "../../../utils";
 import { TablePath } from "../../quoting";
 import { connectionTypeOf } from "../../connection_type";
@@ -83,12 +85,14 @@ export async function observedDatabaseColumns(args: {
       connection: args.connection,
       ...timeout,
    });
+   const refused = new Set<string>();
    const collations = await readTableCollations({
       tables,
       connection: args.connection,
       ...timeout,
+      brokerRefused: refused,
    });
-   return withCollations(tables, columns, collations);
+   return withCollations(tables, columns, collations, refused);
 }
 
 /**
@@ -101,6 +105,8 @@ export function withCollations(
    tables: readonly { key: string }[],
    columns: Map<string, ObservedColumns>,
    collations: Map<string, TableCollations>,
+   /** The keys whose collation read the session broker turned away. */
+   brokerRefused: ReadonlySet<string> = new Set(),
 ): Map<string, ObservedColumns> {
    const out = new Map<string, ObservedColumns>();
    for (const t of tables) {
@@ -116,6 +122,9 @@ export function withCollations(
          out.set(t.key, {
             unread: "catalog_query_failed",
             detail: "its column collations did not read",
+            ...(brokerRefused.has(t.key)
+               ? { transient: true as const, brokerRefused: true as const }
+               : {}),
          });
       } else {
          out.set(t.key, read);
@@ -219,6 +228,10 @@ export async function readTableColumns(args: {
       byConnection.set(name, [...(byConnection.get(name) ?? []), id]);
    }
    const tasks: (() => Promise<void>)[] = [];
+   // Set once the session broker turned a batch of this read away: a batch
+   // the read's deadline then left unsent waited on those retries, not on
+   // its tables.
+   const turnedAway = { seen: false };
    for (const [name, ids] of byConnection) {
       let connection: ReadConnection;
       try {
@@ -265,22 +278,30 @@ export async function readTableColumns(args: {
                // Never sent: nothing about these tables was learnt, so a
                // refresh keeps what it has, as for a read that ran out of
                // time waiting for a session.
+               // A batch left unsent behind the broker's refusals of the
+               // others is incomplete as they are, never a verdict.
                for (const key of batch.keys) {
                   out.set(key, {
                      unread: "timed_out",
                      detail: OUT_OF_TIME,
                      transient: true,
+                     ...(turnedAway.seen
+                        ? { brokerRefused: true as const }
+                        : {}),
                   });
                }
                return Promise.resolve();
             }
-            return readBatch(
+            return readBatchUntilAdmitted(
                connection,
                dialect,
                ducklake,
                batch,
+               args.timeoutMs ?? BIND_READ_TIMEOUT_MS,
                timeoutMs,
+               args.deadline,
                out,
+               turnedAway,
             );
          });
       }
@@ -310,6 +331,11 @@ export async function readTableCollations(args: {
    timeoutMs?: number;
    /** See {@link readTableColumns}'s; a read not sent leaves its collations unknown. */
    deadline?: number;
+   /**
+    * Filled with the keys whose collation read this server's session broker
+    * turned away until its retries ran out ({@link isBrokerRefusedRead}).
+    */
+   brokerRefused?: Set<string>;
 }): Promise<Map<string, TableCollations>> {
    const out = new Map<string, TableCollations>();
    const byConnection = new Map<string, typeof args.tables>();
@@ -341,23 +367,46 @@ export async function readTableCollations(args: {
                args.deadline,
             );
             if (timeoutMs === undefined) return;
-            try {
-               const result = await withTimeout(
-                  () =>
-                     runAsInternalStatement(batch.sql, () =>
-                        connection.runSQL(batch.sql, {
-                           rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
-                        }),
-                     ),
-                  timeoutMs,
-               );
-               for (const [key, read] of batch.collationsOf(
-                  result.rows as Record<string, unknown>[],
-               )) {
-                  out.set(key, read);
+            const boundMs = args.timeoutMs ?? BIND_READ_TIMEOUT_MS;
+            const until = brokerRetryUntil(boundMs, args.deadline);
+            for (let bound = timeoutMs; ; ) {
+               try {
+                  const result = await withTimeout(
+                     () =>
+                        runAsInternalStatement(batch.sql, () =>
+                           connection.runSQL(batch.sql, {
+                              rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+                           }),
+                        ),
+                     bound,
+                  );
+                  for (const [key, read] of batch.collationsOf(
+                     result.rows as Record<string, unknown>[],
+                  )) {
+                     out.set(key, read);
+                  }
+                  // Admitted: no key of it is the broker's any more, a
+                  // table the result does not hold included.
+                  for (const t of batch.keys) args.brokerRefused?.delete(t);
+                  return;
+               } catch (err) {
+                  // Unread: the collations stay unknown. One the session
+                  // broker turned away is sent again within the request,
+                  // and said so if it never ran.
+                  if (!isBrokerRefusedRead(err)) {
+                     // A failure of its own after a refusal: no longer one
+                     // the broker alone turned away.
+                     for (const t of batch.keys) args.brokerRefused?.delete(t);
+                     return;
+                  }
+                  for (const t of batch.keys) args.brokerRefused?.add(t);
+                  const left = until - Date.now() - BROKER_RETRY_DELAY_MS;
+                  if (left <= 0) return;
+                  await new Promise((resolve) =>
+                     setTimeout(resolve, BROKER_RETRY_DELAY_MS),
+                  );
+                  bound = Math.min(boundMs, left);
                }
-            } catch {
-               // Unread: the collations stay unknown.
             }
          });
       }
@@ -540,6 +589,80 @@ async function ducklakeTablesOf(
    );
 }
 
+/** The pause between reads of a batch the session broker turned away. */
+const BROKER_RETRY_DELAY_MS = 1_000;
+
+/**
+ * Until when a catalog read the session broker turned away may be sent
+ * again (epoch ms): the read's own `deadline` when it has one, else the
+ * package load's it runs in, less one read's bound so the load can still
+ * finish with what it read, else one read's bound from now. A broker
+ * refusal says nothing of the table, so it waits for a session within the
+ * request rather than end the check (docs/database-sessions.md §5).
+ */
+export function brokerRetryUntil(
+   timeoutMs: number,
+   deadline: number | undefined,
+   now: number = Date.now(),
+   /**
+    * The load's deadline (epoch ms), when the caller holds it: a read made
+    * for a load's worker runs outside the load's own async context.
+    */
+   loadDeadline: number | undefined = packageLoadDeadlineEpochMs(),
+): number {
+   if (deadline !== undefined) return deadline;
+   return Math.max(now + timeoutMs, (loadDeadline ?? 0) - timeoutMs);
+}
+
+/**
+ * {@link readBatch}, sent again after a pause while this server's session
+ * broker turns it away and time is left before {@link brokerRetryUntil}.
+ * Every other answer, and the last refusal, is recorded as read.
+ */
+async function readBatchUntilAdmitted(
+   connection: ReadConnection,
+   dialect: string,
+   lakeKeys: ReadonlySet<string>,
+   batch: CatalogBatch,
+   boundMs: number,
+   firstTimeoutMs: number,
+   deadline: number | undefined,
+   out: Map<string, ObservedColumns>,
+   /** Set when the broker turns this batch away. */
+   turnedAway: { seen: boolean },
+): Promise<void> {
+   const until = brokerRetryUntil(boundMs, deadline);
+   let timeoutMs = firstTimeoutMs;
+   for (;;) {
+      await readBatch(connection, dialect, lakeKeys, batch, timeoutMs, out);
+      const refused = batch.keys.some((key) => {
+         const read = out.get(key);
+         return read !== undefined && "unread" in read && read.brokerRefused;
+      });
+      if (!refused) return;
+      turnedAway.seen = true;
+      const left = until - Date.now() - BROKER_RETRY_DELAY_MS;
+      if (left <= 0) return;
+      await new Promise((resolve) =>
+         setTimeout(resolve, BROKER_RETRY_DELAY_MS),
+      );
+      timeoutMs = Math.min(boundMs, left);
+   }
+}
+
+/**
+ * Whether `err`, a catalog read's failure, is this server's session broker
+ * turning it away: its refusal anywhere in the cause chain
+ * (`sessionBrokerRefusal`), or a read that ran out of time still waiting for
+ * a session. Either says nothing of the table.
+ */
+export function isBrokerRefusedRead(err: unknown): boolean {
+   return (
+      sessionBrokerRefusal(err) !== undefined ||
+      (err instanceof CatalogReadTimeout && err.waitingForSession)
+   );
+}
+
 /** Run one batch and record each of its keys' answer. */
 async function readBatch(
    connection: ReadConnection,
@@ -570,14 +693,18 @@ async function readBatch(
       // A read that ran out of time while it still waited for a session of
       // this server's own waited on the broker, not on the database: its
       // budget is shorter than the broker's wait, so it ends as a timeout.
-      const poolFull =
-         err instanceof CatalogReadTimeout && err.waitingForSession;
+      const brokerRefused = isBrokerRefusedRead(err);
       const transient =
-         poolFull || isTransientDatabaseError(err)
+         brokerRefused || isTransientDatabaseError(err)
             ? { transient: true as const }
             : {};
       for (const key of batch.keys) {
-         out.set(key, { unread, detail, ...transient });
+         out.set(key, {
+            unread,
+            detail,
+            ...transient,
+            ...(brokerRefused ? { brokerRefused: true as const } : {}),
+         });
       }
       return;
    }

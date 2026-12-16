@@ -47,6 +47,21 @@ The copy can also be read by its table name, `<connection>.table('<name>')`
 the rules below, but it is not the primary model: nothing checks the string against a declared
 `into=`, so a typo is not reported as one.
 
+Every model in the package reads the copy, not only the file that declares the extract. A load
+reads each `.malloy` file in the package for its declarations, so a model that reaches a target
+through an import of an import, or by its table name without importing it, is answered from the
+copy too. A stored table's downstream is different: it must import its base's declaring file
+itself ([One rule for stored bases across files](upgrading-to-0.25.md#one-rule-for-stored-bases-across-files-2495)).
+Two exceptions:
+
+- A file whose name, or the name of a directory above it, starts with a dot (`.drafts/a.malloy`,
+  `.scratch.malloy`) is read only when a model imports it. Its extracts are not declared otherwise.
+- A view target (`s -> v`) is answered from the copy only in a model that imports the declaring
+  file whole. In a model that imports only `s` from it, a query that calls `s -> v` is refused
+  (400 `EXTRACT_REFINEMENT_REFUSED`), and a definition in that file that calls it
+  (`query: r is s -> v`) fails the whole package's load (`extract-refined`). Each message names
+  the file to import whole.
+
 **Terms.** The *origin* is the connection the extract query reads. The *destination* is the
 DuckLake catalog the copy is written into: the storage destination over the managed connection
 `into=` names. The *target* is what `into=` names (`credible.orders`). The *address* is the
@@ -260,7 +275,10 @@ kept the load from compiling is copied from its text and carries that state as i
 the outcome rule ([Findings](#findings)): an origin that cannot be reached
 (`extract-origin-unreachable`), or one that answers without what the file reads
 (`extract-origin-incompatible`), refuses that extract alone until it answers, while its columns
-can still be predicted. When its query cannot compile against its origin (a table it reads is
+can still be predicted. A describe this server's own session broker turned away (no free database
+session, the message carrying "has no free database session") is retried until the load's
+deadline and, still turned away, refuses nothing: it says nothing of the origin, so the extract
+keeps serving what is bound, or awaits its build (0.25.5). When its query cannot compile against its origin (a table it reads is
 missing, say), the load or publish fails instead, as [Findings](#findings) says. Either way, a
 generation bound at its address keeps serving.
 

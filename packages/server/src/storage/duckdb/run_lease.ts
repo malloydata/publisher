@@ -69,7 +69,8 @@ export function createRunLeasePolicy(
 
 /**
  * Whether a run found by the store-open sweep has no one to settle it. One
- * process opens a store (DuckDB's file lock), so a run another process owns
+ * process opens a store (DuckDB's file lock, or the Postgres store's lock that
+ * StorageManager takes before it migrates), so a run another process owns
  * (another host, another pid, an earlier boot of this one) or that has no
  * lease (written by a release without leases) belongs to a process that is
  * gone, whatever its lease says. Only this boot's own runs are live: the

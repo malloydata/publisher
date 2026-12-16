@@ -34,6 +34,7 @@ import {
    onShutdownBegin,
    registerSignalHandlers,
    whenListening,
+   setCatalogReachableProbe,
    setMemoryStuckProbe,
    type StoreCloser,
 } from "./health";
@@ -422,6 +423,9 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    memoryGovernor?.start();
    environmentStore.setMemoryGovernor(memoryGovernor);
    setMemoryStuckProbe(memoryGovernor ? () => memoryGovernor.isStuck() : null);
+   setCatalogReachableProbe(() =>
+      environmentStore.storageManager.catalogReachable(),
+   );
    observePackageStates(environmentStore);
    observeDuckDBAbandonedInstances(abandonedDuckDBInstanceCount);
    observeDuckDBInstances(openDuckDBInstancesByOwner);
