@@ -1657,7 +1657,11 @@ class PageMore(Served):
 # passed it: paid run 7's question pages printed "[object Object]" under "What the judge accepts" and said
 # "Check passed". argv: the Playwright module, the browser to run ("" for Playwright's own), the app's address,
 # the app's words.js, and the entity pages as JSON. Each page is read once the app's own check has finished (the
-# page is drawn). It prints {page: {text, errors}} as JSON.
+# page is drawn) and its words have settled: no query on its way, and the same text three looks running. A part
+# drawn from a query of its own comes after the check, and so does the glossary's marking of a term, which moves
+# line breaks. It prints {page: {text, errors, queries, ready}} as JSON: `queries` is the text of each query the
+# page sent, in the order sent, and `ready` is false for a page still loading when the check gave up on it, or
+# one whose words never settled (history_freeze.py reads both).
 READ_PAGES = r"""
 const [playwright, exe, base, words, entities] = process.argv.slice(2)
 const { chromium } = await import(playwright)
@@ -1667,16 +1671,31 @@ const pages = ['', 'overview', 'quality', 'quality-search', 'latency', 'runs', '
 const browser = await chromium.launch(exe ? { executablePath: exe } : {})
 const out = {}
 async function read(hash) {
-  const page = await browser.newPage({ viewport: { width: 1400, height: 2000 } })
+  // Reduced motion: the kit then draws a loading block still. Its shimmer, repainted every frame with no GPU, kept a
+  // waiting page at more than a whole processor, and four such pages starved the server they were waiting for.
+  const page = await browser.newPage({ viewport: { width: 1400, height: 2000 }, reducedMotion: 'reduce' })
   const errors = []
+  const queries = []
   page.on('pageerror', (e) => errors.push(`page error: ${e.message}`))
+  const isQuery = (r) => r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/query')
+  let asking = 0
+  page.on('request', (r) => { if (isQuery(r)) { asking += 1; try { queries.push(JSON.parse(r.postData()).query) } catch (e) { queries.push(null) } } })
+  for (const over of ['requestfinished', 'requestfailed']) page.on(over, (r) => { if (isQuery(r)) asking -= 1 })
   try {
     await page.goto(`${base}#/${hash}`, { waitUntil: 'load', timeout: 60000 })
     await page.waitForFunction(() => document.body.dataset.check, null, { timeout: 120000 })
     await page.evaluate(() => document.querySelectorAll('details').forEach((d) => { d.open = true }))
-    out[hash || '(how it works)'] = { text: await page.evaluate(() => document.querySelector('#main').innerText), errors }
+    let text = null, same = 0
+    for (const until = Date.now() + 30000; same < 3 && Date.now() < until;) {
+      await page.waitForTimeout(200)
+      const now = asking > 0 ? null : await page.evaluate(() => document.querySelector('#main').innerText)
+      same = now !== null && now === text ? same + 1 : 0
+      text = now
+    }
+    text = text ?? await page.evaluate(() => document.querySelector('#main').innerText)
+    out[hash || '(how it works)'] = { text, errors, queries, ready: same >= 3 && await page.evaluate(() => document.body.dataset.ready === 'true') }
   } catch (e) {
-    out[hash || '(how it works)'] = { text: '', errors: [...errors, `not read: ${String(e.message).split('\n')[0]}`] }
+    out[hash || '(how it works)'] = { text: '', errors: [...errors, `not read: ${String(e.message).split('\n')[0]}`], queries, ready: false }
   }
   await page.close()
 }
