@@ -1,0 +1,142 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Azure Blob Storage as a place the server reads its own inputs from (a
+ * package, a build manifest, an input contract), as it reads them from GCS
+ * and S3: the two location forms, and a client signed in as the server's
+ * own Azure identity.
+ */
+
+import { DefaultAzureCredential, type TokenCredential } from "@azure/identity";
+import { BlobServiceClient, RestError } from "@azure/storage-blob";
+import { BadRequestError } from "../errors";
+
+/** Builds the Blob service client for one storage account's endpoint. */
+export type AzureBlobServiceFactory = (accountUrl: string) => BlobServiceClient;
+
+let credential: TokenCredential | undefined;
+
+/**
+ * The real client: the account's endpoint, signed in as the server's own
+ * Azure identity (DefaultAzureCredential: workload identity on AKS, a managed
+ * identity, a service principal in AZURE_* variables, or the Azure CLI's
+ * sign-in), as the GCS and S3 readers use the host's own credentials. One
+ * credential for the process, so its token is cached across reads.
+ */
+export function defaultAzureBlobService(accountUrl: string): BlobServiceClient {
+   credential ??= new DefaultAzureCredential();
+   return new BlobServiceClient(accountUrl, credential);
+}
+
+/**
+ * An Azure Blob Storage location: either
+ * `https://<account>.blob.core.windows.net/<container>[/<path>]` or
+ * `abfss://<container>@<account>.dfs.core.windows.net[/<path>]`. Claimed by
+ * its host, so a malformed one is refused by {@link parseAzureBlobLocation}
+ * with a reason rather than read as some other kind of location.
+ */
+export function isAzureBlobURL(location: string): boolean {
+   return (
+      location.startsWith("abfss://") ||
+      /^https:\/\/[^/?#]+\.blob\.core\.windows\.net(?:[/?#]|$)/i.test(location)
+   );
+}
+
+/** Where an Azure location's blobs are: the account endpoint, container and path. */
+export interface AzureBlobLocation {
+   /** `https://<account>.blob.core.windows.net` */
+   accountUrl: string;
+   account: string;
+   container: string;
+   /** A blob name, or a folder of blobs; empty for the whole container. */
+   path: string;
+}
+
+const ACCOUNT = "[a-z0-9]{3,24}";
+const CONTAINER = "[a-z0-9][a-z0-9-]{1,61}[a-z0-9]";
+const HTTPS_FORM = new RegExp(
+   `^https://(${ACCOUNT})\\.blob\\.core\\.windows\\.net/(${CONTAINER})(?:/(.*))?$`,
+);
+const ABFSS_FORM = new RegExp(
+   `^abfss://(${CONTAINER})@(${ACCOUNT})\\.dfs\\.core\\.windows\\.net(?:/(.*))?$`,
+);
+
+/** The forms an Azure location takes, for an error that names them. */
+export const AZURE_LOCATION_FORMS =
+   "https://<account>.blob.core.windows.net/<container>/<path> or abfss://<container>@<account>.dfs.core.windows.net/<path>";
+
+/**
+ * Parse an Azure location. A query is refused, and not quoted back: a
+ * location is stored and returned (a package's `location`, a version's
+ * manifest), so a SAS token in it would be handed to every reader. The
+ * server reads with its own Azure identity instead.
+ */
+export function parseAzureBlobLocation(location: string): AzureBlobLocation {
+   if (/[?#]/.test(location)) {
+      throw new BadRequestError(
+         "An Azure location carries no query or fragment (such as a SAS token): Publisher reads it as its own Azure identity, which needs Storage Blob Data Reader on the container.",
+      );
+   }
+   const https = HTTPS_FORM.exec(location);
+   const abfss = https ? null : ABFSS_FORM.exec(location);
+   if (!https && !abfss) {
+      throw new BadRequestError(
+         `Invalid Azure location "${location}": use ${AZURE_LOCATION_FORMS}.`,
+      );
+   }
+   const [account, container, rest] = https
+      ? [https[1], https[2], https[3]]
+      : [abfss![2], abfss![1], abfss![3]];
+   return {
+      accountUrl: `https://${account}.blob.core.windows.net`,
+      account,
+      container,
+      path: (rest ?? "").replace(/^\/+/, ""),
+   };
+}
+
+/**
+ * Whether `location` is a well-formed Azure location naming one blob (not a
+ * folder, no query): what a manifest or a contract location may be.
+ */
+export function isAzureBlobObject(location: string): boolean {
+   if (!isAzureBlobURL(location)) return false;
+   try {
+      const { path } = parseAzureBlobLocation(location);
+      return path !== "" && !path.endsWith("/");
+   } catch {
+      return false;
+   }
+}
+
+/** Whether Azure answered that the blob or its container does not exist. */
+export function isAzureNotFound(error: unknown): boolean {
+   return error instanceof RestError && error.statusCode === 404;
+}
+
+/**
+ * One blob's content as a stream, the request aborted with `signal`. The
+ * location must name a blob, not a folder. A missing blob or container
+ * rejects with a 404 `RestError` ({@link isAzureNotFound}).
+ */
+export async function azureBlobObjectStream(
+   location: string,
+   signal?: AbortSignal,
+   service: AzureBlobServiceFactory = defaultAzureBlobService,
+): Promise<NodeJS.ReadableStream> {
+   const { accountUrl, container, path } = parseAzureBlobLocation(location);
+   if (!path || path.endsWith("/")) {
+      throw new BadRequestError(
+         `Azure location "${location}" names a folder, not a blob.`,
+      );
+   }
+   const response = await service(accountUrl)
+      .getContainerClient(container)
+      .getBlobClient(path)
+      .download(0, undefined, signal ? { abortSignal: signal } : {});
+   if (!response.readableStreamBody) {
+      throw new Error(`Azure returned no content for ${location}`);
+   }
+   return response.readableStreamBody;
+}

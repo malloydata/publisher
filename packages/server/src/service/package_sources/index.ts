@@ -6,11 +6,11 @@ import { Storage } from "@google-cloud/storage";
 import * as path from "path";
 import { simpleGit } from "simple-git";
 import {
-   AzureBlobPackageSource,
    type AzureBlobServiceFactory,
    defaultAzureBlobService,
    isAzureBlobURL,
-} from "./azure_source";
+} from "../azure_blob";
+import { AzureBlobPackageSource } from "./azure_source";
 import { GcsPackageSource, isGCSURL } from "./gcs_source";
 import { GitPackageSource, isGitHubURL } from "./git_source";
 import { isLocalPath, LocalPackageSource } from "./local_source";
@@ -23,7 +23,7 @@ export {
    GIT_CLONE_OPTIONS,
    stripGitProgressNoise,
 } from "./clone_progress";
-export { isAzureBlobURL } from "./azure_source";
+export { isAzureBlobURL } from "../azure_blob";
 export { isGCSURL } from "./gcs_source";
 export { GitPackageSource, isGitHubURL } from "./git_source";
 export { gitHubTreeRef, parseGitHubUrl } from "./github_url";

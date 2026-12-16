@@ -1,15 +1,15 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { DefaultAzureCredential, type TokenCredential } from "@azure/identity";
-import {
-   BlobServiceClient,
-   RestError,
-   type ContainerClient,
-} from "@azure/storage-blob";
+import type { ContainerClient } from "@azure/storage-blob";
 import * as fs from "fs";
 import * as path from "path";
-import { BadRequestError, EnvironmentNotFoundError } from "../../errors";
+import {
+   type AzureBlobServiceFactory,
+   isAzureNotFound,
+   parseAzureBlobLocation,
+} from "../azure_blob";
+import { EnvironmentNotFoundError } from "../../errors";
 import { logger } from "../../logger";
 import {
    assertSafeEnvironmentPath,
@@ -22,88 +22,6 @@ import {
    type PackageSource,
 } from "./types";
 import { downloadAndUnzip } from "./zip";
-
-/** Builds the Blob service client for one storage account's endpoint. */
-export type AzureBlobServiceFactory = (accountUrl: string) => BlobServiceClient;
-
-let credential: TokenCredential | undefined;
-
-/**
- * The real client: the account's endpoint, signed in as the server's own
- * Azure identity (DefaultAzureCredential: workload identity on AKS, a managed
- * identity, a service principal in AZURE_* variables, or the Azure CLI's
- * sign-in), as the GCS and S3 sources use the host's own credentials. One
- * credential for the process, so its token is cached across fetches.
- */
-export function defaultAzureBlobService(accountUrl: string): BlobServiceClient {
-   credential ??= new DefaultAzureCredential();
-   return new BlobServiceClient(accountUrl, credential);
-}
-
-/**
- * An Azure Blob Storage location (a `.zip` blob is one archive): either
- * `https://<account>.blob.core.windows.net/<container>[/<path>]` or
- * `abfss://<container>@<account>.dfs.core.windows.net[/<path>]`. Claimed by
- * its host, so a malformed one is refused by {@link parseAzureBlobLocation}
- * with a reason rather than treated as a Git URL.
- */
-export function isAzureBlobURL(location: string): boolean {
-   return (
-      location.startsWith("abfss://") ||
-      /^https:\/\/[^/?#]+\.blob\.core\.windows\.net(?:[/?#]|$)/i.test(location)
-   );
-}
-
-/** Where an Azure location's blobs are: the account endpoint, container and path. */
-export interface AzureBlobLocation {
-   /** `https://<account>.blob.core.windows.net` */
-   accountUrl: string;
-   container: string;
-   /** A blob name, or a folder of blobs; empty for the whole container. */
-   path: string;
-}
-
-const ACCOUNT = "[a-z0-9]{3,24}";
-const CONTAINER = "[a-z0-9][a-z0-9-]{1,61}[a-z0-9]";
-const HTTPS_FORM = new RegExp(
-   `^https://(${ACCOUNT})\\.blob\\.core\\.windows\\.net/(${CONTAINER})(?:/(.*))?$`,
-);
-const ABFSS_FORM = new RegExp(
-   `^abfss://(${CONTAINER})@(${ACCOUNT})\\.dfs\\.core\\.windows\\.net(?:/(.*))?$`,
-);
-
-/**
- * Parse an Azure package location. A query is refused, and not quoted back:
- * the location is stored and returned as the package's `location`, so a SAS
- * token in it would be handed to every reader. The server reads with its own
- * Azure identity instead.
- */
-export function parseAzureBlobLocation(location: string): AzureBlobLocation {
-   if (/[?#]/.test(location)) {
-      throw new BadRequestError(
-         "An Azure package location carries no query or fragment (such as a SAS token): Publisher reads it as its own Azure identity, which needs Storage Blob Data Reader on the container.",
-      );
-   }
-   const https = HTTPS_FORM.exec(location);
-   const abfss = https ? null : ABFSS_FORM.exec(location);
-   if (!https && !abfss) {
-      throw new BadRequestError(
-         `Invalid Azure package location "${location}": use https://<account>.blob.core.windows.net/<container>/<path> or abfss://<container>@<account>.dfs.core.windows.net/<path>.`,
-      );
-   }
-   const [account, container, rest] = https
-      ? [https[1], https[2], https[3]]
-      : [abfss![2], abfss![1], abfss![3]];
-   return {
-      accountUrl: `https://${account}.blob.core.windows.net`,
-      container,
-      path: (rest ?? "").replace(/^\/+/, ""),
-   };
-}
-
-function isNotFound(error: unknown): boolean {
-   return error instanceof RestError && error.statusCode === 404;
-}
 
 /**
  * The blobs under `prefix`, every page of them. An ADLS Gen2 (hierarchical
@@ -186,7 +104,7 @@ export class AzureBlobPackageSource implements PackageSource {
       const containerClient =
          this.client(accountUrl).getContainerClient(container);
       const notFound = (error: unknown) =>
-         isNotFound(error)
+         isAzureNotFound(error)
             ? new EnvironmentNotFoundError(
                  `Environment ${environmentName} not found in ${location}`,
               )

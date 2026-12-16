@@ -8,11 +8,8 @@ import * as os from "os";
 import * as path from "path";
 import { Readable } from "stream";
 import { BadRequestError, EnvironmentNotFoundError } from "../../errors";
-import {
-   AzureBlobPackageSource,
-   isAzureBlobURL,
-   parseAzureBlobLocation,
-} from "./azure_source";
+import { isAzureBlobURL, parseAzureBlobLocation } from "../azure_blob";
+import { AzureBlobPackageSource } from "./azure_source";
 import { PackageSources } from "./index";
 
 interface FakeBlob {
@@ -107,6 +104,7 @@ describe("Azure package locations", () => {
    it("reads both forms as the same account, container and path", () => {
       const expected = {
          accountUrl: "https://acct.blob.core.windows.net",
+         account: "acct",
          container: "packages",
          path: "team/sales",
       };

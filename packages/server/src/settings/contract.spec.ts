@@ -328,6 +328,17 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(["C:\\host\\contracts", "d:/kept/"]),
       },
       {
+         name: "an Azure container, in either form",
+         env: {
+            PUBLISHER_CONTRACT_LOCATION_ROOTS:
+               "https://acct.blob.core.windows.net/contracts/, abfss://contracts@acct.dfs.core.windows.net/v1",
+         },
+         expect: value([
+            "https://acct.blob.core.windows.net/contracts/",
+            "abfss://contracts@acct.dfs.core.windows.net/v1",
+         ]),
+      },
+      {
          name: "a relative path fails",
          env: { PUBLISHER_CONTRACT_LOCATION_ROOTS: "contracts" },
          expect: fails("PUBLISHER_CONTRACT_LOCATION_ROOTS"),
@@ -350,6 +361,12 @@ export const CONTRACT: Record<string, Case[]> = {
       ...[
          "gs://host//",
          "gs://host/a//b",
+         // An Azure container with no / after it, a SAS token, a host that is
+         // not an account's, a container name Azure refuses.
+         "https://acct.blob.core.windows.net/contracts",
+         "https://acct.blob.core.windows.net/contracts/?sig=x",
+         "https://example.com/contracts/",
+         "abfss://Contracts@acct.dfs.core.windows.net/",
          "/",
          "//srv",
          "/srv?x",
