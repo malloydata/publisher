@@ -576,12 +576,12 @@ export class ManifestCommitter {
 
    /**
     * Seed upstream reuse from the package's BOUND manifest, so a worker that
-    * never built an upstream can still reuse its table. A signed https
-    * location is recorded without its signature and cannot be read again, so
-    * it seeds from `snapshot`, the manifest the bind fetched; any other
-    * location is read again (and so is an https one with no snapshot), and
-    * the snapshot stands in for a read that fails or holds an entry the bind
-    * refuses. Adds bound upstreams not already carried and fills gaps in thin
+    * never built an upstream can still reuse its table. A manifest bound from
+    * a signed link is recorded without its signature and cannot be read again,
+    * so it seeds from `snapshot`, the manifest the bind fetched; any other
+    * location, an ordinary https one included, is read again (and so is a
+    * signed one with no snapshot), and the snapshot stands in for a read that
+    * fails or holds an entry the bind refuses. Adds bound upstreams not already carried and fills gaps in thin
     * references; an explicit `referenceManifest` field always wins. Sources
     * this build produces are skipped, and so are the addresses in `declined`
     * (a reference the run declined, which the bound entry never stands in
@@ -597,10 +597,7 @@ export class ManifestCommitter {
    ): Promise<void> {
       const manifestLocation = pkg.getPackageMetadata().manifestLocation;
       if (!manifestLocation) return;
-      // The scheme is case-insensitive, as the bind's read of it is.
-      let fetched = /^https:\/\//i.test(manifestLocation)
-         ? snapshot
-         : undefined;
+      let fetched = snapshot?.credentialed ? snapshot : undefined;
       fetched ??= (await rereadBound(manifestLocation)) ?? snapshot;
       if (!fetched) return;
       // Storage entries carry their full shape; database ones are rebuilt from

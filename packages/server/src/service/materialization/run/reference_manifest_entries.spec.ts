@@ -142,7 +142,7 @@ describe("a reference's ledger over this worker's own entry", () => {
    });
 });
 
-/** A package bound to a signed https manifest, recorded without its signature. */
+/** A package bound to a manifest read from a signed link, recorded without its signature. */
 const signedHttps = {
    getPackageMetadata: () => ({
       manifestLocation: "https://signed.example.test/manifest.json",
@@ -179,6 +179,7 @@ describe("a bound manifest's repeated merge key on an entry a run carries", () =
                },
             },
             extractEntries: {},
+            credentialed: true,
          },
          building.map((sourceEntityId) => ({ sourceEntityId }) as never),
       );
@@ -291,6 +292,7 @@ describe("seedFromBoundManifest", () => {
       extractEntries: {},
       digest: "d",
    };
+   const signed = { ...bound, credentialed: true as const };
    const seededUp = {
       sourceEntityId: "up",
       physicalTableName: "up_t",
@@ -306,7 +308,7 @@ describe("seedFromBoundManifest", () => {
       await new ManifestCommitter({} as never).seedFromBoundManifest(
          carried,
          signedHttps,
-         bound,
+         signed,
          [],
       );
       expect(carried.up).toEqual(seededUp);
@@ -374,7 +376,7 @@ describe("seedFromBoundManifest", () => {
       await new ManifestCommitter({} as never).seedFromBoundManifest(
          carried,
          packageAt("HTTPS://signed.example.test/manifest.json"),
-         bound,
+         signed,
          [],
       );
       expect(carried.up).toEqual(seededUp);
@@ -409,6 +411,28 @@ describe("seedFromBoundManifest", () => {
             [],
          );
          expect(carried.up?.physicalTableName).toBe("up_https");
+      } finally {
+         MANIFEST_HTTPS_FOR_TESTS.fetch = real;
+      }
+   });
+
+   it("reads an ordinary https manifest again, whatever the snapshot holds, as it does any other location", async () => {
+      const real = MANIFEST_HTTPS_FOR_TESTS.fetch;
+      MANIFEST_HTTPS_FOR_TESTS.fetch = async () =>
+         Response.json({
+            entries: {
+               up: { physicalTableName: "up_now", connectionName: "warehouse" },
+            },
+         });
+      try {
+         const carried: Record<string, ManifestEntry> = {};
+         await new ManifestCommitter({} as never).seedFromBoundManifest(
+            carried,
+            signedHttps,
+            bound,
+            [],
+         );
+         expect(carried.up?.physicalTableName).toBe("up_now");
       } finally {
          MANIFEST_HTTPS_FOR_TESTS.fetch = real;
       }
@@ -591,6 +615,7 @@ describe("an orchestrated run's seed from the bound manifest", () => {
             },
          },
          digest: "d",
+         credentialed: true as const,
       };
       const derive = (
          mocks.service as unknown as {
