@@ -129,6 +129,14 @@ jobs:
           bun run generate-api-types
           bun run build:sdk
           bun run typecheck
+      # The SDK just built, packed as npm publishes it and loaded through both
+      # require() and import(), each entry in a fresh Node (#1775).
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Pack the SDK and load every entry
+        run: SDK_PACK_SMOKE=1 bun test ./scripts/sdk-pack-smoke.spec.ts
   lint_format:
     name: Lint and check formatting
     needs: test_gate
