@@ -2,7 +2,7 @@
 "@malloy-publisher/server": patch
 ---
 
-A build that reads a stored source through its parent's join reads that source's table again
+A build that reads a stored source through its parent's join reads that source's table (again in the parent's file; new from a file that imports it)
 
 **Who is affected:** package authors with a `#@ persist` source whose own `extend` joins another stored source, such as `#@ persist` `source: daily is orders -> { … } extend { join_one: c is counts on … }` with `counts` stored too, and a `#@ persist` source over it that reads through the join (`rollup is daily -> { aggregate: orders is c.order_count.sum() }`); and hosts that build such a source in an orchestrated (strict) run.
 

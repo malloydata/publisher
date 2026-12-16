@@ -15,8 +15,10 @@
  * Each shape below is built end to end on DuckDB. The proof is the rollup's
  * manifest entry: it read both tables (`builtFrom`), and its answer is
  * live's. A strict (orchestrated) build of the rollup with `daily` supplied
- * by reference and `counts` by nothing is refused naming `counts`, as on
- * 0.24.x; one of `daily` alone, whose own build reads no join, is not.
+ * by reference and `counts` by nothing is refused naming `counts`: as on
+ * 0.24.x in the parent's own file, and new (breaking) from a file that
+ * imports it, where 0.24.x recomputed `counts` live. One of `daily` alone,
+ * whose own build reads no join, is not.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -245,8 +247,8 @@ for (const shape of SHAPES) {
                physicalTableName: "js_daily",
             },
          ]);
-         // As on 0.24.x: the strict render misses `counts`'s table, never
-         // recomputing it from the warehouse.
+         // The strict render misses `counts`'s table, never recomputing it
+         // from the warehouse (0.24.x did that for an importing file).
          expect(run.status).toBe("FAILED");
          expect(
             Object.values(run.manifest?.failures ?? {}).map((f) => f.reason),
