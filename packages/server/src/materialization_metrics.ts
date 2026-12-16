@@ -675,6 +675,7 @@ export function recordScheduledFire(
  */
 export const EXTRACT_REFUSAL_REASONS = [
    "awaiting_build",
+   "expired",
    "refused",
    "refinement",
    "timezone",

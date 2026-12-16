@@ -691,6 +691,40 @@ describe("reclaiming an archived version's tables", () => {
       expect(await answerOf("1.0.0")).toBe(101);
    });
 
+   it("a retired run whose record is already terminal drops nothing: it committed before the abort reached it, so its record serves its tables", async () => {
+      await publish("1.0.0", 1, "package");
+      const committed = await repo.createMaterialization(
+         ENV_ID,
+         PKG,
+         "PENDING",
+         { scope: "package", mode: "auto" },
+         { version: "1.0.0", lockVersion: "1.0.0" },
+      );
+      const warehouse = await env.getMalloyConnection("warehouse");
+      await warehouse.runSQL(
+         "CREATE TABLE only_committed AS SELECT 3 AS answer",
+      );
+      await repo.updateMaterialization(committed.id, {
+         status: "MANIFEST_FILE_READY",
+      });
+      await service.reclaimer.reclaimRetiredRunTables({
+         environment: env,
+         environmentName: ENV,
+         environmentId: ENV_ID,
+         packageName: PKG,
+         runId: committed.id,
+         targets: [
+            {
+               sourceEntityId: "committed",
+               physicalTableName: "only_committed",
+               connectionName: "warehouse",
+            },
+         ],
+         connectionFor: async (name) => env.getMalloyConnection(name),
+      });
+      expect(await tablesIn(env)).toContain("only_committed");
+   });
+
    it("the startup sweep reclaims an archived version whose reclaim never ran, in every package, and leaves versions in service alone", async () => {
       await publish("1.0.0", 1, "version");
       await publish("2.0.0", 2, "version");
