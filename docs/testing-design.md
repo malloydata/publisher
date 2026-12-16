@@ -86,7 +86,7 @@ SPDX-License-Identifier: MIT
   [S6](dbt-roadmap.md#the-open-source-primitives)
   applies to a failed dbt model, whose dependents keep their last good tables, extended to a failed
   test. Activating a code version is not gated ([open question 17](#7-open-questions-for-reviewers)).
-  The same rule holds a dbt run's batch in generations mode (relayed, to confirm with Kyle): when
+  The same rule holds a dbt run's batch in generations mode (relayed, to confirm): when
   Publisher runs dbt in its [dbt child](dbt.md#5-tests), `dbt test` runs inside `dbt build` (except
   the tests a snapshot exclusion drops, which run in a follow-up step before binding, where a
   failure also fails the tested model's built descendants: [dbt §2](dbt.md#2-the-dbt-child)), and in
@@ -95,7 +95,7 @@ SPDX-License-Identifier: MIT
   data; the stored tables over the node keep serving and the node goes in `failed[]`, and an
   in-place run is outside this guarantee for live readers. dbt unit tests run before the write, so
   they hold in both modes. A warning-severity failure reports `test-failed` with
-  `upstream { tool: "dbt", id: "test.…" }` (names pending: Kyle) and binds.
+  `upstream { tool: "dbt", id: "test.…" }` and binds.
 - **D9. Importing dbt's test results (the dbt roadmap's S9) comes after native data runs (T2).**
   It is deprioritized, not dropped. Wiring test results to the agent once, through the native path,
   saves a deployment that writes its tests in dbt today from building to a bridge and then again to
@@ -924,7 +924,7 @@ The rest land later:
 | **T4 contracts and coverage** | `#(contract)` downstream contracts, breaking-change classes, docs and test coverage; logic coverage (`pick` and `case` arms, filter predicates); mutation testing; doc tests from `#(doc)` examples | T3 for contracts; T1 alone for logic coverage, mutation testing and doc tests | `contract` un-reserved: the same scan as T1 |
 | **T5 join integrity** | generated join-integrity tests on the fixture set (no fan-out past the declared key) | T1 | nothing |
 | **T6 CI selection** | content-addressed results, `--select changed`, pull-request-schema data tests with deferral, `--warehouse`; watch-mode reruns of the tests a save changed, `--last-failed`, `--shard i/n` | T1, T2; the dbt roadmap's S10; watch mode (exists) | nothing |
-| **T7 reconciliation** | stored-equals-live, rollup against base, MetricFlow reconciliation; each reports a keyed diff (rows only on one side, and the cells that differ), as keyed table-diff tools do, not only pass or fail, on a fixture or local run; on data, counts per diff class plus the reproducing query, with no row values ([semantic-interop §5](semantic-interop.md#5-every-import-ships-reconciliation-tests)); and what [semantic-interop §5](semantic-interop.md#5-every-import-ships-reconciliation-tests) assigns here: `expect.sql=` (name pending: Kyle), the per-run expected directory, one snapshot for both sides of an `expect.sql=` test (a MetricFlow file captured outside Publisher is as of its capture and cannot be pinned; where the warehouse has no time travel, a mismatch is re-run once), a reconciliation tolerance default, and the cap on sampled dimensions | T2; the dbt roadmap's reconciliation harness (P1) | nothing |
+| **T7 reconciliation** | stored-equals-live, rollup against base, MetricFlow reconciliation; each reports a keyed diff (rows only on one side, and the cells that differ), as keyed table-diff tools do, not only pass or fail, on a fixture or local run; on data, counts per diff class plus the reproducing query, with no row values ([semantic-interop §5](semantic-interop.md#5-every-import-ships-reconciliation-tests)); and what [semantic-interop §5](semantic-interop.md#5-every-import-ships-reconciliation-tests) assigns here: `expect.sql=`, the per-run expected directory, one snapshot for both sides of an `expect.sql=` test (a MetricFlow file captured outside Publisher is as of its capture and cannot be pinned; where the warehouse has no time travel, a mismatch is re-run once), a reconciliation tolerance default, and the cap on sampled dimensions | T2; the dbt roadmap's reconciliation harness (P1) | nothing |
 | **T8 fixtures at scale** | generated rows, `test capture` with classification masking; property tests with shrinking (additivity, filter monotonicity, join no-fanout, access subset, stored equals live), each failure written as a reviewable fixture set and reproducible from its printed seed | T3; [classification](classification.md) (exists); T5 for join no-fanout on generated rows | nothing |
 | **T9 managed surfaces** | scheduled runs, history, alerts, UI; `store_failures`, which is held | T2; the [freshness and scheduling](freshness.md) pass | nothing |
 | **T10 eval sets and anomaly tests** | eval sets that may reuse a fixture set: the bundled `eval-loop` skill's cases, goldens, blind answerer and judge, with the server swapped for fixture connections. An eval set tests the agent, not the package: it never reports through the `#(test)` route or as a package warning, and a fixture set is the only piece it shares; distribution and volume anomaly tests, which need T9's history | T1; T9 for anomaly tests | nothing |

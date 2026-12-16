@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 # Ingest: dlt streams into one table each
 
 > **Status: proposed. Nothing here ships yet.** Routes, fields and codes are sketches until they are built, and a
-> name in [Names pending: Kyle](#names-pending-kyle) is unconfirmed. This page owns what an ingest adds: the `#(pipeline) dlt=` declaration,
+> name in [Names](#names) is unconfirmed. This page owns what an ingest adds: the `#(pipeline) dlt=` declaration,
 > a stream's table and its commit, progress, the stop signal, the `syncs` field, what is dlt's own in the child, and
 > the `dlt-sync` skill as dlt's external-run path. It cites, and does not restate,
 > [external pipelines](external-pipelines.md) for the child contract and the pipeline origin kind;
@@ -370,7 +370,7 @@ child contract's. So a missing sync is `pipeline-sync-invalid` at load and `inge
 
 ## Appendix D. Contract fields
 
-Every name below is in [Names pending: Kyle](#names-pending-kyle).
+Every name below is in [Names](#names).
 
 | Contract | Fields |
 |---|---|
@@ -636,7 +636,7 @@ Ingest-only behavior, each with its reason.
 | Cutoff paths spare pipeline snapshots | A pipeline snapshot may be the only copy of a bound generation; it leaves only through an explicit list |
 | Expiry by an explicit list, never a keep list or a cut-off | Either would expire a commit that lands after the list was computed |
 
-## Names pending: Kyle
+## Names
 
 `syncs` and `syncs[].package`; the `sync.*` settings; `role` and its values; `maxDroppedRows` and the run route's
 `sources` field; the `-dlt` image; `DLT_SECRET_<n>`; the load record's `pipeline` member; the manifest entry's
