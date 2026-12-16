@@ -105,6 +105,7 @@ const DECIDED: Record<Flag, DialectName[]> = {
    binary64Types: ["duckdb", "postgres", "snowflake"],
    // Where a `name=`'s container is read (F-03); elsewhere it is not.
    containerCatalog: ["duckdb", "postgres", "snowflake", "standardsql"],
+   caseSensitiveCollationNames: ["postgres"],
 };
 
 /** Each dialect's leaf budget, as decided (`domain/table_name.ts`). */
