@@ -65,6 +65,7 @@ interface Run {
       entries?: Record<string, Record<string, unknown>>;
       failures?: Record<string, Record<string, unknown>>;
    };
+   metadata?: { deprecations?: { code: string }[] };
 }
 
 interface Role {
@@ -465,13 +466,9 @@ describe.skipIf(!url)(
          expect(server.output()).toContain(
             "BuildInstruction.destination 'lake' on a stored table of managed connection 'credible' is ignored",
          );
-         expect(
-            (
-               built.metadata as
-                  | { deprecations?: { code: string }[] }
-                  | undefined
-            )?.deprecations?.map((d) => d.code),
-         ).toEqual(["deprecated-build-instruction-destination"]);
+         expect(built.metadata?.deprecations?.map((d) => d.code)).toEqual([
+            "deprecated-build-instruction-destination",
+         ]);
       });
 
       it("keeps the 400 for a destination on any other stored table", async () => {
