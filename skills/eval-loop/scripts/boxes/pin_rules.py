@@ -251,6 +251,10 @@ def index_record(index: Any) -> dict[str, Any] | None:
     return {"report": index, "counts": counts, "line": index_line(counts)}
 
 
+# What the server says of a question step that ran out of LLM calls (index_build.ts). It sets `skipped` too.
+QUESTIONS_CAPPED = "the per-sync LLM call limit ran out"
+
+
 def index_faults(index: Any, mode: str | None) -> dict[str, list[str]]:
     """What makes an index not whole, in two lists. `broken`: a build that failed, has not finished or was
     capped, a field with no question written by a step that ran, rows with no vector, or no vectors at all
@@ -282,8 +286,11 @@ def index_faults(index: Any, mode: str | None) -> dict[str, list[str]]:
     q = build.get("questions")
     if isinstance(q, dict):
         # A step the build skipped whole says so, and wrote and reused nothing. The server then counts every
-        # field as missing, with a model or without: a step that was not run, not one that stopped part way.
-        not_run = bool(q.get("skipped")) and not q.get("written") and not q.get("reused")
+        # field as missing, with a model or without: a step that was not run, not one that stopped part way
+        # (index_build.ts). A step that ran out of calls before its first question says `skipped` too, and
+        # it did run.
+        not_run = (bool(q.get("skipped")) and not q.get("written") and not q.get("reused")
+                   and q.get("skipped") != QUESTIONS_CAPPED)
         if not not_run and isinstance(q.get("missing"), int) and q["missing"] > 0:
             broken.append(f"{q['missing']} of its {q.get('nodes', '?')} fields have no question written")
         elif q.get("skipped") and has_model:

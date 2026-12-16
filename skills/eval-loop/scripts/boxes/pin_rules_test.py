@@ -248,6 +248,10 @@ class TheIndexAMeasurementRanOn(unittest.TestCase):
         for mode in ("semantic", "semantic+model"):
             self.assertEqual(P.index_not_whole(capped, mode, reason_given=True),
                              "59 of its 68 fields have no question written")
+        # So is one that ran out of calls before its first question: it wrote nothing, and it did run.
+        stopped = built(questions={**off, "skipped": P.QUESTIONS_CAPPED})
+        self.assertEqual(P.index_not_whole(stopped, "semantic+model", reason_given=True),
+                         "68 of its 68 fields have no question written")
 
     def test_an_engine_still_building_reads_as_indexing(self):
         from boxes import pin_rules as P
