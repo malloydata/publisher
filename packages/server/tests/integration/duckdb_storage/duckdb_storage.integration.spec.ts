@@ -51,7 +51,6 @@ describe("DuckDB storage stack (integration)", () => {
       const env = await repo.createEnvironment({
          name: "prod",
          path: "/srv/prod",
-         metadata: { owner: "platform" },
       });
       expect(env.id).toBeTruthy();
 
@@ -84,7 +83,7 @@ describe("DuckDB storage stack (integration)", () => {
       const env = await repo.createEnvironment({
          name: "persisted",
          path: "/srv/persisted",
-         metadata: { keep: true },
+         description: "kept",
       });
       await repo.createConnection({
          environmentId: env.id,
@@ -106,7 +105,7 @@ describe("DuckDB storage stack (integration)", () => {
          const repo2 = reopened.getRepository();
          const env2 = await repo2.getEnvironmentByName("persisted");
          expect(env2).not.toBeNull();
-         expect(env2!.metadata).toEqual({ keep: true });
+         expect(env2!.description).toBe("kept");
          expect(env2!.createdAt).toBeInstanceOf(Date);
 
          const conns = await repo2.listConnections(env2!.id);

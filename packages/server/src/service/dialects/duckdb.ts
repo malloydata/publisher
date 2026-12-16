@@ -56,7 +56,7 @@ export const DUCKDB: ConnectionDialect = Object.freeze({
    coreEntry: buildDuckDBEntry,
    lockedDown: true,
    fileNamed: true,
-   fileCleanup: "deleteDuckDBConnection",
+   fileCleanup: "retireDuckDBConnectionFile",
    introspector: Object.freeze({
       schemas: getSchemasForDuckDB,
       tables: listTablesForDuckDB,

@@ -320,6 +320,76 @@ describe("a package load past its deadline", () => {
       expect(problem.message).toContain("discovering reports");
    }, 30_000);
 
+   it("reports a reload that ran out of time in loadErrors, but refuses no build for it, unless an earlier refusal stands", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      const pkgDir = path.join(envPath, "pkg");
+      writePackage(pkgDir, GOOD_MODEL);
+      await env.addPackage("pkg");
+
+      deadline(4000);
+      holdDiscovery();
+      const timedOut = await env
+         .getPackage(parsePackageName("pkg"), true)
+         .catch((error: unknown) => error);
+      expect(timedOut).toBeInstanceOf(PackageLoadTimeoutError);
+      // The documented stale entry stays...
+      expect(packageLoadProblems("testEnv", env)).toEqual([
+         expect.objectContaining({
+            package: "pkg",
+            stale: true,
+            codes: ["package-load-timeout"],
+         }),
+      ]);
+      // ...but the files were never refused, so a build is not refused.
+      expect(env.getBuildRefusingReloads().has("pkg")).toBe(false);
+
+      // A reload whose files do not compile refuses them; a timeout after it
+      // keeps that refusal.
+      for (const spy of spies.splice(0)) spy.mockRestore();
+      await fs.writeFile(
+         path.join(pkgDir, "model.malloy"),
+         'source: broken is duckdb.sql("SELECT 1") extend { dimension: y is nope }\n',
+      );
+      await env
+         .getPackage(parsePackageName("pkg"), true)
+         .catch(() => undefined);
+      expect(env.getRefusedReloads().has("pkg")).toBe(true);
+      await fs.writeFile(path.join(pkgDir, "model.malloy"), NEW_MODEL);
+      holdDiscovery();
+      const again = await env
+         .getPackage(parsePackageName("pkg"), true)
+         .catch((error: unknown) => error);
+      expect(again).toBeInstanceOf(PackageLoadTimeoutError);
+      expect(env.getBuildRefusingReloads().has("pkg")).toBe(true);
+   }, 30_000);
+
+   it("still counts a timed-out reload of edited files stale for a plan, while builds are not refused for it", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      const pkgDir = path.join(envPath, "pkg");
+      writePackage(pkgDir, GOOD_MODEL);
+      await env.addPackage("pkg");
+      const serving = await env.getPackage(parsePackageName("pkg"), false);
+      expect(env.servesOlderModel(serving)).toBe(false);
+
+      // An edit whose reload runs out of time: the copy serving is older
+      // than the files, so a replan or a run must not plan from them.
+      await fs.writeFile(path.join(pkgDir, "model.malloy"), NEW_MODEL);
+      deadline(4000);
+      holdDiscovery();
+      const failure = await env
+         .getPackage(parsePackageName("pkg"), true)
+         .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      expect(await env.getPackage(parsePackageName("pkg"), false)).toBe(
+         serving,
+      );
+      expect(env.servesOlderModel(serving)).toBe(true);
+      expect(env.getRefusedReloads().has("pkg")).toBe(true);
+      // The build's up-front refusal is for files a reload refused, not for
+      // a reload that ran out of time.
+      expect(env.getBuildRefusingReloads().has("pkg")).toBe(false);
+   }, 30_000);
+
    it("records no refusal for a reload its client left, of files that did not change, and still records one for edited files", async () => {
       const env = await Environment.create("testEnv", envPath, []);
       const pkgDir = path.join(envPath, "pkg");
@@ -529,6 +599,61 @@ describe("a package load past its deadline", () => {
       const staging = path.join(envPath, ".staging");
       const left = await fs.readdir(staging).catch(() => []);
       expect(left).toEqual([]);
+   }, 30_000);
+
+   it("rolls a reload from a location back when its manifest bind is held past the deadline, the old tree and copy serving", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      const good = path.join(rootDir, "good");
+      const next = path.join(rootDir, "next");
+      writePackage(good, GOOD_MODEL);
+      // The new tree names a host manifest, which its install binds.
+      writePackageFiles(
+         next,
+         { "model.malloy": NEW_MODEL },
+         {
+            manifest: {
+               name: "pkg",
+               manifestLocation: path.join(rootDir, "manifest.json"),
+            },
+         },
+      );
+      await env.installPackage("pkg", (staging) =>
+         fs.cp(good, staging, { recursive: true }),
+      );
+      const serving = await env.getPackage(parsePackageName("pkg"), false);
+
+      // The manifest's fetch answers only once the load is cancelled.
+      const proto = Environment.prototype as unknown as {
+         fetchManifestEntriesWithTimeout: (...args: unknown[]) => unknown;
+      };
+      const fetch = spyOn(
+         proto,
+         "fetchManifestEntriesWithTimeout",
+      ).mockImplementation(() =>
+         untilCancelled().then(() => new Promise(() => {})),
+      );
+      spies.push(fetch as unknown as Mock<(...args: never[]) => unknown>);
+      deadline(1500);
+      const failure = await withPackageLoadDeadline(
+         "pkg",
+         () =>
+            env.installPackage("pkg", (staging) =>
+               fs.cp(next, staging, { recursive: true }),
+            ),
+         { startedAt: performance.now() },
+      ).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      expect(fetch).toHaveBeenCalledTimes(1);
+
+      // Never committed: the old copy serves, from the old tree.
+      expect(await env.getPackage(parsePackageName("pkg"), false)).toBe(
+         serving,
+      );
+      expect(
+         await fs.readFile(path.join(envPath, "pkg", "model.malloy"), "utf-8"),
+      ).toBe(GOOD_MODEL);
+      expect(env.getPackageStatus("pkg")?.status).toBe(PackageStatus.SERVING);
+      expect(await lockIsFree(env)).toBe(true);
    }, 30_000);
 
    it("refuses the commit of a publish cancelled after its last phase, and rolls it back", async () => {

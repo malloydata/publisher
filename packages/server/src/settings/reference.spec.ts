@@ -229,6 +229,24 @@ describe("the startup settings line", () => {
       expect(line).not.toContain("pw");
    });
 
+   it("shows the store's Postgres URL as (set), never its password", () => {
+      const line = withSettings(
+         {
+            env: {
+               PUBLISHER_STORE_BACKEND: "postgres",
+               PUBLISHER_STORE_POSTGRES_URL:
+                  "postgres://publisher:S3cr3tPw0rd@db.internal:5432/store",
+            },
+         },
+         () => settingsLine(Settings.current()),
+      );
+      expect(line).toContain(
+         "store.postgresUrl=(set) from PUBLISHER_STORE_POSTGRES_URL",
+      );
+      expect(line).not.toContain("S3cr3tPw0rd");
+      expect(line).not.toContain("db.internal");
+   });
+
    it("names a setting given its default value too", () => {
       expect(
          withSettings({ argv: ["--port", "4000"] }, () =>

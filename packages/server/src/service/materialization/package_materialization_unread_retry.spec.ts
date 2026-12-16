@@ -29,6 +29,7 @@ import type { FreshnessManifest, ObservedColumns } from "./domain/types";
 import { PackageMaterialization } from "./package_materialization";
 import { contractFor } from "../../test_helpers/contract_fixture";
 import { logger } from "../../logger";
+import { ConnectionPoolExhaustedError } from "../../errors";
 import { resetMaterializationTelemetryForTesting } from "../../materialization_metrics";
 import { startMetricsHarness } from "../../test_helpers/metrics_harness";
 
@@ -57,12 +58,17 @@ const read = (): ReadonlyMap<string, ObservedColumns> =>
 
 /**
  * A facade over the one-source plan, whose connection's catalog read fails
- * until `readable` is set, or waits on `hold` when one is given.
+ * until `readable` is set, or waits on `hold` when one is given. It fails on
+ * a transient database error (a session lost), unless `permanent` is set.
  */
-async function facade() {
+async function facade(models: () => Map<string, unknown> = () => new Map()) {
    const state = {
       reads: 0,
       readable: false,
+      /** Every read is turned away by the session broker. */
+      busy: false,
+      /** The read fails for a reason of its own, which reading again repeats. */
+      permanent: false,
       hold: undefined as Promise<void> | undefined,
    };
    const connection = {
@@ -71,7 +77,24 @@ async function facade() {
          // Counts the column reads; the collation read beside each is not one.
          if (!sql.includes("attcollation")) state.reads++;
          if (state.hold) await state.hold;
-         if (!state.readable) throw new Error("the catalog read failed");
+         if (state.busy) {
+            throw ConnectionPoolExhaustedError.forSessions({
+               connection: "duckdb",
+               lane: "metadata",
+               cap: 3,
+               inUse: 1,
+               waiting: 1,
+               waitedMs: 50,
+               cause: "lane",
+            });
+         }
+         if (!state.readable) {
+            throw new Error(
+               state.permanent
+                  ? "the catalog read failed"
+                  : "Connection terminated unexpectedly",
+            );
+         }
          return { rows: [{ key: ADDRESS, name: "id", type: "integer" }] };
       },
    };
@@ -79,7 +102,7 @@ async function facade() {
       packageName: () => "pkg",
       versionId: () => undefined,
       metadata: () => ({}) as never,
-      models: () => new Map(),
+      models: models as never,
       modelPolicy: () => ({ setServingResolvers: () => {} }) as never,
       packagePath: () => "/pkg",
       malloyConfig: () => ({}) as never,
@@ -142,6 +165,89 @@ describe("the unread-table retry", () => {
       // Out of attempts: still unread, and no retry pending; polls rebind it.
       expect(m.hasUnreadDatabaseTables()).toBe(true);
       expect(pending()).toBe(false);
+   });
+
+   it("reads a table whose read failed for a reason of its own once more, then gives up", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const { m, state, pending } = await facade();
+         state.permanent = true;
+         await m.bindCompiled({
+            database: entries(),
+            databaseAsGiven: true,
+            observed: unread(),
+         });
+         await advance(10 * 60_000);
+         expect(state.reads).toBe(1);
+         expect(m.hasUnreadDatabaseTables()).toBe(true);
+         expect(pending()).toBe(false);
+         expect(
+            (warn.mock.calls as unknown as unknown[][]).filter(
+               ([message]) =>
+                  message ===
+                  "Gave up reading bound tables again; they answer live until the next bind",
+            ),
+         ).toEqual([
+            [
+               "Gave up reading bound tables again; they answer live until the next bind",
+               {
+                  packageName: "pkg",
+                  tier: "database",
+                  attempts: 1,
+                  tableCount: 1,
+                  tables: [
+                     {
+                        sourceEntityId: ADDRESS,
+                        detail: "the catalog read failed",
+                     },
+                  ],
+               },
+            ],
+         ]);
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
+   it("counts a table's one more read from its first failure of its own, not from the bind", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const { m, state, pending } = await facade();
+         await m.bindCompiled({
+            database: entries(),
+            databaseAsGiven: true,
+            observed: new Map([
+               [
+                  ADDRESS,
+                  { unread: "catalog_query_failed" as const, transient: true },
+               ],
+            ]),
+         });
+         // Three transient failures, read again each time.
+         await advance(1_000);
+         await advance(2_000);
+         await advance(4_000);
+         expect(state.reads).toBe(3);
+         // The fourth fails for a reason of its own: it is read once more.
+         state.permanent = true;
+         await advance(8_000);
+         expect(state.reads).toBe(4);
+         expect(pending()).toBe(true);
+         await advance(10 * 60_000);
+         expect(state.reads).toBe(5);
+         expect(pending()).toBe(false);
+         expect(
+            (warn.mock.calls as unknown as unknown[][])
+               .filter(
+                  ([message]) =>
+                     message ===
+                     "Gave up reading bound tables again; they answer live until the next bind",
+               )
+               .map(([, fields]) => (fields as { attempts: number }).attempts),
+         ).toEqual([1]);
+      } finally {
+         warn.mockRestore();
+      }
    });
 
    it("stops once the table reads", async () => {
@@ -222,9 +328,43 @@ describe("the unread-table retry", () => {
                   tier: "database",
                   attempts: 10,
                   tableCount: 1,
+                  // What the last read said, redacted, for the operator.
+                  tables: [
+                     {
+                        sourceEntityId: ADDRESS,
+                        detail: "Connection terminated unexpectedly",
+                     },
+                  ],
                },
             ],
          ]);
+         stuck.m.dispose();
+
+         // One the session broker keeps turning away: never given up, read
+         // again a minute apart past the ten tries, still kept on its
+         // contract, and no second give-up.
+         const busy = await facade();
+         busy.state.busy = true;
+         await busy.m.bindCompiled({
+            database: entries(),
+            databaseAsGiven: true,
+            observed: new Map([
+               [
+                  ADDRESS,
+                  {
+                     unread: "catalog_query_failed" as const,
+                     transient: true as const,
+                     brokerRefused: true as const,
+                  },
+               ],
+            ]),
+         });
+         await advance(10 * 60_000);
+         const afterTen = busy.state.reads;
+         await advance(5 * 60_000);
+         expect(busy.state.reads - afterTen).toBeGreaterThanOrEqual(4);
+         expect(await retries("exhausted")).toBe(1);
+         busy.m.dispose();
       } finally {
          warn.mockRestore();
          resetMaterializationTelemetryForTesting();
@@ -333,5 +473,209 @@ describe("the unread-table retry", () => {
       expect(m.hasUnreadDatabaseTables()).toBe(false);
       await advance(10 * 60_000);
       expect(state.reads).toBe(0);
+   });
+
+   it("says a retry is pending only for a table a retry reads", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         // Two tables on two connections: `perm`'s read fails for a reason of
+         // its own, `flaky`'s transiently.
+         const failing = (message: string) => ({
+            dialectName: "postgres",
+            runSQL: async () => {
+               throw new Error(message);
+            },
+         });
+         const connections: Record<string, unknown> = {
+            perm: failing("the catalog read failed"),
+            flaky: failing("Connection terminated unexpectedly"),
+         };
+         const source = (name: string) => ({
+            name,
+            sourceID: `${name}@m.malloy`,
+            connectionName: name,
+            dialect: "postgres",
+            sourceEntityId: `build-${name}`,
+            sql: "SELECT 1",
+            columns: [],
+         });
+         const m = new PackageMaterialization({
+            packageName: () => "pkg",
+            versionId: () => undefined,
+            metadata: () => ({}) as never,
+            models: () => new Map(),
+            modelPolicy: () => ({ setServingResolvers: () => {} }) as never,
+            packagePath: () => "/pkg",
+            malloyConfig: () => ({}) as never,
+            connection: async (name: string) => connections[name] as never,
+            buildPlanPackage: {} as never,
+            publishedSurface: () => undefined,
+         });
+         await m.applyLoadBuildPlan(
+            okWorkerPlan(
+               makePlanOutcome({
+                  plan: makeBuildPlan({
+                     graphs: ["perm", "flaky"].map((name) => ({
+                        connectionName: name,
+                        nodes: [
+                           [{ sourceID: `${name}@m.malloy`, dependsOn: [] }],
+                        ],
+                     })),
+                     sources: {
+                        "perm@m.malloy": source("perm"),
+                        "flaky@m.malloy": source("flaky"),
+                     },
+                  } as never),
+               }),
+            ),
+         );
+         const entry = (name: string) => ({
+            ...entries()[ADDRESS],
+            tableName: `public.${name}_t`,
+            connectionName: name,
+         });
+         await m.bindCompiled({
+            database: {
+               "build-perm": entry("perm"),
+               "build-flaky": entry("flaky"),
+            } as unknown as FreshnessManifest,
+            databaseAsGiven: true,
+            observed: new Map([
+               ["build-perm", { unread: "catalog_query_failed" as const }],
+               [
+                  "build-flaky",
+                  { unread: "catalog_query_failed" as const, transient: true },
+               ],
+            ]),
+         });
+         // One retry read both; `perm` is then given up, `flaky` read again.
+         await advance(1_000);
+         const pendingFor = () =>
+            Object.fromEntries(
+               m
+                  .databaseTableUnreadWarnings()
+                  .map((w) => [
+                     w.sourceEntityId,
+                     (w.message ?? "").includes("A retry is pending."),
+                  ]),
+            );
+         expect(pendingFor()).toEqual({
+            "build-perm": false,
+            "build-flaky": true,
+         });
+         m.dispose();
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
+   it("drops a read whose commit a bind queued ahead of it overtook", async () => {
+      // A model whose served copy compiles only when `compiled` is released,
+      // holding a commit open so a bind queues behind it.
+      let compiled: Promise<void> | undefined;
+      const model = new Proxy(
+         {},
+         {
+            get: (_t, prop) =>
+               prop === "prepareServedCopyOver"
+                  ? () => compiled ?? Promise.resolve()
+                  : prop === "servedCopyStale"
+                    ? () => false
+                    : prop === "then"
+                      ? undefined
+                      : () => undefined,
+         },
+      );
+      const { m, state } = await facade(() => new Map([["m.malloy", model]]));
+      await m.bindCompiled({
+         database: entries(),
+         databaseAsGiven: true,
+         observed: unread(),
+      });
+      // The retry's read is in flight.
+      let readDone!: () => void;
+      state.hold = new Promise((r) => (readDone = r));
+      await advance(1_000);
+      expect(state.reads).toBe(1);
+      // A commit holds the chain; a bind that reads the table queues behind it.
+      let compileDone!: () => void;
+      compiled = new Promise((r) => (compileDone = r));
+      const holding = m.bindCompiled({ models: "installed" });
+      await settle();
+      const rebind = m.bindCompiled({
+         database: entries(),
+         databaseAsGiven: true,
+         observed: read(),
+      });
+      await settle();
+      // The retry's read fails, and its commit queues behind the bind.
+      readDone();
+      await settle();
+      compiled = undefined;
+      compileDone();
+      await holding;
+      await rebind;
+      await settle();
+      // The bind read the table: the retry's older failure is not kept.
+      expect(m.hasUnreadDatabaseTables()).toBe(false);
+      m.dispose();
+   });
+
+   it("drops a catalog rebind's read whose commit a bind queued ahead of it overtook", async () => {
+      let compiled: Promise<void> | undefined;
+      const model = new Proxy(
+         {},
+         {
+            get: (_t, prop) =>
+               prop === "prepareServedCopyOver"
+                  ? () => compiled ?? Promise.resolve()
+                  : prop === "servedCopyStale"
+                    ? () => false
+                    : prop === "then"
+                      ? undefined
+                      : () => undefined,
+         },
+      );
+      const { m, state } = await facade(() => new Map([["m.malloy", model]]));
+      state.readable = true;
+      await m.bindCompiled({
+         database: entries(),
+         databaseAsGiven: true,
+         observed: read(),
+      });
+      // A stored read failed: the rebind reads the table again, held.
+      let readDone!: () => void;
+      state.hold = new Promise((r) => (readDone = r));
+      m.reportIncompatible([ADDRESS]);
+      await settle();
+      // A commit holds the chain; a bind that leaves the table unread queues
+      // behind it.
+      let compileDone!: () => void;
+      compiled = new Promise((r) => (compileDone = r));
+      const holding = m.bindCompiled({ models: "installed" });
+      await settle();
+      const rebind = m.bindCompiled({
+         database: entries(),
+         databaseAsGiven: true,
+         observed: unread(),
+      });
+      await settle();
+      // The rebind's read completes (the table reads), and its commit
+      // queues behind the bind. Any read after it waits.
+      let laterDone!: () => void;
+      const later = new Promise<void>((r) => (laterDone = r));
+      readDone();
+      await settle();
+      state.hold = later;
+      compiled = undefined;
+      compileDone();
+      await holding;
+      await rebind;
+      await settle();
+      // The bind's observation stands: the rebind's older read is dropped.
+      expect(m.hasUnreadDatabaseTables()).toBe(true);
+      m.dispose();
+      laterDone();
+      await settle();
    });
 });

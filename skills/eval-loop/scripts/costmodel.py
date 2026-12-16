@@ -419,6 +419,19 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
                          if table.get("rows_count_failed") else " (rows unknown)")}
 
 
+def read_speed_source(obj: dict[str, Any], key: str) -> str:
+    """Where a stored copy's read speed `key` comes from, in words: a
+    calibration (simulate --calibrate, which says the replay it measured),
+    eval.toml's [performance], or the built-in default. The one place the
+    simulator's label for a read speed is built."""
+    said = (obj.get("read_speed_sources") or {}).get(key)
+    if said:
+        return said
+    if obj.get(key):
+        return f"{key} in eval.toml"
+    return "the built-in default (measured once on a hosted deployment, not on this target)"
+
+
 def stored_read_ms(table: dict[str, Any], row: dict[str, Any],
                    obj: dict[str, Any]) -> tuple[float, str] | None:
     """About how long `row`'s query takes on a stored copy of its source, from
@@ -440,7 +453,7 @@ def stored_read_ms(table: dict[str, Any], row: dict[str, Any],
     ms = round(obj["table_read_ms"] + table["rows"] / speed * 1000, 1)
     return ms, (f"stored copy, from its size: {table['rows']:,.0f} rows at {speed:,.0f} rows a second"
                 + (" (a distinct count)" if distinct else "")
-                + (f", {key} in eval.toml" if obj.get(key) else ", measured on a hosted deployment"))
+                + f", {read_speed_source(obj, key)}")
 
 
 def measurements(obj: dict[str, Any], row: dict[str, Any]) -> list[dict[str, Any]]:

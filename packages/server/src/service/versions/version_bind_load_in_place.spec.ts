@@ -71,6 +71,8 @@ let duringNextLoad: (() => Promise<void>) | undefined;
 let failNextBind: Error | undefined;
 /** Every copy the service said will never serve. */
 let discarded: Loaded[];
+/** What the host says a refused load stored and keeps. */
+let retainedOnRefusal: string | undefined;
 
 function host(): VersionHost<Loaded> {
    return {
@@ -95,6 +97,7 @@ function host(): VersionHost<Loaded> {
       releaseVersion: (_packageName, _versionId, loaded) => {
          loaded.released = true;
       },
+      retainedOnRefusal: () => retainedOnRefusal,
       discardUnservedCopy: (_packageName, _versionId, loaded) => {
          discarded.push(loaded);
       },
@@ -182,6 +185,7 @@ beforeEach(async () => {
    failNextLoad = false;
    failNextBind = undefined;
    discarded = [];
+   retainedOnRefusal = undefined;
    armServed();
 });
 
@@ -330,6 +334,23 @@ describe("a bind or a re-check whose load runs out of time", () => {
          svc.setManifest(PKG, V, "gs://m/1.json", "gs://host/other.json"),
       );
       expect(copies).toHaveLength(2);
+   });
+
+   it("a cold version's load past its deadline: its 504 names the contract it stored", async () => {
+      const { svc } = await published();
+      svc.cache.evict(PKG, V);
+      // A load that stored its captured contract, then returned late.
+      duringNextLoad = () => new Promise((r) => setTimeout(r, 300));
+      retainedOnRefusal = `version ${V}'s input contract, captured by this load, was stored before the deadline passed, and stays`;
+      const failure = await svc.cache
+         .get(PKG, V)
+         .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(PackageLoadTimeoutError);
+      expect((failure as Error).message).toContain(
+         `nothing else was committed, but ${retainedOnRefusal}.`,
+      );
+      expect(copies.at(-1)!.released).toBe(true);
+      expect(svc.cache.isLoaded(PKG, V)).toBe(false);
    });
 
    it("releases a copy whose load returned past its deadline", async () => {

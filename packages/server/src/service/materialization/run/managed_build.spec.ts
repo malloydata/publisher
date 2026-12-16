@@ -18,6 +18,7 @@ import {
 } from "../../../errors";
 import { fakeSource } from "../../../test_helpers/materialization_test_fixtures";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
+import { modelTextOutOfScope } from "../../managed_catalog_scope";
 import { entryDestination, type BuildInstruction } from "../domain/types";
 import { onWritableConnection } from "./managed_build";
 import { buildSource } from "./source_build";
@@ -150,6 +151,74 @@ describe.skipIf(process.platform === "win32")(
             await expect(build(sql, "orders_out")).rejects.toThrow(
                `its build names ${named}`,
             );
+         },
+         60_000,
+      );
+
+      it.each([
+         ["VERSION", "SELECT * FROM orders AT (VERSION => 1)", "'orders'"],
+         [
+            "TIMESTAMP",
+            "SELECT * FROM main.orders AT (TIMESTAMP => now() - INTERVAL 1 DAY)",
+            "'main.orders'",
+         ],
+         [
+            "VERSION, in mixed case and spacing",
+            "select * from LAKE.Main.Orders at(Version=>1)",
+            "'lake.main.orders'",
+         ],
+         [
+            "VERSION, in a subquery",
+            "SELECT * FROM (SELECT id FROM orders  At  (  VERSION   =>  1  )) AS base",
+            "'orders'",
+         ],
+         [
+            "VERSION, in a CTE",
+            "WITH o AS (SELECT * FROM orders AT (VERSION => 1)) SELECT * FROM o",
+            "'orders'",
+         ],
+      ])(
+         "refuses a build that reads a table at a past snapshot (%s), as the serve side does",
+         async (_what, sql, named) => {
+            // The serve side's check of model text refuses the same read.
+            expect(await modelTextOutOfScope(sql, "lake", new Set())).toBe(
+               `${named} at another version`,
+            );
+            await expect(build(sql, "orders_then")).rejects.toThrow(
+               `its build names ${named} at another version, and a build on a managed catalog reads only the base tables the connection itself reads.`,
+            );
+            const rows = await lake.query(
+               "SELECT count(*) AS n FROM information_schema.tables WHERE table_catalog = 'lake' AND table_name = 'orders_then'",
+            );
+            expect(Number(rows[0].n)).toBe(0);
+         },
+         60_000,
+      );
+
+      it.each([
+         [
+            "a string literal",
+            "SELECT 'AT (VERSION => 1)' AS s, id FROM orders",
+            "orders_literal",
+         ],
+         [
+            "a line comment",
+            "SELECT id FROM orders -- AT (VERSION => 1)\n",
+            "orders_line_comment",
+         ],
+         [
+            "a block comment",
+            "SELECT id FROM orders /* AT (TIMESTAMP => now()) */",
+            "orders_block_comment",
+         ],
+      ])(
+         "builds when the time-travel words are only in %s, as the serve side admits",
+         async (_what, sql, table) => {
+            expect(
+               await modelTextOutOfScope(sql, "lake", new Set()),
+            ).toBeUndefined();
+            const entry = await build(sql, table);
+            expect(entry.physicalTableName).toBe(table);
          },
          60_000,
       );

@@ -353,8 +353,7 @@ configured connections declare past its room, before any is attempted.
 serving worker has all three lanes. The `build` lane's ceiling is also the per-database cap on
 concurrent builds, which was missing. When builds move to per-build runners (the
 [build runner design](build-runner.md)), serving workers drop to two lanes, `query` and `metadata`.
-A runner has its own broker, with a small cap per database: `sessions.runnerPerDatabase` (name
-pending: Kyle), 3 by
+A runner has its own broker, with a small cap per database: `sessions.runnerPerDatabase`, 3 by
 default. That setting is decided, not built: no build runner exists yet.
 
 **Concurrent statements.** Separate from sessions, a cap on statements in flight per database
@@ -718,8 +717,9 @@ directory's copy.
 The load answers `504 PACKAGE_LOAD_TIMEOUT`, with no `Retry-After`, as does one whose compile ran
 past twice `packageLoad.jobTimeoutMs` (it answered `503 ADMISSION_REFUSED` before). A boot or watch
 load's `/status` `loadErrors` entry carries the code `package-load-timeout`. Nothing is committed,
-save a same-version publish's new `manifestLocation`, which the message names, and a cancelled
-reload keeps serving the model it had.
+save a same-version publish's new `manifestLocation` or the contract a published version's first
+load captured and stored before the deadline passed, each of which the message names, and a
+cancelled reload keeps serving the model it had.
 
 ## 13. The session budget spec
 
@@ -861,7 +861,7 @@ Decided:
     one case where a floor is not fully held. Direct queries keep at least one slot of their floor
     whenever it is more than one, and a build's own statement never takes the `metadata` floor's
     slot. The worked examples are in §5.
-21. **Built (#2461)**, except `sessions.runnerPerDatabase` (name pending: Kyle). Names: `sessions.idleMs`,
+21. **Built (#2461)**, except `sessions.runnerPerDatabase`. Names: `sessions.idleMs`,
     `sessions.maxLifetimeMs`, `sessions.loginsPerSecond`, `sessions.loginBurst`,
     `sessions.statementsPerDatabase`, `sessions.breaker`, `sessions.runnerPerDatabase`,
     `sessions.queryStatementTimeoutMs`, `sessions.metadataStatementTimeoutMs` (30 s) and
@@ -931,7 +931,7 @@ Names follow the settings registry; each gets its `PUBLISHER_` variable and its 
 | `sessions.loginBurst` | 5 | logins a database may take at once above the rate (the bucket's size) |
 | `sessions.statementsPerDatabase` | the session cap; `query.maxConcurrent` (32) for BigQuery and Trino (decided, not built) | statements in flight per database |
 | `sessions.breaker` | `true` | the refusal breaker; `false` turns it off |
-| `sessions.runnerPerDatabase` (name pending: Kyle) | 3 | a build runner's per-database cap (decided, not built) |
+| `sessions.runnerPerDatabase` | 3 | a build runner's per-database cap (decided, not built) |
 | `sessions.queryStatementTimeoutMs` | `query.timeoutMs` less 30 s (§6) | the `query` lane's statement timeout |
 | `sessions.metadataStatementTimeoutMs` | 30000 | the `metadata` lane's statement timeout |
 | `sessions.buildStatementTimeoutMs` | 3600000 (60 min) | the `build` lane's statement timeout |

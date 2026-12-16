@@ -41,8 +41,8 @@ that holds the Parquet data. Publisher reaches it through DuckDB's `ducklake` ex
 
 - `catalog.postgresConnection` (**required**) — the Postgres catalog database.
 - `catalog.metadataSchema` — schema holding this catalog's `ducklake_*` metadata tables, passed to
-  `ATTACH` as `METADATA_SCHEMA`. Absent uses DuckLake's default (the catalog connection's default
-  schema, typically `public`). See [Several catalogs in one database](#several-catalogs-in-one-database).
+  `ATTACH` as `METADATA_SCHEMA`. Absent uses DuckLake's default, `public`, whatever the catalog role's
+  `search_path` names. See [Several catalogs in one database](#several-catalogs-in-one-database).
 - `storage.bucketUrl` — the object-storage data path. Required unless the catalog already exists and
   records one; see [A catalog created elsewhere](#a-catalog-created-elsewhere-served-and-built-into).
 - `storage.s3Connection` **or** `storage.gcsConnection` — credentials for the data path.
@@ -587,15 +587,24 @@ destination puts every table an extract's build writes in that schema (`material
 there); a load may not, so loads, and the tables a load will later merge into, go in a schema you create with
 `PUT /catalogs/{catalog}/schemas/{schema}`. A destination that shares its catalog with a managed
 connection must set `destinationSchema` to a schema other than `main`, since every managed connection reads
-`main`, and a build without one writes there. Such a destination's tables in `main` (extracts and stored tables) are not protected
-from other packages' model text. In 0.25.1 the environment's load, and a destination or connection update that
-makes that pair, warn `destination-builds-into-main`, naming both; from 0.26.0 the load fails and the update answers 400. No build creates the schema: the catalog's owner does, and a build into a destination whose
+`main`, and a build without one writes there, where its tables (extracts and stored tables) would not be protected
+from other packages' model text. So the environment's load fails, and a destination or connection update that
+would make that pair answers 400, naming both (0.25.1 warned `destination-builds-into-main` instead). One
+catalog is the same catalog database and the same metadata schema; a side that leaves `metadataSchema` unset
+is compared as `public`, where DuckLake keeps an unnamed catalog's metadata whatever the catalog role's
+`search_path` names (from 0.26.0; earlier releases compared the declared names, so an unset one never matched
+`public`). No build creates the schema: the catalog's owner does, and a build into a destination whose
 `destinationSchema` the catalog lacks is refused with a message naming both.
 
 Publisher builds the schema a storage destination builds into (`destinationSchema`, or `main` when it
 sets none), so the admin API refuses a table PUT or a load there with `409 SCHEMA_IS_DESTINATION`, naming
 the destination: a table a person wrote there would feed the rebuild of an incompatible table and could
-be served as the build's. A table DELETE there is still allowed, which is how a build table is dropped.
+be served as the build's. A table DELETE there is refused the same way (from 0.26.0; earlier releases
+allowed it). While a run record of a package names the table (an extract's generation, or a stored table an
+earlier release built there), drop it with the serving API's `drop-storage-materialized-table`, which checks
+whether the package still serves it; that route answers `404 TABLE_NOT_FOUND` for a table no run record names,
+which the admin table DELETE drops on an admin-only listener (`servingApiEnabled: false`), where no environment
+is loaded and nothing refuses it.
 A destination that builds into `main` therefore makes
 `main` read-only to a table PUT, so give a destination that shares a catalog with people's tables a
 `destinationSchema`. Only the storage destinations of the environments this server serves count, so an
@@ -606,7 +615,10 @@ same host, port and database as `PUBLISHER_ADMIN_CATALOG_DATABASE`, whatever rol
 write that arrives before the environments finish loading is not checked, and the check sees only the
 destinations an environment holds, so it misses those of an environment that failed to load or whose stored
 destinations could not be read (its list is not yet authoritative, `hasAuthoritativeStorageDestinations()`).
-A schema DELETE is refused there too, since it would drop every build table. A load also refuses `main`
+A schema DELETE is refused there too, since it would drop every build table. In any other schema, a schema
+DELETE holds the schema's lock, which every table write holds shared, so while a write of one of its tables
+runs the DELETE answers `503 LOAD_BUSY`, and a write that starts during the DELETE answers the same (0.26.0):
+the CASCADE never drops a table a write is creating. A load also refuses `main`
 itself, with `400 SCHEMA_RESERVED`: every managed connection reads `main`, and a destination with no
 `destinationSchema` builds there.
 
@@ -709,9 +721,13 @@ because it is not a single SELECT never ran and is not. A statement that fails i
 
 The main API's storage-destination routes (`GET …/storageDestinations/{dest}/schemas/{schema}/tables`
 and `POST …/fileCleanups`) are deprecated: the admin API's catalog, table and snapshot resources replace
-them, and they will be removed. A destination's table is dropped through the admin API
-(`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`), or an extract's generation through
-`drop-storage-materialized-table`.
+them, and they will be removed. A table in a destination's build schema (its `destinationSchema`, or `main`
+when it sets none) is dropped with `drop-storage-materialized-table` while a run record of a package names it
+(an extract's generation, or a stored table an earlier release built there); the admin API's
+`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}` refuses it (`409 SCHEMA_IS_DESTINATION`, from
+0.26.0) while an environment on that server holds the destination, and drops one no run record names on an
+admin-only listener (`servingApiEnabled: false`). A table in any other schema of the catalog is dropped with
+that admin `DELETE`.
 
 ## Catalog-format compatibility
 

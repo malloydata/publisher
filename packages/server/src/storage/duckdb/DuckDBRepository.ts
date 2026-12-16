@@ -5,6 +5,7 @@ import { ResourceRepository } from "../DatabaseInterface";
 import { ConnectionRepository } from "./ConnectionRepository";
 import type { CatalogDriver } from "../catalog_driver";
 import { EnvironmentRepository } from "./EnvironmentRepository";
+import { applyEnvironmentChange } from "./environment_change";
 import { IncrementalLedgerRepository } from "./IncrementalLedgerRepository";
 import { StorageDestinationRepository } from "./StorageDestinationRepository";
 import { MaterializationRepository } from "./MaterializationRepository";
@@ -69,17 +70,22 @@ export function createDuckDBRepository(
       getEnvironmentByName: (name) => environments.getEnvironmentByName(name),
       createEnvironment: (environment) =>
          environments.createEnvironment(environment),
-      updateEnvironment: (id, updates) =>
-         environments.updateEnvironment(id, updates),
+      updateEnvironment: (id, updates, options) =>
+         environments.updateEnvironment(id, updates, options),
       deleteEnvironment: (id, within) =>
          writing(() => environments.deleteEnvironmentCascade(id, within)),
+      applyEnvironmentChange: (environmentId, change) =>
+         writing(() => applyEnvironmentChange(db, environmentId, change)),
+      ensurePackage: (environmentId, name) =>
+         writing(() => packages.ensurePackage(environmentId, name)),
 
       listPackages: (environmentId) => packages.listPackages(environmentId),
       getPackageById: (id) => packages.getPackageById(id),
       getPackageByName: (environmentId, name) =>
          packages.getPackageByName(environmentId, name),
       createPackage: (pkg) => packages.createPackage(pkg),
-      updatePackage: (id, updates) => packages.updatePackage(id, updates),
+      updatePackage: (id, updates, options) =>
+         packages.updatePackage(id, updates, options),
       deletePackage: (id, within) =>
          writing(() => versions.deletePackage(id, within)),
       setPackageDescription: (environmentId, name, description) =>
@@ -194,8 +200,8 @@ export function createDuckDBRepository(
          connections.getConnectionByName(environmentId, name),
       createConnection: (connection) =>
          connections.createConnection(connection),
-      updateConnection: (id, updates) =>
-         connections.updateConnection(id, updates),
+      updateConnection: (id, updates, options) =>
+         connections.updateConnection(id, updates, options),
       deleteConnection: (id) => connections.deleteConnection(id),
       deleteConnections: (ids) => connections.deleteConnections(ids),
 

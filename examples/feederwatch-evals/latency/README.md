@@ -153,16 +153,33 @@ about what is stored.
 
 ## Run it again
 
-`set/eval.toml` points the loop at `feederwatch-slow`, which it edits in place:
+`set/eval.toml` points the loop at `feederwatch-slow`, which it edits in place. The run writes
+its rows and the history app into the truth package, so copy that package and the set that names
+it outside this repository first (`skills/eval-loop/reference/optimizing-locally.md`, "A set whose
+truth package is in a repository"):
 
 ```bash
-export R_SET=$(pwd)/examples/feederwatch-evals/latency/set R_OUT=<scratch>/opt
+W=<scratch>
+mkdir -p $W/feederwatch-truth
+cp examples/feederwatch-truth/publisher.json examples/feederwatch-truth/truth.malloy $W/feederwatch-truth/
+ln -s "$(pwd)/examples/feederwatch-truth/data" $W/feederwatch-truth/data   # fetch.sh fills it
+cp -R examples/feederwatch-evals/latency/set $W/set
+# In $W/set/eval.toml: [model] repo = "<this repository>/examples/feederwatch-evals/latency/feederwatch-slow",
+# [truth] package_dir = "../feederwatch-truth", and under [paths], workdir = "../work".
+export R_SET=$W/set R_OUT=$W/opt
 cd skills/eval-loop/scripts
-python3 eval.py serve truth --set $R_SET          # examples/feederwatch-truth, which fetch.sh fills
+python3 eval.py serve truth --set $R_SET --watch-env truth   # watched: the app built into it shows
 python3 eval.py serve model --set $R_SET --watch-env local
 ./R begin --task improve-latency --target feederwatch-slow --origin local
+./R measure --workload $R_SET/workloads/team.jsonl   # twice: the noise, then the base
 ./R measure --workload $R_SET/workloads/team.jsonl
 ```
 
-From there, follow `workflows/improve-latency.md`. Expect different times on another machine, and
+Everything the run writes then stays in `$W`: the replays, the simulations and the servers' roots
+in `$W/work` (`[paths] workdir`; left unset, it is `~/.malloy-eval/set-<hash>`), R's state in
+`$W/opt`, the stored rows in `$W/feederwatch-truth/rows`, and the history app in
+`$W/feederwatch-truth`.
+
+From there, follow `workflows/improve-latency.md`. At the end, `./R publish-recording --package
+$W/feederwatch-truth` builds the history app into the copy, which the truth server shows. Expect different times on another machine, and
 expect the same tables and the same unchanged answers.

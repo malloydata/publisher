@@ -1947,6 +1947,29 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PACKAGE_LOAD_JOB_TIMEOUT_MS"),
       },
    ],
+   "rest.includeHiddenFilesAndSources": [
+      { name: "unset", expect: value(false) },
+      {
+         name: "PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES",
+         env: { PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true" },
+         expect: value(true),
+      },
+      {
+         name: "--rest-include-hidden-files-and-sources",
+         argv: ["--rest-include-hidden-files-and-sources"],
+         expect: value(true),
+      },
+      {
+         name: "the file",
+         file: { rest: { includeHiddenFilesAndSources: true } },
+         expect: value(true),
+      },
+      {
+         name: "not a boolean",
+         env: { PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "maybe" },
+         expect: fails("PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES"),
+      },
+   ],
    "packageLoad.timeoutMs": [
       { name: "unset: twice packageLoad.jobTimeoutMs", expect: value(240_000) },
       {
@@ -2323,6 +2346,56 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "not a count",
          env: { PUBLISHER_DUCKDB_THREADS: "many" },
          expect: fails("PUBLISHER_DUCKDB_THREADS"),
+      },
+   ],
+   "store.postgresUrl": [
+      {
+         name: "unset keeps the catalog in publisher.db",
+         expect: value(undefined),
+      },
+      {
+         name: "PUBLISHER_STORE_POSTGRES_URL",
+         env: { PUBLISHER_STORE_POSTGRES_URL: "postgres://u:p@h:5432/catalog" },
+         expect: value("postgres://u:p@h:5432/catalog"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_STORE_POSTGRES_URL: " " },
+         expect: value(undefined),
+      },
+      {
+         name: "the file refuses the URL itself: a secret there is a ${VAR} reference",
+         file: { store: { postgresUrl: "postgres://h/catalog" } },
+         expect: fails("a secret in the file must be one ${VAR} reference"),
+      },
+      {
+         name: "the file, as a ${VAR} reference",
+         env: { CATALOG_DB_URL: "postgres://h/catalog" },
+         file: { store: { postgresUrl: "${CATALOG_DB_URL}" } },
+         expect: value("postgres://h/catalog"),
+      },
+   ],
+   "store.backend": [
+      {
+         name: "unset keeps the store in publisher.db",
+         expect: value("duckdb"),
+      },
+      {
+         name: "PUBLISHER_STORE_BACKEND",
+         env: { PUBLISHER_STORE_BACKEND: "postgres" },
+         expect: value("postgres"),
+      },
+      {
+         name: "the file, under its key",
+         file: { store: { backend: "postgres" } },
+         expect: value("postgres"),
+      },
+      {
+         name: "a value outside the set fails",
+         env: { PUBLISHER_STORE_BACKEND: "mysql" },
+         expect: fails(
+            'store.backend from PUBLISHER_STORE_BACKEND: expected one of "duckdb" or "postgres", got "mysql"',
+         ),
       },
    ],
    "store.onUnusable": [
@@ -3251,6 +3324,35 @@ export const CONTRACT: Record<string, Case[]> = {
          env: { PUBLISHER_RETRIEVAL_EMBEDDING_DOCUMENT_PREFIX: "d: " },
          file: EMBEDDING({ documentPrefix: "search_document: " }),
          expect: value("d: "),
+      },
+   ],
+   "retrieval.embedding.timeoutMs": [
+      { name: "unset", expect: value(30000) },
+      {
+         name: "the file",
+         file: EMBEDDING({ timeoutMs: 120000 }),
+         expect: value(120000),
+      },
+      {
+         name: "PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS over the file",
+         env: { PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS: "90000" },
+         file: EMBEDDING({ timeoutMs: 120000 }),
+         expect: value(90000),
+      },
+      {
+         name: "--retrieval-embedding-timeout-ms",
+         argv: ["--retrieval-embedding-timeout-ms", "60000"],
+         expect: value(60000),
+      },
+      {
+         name: "zero",
+         env: { PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS: "0" },
+         expect: fails("PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS"),
+      },
+      {
+         name: "not a number in the file",
+         file: EMBEDDING({ timeoutMs: "soon" }),
+         expect: fails("retrieval.embedding.timeoutMs"),
       },
    ],
    "retrieval.dimensionValues.enabled": [

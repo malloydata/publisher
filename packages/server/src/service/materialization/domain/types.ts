@@ -56,14 +56,24 @@ export type ManifestReference = components["schemas"]["ManifestReference"];
 export type LedgerEntry = components["schemas"]["LedgerEntry"];
 
 /**
- * A `buildInstructions.ledger` entry dropped as malformed: the table it named
- * and what was wrong with it. Its source seeds under `ledger_entry_malformed`.
- * An entry naming no string table cannot be attributed to a source and is
- * only logged.
+ * A `buildInstructions.ledger` entry dropped at create: the table it named
+ * and what was wrong with it. A malformed one's source seeds under
+ * `ledger_entry_malformed`; a stale one's (measured under another definition
+ * of its source, as after a publish or rollback) under `reasonCode`,
+ * `lineage_changed`. An entry naming no string table cannot be attributed to
+ * a source and is only logged.
  */
 export interface MalformedLedgerEntry {
    physicalTableName: string;
+   /**
+    * The connection of the table whose source seeds, for a stale entry: a
+    * table of the same name on another connection keeps its own reason.
+    * Absent for a malformed entry, whose connection may be unreadable.
+    */
+   connectionName?: string;
    defect: string;
+   /** Set for a stale entry; a malformed one seeds under `ledger_entry_malformed`. */
+   reasonCode?: "lineage_changed" | "table_renamed";
 }
 
 /** How a delta advances the serving table. */
@@ -232,6 +242,12 @@ export interface FreshnessAwareManifestEntry {
    contract?: unknown;
    /** The wire entry's `builtAt`: which build of the table a verdict judged. */
    builtAt?: string;
+   /**
+    * The wire entry's `builtAddress`: the content address its table was
+    * built at. A bind declines an entry whose `builtAddress` is not its key
+    * (`address_moved`, serve/bind.ts `addressMoved`).
+    */
+   builtAddress?: string;
 }
 
 /** See {@link FreshnessAwareManifestEntry.heldRead}. */
@@ -283,7 +299,7 @@ export interface KeyUniqueness {
  * warehouse (DuckDB's spelling, as {@link FreshnessAwareManifestEntry.schema}),
  * or why they could not be read, in which case the table answers live.
  */
-export type ObservedColumns =
+export type ObservedColumns = (
    | {
         /**
          * Each column, `type` absent for one whose warehouse type Malloy
@@ -324,7 +340,24 @@ export type ObservedColumns =
          * `isTransientDatabaseError`).
          */
         transient?: true;
-     };
+        /**
+         * This server's own session broker turned the read away (no free
+         * session within its wait: `sessionBrokerRefusal`), so it says
+         * nothing of the table: a check that could not finish, never a
+         * verdict. Internal, never on the API.
+         */
+        brokerRefused?: true;
+     }
+) & {
+   /**
+    * The path the package's model SQL names the table at, rendered for its
+    * dialect, when that is not where it was built: a managed connection's
+    * table read through the package's extract-bound view, on the storage
+    * destination's session, at the destination's name for it
+    * (`destinationTablePath`). The served copy reads it there.
+    */
+   servedAt?: string;
+};
 
 /**
  * Why a table's columns could not be read, at plan time (an upstream table's
@@ -354,7 +387,20 @@ export type FreshnessManifest = Record<string, FreshnessAwareManifestEntry>;
  */
 export type RunManifestLoad =
    | { loaded: true }
-   | { loaded: false; step: "reload" | "bind"; error: string };
+   | {
+        loaded: false;
+        step: "reload" | "bind";
+        error: string;
+        /**
+         * A host owns what the package or version serves, so none of the
+         * run's tables are served and its `error` says so: no consequence
+         * of the failed step is appended to it.
+         */
+        hostOwned?: true;
+     };
+
+/** The step of a run's manifest load that did not take. */
+export type ManifestLoadStep = "reload" | "bind" | "timeout";
 
 /** Why a table a run replaced is kept rather than reclaimed, and listed. */
 export type KeptTableReason =

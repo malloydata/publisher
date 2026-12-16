@@ -5,7 +5,10 @@ import {
    statusFinding,
    strictPublishDefault,
 } from "../service/inputs/binding_check";
-import { requestContractLocation } from "../service/inputs/contract_location";
+import {
+   contractLoadInputs,
+   requestContractLocation,
+} from "../service/inputs/contract_location";
 import {
    type BindingRecord,
    parseBindingRecord,
@@ -611,6 +614,7 @@ export class PackageController {
       // With a location, reinstall so download-then-load is atomic;
       // otherwise reload the on-disk tree in place.
       let resident: ApiPackage | undefined;
+      let deletionsWhenRead: number | undefined;
       try {
          // A package not loaded yet is loaded first, as a load of its own
          // with its own deadline: it commits that load, never the reload's,
@@ -634,6 +638,12 @@ export class PackageController {
                () => undefined,
             ));
          resident = cached.getPackageMetadata();
+         // Read with the package, nothing awaited between: a delete from
+         // here on, a package registered again under the name included,
+         // refuses the reinstall.
+         if (resident.location) {
+            deletionsWhenRead = environment.packageDeletionCount(packageName);
+         }
       } catch {
          // A cancelled request stops here; otherwise the package was not
          // loaded before, so there is nothing to reinstall from.
@@ -654,14 +664,10 @@ export class PackageController {
                   location,
                   stagingPath,
                ),
-            {
-               update: {
-                  location,
-                  ...(resident.manifestLocation
-                     ? { manifestLocation: resident.manifestLocation }
-                     : {}),
-               },
-            },
+            // The manifest is the served copy's when the swap takes the
+            // lock, not the one read above with none, which a PATCH since
+            // may have changed.
+            { update: { location }, reload: true, deletionsWhenRead },
          );
          return {
             metadata: reinstalled.getPackageMetadata(),
@@ -722,13 +728,22 @@ export class PackageController {
       );
       requireVersionRules(environmentName, environment.getVersionService());
       // The request's own fields, refused as a versioned publish refuses them.
-      const { contractLocation, bindingRecord } = versionedPublishFields(body);
+      const { manifestLocation, contractLocation, bindingRecord } =
+         versionedPublishFields(body);
       // A host's contract, loaded with as the publish would (docs/inputs.md,
-      // §2): one that holds no contract fails the dry run as it fails the
-      // publish.
-      const contract = contractLocation
-         ? await environment.readContractLocationFor(contractLocation)
-         : undefined;
+      // §2): a location with nothing usable there fails the dry run as it
+      // fails the publish, and one this release cannot decode, in part or
+      // whole, compiles that part live, with a warning.
+      // A host's placement naming its manifest and no contract captures
+      // none, as the publish does not (a worker never infers a host's
+      // contract).
+      const contractInputs = contractLocation
+         ? contractLoadInputs(
+              await environment.readContractLocationFor(contractLocation),
+           )
+         : manifestLocation
+           ? { capture: false as const }
+           : undefined;
       const started = performance.now();
       let outcome: PackageDryRunOutcome = "loaded";
       try {
@@ -750,7 +765,13 @@ export class PackageController {
                // a strict one. The staged copy is never served, and the
                // environment's applied generation is untouched.
                validate: (loaded) => {
-                  if (bindingRecord) {
+                  // A copy with no contract holds no handle a record can
+                  // name: the publish passes the record over, and so does
+                  // its dry run.
+                  if (
+                     bindingRecord &&
+                     loaded.getInputContract() !== undefined
+                  ) {
                      const at = new Date();
                      loaded.applyRecordedVerdicts(
                         recordVerdicts(
@@ -768,7 +789,7 @@ export class PackageController {
                },
                // A versioned publish refuses a tree with no valid version.
                readVersion: true,
-               ...(contract ? { inputs: { contract } } : {}),
+               ...(contractInputs ? { inputs: contractInputs } : {}),
                describe: async (pkg, versionId) => {
                   // What a publish would build and serve (#7090): the
                   // verdicts, views checked, and the plan they come from.
@@ -929,11 +950,6 @@ export class PackageController {
          throw new Error(`Failed to create package ${packageName}`);
       }
 
-      await this.environmentStore.addPackageToDatabase(
-         environmentName,
-         packageName,
-      );
-
       return result;
    }
 
@@ -1072,10 +1088,6 @@ export class PackageController {
       const result = await environment.updatePackage(packageName, body, {
          admit: (update, resident) => admitPatch(packageName, update, resident),
       });
-      await this.environmentStore.addPackageToDatabase(
-         environmentName,
-         packageName,
-      );
 
       return result;
    }
@@ -1109,6 +1121,30 @@ export class PackageController {
          throw new BadRequestError("`description` must be a string.");
       }
       const manifestLocation = versionManifestLocation(fields.manifestLocation);
+      // `latest` is resolved, judged and bound under the package's lock,
+      // which a move of `latest` (setLatest) takes too, so such a move
+      // cannot land while the PATCH runs. A further version's publish that
+      // promotes itself to `latest` holds only its own version lock, so it
+      // is not ordered against the PATCH.
+      return environment.withPackageLock(packageName, () =>
+         this.updateLatestVersionLocked(
+            environment,
+            versions,
+            packageName,
+            fields,
+            manifestLocation,
+         ),
+      );
+   }
+
+   /** {@link updateVersionedPackage}, holding the package's lock. */
+   private async updateLatestVersionLocked(
+      environment: Environment,
+      versions: VersionService<Package>,
+      packageName: string,
+      fields: Record<string, unknown>,
+      manifestLocation: string | null | undefined,
+   ): Promise<ApiPackage> {
       const latest = await versions.latestOf(packageName);
       const refuse = (why: string) =>
          new PackageVersionError(

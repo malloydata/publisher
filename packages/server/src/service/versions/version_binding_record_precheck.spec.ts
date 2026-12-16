@@ -41,6 +41,14 @@ let log: string[];
 /** The contract location the host holds for the version now. */
 let contractLocation: string | undefined;
 
+/** A contract location a bind names. */
+const C2 = "gs://host/c2.json";
+/** A record whose handles only the contract at C2 declares. */
+const NEW_CONTRACT_ONLY = {
+   generation: 3,
+   handles: [],
+} as unknown as BindingRecord;
+
 /** A record the host's check refuses, as one naming an unknown handle. */
 const REFUSED = { generation: 9, handles: [] } as unknown as BindingRecord;
 
@@ -156,6 +164,54 @@ describe("a binding record refused before the manifest changes", () => {
       expect(svc.cache.peek(PKG, "1.0.0")?.manifest).toBe("gs://m/1.json");
       expect((await svc.getVersion(PKG, "1.0.0")).manifestPath).toBe(
          "gs://m/1.json",
+      );
+   });
+
+   it("checks the record against the contract the bind names, not the one the loaded copy compiled against", async () => {
+      const svc = new VersionService<Loaded>(
+         repo,
+         ENV_ID,
+         store,
+         Object.assign(host(), {
+            // Valid only under the contract the bind names.
+            checkBindingRecord: (
+               _packageName: string,
+               _versionId: string,
+               loaded: Loaded,
+               record: BindingRecord,
+            ) => {
+               if (record === NEW_CONTRACT_ONLY && loaded.contract !== C2) {
+                  throw new BadRequestError("The version reads no handle h2.");
+               }
+            },
+         }),
+      );
+      const location = source();
+      await svc.publish(PKG, copyFrom(location), {
+         sourceLocation: location,
+         promotion: "on-publish",
+         manifestLocation: "gs://m/1.json",
+      });
+      log = [];
+      await svc.setManifest(
+         PKG,
+         "1.0.0",
+         "gs://m/2.json",
+         C2,
+         NEW_CONTRACT_ONLY,
+      );
+      // The copy reloaded under the new contract and the manifest served
+      // now, then bound the new manifest: no read reached it before the
+      // check.
+      expect(log).toEqual([
+         "load 1.0.0 gs://m/1.json",
+         "bind 1.0.0 gs://m/2.json",
+      ]);
+      const served = svc.cache.peek(PKG, "1.0.0");
+      expect(served?.contract).toBe(C2);
+      expect(served?.manifest).toBe("gs://m/2.json");
+      expect((await svc.getVersion(PKG, "1.0.0")).manifestPath).toBe(
+         "gs://m/2.json",
       );
    });
 });

@@ -11,8 +11,8 @@
  *   whatever is bound.
  * - `origin_state`: the origin's state now. With no generation bound at the
  *   extract's current address in the manifest bound at (re)load, the
- *   extract alone is refused (its readers answer 409 `SOURCE_REFUSED`, legacy reason
- *   `EXTRACT_REFUSED`) and
+ *   extract alone is refused (its readers answer 409 `SOURCE_REFUSED` with its
+ *   own `extract-*` finding) and
  *   the rest of the package loads. With one bound, the extract stays
  *   `bound`, keeps serving that generation with `finding` set and a package
  *   warning naming it. Its next build is never attempted when the finding
@@ -163,7 +163,7 @@ export type OriginStateVerdict<F extends OriginStateFinding> =
         readonly finding: F;
         readonly warning: string;
      }
-   /** Refused: readers get 409 `SOURCE_REFUSED` (legacy reason `EXTRACT_REFUSED`). */
+   /** Refused: readers get 409 `SOURCE_REFUSED` (its own `extract-*` finding). */
    | { readonly state: "refused"; readonly finding: F };
 
 /**

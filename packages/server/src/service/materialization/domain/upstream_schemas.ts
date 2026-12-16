@@ -59,6 +59,14 @@ export type UpstreamSchemaReading =
          * into an address.
          */
         detail?: string;
+        /**
+         * With a failed read: this server's session broker turned it away
+         * (`sessionBrokerRefusal`), so it says nothing of the table, and the
+         * sources that read it are left out of the plan as
+         * `upstream_check_incomplete` rather than refused. Never folded into
+         * an address.
+         */
+        brokerRefused?: true;
      };
 
 /** Every table a plan's sources read, by {@link upstreamTableKey}. */
@@ -361,4 +369,13 @@ export type UpstreamSchemaReader = (args: {
    digestsRead?: Map<string, string>;
    /** Filled with each table whose read failed, by `upstreamTableKey`. */
    failures?: Map<string, { transient: boolean; detail?: string }>;
+   /**
+    * When the load the read serves must end (epoch ms), for a caller outside
+    * that load's async context (the package-load pool answering its worker):
+    * a read the session broker turns away is retried until then, less one
+    * read's bound (`readUpstreamSchemas`).
+    */
+   deadline?: number;
+   /** Whether a connection is a package's extract-bound view (`readUpstreamSchemas`). */
+   extractBound?: (connectionName: string) => Promise<boolean>;
 }) => Promise<Record<string, UpstreamSchemaReading>>;

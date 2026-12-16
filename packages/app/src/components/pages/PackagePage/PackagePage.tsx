@@ -9,6 +9,7 @@ import { documentPath } from "../../common/documentRoutes";
 import { LATEST_SEGMENT, packagePath } from "../../common/packageRoute";
 import { usePackageLinkNavigate } from "../../common/usePackageLinkNavigate";
 import { usePackageRoute } from "../../common/usePackageRoute";
+import { useHiddenFilesAccepted } from "../../common/useHiddenFilesAccepted";
 import { useWatchedEnvironment } from "../../common/useWatchedEnvironment";
 import {
    encodeResourceUri,
@@ -29,7 +30,8 @@ function PackagePage() {
    // The Models list names the files the package hides only where the Code
    // view would show them, and a hidden file opens there.
    const watched = useWatchedEnvironment(environmentName, true);
-   const hiddenFiles = codeViewRead({ ...route, watched });
+   const accepted = useHiddenFilesAccepted();
+   const hiddenFiles = codeViewRead({ ...route, watched, accepted });
    const { search } = useLocation();
    const routerNavigate = useRouterClickHandler();
    const replaceNavigate = useNavigate();

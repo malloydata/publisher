@@ -27,6 +27,8 @@ source: t is duckdb.sql("SELECT 1 AS id, 'books' AS category, 'toys' AS category
 }
 source: qs is t -> { group_by: category; aggregate: c }
 source: qs_r is qs extend { rename: kind is category }
+source: qg is t -> { group_by: id, category }
+source: jq is k extend { join_one: g is qg on w = g.id }
 `;
 
 let conn: DuckDBConnection;
@@ -374,6 +376,16 @@ describe("resultReadsOfQuery: what a result orders and groups strings by", () =>
          "run: t -> { where: kk.w > 0; aggregate: c }",
       );
       expect(paths(filtered.grouped)).toEqual(["category", "kk.kname"]);
+   });
+
+   it("judges a joined query-shaped source's own stages when the join is reached", async () => {
+      // The joined source's query runs when the answer is read: its
+      // `group_by: category` groups that string, as any stage's does.
+      const r = await reads("run: jq -> { select: kname, gid is g.id }");
+      expect(r.grouped.elsewhereColumns?.map((c) => c.names)).toEqual([
+         ["category"],
+      ]);
+      expect(r.grouped.entryPathsComplete).toBe(false);
    });
 
    it("on a stored result, judges only the ordering its read applies again, then the later stages", async () => {
