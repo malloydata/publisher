@@ -183,7 +183,10 @@ export async function syncVectors(args: {
             continue;
          }
       }
-      if (!want) {
+      // A build that stops (its package was replaced or removed) wants an
+      // incomplete set of rows, so it deletes none: a replacement under the
+      // same name reuses them.
+      if (!want && !args.shouldStop?.()) {
          await db.run(
             `DELETE FROM ${table} WHERE environment_name = ? AND package_name = ? AND node_key = ? AND facet = ?`,
             [environmentName, packageName, row.node_key, row.facet],

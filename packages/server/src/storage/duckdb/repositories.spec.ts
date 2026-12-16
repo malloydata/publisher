@@ -38,12 +38,11 @@ describe("DuckDB storage repositories (real connection)", () => {
    });
 
    describe("EnvironmentRepository", () => {
-      it("creates and reads back an environment with metadata", async () => {
+      it("creates and reads back an environment, its row holding no wire-shaped JSON", async () => {
          const created = await environments.createEnvironment({
             name: "env-a",
             path: "/tmp/env-a",
             description: "first",
-            metadata: { team: "data", tier: 2 },
          });
 
          expect(created.id).toBeTruthy();
@@ -53,8 +52,12 @@ describe("DuckDB storage repositories (real connection)", () => {
          expect(byId).not.toBeNull();
          expect(byId!.name).toBe("env-a");
          expect(byId!.description).toBe("first");
-         // metadata survives the JSON round-trip (stringify on write, parse on read)
-         expect(byId!.metadata).toEqual({ team: "data", tier: 2 });
+         // docs/publisher-v1.md, step 3: the row carries no API-shaped JSON.
+         expect(
+            await db.get("SELECT metadata FROM environments WHERE id = ?", [
+               created.id,
+            ]),
+         ).toEqual({ metadata: null });
          // TIMESTAMP columns come back as Date
          expect(byId!.createdAt).toBeInstanceOf(Date);
          expect(byId!.updatedAt).toBeInstanceOf(Date);
@@ -82,10 +85,8 @@ describe("DuckDB storage repositories (real connection)", () => {
 
          const updated = await environments.updateEnvironment(e.id, {
             description: "updated",
-            metadata: { changed: true },
          });
          expect(updated.description).toBe("updated");
-         expect(updated.metadata).toEqual({ changed: true });
 
          await environments.deleteEnvironment(e.id);
          expect(await environments.getEnvironmentById(e.id)).toBeNull();
@@ -103,13 +104,16 @@ describe("DuckDB storage repositories (real connection)", () => {
             environmentId: env.id,
             name: "pkg-1",
             manifestPath: "/tmp/env-pkg/pkg-1/publisher.json",
-            metadata: { source: "test" },
          });
 
          const byId = await packages.getPackageById(pkg.id);
          expect(byId?.name).toBe("pkg-1");
          expect(byId?.manifestPath).toBe("/tmp/env-pkg/pkg-1/publisher.json");
-         expect(byId?.metadata).toEqual({ source: "test" });
+         expect(
+            await db.get("SELECT metadata FROM packages WHERE id = ?", [
+               pkg.id,
+            ]),
+         ).toEqual({ metadata: null });
 
          const byName = await packages.getPackageByName(env.id, "pkg-1");
          expect(byName?.id).toBe(pkg.id);

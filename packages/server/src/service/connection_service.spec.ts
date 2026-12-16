@@ -26,10 +26,22 @@ describe("service/connection_service", () => {
    let mockEnvironmentStore: Record<string, unknown>;
    let mockRepository: Record<string, unknown>;
 
+   // The connection's own catalog row, as the repository returns it.
+   const storedRow = (config: ApiConnection) => ({
+      id: "conn-123",
+      environmentId: "project-123",
+      name: config.name,
+      config,
+   });
+
    beforeEach(() => {
       mockRepository = {
-         getEnvironmentByName: sinon.stub(),
+         getEnvironmentByName: sinon
+            .stub()
+            .resolves({ id: "project-123", name: "test-project" }),
          getConnectionByName: sinon.stub(),
+         createConnection: sinon.stub().resolves(),
+         updateConnection: sinon.stub().resolves(),
          deleteConnection: sinon.stub(),
       };
 
@@ -37,10 +49,9 @@ describe("service/connection_service", () => {
          finishedInitialization: Promise.resolve(),
          publisherConfigIsFrozen: false,
          getEnvironment: sinon.stub(),
-         updateConnection: sinon.stub(),
-         addConnection: sinon.stub(),
          storageManager: {
             getRepository: sinon.stub().returns(mockRepository),
+            getCatalogDriver: () => ({ isUniqueViolation: () => false }),
          },
       };
 
@@ -53,80 +64,6 @@ describe("service/connection_service", () => {
       sinon.restore();
    });
 
-   describe("getConnection", () => {
-      it("should return connection, project, and repository", async () => {
-         const mockDbProject = {
-            id: "project-123",
-            name: "test-project",
-            path: "/test/path",
-            createdAt: new Date(),
-            updatedAt: new Date(),
-         };
-
-         const mockDbConnection = {
-            id: "conn-123",
-            environmentId: "project-123",
-            name: "test-connection",
-            type: "postgres" as const,
-            config: {},
-            createdAt: new Date(),
-            updatedAt: new Date(),
-            postgresConnection: {
-               host: "localhost",
-               port: 5432,
-               databaseName: "test-db",
-               userName: "user",
-               password: "pass",
-            },
-         };
-
-         (mockRepository.getEnvironmentByName as sinon.SinonStub).resolves(
-            mockDbProject,
-         );
-         (mockRepository.getConnectionByName as sinon.SinonStub).resolves(
-            mockDbConnection,
-         );
-
-         const result = await connectionService.getConnection(
-            "test-project",
-            "test-connection",
-         );
-
-         expect(result.dbEnvironment).toEqual(mockDbProject);
-         expect(result.dbConnection).toEqual(mockDbConnection);
-         expect(result.repository).toBeDefined();
-      });
-
-      it("should throw error when project not found", async () => {
-         (mockRepository.getEnvironmentByName as sinon.SinonStub).resolves(
-            null,
-         );
-
-         await expect(
-            connectionService.getConnection("non-existent", "test-connection"),
-         ).rejects.toThrow('Environment "non-existent" not found in database');
-      });
-
-      it("should throw ConnectionNotFoundError when connection not found", async () => {
-         const mockDbProject = {
-            id: "project-123",
-            name: "test-project",
-            path: "/test/path",
-            createdAt: new Date(),
-            updatedAt: new Date(),
-         };
-
-         (mockRepository.getEnvironmentByName as sinon.SinonStub).resolves(
-            mockDbProject,
-         );
-         (mockRepository.getConnectionByName as sinon.SinonStub).resolves(null);
-
-         await expect(
-            connectionService.getConnection("test-project", "non-existent"),
-         ).rejects.toThrow(ConnectionNotFoundError);
-      });
-   });
-
    describe("addConnection", () => {
       it("should add a new connection successfully", async () => {
          const mockDbProject = {
@@ -135,6 +72,7 @@ describe("service/connection_service", () => {
             path: "/test/path",
             createdAt: new Date(),
             updatedAt: new Date(),
+            revision: 1,
          };
 
          const newConnection: ApiConnection = {
@@ -170,9 +108,13 @@ describe("service/connection_service", () => {
             newConnection,
          );
 
-         expect(
-            (mockEnvironmentStore.addConnection as sinon.SinonStub).called,
-         ).toBe(true);
+         const createCall = (
+            mockRepository.createConnection as sinon.SinonStub
+         ).getCall(0);
+         expect(createCall.args[0].environmentId).toBe("project-123");
+         expect(createCall.args[0].name).toBe("new-connection");
+         expect(createCall.args[0].type).toBe("postgres");
+         expect(createCall.args[0].config.name).toBe("new-connection");
          expect(mockProject.updateConnections.called).toBe(true);
       });
 
@@ -189,7 +131,7 @@ describe("service/connection_service", () => {
             updateConnections: sinon.stub(),
             metadata: { location: "/test/path" },
          });
-         (mockEnvironmentStore.addConnection as sinon.SinonStub).rejects(
+         (mockRepository.createConnection as sinon.SinonStub).rejects(
             new Error("store failed"),
          );
          const err = await connectionService
@@ -256,6 +198,7 @@ describe("service/connection_service", () => {
                path: envPath,
                createdAt: new Date(),
                updatedAt: new Date(),
+               revision: 1,
             });
             (mockRepository.getConnectionByName as sinon.SinonStub).resolves(
                null,
@@ -308,6 +251,7 @@ describe("service/connection_service", () => {
          (mockRepository.getEnvironmentByName as sinon.SinonStub).resolves(
             null,
          );
+         (mockEnvironmentStore.getEnvironment as sinon.SinonStub).resolves({});
 
          await expect(
             connectionService.addConnection("non-existent", "new-connection", {
@@ -324,18 +268,26 @@ describe("service/connection_service", () => {
             path: "/test/path",
             createdAt: new Date(),
             updatedAt: new Date(),
+            revision: 1,
          };
 
-         const existingConnection = {
-            id: "conn-123",
+         const existingConnection: ApiConnection = {
             name: "existing-connection",
+            type: "postgres",
+         };
+         // The duplicate is what the environment holds in memory.
+         const mockProject = {
+            listApiConnections: sinon.stub().returns([existingConnection]),
+            listStorageDestinations: sinon.stub().returns([]),
+            updateConnections: sinon.stub(),
+            metadata: { location: "/test/path" },
          };
 
          (mockRepository.getEnvironmentByName as sinon.SinonStub).resolves(
             mockDbProject,
          );
-         (mockRepository.getConnectionByName as sinon.SinonStub).resolves(
-            existingConnection,
+         (mockEnvironmentStore.getEnvironment as sinon.SinonStub).resolves(
+            mockProject,
          );
 
          await expect(
@@ -359,6 +311,7 @@ describe("service/connection_service", () => {
             path: "/test/path",
             createdAt: new Date(),
             updatedAt: new Date(),
+            revision: 1,
          };
 
          const existingConnection: ApiConnection = {
@@ -474,7 +427,7 @@ describe("service/connection_service", () => {
             }),
          ).rejects.toThrow(BadRequestError);
          expect(
-            (mockEnvironmentStore.addConnection as sinon.SinonStub).called,
+            (mockRepository.createConnection as sinon.SinonStub).called,
          ).toBe(false);
          expect(environment.listApiConnections().map((c) => c.name)).toEqual([
             "models",
@@ -493,7 +446,7 @@ describe("service/connection_service", () => {
             }),
          ).rejects.toThrow(BadRequestError);
          expect(
-            (mockEnvironmentStore.updateConnection as sinon.SinonStub).called,
+            (mockRepository.updateConnection as sinon.SinonStub).called,
          ).toBe(false);
       });
 
@@ -506,7 +459,7 @@ describe("service/connection_service", () => {
          });
          (mockRepository.getConnectionByName as sinon.SinonStub).resolves(null);
          let persisted!: () => void;
-         (mockEnvironmentStore.addConnection as sinon.SinonStub).returns(
+         (mockRepository.createConnection as sinon.SinonStub).returns(
             new Promise<void>((resolve) => (persisted = resolve)),
          );
          const add = connectionService.addConnection("test-project", "second", {
@@ -533,12 +486,6 @@ describe("service/connection_service", () => {
 
    describe("updateConnection", () => {
       it("should update a connection successfully", async () => {
-         const mockDbProject = {
-            id: "project-123",
-            name: "test-project",
-            metadata: { location: "/test/path" },
-         };
-
          const mockDbConnection: ApiConnection = {
             name: "test-connection",
             type: "postgres",
@@ -572,17 +519,9 @@ describe("service/connection_service", () => {
          };
 
          // ✅ Fix: Use proper stub pattern
-         const getConnectionStub = sinon.stub(
-            connectionService,
-            "getConnection",
+         (mockRepository.getConnectionByName as sinon.SinonStub).resolves(
+            storedRow(mockDbConnection),
          );
-         getConnectionStub.resolves({
-            dbEnvironment: mockDbProject,
-            dbConnection: mockDbConnection,
-            repository: mockRepository,
-         } as unknown as Awaited<
-            ReturnType<typeof connectionService.getConnection>
-         >);
 
          (mockEnvironmentStore.getEnvironment as sinon.SinonStub).resolves(
             mockProject,
@@ -606,7 +545,10 @@ describe("service/connection_service", () => {
          );
 
          expect(
-            getConnectionStub.calledWith("test-project", "test-connection"),
+            (mockRepository.getConnectionByName as sinon.SinonStub).calledWith(
+               "project-123",
+               "test-connection",
+            ),
          ).toBe(true);
 
          expect(
@@ -619,13 +561,13 @@ describe("service/connection_service", () => {
          expect(mockProject.updateConnections.called).toBe(true);
 
          expect(
-            (mockEnvironmentStore.updateConnection as sinon.SinonStub).called,
+            (mockRepository.updateConnection as sinon.SinonStub).called,
          ).toBe(true);
          const updateCall = (
-            mockEnvironmentStore.updateConnection as sinon.SinonStub
+            mockRepository.updateConnection as sinon.SinonStub
          ).getCall(0);
-         expect(updateCall.args[0].name).toBe("test-connection");
-         expect(updateCall.args[1]).toBe("project-123");
+         expect(updateCall.args[0]).toBe("conn-123");
+         expect(updateCall.args[1].config.name).toBe("test-connection");
       });
 
       it("should throw FrozenConfigError when config is frozen", async () => {
@@ -665,11 +607,6 @@ describe("service/connection_service", () => {
             },
          };
 
-         const mockDbProject = {
-            id: "project-123",
-            metadata: { location: "/test" },
-         };
-
          const mockProject = {
             listStorageDestinations: sinon.stub().returns([]),
             listApiConnections: sinon
@@ -679,17 +616,9 @@ describe("service/connection_service", () => {
             metadata: { location: "/test" },
          };
 
-         const getConnectionStub = sinon.stub(
-            connectionService,
-            "getConnection",
+         (mockRepository.getConnectionByName as sinon.SinonStub).resolves(
+            storedRow(connection1),
          );
-         getConnectionStub.resolves({
-            dbEnvironment: mockDbProject,
-            dbConnection: connection1,
-            repository: mockRepository,
-         } as unknown as Awaited<
-            ReturnType<typeof connectionService.getConnection>
-         >);
 
          (mockEnvironmentStore.getEnvironment as sinon.SinonStub).resolves(
             mockProject,
@@ -727,11 +656,6 @@ describe("service/connection_service", () => {
             },
          };
 
-         const mockDbProject = {
-            id: "project-123",
-            metadata: { location: "/test" },
-         };
-
          const mockProject = {
             listApiConnections: sinon.stub().returns([existingConnection]),
             listStorageDestinations: sinon.stub().returns([]),
@@ -739,17 +663,9 @@ describe("service/connection_service", () => {
             metadata: { location: "/test" },
          };
 
-         const getConnectionStub = sinon.stub(
-            connectionService,
-            "getConnection",
+         (mockRepository.getConnectionByName as sinon.SinonStub).resolves(
+            storedRow(existingConnection),
          );
-         getConnectionStub.resolves({
-            dbEnvironment: mockDbProject,
-            dbConnection: existingConnection,
-            repository: mockRepository,
-         } as unknown as Awaited<
-            ReturnType<typeof connectionService.getConnection>
-         >);
 
          (mockEnvironmentStore.getEnvironment as sinon.SinonStub).resolves(
             mockProject,
@@ -773,12 +689,13 @@ describe("service/connection_service", () => {
          );
 
          expect(
-            (mockEnvironmentStore.updateConnection as sinon.SinonStub).called,
+            (mockRepository.updateConnection as sinon.SinonStub).called,
          ).toBe(true);
          const updateCall = (
-            mockEnvironmentStore.updateConnection as sinon.SinonStub
+            mockRepository.updateConnection as sinon.SinonStub
          ).getCall(0);
-         const updatedConn = updateCall.args[0];
+         expect(updateCall.args[0]).toBe("conn-123");
+         const updatedConn = updateCall.args[1].config;
 
          expect(updatedConn.name).toBe("test-conn");
          expect(updatedConn.type).toBe("postgres");
@@ -787,7 +704,7 @@ describe("service/connection_service", () => {
          expect(updatedConn.postgresConnection.databaseName).toBe("test-db");
       });
 
-      it("should use dbConnection from getConnection instead of searching again", async () => {
+      it("reads the connection's own row once and writes the update to it", async () => {
          const dbConnection: ApiConnection = {
             name: "test-conn",
             type: "postgres",
@@ -800,11 +717,6 @@ describe("service/connection_service", () => {
             },
          };
 
-         const mockDbProject = {
-            id: "project-123",
-            metadata: { location: "/test" },
-         };
-
          const mockProject = {
             listApiConnections: sinon.stub().returns([dbConnection]),
             listStorageDestinations: sinon.stub().returns([]),
@@ -812,17 +724,9 @@ describe("service/connection_service", () => {
             metadata: { location: "/test" },
          };
 
-         const getConnectionStub = sinon.stub(
-            connectionService,
-            "getConnection",
+         (mockRepository.getConnectionByName as sinon.SinonStub).resolves(
+            storedRow(dbConnection),
          );
-         getConnectionStub.resolves({
-            dbEnvironment: mockDbProject,
-            dbConnection: dbConnection,
-            repository: mockRepository,
-         } as unknown as Awaited<
-            ReturnType<typeof connectionService.getConnection>
-         >);
 
          (mockEnvironmentStore.getEnvironment as sinon.SinonStub).resolves(
             mockProject,
@@ -839,13 +743,16 @@ describe("service/connection_service", () => {
             },
          });
 
-         expect(getConnectionStub.calledOnce).toBe(true);
+         expect(
+            (mockRepository.getConnectionByName as sinon.SinonStub).calledOnce,
+         ).toBe(true);
 
          const updateCall = (
-            mockEnvironmentStore.updateConnection as sinon.SinonStub
+            mockRepository.updateConnection as sinon.SinonStub
          ).getCall(0);
-         expect(updateCall.args[0].name).toBe("test-conn");
-         expect(updateCall.args[0].type).toBe("postgres");
+         expect(updateCall.args[0]).toBe("conn-123");
+         expect(updateCall.args[1].config.name).toBe("test-conn");
+         expect(updateCall.args[1].type).toBe("postgres");
       });
    });
 
@@ -861,16 +768,9 @@ describe("service/connection_service", () => {
             deleteConnection: sinon.stub(),
          };
 
-         const getConnectionStub = sinon.stub(
-            connectionService,
-            "getConnection",
+         (mockRepository.getConnectionByName as sinon.SinonStub).resolves(
+            mockDbConnection,
          );
-         getConnectionStub.resolves({
-            dbConnection: mockDbConnection,
-            repository: mockRepository,
-         } as unknown as Awaited<
-            ReturnType<typeof connectionService.getConnection>
-         >);
 
          (mockEnvironmentStore.getEnvironment as sinon.SinonStub).resolves(
             mockProject,
@@ -915,16 +815,9 @@ describe("service/connection_service", () => {
             retireDuckDBConnectionFile: sinon.stub().resolves(removeRetired),
             metadata: { location: "/test/path" },
          };
-         const getConnectionStub = sinon.stub(
-            connectionService,
-            "getConnection",
+         (mockRepository.getConnectionByName as sinon.SinonStub).resolves(
+            mockDbConnection,
          );
-         getConnectionStub.resolves({
-            dbConnection: mockDbConnection,
-            repository: mockRepository,
-         } as unknown as Awaited<
-            ReturnType<typeof connectionService.getConnection>
-         >);
          (mockEnvironmentStore.getEnvironment as sinon.SinonStub).resolves(
             mockProject,
          );
@@ -958,15 +851,8 @@ describe("service/connection_service", () => {
       });
 
       it("should throw error when connection not found", async () => {
-         const getConnectionStub = sinon.stub(
-            connectionService,
-            "getConnection",
-         );
-         getConnectionStub.rejects(
-            new ConnectionNotFoundError(
-               'Connection "non-existent" not found in environment "test-project"',
-            ),
-         );
+         (mockRepository.getConnectionByName as sinon.SinonStub).resolves(null);
+         (mockEnvironmentStore.getEnvironment as sinon.SinonStub).resolves({});
 
          await expect(
             connectionService.deleteConnection("test-project", "non-existent"),
