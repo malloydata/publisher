@@ -105,11 +105,20 @@ A run refreshes tables. It is started on demand, by the opt-in
 a table the moment its window passes.
 
 - A run carries forward a table whose definition is unchanged and which is inside its window. It
-  rebuilds a table past its window, and a table that declares a window and whose entry has no
-  `dataAsOf`. It also rebuilds a carried table when the run rebuilds a stored table it was built
-  from.
-- A run does not check whether a table's inputs have new data. A scheduled fire rebuilds every
-  table, carrying none forward (an incremental table still takes its delta).
+  rebuilds a table past its window, and a stored table whose entry has no `dataAsOf` (built before
+  tables were stamped), window or none. It also rebuilds a carried table when the run rebuilds a
+  stored table it was built from.
+- An extract is never carried: every standalone run over the package builds a new generation of
+  each extract it does not refuse ([extracts](extracts.md#stored-tables-over-an-extract)). A run
+  that names `sourceNames` (a non-empty list; an empty one names nothing and builds every extract)
+  builds only the extracts it names. The others keep the generation they have while their address
+  is still planned; one whose definition changed has a new address, so its old entry is dropped and
+  it waits for a run that builds it.
+- A table built only from the package's own stored tables is skipped when it is due but none of
+  its inputs was rebuilt in that run (`lastSkipReason: inputs_unchanged`, [§3.3](#33-triggers-windows-or-a-schedule-never-both)).
+  A run does not otherwise check whether an input has new data: a table that reads a warehouse table
+  of its own is rebuilt when due, and a scheduled fire rebuilds every input, so nothing built over
+  them is skipped (an incremental table still takes its delta).
 - When a host drives builds, the host decides when to build and its manifest supplies each table's
   `dataAsOf`, and nothing else about its freshness. The declaration alone decides the window, the
   fallback and the bound: a window, fallback or max the host still sends on an entry is ignored,
@@ -391,7 +400,7 @@ from 0.27.0) and the refresh and status half.
 | Under a schedule, `freshness.max` shorter than the gap between firings | nothing checks it | warns `freshness-max-below-schedule-gap` | fails the load |
 | Schedule and `scope` | a schedule requires `"scope": "version"` | no longer required | no longer required |
 | Reader fresher than its input | loads; anchored at the input's age (§2.5) | warns `freshness-reader-fresher-than-input` | fails the load on a direct link; a warning on a link through a view, a named query or a rollup's join |
-| Table built only from stored tables, inputs unchanged | rebuilt when past its window, when it declares a window and has no `dataAsOf`, when the run rebuilds an input, or on every scheduled fire | skipped, with the reason on status | skipped |
+| Table built only from stored tables, inputs unchanged | rebuilt when past its window, when its entry has no `dataAsOf` (window or none), when the run rebuilds an input, or on every scheduled fire | skipped, with the reason on status | skipped |
 | `#(index)` `freshness.fallback`, `refresh` | accepted, checked, reported; Publisher acts on none of them | warns `freshness-fallback-not-allowed`, `freshness-key-unknown` | `fallback` fails the load; `refresh` removed |
 | `#(index)` window | reported; Publisher does not act on it | over a live source: refreshes the index (next row); over a stored table: warns `freshness-key-on-follower` | over a live source: refreshes the index; over a stored table: fails the load |
 | Live-source index values | re-read at an index build once the read is 24 hours old or its definition or bound data changed | its window, else the package default window, else the package schedule, else every 24 hours; the first request after a read is due rebuilds the index behind it | the same |
