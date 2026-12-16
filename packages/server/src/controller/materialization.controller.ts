@@ -303,8 +303,9 @@ export class MaterializationController {
          }
          // A malformed entry is dropped, so its source seeds: hosts courier
          // entries whole, and one corrupted entry must not wedge every build
-         // of the package. Errors about the REQUEST (duplicates, a table not
-         // instructed, a moved definition) stay 400s in validateInstructions.
+         // of the package. A stale entry (a table not instructed, a moved
+         // definition) is dropped the same way in validateInstructions; only
+         // a duplicate, an error about the REQUEST, stays a 400.
          const ledger: LedgerEntry[] = [];
          const malformed: MalformedLedgerEntry[] = [];
          for (const entry of obj.ledger) {

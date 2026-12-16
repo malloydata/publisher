@@ -420,7 +420,19 @@ for (const tier of tiers) {
          }
       });
 
+      // A view's or a query's own table whose number column widened from
+      // INTEGER to BIGINT holds as built: a lossless widening keeps every
+      // value, so it serves on, equal to live.
+      const WIDENED = new Set(["view num", "query num"]);
       for (const name of Object.keys(QUERIES)) {
+         if (WIDENED.has(name)) {
+            it(`${name}: served from its widened table, equal to live`, async () => {
+               const after = await ask(f, QUERIES[name]);
+               expect(after.rows).toEqual(live[name].rows);
+               expect(after.kind).not.toBe("live");
+            });
+            continue;
+         }
          it(`${name}: answered live, its table incompatible with its contract, equal to live`, async () => {
             const after = await ask(f, QUERIES[name]);
             expect(after.rows).toEqual(live[name].rows);

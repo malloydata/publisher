@@ -637,6 +637,26 @@ describe("applyObservedColumns: each table held to its column contract", () => {
       expect(out.contractMissing).toEqual([]);
    });
 
+   it("keeps a table whose column was losslessly widened, and names it", () => {
+      const out = apply({
+         ...asBuilt,
+         columns: [
+            { name: "id", nativeType: "numeric(22,2)" },
+            { name: "name", nativeType: "text" },
+         ],
+      });
+      expect(out.bindings).toEqual([binding]);
+      expect(out.incompatible).toEqual([]);
+      expect(out.widened).toEqual([
+         {
+            sourceEntityId: "addr1",
+            tableName: "orders_t",
+            sourceName: "orders",
+            columns: ["id"],
+         },
+      ]);
+   });
+
    it("tolerates a column the table gained, and case and spacing in a type", () => {
       const out = apply({
          ...asBuilt,
@@ -655,7 +675,8 @@ describe("applyObservedColumns: each table held to its column contract", () => {
             {
                ...asBuilt,
                columns: [
-                  { name: "id", nativeType: "numeric(22,2)" },
+                  // A narrowing: a widening (numeric(22,2)) holds as built.
+                  { name: "id", nativeType: "integer" },
                   { name: "name", nativeType: "text" },
                ],
             },

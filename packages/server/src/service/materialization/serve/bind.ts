@@ -473,6 +473,20 @@ export interface UnreadTable {
 }
 
 /**
+ * A bound table kept, a column of which reads now as a wider type than its
+ * build recorded: its table, the source it serves, and the columns.
+ */
+export interface WidenedTable {
+   sourceEntityId: string;
+   tableName: string;
+   /** The Malloy source its binding serves, when one does. */
+   sourceName?: string;
+   columns: string[];
+   /** When a bind first found it so (ISO 8601); stamped by the binding lifecycle. */
+   detectedAt?: string;
+}
+
+/**
  * One bound table that no longer matches its column contract, which the bind
  * left out (it answers live): the generation it judged (`tableName`, and the
  * `builtAt` it compared against), what changed, and which columns.
@@ -521,6 +535,8 @@ export function applyObservedColumns(args: {
    contractMissing: string[];
    /** The tables left out because they no longer match their contract. */
    incompatible: IncompatibleTable[];
+   /** The tables kept whose columns read now as a lossless widening. */
+   widened: WidenedTable[];
 } {
    const { observed } = args;
    if (!observed) return asBound(args.entries, args.bindings);
@@ -536,6 +552,7 @@ export function applyObservedColumns(args: {
    const lossy = new Map<string, string[]>();
    const contractMissing: string[] = [];
    const incompatible: IncompatibleTable[] = [];
+   const widened: WidenedTable[] = [];
    for (const [id, entry] of Object.entries(args.entries)) {
       // A table with no contract, or one listing no column, is never served
       // from (contract_missing): it answers live, and the next build
@@ -613,6 +630,17 @@ export function applyObservedColumns(args: {
          continue;
       }
       reads.set(id, read);
+      if (verdict.widened) {
+         const sourceName = args.bindings.find(
+            (b) => b.virtualHandle === id,
+         )?.sourceName;
+         widened.push({
+            sourceEntityId: id,
+            tableName: entry.tableName,
+            ...(sourceName ? { sourceName } : {}),
+            columns: verdict.widened,
+         });
+      }
       // A column its engine holds as a DOUBLE whatever it was built as (a
       // DuckLake 128-bit integer): a fact of what the build wrote, not a
       // drift, so the table serves, but never that column, which no read
@@ -693,6 +721,7 @@ export function applyObservedColumns(args: {
       unread,
       contractMissing,
       incompatible,
+      widened,
    };
 }
 
@@ -808,6 +837,7 @@ function asBound(
       unread: [],
       contractMissing,
       incompatible: [],
+      widened: [],
    };
 }
 

@@ -14,6 +14,10 @@ import {
    withRequestLoadDeadline,
 } from "../service/package_load_deadline";
 import { TABLE_INCLUDES } from "../controller/connection.controller";
+import {
+   MODEL_READ_INCLUDES,
+   type ModelReadInclude,
+} from "../controller/model.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import {
    liveReloadEventData,
@@ -25,7 +29,11 @@ import { readBypassAuthorize } from "../authorize_bypass_header";
 import type { AppServices } from "../app_services";
 import { accessIdentityOf } from "../service/access_record";
 import { setPackagePatchDeprecationHeaders } from "../controller/package.controller";
-import { BadRequestError, ServiceUnavailableError } from "../errors";
+import {
+   AdmissionRefusedError,
+   BadRequestError,
+   ServiceUnavailableError,
+} from "../errors";
 import { setFilterDeprecationHeaders } from "../filter_deprecation";
 import { logger, redactSensitive } from "../logger";
 import { normalizeQueryArray } from "../query_param_utils";
@@ -64,10 +72,18 @@ import {
    VersionRef,
 } from "../service/identity";
 import { requestTimeoutMs } from "../query_request_timeout";
+import { assertTestSeam } from "../test_seam";
 
 // Caps long-lived SSE streams so they cannot exhaust sockets or memory.
 // Generous: legitimate use is one stream per open dashboard tab.
 const MAX_SSE_CONNECTIONS = 1000;
+let maxSseConnections = MAX_SSE_CONNECTIONS;
+
+/** Lower the live-reload stream cap, so a spec can reach it; undefined restores it. */
+export function setMaxSseConnectionsForTests(max: number | undefined): void {
+   assertTestSeam("setMaxSseConnectionsForTests");
+   maxSseConnections = max ?? MAX_SSE_CONNECTIONS;
+}
 
 export function registerApiRoutes(
    app: express.Express,
@@ -196,8 +212,8 @@ function registerWatchModeRoutes(
          return;
       }
 
-      if (sseConnectionCount >= MAX_SSE_CONNECTIONS) {
-         const full = new ServiceUnavailableError(
+      if (sseConnectionCount >= maxSseConnections) {
+         const full = new AdmissionRefusedError(
             "Too many live-reload connections; try again shortly.",
          );
          sendRouteError(res, full, logRefusal(req, full));
@@ -750,13 +766,21 @@ function registerPackageRoutes(
    );
    app.get(
       `${pkg}/models/*?`,
-      apiRoute((req) => {
+      apiRoute(async (req, res) => {
          const includeHiddenFilesAndSources = booleanParam(
             req,
             "includeHiddenFilesAndSources",
          );
          const givens = givensParam(req);
-         return modelController.getModel(
+         // Absent: every part, as a read has always been answered; empty
+         // (`include=`): no larger part; else the parts it lists.
+         const include =
+            req.query.include === undefined
+               ? undefined
+               : req.query.include === ""
+                 ? new Set<ModelReadInclude>()
+                 : includeParam(req, MODEL_READ_INCLUDES);
+         const model = await modelController.getModel(
             req.params.environmentName,
             req.params.packageName,
             wildcardParam(req),
@@ -764,8 +788,15 @@ function registerPackageRoutes(
                includeHiddenFilesAndSources,
                versionId: versionRefOf(req),
                ...(givens ? { givens } : {}),
+               ...(include ? { include } : {}),
             },
          );
+         // A conditional read (v1's rule): Express tags the body (`ETag`) and
+         // answers a matching `If-None-Match` 304 with no body; this has a
+         // client or cache ask again before reusing it, since the model under
+         // one version can change with a reload.
+         res.setHeader("Cache-Control", "private, no-cache");
+         return model;
       }),
    );
 

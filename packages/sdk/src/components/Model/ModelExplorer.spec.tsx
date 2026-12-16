@@ -500,6 +500,8 @@ describe("a file the package's index.malloy hides", () => {
          "orders.malloy",
          undefined,
          true,
+         undefined,
+         ["content", "modelInfo", "sourceInfos"],
       ] as never);
       run();
       await waitFor(() => expect(executeQueryModel).toHaveBeenCalled());

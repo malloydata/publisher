@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { Client } from "pg";
 import { logger } from "../logger";
 import { UNUSABLE_DIR, SET_ASIDE_JOURNAL } from "../storage/unusable_store";
 import { resetInstrumentsForTesting } from "../telemetry";
@@ -60,11 +61,17 @@ describe("a boot that cannot use publisher.db", () => {
       fs.rmSync(root, { recursive: true, force: true });
    });
 
-   async function boot(onUnusable?: string): Promise<StoreInternals> {
+   async function boot(
+      onUnusable?: string,
+      env: Record<string, string> = {},
+   ): Promise<StoreInternals> {
       restoreSettings?.();
       restoreSettings = installSettings({
          cwd: root,
-         env: onUnusable ? { PUBLISHER_STORE_ON_UNUSABLE: onUnusable } : {},
+         env: {
+            ...(onUnusable ? { PUBLISHER_STORE_ON_UNUSABLE: onUnusable } : {}),
+            ...env,
+         },
       }).restore;
       store = startedStore(new EnvironmentStore(root));
       await store.finishedInitialization;
@@ -163,6 +170,67 @@ describe("a boot that cannot use publisher.db", () => {
                setAside: dir,
             }),
          );
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
+   // The Postgres store opens first (its lock is what lets one process open
+   // the store), so this needs one that answers: a schema of its own.
+   it.skipIf(!process.env.PUBLISHER_TEST_POSTGRES_URL)(
+      "with recreate and a Postgres catalog, moves nothing: the catalog's records still name the package files",
+      async () => {
+         writeDamagedStore();
+         const before = fs.readFileSync(db);
+         const schema = `unusable_spec_${process.pid}_${Date.now()}`;
+         const admin = new Client({
+            connectionString: process.env.PUBLISHER_TEST_POSTGRES_URL,
+         });
+         await admin.connect();
+         await admin.query(`CREATE SCHEMA "${schema}"`);
+         const url = new URL(process.env.PUBLISHER_TEST_POSTGRES_URL!);
+         url.searchParams.set("options", `-c search_path=${schema}`);
+
+         let booted: Awaited<ReturnType<typeof boot>>;
+         try {
+            booted = await boot("recreate", {
+               PUBLISHER_STORE_BACKEND: "postgres",
+               PUBLISHER_STORE_POSTGRES_URL: url.toString(),
+            });
+         } finally {
+            await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
+            await admin.end();
+         }
+
+         expect(booted.isInitialized).toBe(false);
+         expect(booted.storeUnusable?.code).toBe("PUBLISHER_STORE_UNREADABLE");
+         expect(booted.initError).toContain("store.backend=postgres");
+         expect(fs.readFileSync(db).equals(before)).toBe(true);
+         expect(
+            fs.readFileSync(
+               path.join(root, "publisher_data", "env1", "kept"),
+               "utf8",
+            ),
+         ).toBe("x");
+         expect(fs.existsSync(path.join(root, UNUSABLE_DIR))).toBe(false);
+      },
+   );
+
+   it("a Postgres URL set alone does not move the store: store.backend stays duckdb, and the URL is ignored with a warning", async () => {
+      const warn = spyOn(logger, "warn");
+      try {
+         const booted = await boot(undefined, {
+            PUBLISHER_STORE_POSTGRES_URL: "postgres://u:p@127.0.0.1:1/catalog",
+         });
+         expect(booted.isInitialized).toBe(true);
+         expect(fs.existsSync(db)).toBe(true);
+         expect(
+            (warn.mock.calls as unknown[][]).some(
+               (c) =>
+                  (c[1] as { code?: string } | undefined)?.code ===
+                  "store_postgres_url_ignored",
+            ),
+         ).toBe(true);
       } finally {
          warn.mockRestore();
       }

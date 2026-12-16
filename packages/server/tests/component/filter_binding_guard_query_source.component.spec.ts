@@ -126,12 +126,13 @@ function invalid(e: unknown): Outcome {
 async function withDenialSpy(act: () => Promise<Outcome>): Promise<Outcome> {
    const debug = spyOn(logger, "debug");
    const info = spyOn(logger, "info");
+   const warn = spyOn(logger, "warn");
    try {
       return await act();
    } catch (e) {
       if (e instanceof AccessDeniedError) {
          return classifyDenial(
-            [...debug.mock.calls, ...info.mock.calls]
+            [...debug.mock.calls, ...info.mock.calls, ...warn.mock.calls]
                .filter((c) => DENY_MESSAGES.includes(String(c[0])))
                .map((c) =>
                   String(
@@ -145,6 +146,7 @@ async function withDenialSpy(act: () => Promise<Outcome>): Promise<Outcome> {
    } finally {
       debug.mockRestore();
       info.mockRestore();
+      warn.mockRestore();
    }
 }
 
@@ -2621,10 +2623,10 @@ const COMPILE_DIVERGENCE_ALLOWED: Record<
    "G2-honest": { compile: "SERVED", why: NO_GATE_GRAFT },
    "U6-a1malloy-gate-misbound": { compile: "SERVED", why: NO_GATE_GRAFT },
    "U6-dealsv2malloy-gate-misbound": { compile: "SERVED", why: NO_GATE_GRAFT },
-   "G2-steer-m2": { compile: "REFUSED", why: NO_GATE_GRAFT },
+   "G2-steer-m2": { compile: "SERVED", why: NO_GATE_GRAFT },
    "G2-rejoin-m2": { compile: "SERVED", why: NO_GATE_GRAFT },
    "G2-nested-honest": { compile: "SERVED", why: NO_GATE_GRAFT },
-   "G2-nested-steer-m3": { compile: "REFUSED", why: NO_GATE_GRAFT },
+   "G2-nested-steer-m3": { compile: "SERVED", why: NO_GATE_GRAFT },
    "G2-top-honest": { compile: "SERVED", why: NO_GATE_GRAFT },
    "G2-top-steer-m2": { compile: "SERVED", why: NO_GATE_GRAFT },
 };

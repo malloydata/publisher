@@ -3,7 +3,7 @@
 
 /**
  * The redactor reads caller-controlled text, so every pass must stay linear:
- * each audience runs over 100 KB adversarial inputs within a time bound, and
+ * each audience runs over adversarial inputs (100 KB, 3 MB for one) within a time bound, and
  * no pattern in redaction.ts nests an unbounded quantifier.
  */
 
@@ -32,6 +32,21 @@ const ADVERSARIAL: [string, string][] = [
    ["one long s3 host", "https://a.s3" + "-a".repeat(SIZE / 2) + "!"],
    ["URIs without @", repeated("postgres://u:p/")],
    ["schemes", repeated("a://")],
+   ["special schemes", repeated("https:")],
+   ["special schemes before a slash run", repeated("https:" + "/".repeat(500))],
+   [
+      "special schemes before a mixed run",
+      repeated("https:" + "/\\".repeat(250)),
+   ],
+   ["one long slash run", "https:" + "/".repeat(SIZE) + "u:"],
+   ["slash runs, userinfo, no @", repeated("https:///u:p,")],
+   ["colons with no @", repeated("a:b")],
+   // 3 MB: slicing to the run's last `@` per match is quadratic (390 ms at 800 KB, 11 s here); `,` is a URL start, so the digest's opener opens on each too.
+   [
+      "special schemes, user and password, no slash or @",
+      "https:u:p,".repeat(300_000) + "!",
+   ],
+   ["ws, wss and ftp schemes", repeated("ws:wss:ftp:")],
    ["letters before ://", "a".repeat(SIZE) + "://"],
    ["password=", repeated("password=")],
    ["quoted keys", repeated(`"password":`)],

@@ -1,0 +1,99 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * What status reports of each stored table's freshness (freshness design
+ * v1, docs/freshness.md §3.3): its window and where it came from, its state,
+ * when it is next due, and why its last refresh was skipped. Reported on
+ * every serve verdict and materialization summary item of a planned table.
+ *
+ * The window is the plan entry's resolved `freshness.window`.
+ * `freshnessOrigin` reads `table` when the table's own declaration writes a
+ * window (or, for a rollup that follows a stored base, the base's does), and
+ * `package` when the window is the package default's: where the planner
+ * resolved it from (`FreshnessFacts.declared`), not a comparison of values.
+ *
+ * Pure: the caller passes the instant.
+ */
+
+import { freshnessOf, freshnessWindowSeconds } from "./domain/freshness";
+import type { FreshnessAwareManifestEntry } from "./domain/types";
+import { CronEvaluator } from "./run/cron_evaluator";
+import type { ServeVerdict } from "./serve/serve_verdict";
+
+/** One stored table's freshness, as status reports it. */
+export type TableFreshnessStatus = Pick<
+   ServeVerdict,
+   | "freshnessWindow"
+   | "freshnessOrigin"
+   | "freshnessState"
+   | "nextDueAt"
+   | "lastSkipReason"
+>;
+
+/** What {@link tableFreshnessStatus} reads. */
+export interface TableFreshnessInput {
+   /** The plan entry's resolved window. */
+   window?: string | null;
+   /**
+    * The window the table's own declaration writes, or the declaration of
+    * the stored base it follows (`FreshnessFacts`); absent when the window
+    * is the package default's.
+    */
+   ownWindow?: string | null;
+   /** The package default window (`materialization.freshness.window`). */
+   packageWindow?: string | null;
+   /**
+    * The package schedule (`materialization.schedule`), only when this
+    * server's scheduler arms it: absent with the scheduler off, a policy
+    * that disarms it, or a host that owns the binding, so no due time is
+    * claimed that nothing here will act on.
+    */
+   schedule?: string | null;
+   /** The table's bound entry, if a table is bound. */
+   bound?: FreshnessAwareManifestEntry;
+   /** Why this server's last run skipped its refresh, if it did. */
+   skipReason?: string;
+   now: Date;
+}
+
+const cron = new CronEvaluator();
+
+/** One table's freshness status. */
+export function tableFreshnessStatus(
+   input: TableFreshnessInput,
+): TableFreshnessStatus {
+   const out: TableFreshnessStatus = {};
+   const window = input.window ?? undefined;
+   if (window) {
+      out.freshnessWindow = window;
+      out.freshnessOrigin =
+         !input.ownWindow && input.packageWindow ? "package" : "table";
+   }
+   if (input.bound) out.freshnessState = freshnessOf(input.bound, input.now);
+   const nextDue = nextDueOf(input, window);
+   if (nextDue !== undefined) out.nextDueAt = new Date(nextDue).toISOString();
+   if (input.skipReason) out.lastSkipReason = input.skipReason;
+   return out;
+}
+
+/** When the table next comes due, in epoch ms; undefined when never. */
+function nextDueOf(
+   input: TableFreshnessInput,
+   window: string | undefined,
+): number | undefined {
+   if (input.schedule && cron.isValid(input.schedule)) {
+      // The first fire after the table was last built: a fire missed since
+      // reads as past due until a run builds it again.
+      const built = Date.parse(
+         input.bound?.builtAt ?? input.bound?.dataAsOf ?? "",
+      );
+      const from = Number.isNaN(built) ? input.now : new Date(built);
+      return cron.nextAfter(input.schedule, from).getTime();
+   }
+   const seconds = window ? freshnessWindowSeconds(window) : undefined;
+   const anchor = input.bound?.dataAsOf;
+   if (seconds === undefined || anchor === undefined) return undefined;
+   const at = Date.parse(anchor);
+   return Number.isNaN(at) ? undefined : at + seconds * 1000;
+}
