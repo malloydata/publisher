@@ -38,6 +38,13 @@ import { readRunHistory } from "../../versions/run_history";
  */
 export class TableClaims {
    private readonly tableLock = new KeyedLock();
+   /**
+    * The tables a version reclaim is dropping, per package (`env|package`),
+    * by {@link leafKey}, counted: registered and cleared under the table
+    * lock, and held across the DROPs, which take no lock
+    * ({@link withDropClaims}).
+    */
+   private readonly dropping = new Map<string, Map<string, number>>();
 
    constructor(private readonly repository: () => RunStore) {}
 
@@ -57,7 +64,51 @@ export class TableClaims {
    }
 
    /**
-    * Refuse tables another active run of the package writes, and, for a run
+    * A version reclaim's two phases (no table lock is held across its
+    * DROPs): `decide`, under the package's table lock, reads the runs and
+    * names the tables it will drop, which are registered as drop claims that
+    * {@link assertTablesFree} refuses, so no run claims one of them while it
+    * is dropped; then `drop` runs with no lock, and the claims are cleared
+    * under the lock once it settles, whatever came of it.
+    */
+   async withDropClaims<D, T>(
+      environmentId: string,
+      packageName: string,
+      decide: () => Promise<{ tables: readonly string[]; decided: D }>,
+      drop: (decided: D) => Promise<T>,
+   ): Promise<T> {
+      const key = `${environmentId}|${packageName}`;
+      let claimed: string[] = [];
+      const decided = await this.withTableLock(
+         environmentId,
+         packageName,
+         async () => {
+            const d = await decide();
+            claimed = [...new Set(d.tables.map(leafKey))];
+            const counts = this.dropping.get(key) ?? new Map<string, number>();
+            for (const t of claimed) counts.set(t, (counts.get(t) ?? 0) + 1);
+            if (counts.size > 0) this.dropping.set(key, counts);
+            return d.decided;
+         },
+      );
+      try {
+         return await drop(decided);
+      } finally {
+         await this.withTableLock(environmentId, packageName, async () => {
+            const counts = this.dropping.get(key);
+            for (const t of claimed) {
+               const n = (counts?.get(t) ?? 0) - 1;
+               if (n > 0) counts?.set(t, n);
+               else counts?.delete(t);
+            }
+            if (counts && counts.size === 0) this.dropping.delete(key);
+         });
+      }
+   }
+
+   /**
+    * Refuse tables a version reclaim is dropping ({@link withDropClaims}) and
+    * tables another active run of the package writes, and, for a run
     * with instructions, the tables the package's versions share (the
     * newest auto-run's): those are rebuilt only by an auto-run of `latest`,
     * which marks what it makes stale. Called under withTableLock.
@@ -72,6 +123,13 @@ export class TableClaims {
       // Compared by what a name names (see leafKey), not its spelling.
       const wanted = new Set(tables.map(leafKey));
       if (wanted.size === 0) return;
+      const dropping = this.dropping.get(`${environmentId}|${packageName}`);
+      const beingDropped = tables.find((t) => dropping?.has(leafKey(t)));
+      if (beingDropped !== undefined) {
+         throw new MaterializationConflictError(
+            `Table ${beingDropped} is being dropped by the reclaim of an archived or deleted version of package ${packageName}; retry once the drop finishes.`,
+         );
+      }
       // Read under the table lock, never from a run's snapshot: what other
       // runs claim is what changes between a run's start and its claim.
       const runs = await readRunHistory(

@@ -120,6 +120,9 @@ compares those strings as the base does.
 | A request to a server whose drain window after SIGTERM has passed (anything but `/health*` and `/metrics`, which still answer; a request over the rate limit gets its 429 first) | `503 {"message", "details"}`, no `reason` | `503` with `code: 503` and `reason: SERVER_DRAINING` beside the same fields | Retry on another replica; branch on the reason, not the message | #2557 |
 | A request over the opt-in per-client rate limit (`rateLimit`) | `429 {"code", "message"}` | Also `reason: RATE_LIMITED`. `/api/v0/status` is no longer limited, as `/health*` and `/metrics` never were | Nothing | #2557 |
 | A request refused `503 ADMISSION_REFUSED` (memory back-pressure, the query or dry-run slots, live-reload connections) | `Retry-After: 5` | `Retry-After` a whole number of seconds from 5 to 10, so the callers one episode refused do not all come back at once | Honour the header rather than a fixed 5 s | #2557 |
+| Admin API `DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}` of a table in the schema a storage destination of a loaded environment builds into (its `destinationSchema`, or `main` when it sets none) | `204`; the build's table dropped | **Breaking:** `409 SCHEMA_IS_DESTINATION`, as a schema `DELETE` of that schema already answered; nothing dropped | While a run record of the package names the table (an extract's generation, or a stored table an earlier release built there), drop it with `DELETE …/storageDestinations/{destinationName}/materializedTables/{tableName}` (`drop-storage-materialized-table`) on the serving API, which checks whether the package still serves it; it answers `404 TABLE_NOT_FOUND` for a table no run record names. Such a table is dropped with this admin route on an admin-only listener (`servingApiEnabled: false`), which loads no environments, so nothing refuses it there | #2620 |
+| Admin API `DELETE /catalogs/{catalog}/schemas/{schema}` while a table write of that schema (a `PUT`, a load or a compaction) runs, or a table write of the schema while that `DELETE` runs | Both went ahead: the `CASCADE` could drop a table the write was creating | **Breaking:** the one that comes second answers `503 LOAD_BUSY` (`detail.cause` `lock`), nothing written or dropped. A `DELETE` whose schema lock was lost before its `DROP` ran (its catalog-database connection died) answers `503 LOAD_BUSY` (`detail.cause` `lost`), nothing dropped | Retry it, as for any `LOAD_BUSY` | #2620 |
+| A create (`POST …/materializations`) of a version's run, or an auto-run's start, naming a table the reclaim of an archived or deleted version of the package is dropping at that moment | Started; the reclaim, deciding from runs it read before the claim, could drop the table the run was writing | **Breaking:** `409 MATERIALIZATION_CONFLICT`, saying the table is being dropped, until the drop settles; a reclaim also keeps any table a run claimed after its first read | Retry, as for any `MATERIALIZATION_CONFLICT` that clears on its own | #2620 |
 
 ### Manifest binds (#2557, #2600)
 
@@ -157,6 +160,7 @@ compares those strings as the base does.
 | `drop-storage-materialized-table` of a generation an archived version's `scope: package` run recorded, while an unarchived version with no newer run of its own would serve that run (loaded or not) | Dropped; that version's next load bound the run's missing generation | **Breaking:** `409 TABLE_IN_USE`, `heldBy.via: run`, naming the version that would serve it | Archive or delete that version, or build it again, before the drop (#2603) |
 | Any `TABLE_IN_USE` from either drop route                                                                                                                                                                                                                                                                         | `reason` and a message                                                 | Also `heldBy`, `{packageName, versionId?, loaded, via}` (`via`: `run`, `binding` or `manifest`), naming what on this server holds the table; absent when nothing here is named (dependent objects, or a registry that could not be listed)                                                                                                                                                                                                                                                                                                      | Nothing; read `heldBy` to find the holder when it is present, and the message otherwise (#2603)                                                                                                                                        |
 | An automatic reclaim (a retired or swept run's tables, a version's archive or delete, tables a readable name replaced) of a table a registered version's build manifest names, loaded or not, archived included | Dropped when no run record or loaded copy kept it; the version's next load bound a manifest whose table was gone | **Breaking:** kept while any registered manifest names it, and dropped by a later reclaim once none does. While the registry cannot be listed or one registered manifest cannot be read, every reclaim in the environment drops nothing (logged as kept); a location that holds no usable manifest is ignored. A destination table that only an archived version's manifest names is never reclaimed automatically: the host's `drop-storage-materialized-table` releases it | Fix or rebind a version whose manifest cannot be read, or reclaims in its environment stay paused; to free such a table, delete or rebind the versions whose manifests name it |
+| `drop-materialized-table` or `drop-storage-materialized-table` while a `name=` build of a table with the same name (last segment, any case, any schema, of any package on this server) is running (#2620) | Waited for that build, holding the package's locks, so the package's loads, reloads and run starts waited too; then dropped | **Breaking:** `409 MATERIALIZATION_CONFLICT` at once; nothing dropped, and the package's locks are not held. Two builds of one name still run one at a time | Retry the drop once the build settles, as for a run of the package that is active |
 
 ### Deprecated in 0.26.0, refusal planned for 0.27.0 (#2599)
 
@@ -242,6 +246,7 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | Configured | 0.25.x | 0.26.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
 | A storage destination with no `destinationSchema`, an empty one, or `destinationSchema: "main"`, on the catalog of a managed connection | Loads, and warns `destination-builds-into-main` at load and on each connection or destination update: its tables in `main` (extracts and stored tables) are not protected from other packages' model text | **Breaking:** the environment fails to load, and a destination or connection update that would make that pair answers 400, naming both | Before upgrading, on 0.25.x: create a schema (`PUT /catalogs/{catalog}/schemas/{schema}`), set it as the destination's `destinationSchema`, then run a build of each extract that destination holds. Nothing moves the tables already in `main`: until a build writes a generation into the new schema, a query that reads one of those extracts answers 409 `SOURCE_REFUSED` (`load-table-unbuilt`), so expect that window for each affected package's callers, and change the setting when they can take it. The environment keeps loading on 0.25.x throughout; upgrade once the builds have bound | #2610 |
+| The same pair, or a `readableSchemas` entry naming a destination's schema, where one side leaves `catalog.metadataSchema` unset and the other names `public` | Loads: an unset `metadataSchema` never matched a named one, so neither refusal (nor the 0.25.1 warning) saw the pair, though DuckLake keeps an unnamed catalog's metadata in `public` | **Breaking:** the same refusals: an unset `metadataSchema` is compared as `public`, whatever the catalog role's `search_path` names | As for the row above; or name `metadataSchema` on both sides | #2620 |
 
 ### Connection digests (#2513)
 
@@ -332,7 +337,10 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
     every one logs `destination-builds-into-main` on 0.25.1. On 0.26.0 the environment fails to
     load. Create a schema of the destination's own, set it, and rebuild that destination's
     extracts on 0.25.x first: its extracts in `main` answer 409 until a build writes them into the
-    new schema (#2610).
+    new schema (#2610). Count a destination or managed connection that leaves `catalog.metadataSchema`
+    unset as naming `public`, where DuckLake keeps that catalog: beside one that names `public` on the
+    same catalog database, the pair fails the load too, as does a `readableSchemas` entry naming that
+    destination's schema (#2620).
 13. **Send `contractLocation` on every placement of a host-owned version.** A placement naming a
     `manifestLocation` and no `contractLocation` no longer captures a contract, and a contract
     this server stored for a host's version is no longer read: the version compiles live,
@@ -359,3 +367,17 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 19. **Find hosts that store and echo manifest entries**, and make sure they keep unknown entry
     fields, `builtAddress` among them, as written, and never re-key an entry to another
     `sourceEntityId` ([section 2](#manifest-entries-builtaddress-2605), #2605).
+20. **Find callers of the admin API's table `DELETE` that drop tables in a storage destination's
+    build schema** (a cleanup job, a pipeline's reset step), or they answer
+    `409 SCHEMA_IS_DESTINATION` ([section 2](#http-statuses-and-request-shapes), #2620). Send them to
+    `drop-storage-materialized-table` on the serving API while a run record of the package names the
+    table; drop a build-schema table no run record names (its records already deleted) with the admin
+    `DELETE` on an admin-only listener (`servingApiEnabled: false`). Tables in any other schema are
+    unaffected.
+21. **Find hosts that drop a materialized table while builds run** (a cleanup that follows a
+    rebuild): a drop now answers `409 MATERIALIZATION_CONFLICT` while a `name=` build of a table
+    with the same name runs, where it used to wait; retry it once the build settles
+    ([section 2](#materialized-table-drops-2549-2603), #2620).
+22. **Make sure a host retries a run create answered `409 MATERIALIZATION_CONFLICT`** when it names
+    another version's tables: while an archived or deleted version's reclaim drops one of them, the
+    create is refused until the drop settles ([section 2](#http-statuses-and-request-shapes), #2620).
