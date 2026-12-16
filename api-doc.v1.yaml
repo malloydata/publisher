@@ -6536,12 +6536,9 @@ components:
         manifest bound to a loaded version names it AND no serving replica's
         `/status` reports it as an extract's `generation`, any generation on
         that table included: an incremental generation shares its base's
-        table. Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off. Publisher drops an extract's tables only (a) a failed
-        build's tables it created itself, and (b) in `auto` mode, an auto
-        run's tables once their version is archived or deleted and no other
-        run and no stored or bound manifest names them; it then expires the
-        snapshots of the generations it dropped. In `auto` mode every
-        generation of a loaded (not archived) version is kept, without bound.
+        table. Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim and its superseded-generation reclaim, below). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off. Publisher drops an extract's tables only (a) a failed
+        build's tables it created itself, (b) in `auto` mode, an auto run's tables once their version is archived or deleted and no other run and no stored or bound manifest names them, and (c) in `auto` mode, the generations a newer run superseded (the retention rule below); it then expires the
+        snapshots of the generations it dropped. In `auto` mode, once a standalone run commits and its package binds it, each extract keeps the generation that run bound and the one before it; an older generation of the same serving line is dropped once no committed run off that line, active run, loaded copy or registered manifest names it, and only once the run that superseded it committed longer ago than the longest a query may run (the larger of `query.maxTimeoutMs`, `query.timeoutMs` and one hour). With `query.maxTimeoutMs` 0, a request may set a longer timeout of its own, and the hour (or `query.timeoutMs`, if longer) is only a fallback; set `query.maxTimeoutMs` to keep the guarantee.
         Deleting a run is record-only. Every other generation, including one
         a host instructed and never bound, is the host's to drop, under the
         rule above. In v1, drop it with `drop-table`, which refuses
