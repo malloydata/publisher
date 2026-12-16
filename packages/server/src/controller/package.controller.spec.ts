@@ -941,6 +941,7 @@ describe("PackageController.reloadPackage", () => {
          getEnvironment: sinon.stub().resolves({
             getVersionService: () => null,
             peekPackage: () => cached,
+            packageDeletionCount: () => 3,
             getPackage,
             installPackage,
          }),
@@ -969,6 +970,7 @@ describe("PackageController.reloadPackage", () => {
       expect(installPackage.firstCall.args[2]).toEqual({
          update: { location },
          reload: true,
+         deletionsWhenRead: 3,
       });
    });
 });

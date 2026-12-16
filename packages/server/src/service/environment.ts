@@ -7979,6 +7979,14 @@ export class Environment {
           * kept, so a PATCH of it that landed meanwhile is not undone.
           */
          reload?: boolean;
+         /**
+          * A reload's {@link packageDeletionCount} when it read the package.
+          * A delete since then refuses the reinstall with 404, as for a
+          * package still deleted, even when the name was registered again:
+          * the reload read the deleted package, and its tree and manifest
+          * must not combine with the new one's.
+          */
+         deletionsWhenRead?: number;
       } = {},
    ): Promise<Package> {
       assertSafePackageName(packageName);
@@ -8234,7 +8242,11 @@ export class Environment {
    private async _installPackageTracked(
       packageName: string,
       downloader: (stagingPath: string) => Promise<void>,
-      options: { update?: ApiPackage; reload?: boolean },
+      options: {
+         update?: ApiPackage;
+         reload?: boolean;
+         deletionsWhenRead?: number;
+      },
    ): Promise<Package> {
       const stagingPath = await this.stageDownload(packageName, downloader);
       // Set once the lock is held, from where the callback owns the staging
@@ -8278,15 +8290,26 @@ export class Environment {
    private async _installStagedLocked(
       packageName: string,
       stagingPath: string,
-      options: { update?: ApiPackage; reload?: boolean },
+      options: {
+         update?: ApiPackage;
+         reload?: boolean;
+         deletionsWhenRead?: number;
+      },
    ): Promise<Package> {
       try {
          await this.assertNotVersionedLocked(
             packageName,
             this.packages.get(packageName),
          );
-         if (options.reload && !this.packages.has(packageName)) {
-            // Deleted since the reload read it: a reload never recreates it.
+         if (
+            options.reload &&
+            (!this.packages.has(packageName) ||
+               (options.deletionsWhenRead !== undefined &&
+                  this.packageDeletionCount(packageName) !==
+                     options.deletionsWhenRead))
+         ) {
+            // Deleted since the reload read it: a reload never recreates it,
+            // nor installs what it fetched over a package registered since.
             throw new PackageNotFoundError(`Package ${packageName} not found`);
          }
       } catch (err) {
@@ -10731,6 +10754,18 @@ export class Environment {
       return (this.packagesBeingDeleted.get(packageName) ?? 0) > 0;
    }
 
+   /** Per name, how many deletes have removed a served copy. */
+   private readonly packageDeletions = new Map<string, number>();
+
+   /**
+    * How many deletes have removed a served copy of this package name. A
+    * reload reads it before it reads the package, so its install can tell
+    * the package it read from one deleted and registered again meanwhile.
+    */
+   public packageDeletionCount(packageName: string): number {
+      return this.packageDeletions.get(packageName) ?? 0;
+   }
+
    public async deletePackage(
       packageName: string,
       options: DeletePackageOptions = {},
@@ -10886,6 +10921,10 @@ export class Environment {
             const retiredPath = await this.retirePackageDirectory(packageName);
 
             this.packages.delete(packageName);
+            this.packageDeletions.set(
+               packageName,
+               this.packageDeletionCount(packageName) + 1,
+            );
             this.transition(packageName, { type: "unregister" });
             await fs.promises
                .rm(this.installRecordPath(packageName), { force: true })

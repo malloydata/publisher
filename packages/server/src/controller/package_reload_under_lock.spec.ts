@@ -7,7 +7,8 @@
  * hand it to the install, which applied it under the package lock later: a
  * PATCH of the manifest that landed in between was undone, and the package
  * rebound to the previous manifest. And a package deleted in between was
- * installed again. The install now reads both under the lock.
+ * installed again, or installed over a package registered again under its
+ * name. The install now reads all of it under the lock.
  *
  * Driven through the real controller over a real Environment. Something holds
  * the package lock while a PATCH (or a delete) queues behind it; the reload
@@ -158,6 +159,35 @@ describe("a reload racing a change to the package", () => {
       await expect(reload).rejects.toBeInstanceOf(PackageNotFoundError);
       expect(env.peekPackage("pkg")).toBeUndefined();
       expect(fs.existsSync(path.join(root, "env", "pkg"))).toBe(false);
+   });
+
+   it("answers 404 for a package deleted and registered again between the reload's read and its swap, leaving the new one as it is", async () => {
+      // The new package, from another directory, binding another manifest.
+      const replacement = path.join(root, "replacement");
+      writePackageFiles(replacement, { "r.malloy": MODEL }, { name: "pkg" });
+      const hold = holdLock();
+      const deleted = env.deletePackage("pkg");
+      const registered = env.installPackage(
+         "pkg",
+         async (staging) =>
+            fs.cpSync(replacement, staging, { recursive: true }),
+         { update: { location: replacement, manifestLocation: manifestB } },
+      );
+      await tick(); // the delete and the register are queued on the lock
+      const reload = controller.reloadPackage("testEnv", "pkg");
+      await Promise.all([hold, deleted, registered]);
+
+      await expect(reload).rejects.toBeInstanceOf(PackageNotFoundError);
+      const served = env.peekPackage("pkg");
+      expect(served?.getPackageMetadata().location).toBe(replacement);
+      expect(served?.getManifestLocation()).toBe(manifestB);
+      // The new package's tree, not the deleted one's the reload fetched.
+      expect(fs.existsSync(path.join(root, "env", "pkg", "r.malloy"))).toBe(
+         true,
+      );
+      expect(fs.existsSync(path.join(root, "env", "pkg", "m.malloy"))).toBe(
+         false,
+      );
    });
 });
 
