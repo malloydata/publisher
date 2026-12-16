@@ -221,6 +221,7 @@ import {
 } from "./configured_publish_retry";
 import { VersionRegistry, VersionService } from "./versions/version_service";
 import type { UnloadCause } from "./versions/version_cache";
+import { versionSpellingKey } from "./versions/semver";
 import { isVersionFault } from "./versions/load_fault";
 import { StatusSnapshot } from "./status_snapshot";
 import { recordedInliningLimit } from "./dialects/ducklake_inlining";
@@ -10542,111 +10543,120 @@ export class Environment {
       // Its builds stop before anything of it goes, so none writes into a
       // package being removed.
       await this.abortPackageRuns(packageName, true);
-      await this.withPackageLock(packageName, async () => {
-         void this.abortPackageRuns(packageName, false);
-         // Before the early return: a failed package is never in `packages`,
-         // and a stale entry would report a loadError for an unconfigured one.
-         this.clearPackageLoadFailure(packageName);
-         // Nor may a restore an earlier boot could not finish bring it back.
-         await this.discardPendingRestores(packageName);
+      // Every version's lock too, under the package's (composite 2): what
+      // holds only a version's lock (a re-check's load beside the served
+      // copy, a contract capture, a manifest bind) finishes first, and none
+      // starts on a version this delete is removing.
+      await this.withPackageLock(packageName, () =>
+         this.withEveryVersionLock(packageName, async () => {
+            void this.abortPackageRuns(packageName, false);
+            // Before the early return: a failed package is never in `packages`,
+            // and a stale entry would report a loadError for an unconfigured one.
+            this.clearPackageLoadFailure(packageName);
+            // Nor may a restore an earlier boot could not finish bring it back.
+            await this.discardPendingRestores(packageName);
 
-         const _package = this.packages.get(packageName);
-         if (!_package) {
-            // A versioned package: every version goes, loaded or loading, with
-            // the folder that holds them all. Only one: the folder of a
-            // package that merely failed to load is kept, as before.
-            const versions = this.versionService;
-            const versioned =
-               versions !== null &&
-               (options.versioned === true ||
-                  versions.cache.loadedVersionsOf(packageName).length > 0 ||
-                  (await versions.isVersioned(packageName)));
-            if (versioned && !options.versioned) {
-               deletedVersions = (
-                  await versions!.listVersions(packageName)
-               ).versions.map((version) => version.versionId);
-               // What the delete's transaction removed, when it says: a
-               // further version publishes without this lock, so one can
-               // commit after the read above, and its reclaim must run too.
-               const removed = await options.removeRecords?.();
-               if (Array.isArray(removed)) deletedVersions = removed;
-            }
-            if (versioned && this.versionService) {
-               this.versionService.forgetPackage(packageName);
-               // A version published again under one of these ids starts with
-               // no binding record applied, as after a version's own delete.
-               this.forgetPackageBindingRecords(packageName);
-               // As a version delete does: its versions' retained verdicts,
-               // query re-check cooldowns, carried re-check backoff and host
-               // marks go too, so a version published again under one of
-               // these ids binds this server's run store and starts its
-               // backoff afresh.
-               this.forgetInputState(packageName);
-               this.forgetPackageHostMarks(packageName);
-               // Its rows went with removeRecords (or before this was called).
-               // Until this read lands, /status still lists the versions, as
-               // not loaded: the window between a row's write and its read
-               // that every version write has.
-               await this.refreshStatusVersions(packageName);
-               await new VersionStore(this.environmentPath).removePackage(
-                  packageName,
-               );
-               this.transition(packageName, { type: "unregister" });
-            } else {
-               // Registered but never loaded (configured at boot, not yet
-               // used): it goes as a loaded one does, registration and
-               // folder, or the next request or loadRegisteredPackages loads
-               // and serves it again. One
-               // whose load failed is already unregistered, and keeps its
-               // folder as before.
-               let retiredPath: string | null = null;
-               if (this.lifecycle.phaseOf(packageName) === "configured") {
-                  retiredPath = await this.retirePackageDirectory(packageName);
-                  this.transition(packageName, { type: "unregister" });
-                  await fs.promises
-                     .rm(this.installRecordPath(packageName), { force: true })
-                     .catch(() => {});
+            const _package = this.packages.get(packageName);
+            if (!_package) {
+               // A versioned package: every version goes, loaded or loading, with
+               // the folder that holds them all. Only one: the folder of a
+               // package that merely failed to load is kept, as before.
+               const versions = this.versionService;
+               const versioned =
+                  versions !== null &&
+                  (options.versioned === true ||
+                     versions.cache.loadedVersionsOf(packageName).length > 0 ||
+                     (await versions.isVersioned(packageName)));
+               if (versioned && !options.versioned) {
+                  deletedVersions = (
+                     await versions!.listVersions(packageName)
+                  ).versions.map((version) => version.versionId);
+                  // What the delete's transaction removed, when it says: a
+                  // further version publishes without this lock, so one can
+                  // commit after the read above, and its reclaim must run too.
+                  const removed = await options.removeRecords?.();
+                  if (Array.isArray(removed)) deletedVersions = removed;
                }
-               // Not loaded, and no versions: its rows go under the lock too,
-               // so a first versioned publish cannot land between.
-               await options.removeRecords?.();
-               if (retiredPath) this.removeRetiredInBackground(retiredPath);
+               if (versioned && this.versionService) {
+                  this.versionService.forgetPackage(packageName);
+                  // A version published again under one of these ids starts with
+                  // no binding record applied, as after a version's own delete.
+                  this.forgetPackageBindingRecords(packageName);
+                  // As a version delete does: its versions' retained verdicts,
+                  // query re-check cooldowns, carried re-check backoff and host
+                  // marks go too, so a version published again under one of
+                  // these ids binds this server's run store and starts its
+                  // backoff afresh.
+                  this.forgetInputState(packageName);
+                  this.forgetPackageHostMarks(packageName);
+                  // Its rows went with removeRecords (or before this was called).
+                  // Until this read lands, /status still lists the versions, as
+                  // not loaded: the window between a row's write and its read
+                  // that every version write has.
+                  await this.refreshStatusVersions(packageName);
+                  await new VersionStore(this.environmentPath).removePackage(
+                     packageName,
+                  );
+                  this.transition(packageName, { type: "unregister" });
+               } else {
+                  // Registered but never loaded (configured at boot, not yet
+                  // used): it goes as a loaded one does, registration and
+                  // folder, or the next request or loadRegisteredPackages loads
+                  // and serves it again. One
+                  // whose load failed is already unregistered, and keeps its
+                  // folder as before.
+                  let retiredPath: string | null = null;
+                  if (this.lifecycle.phaseOf(packageName) === "configured") {
+                     retiredPath =
+                        await this.retirePackageDirectory(packageName);
+                     this.transition(packageName, { type: "unregister" });
+                     await fs.promises
+                        .rm(this.installRecordPath(packageName), {
+                           force: true,
+                        })
+                        .catch(() => {});
+                  }
+                  // Not loaded, and no versions: its rows go under the lock too,
+                  // so a first versioned publish cannot land between.
+                  await options.removeRecords?.();
+                  if (retiredPath) this.removeRetiredInBackground(retiredPath);
+               }
+               return;
             }
-            return;
-         }
-         // A guard for anything that bypasses the package lock.
-         if (this.lifecycle.phaseOf(packageName) === "loading") {
-            logger.error("Package loading. Can't unload.", {
-               environmentName: this.environmentName,
-               packageName,
-            });
-            throw new Error(
-               "Package loading. Can't unload. " +
-                  this.environmentName +
-                  " " +
+            // A guard for anything that bypasses the package lock.
+            if (this.lifecycle.phaseOf(packageName) === "loading") {
+               logger.error("Package loading. Can't unload.", {
+                  environmentName: this.environmentName,
                   packageName,
+               });
+               throw new Error(
+                  "Package loading. Can't unload. " +
+                     this.environmentName +
+                     " " +
+                     packageName,
+               );
+            }
+            this.transition(packageName, { type: "beginUnload" });
+
+            // Drained so in-flight queries finish before the handle is released.
+            this.retireConnectionGeneration(`package ${packageName}`, () =>
+               _package.releaseConnections(),
             );
-         }
-         this.transition(packageName, { type: "beginUnload" });
 
-         // Drained so in-flight queries finish before the handle is released.
-         this.retireConnectionGeneration(`package ${packageName}`, () =>
-            _package.releaseConnections(),
-         );
+            const retiredPath = await this.retirePackageDirectory(packageName);
 
-         const retiredPath = await this.retirePackageDirectory(packageName);
+            this.packages.delete(packageName);
+            this.transition(packageName, { type: "unregister" });
+            await fs.promises
+               .rm(this.installRecordPath(packageName), { force: true })
+               .catch(() => {});
+            // Its rows, still under the lock: a first versioned publish that
+            // waited for it must find the package gone, rows and all.
+            await options.removeRecords?.();
 
-         this.packages.delete(packageName);
-         this.transition(packageName, { type: "unregister" });
-         await fs.promises
-            .rm(this.installRecordPath(packageName), { force: true })
-            .catch(() => {});
-         // Its rows, still under the lock: a first versioned publish that
-         // waited for it must find the package gone, rows and all.
-         await options.removeRecords?.();
-
-         if (retiredPath) this.removeRetiredInBackground(retiredPath);
-      });
+            if (retiredPath) this.removeRetiredInBackground(retiredPath);
+         }),
+      );
       // The delete is committed; cleaning up must not turn it into a failure.
       for (const versionId of deletedVersions) {
          try {
@@ -10660,6 +10670,37 @@ export class Environment {
             });
          }
       }
+   }
+
+   /**
+    * Run `fn` holding the lock of every version of the package that is
+    * recorded or loaded, taken in version order. Call it holding the
+    * package's lock, which a version's lock nests under.
+    */
+   private async withEveryVersionLock<T>(
+      packageName: string,
+      fn: () => Promise<T>,
+   ): Promise<T> {
+      const versions = this.versionService;
+      if (!versions) return fn();
+      const ids = new Map<string, string>();
+      for (const version of (await versions.versionRecords(packageName))
+         .versions) {
+         ids.set(versionSpellingKey(version.versionId), version.versionId);
+      }
+      for (const versionId of versions.cache.loadedVersionsOf(packageName)) {
+         ids.set(versionSpellingKey(versionId), versionId);
+      }
+      const ordered = [...ids.entries()]
+         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+         .map(([, versionId]) => versionId);
+      const take = (i: number): Promise<T> =>
+         i === ordered.length
+            ? fn()
+            : versions.withVersionLock(packageName, ordered[i]!, () =>
+                 take(i + 1),
+              );
+      return take(0);
    }
 
    /**
