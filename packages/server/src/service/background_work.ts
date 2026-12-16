@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { logger } from "../logger";
+
 /**
  * Package work that holds no query slot and no package-load entry: dry-run
  * publishes, build-plan re-derivations and manifest binds (which can
@@ -22,4 +24,23 @@ export async function trackBackgroundWork<T>(fn: () => Promise<T>): Promise<T> {
    } finally {
       running -= 1;
    }
+}
+
+/**
+ * Run `fn` once `after` settles successfully, counted as background work
+ * while it runs (never while it waits): the spawn for work that must wait
+ * for initialization, such as a reclaim the boot leaves owed. A failure of
+ * `after` runs nothing; a failure of `fn` is logged.
+ */
+export function trackBackgroundWorkAfter(
+   after: Promise<unknown>,
+   fn: () => Promise<unknown>,
+): void {
+   void after.then(
+      () =>
+         trackBackgroundWork(fn).catch((error: unknown) =>
+            logger.warn("Background work failed", { error }),
+         ),
+      () => undefined,
+   );
 }
