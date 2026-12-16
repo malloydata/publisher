@@ -355,8 +355,9 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
       the field, the question and that try's searches: an answerer that
       searches the same way would never see the
       new field. Make those words reach it (the field's `#(doc)`, an
-      `#(index)`, or the package's search guide), reload and run `R measure`
-      again; or go past it with `--why`, which is stored. The script decides
+      `#(index)`, or the package's search guide), save and run `R measure`
+      again (the watching server recompiles a saved file; do not reload it
+      as well); or go past it with `--why`, which is stored. The script decides
       whether this check runs, from the edit's kind and whether the model's
       fields changed, and prints why when it does not. No flag skips it. `R
       measure --search` on an open answer candidate runs the same check by

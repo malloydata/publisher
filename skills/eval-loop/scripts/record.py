@@ -1905,7 +1905,11 @@ def eval_run(a, label: str) -> list[str]:
     """The start of every `EVAL run` R makes. The run folder is passed as
     --out: the eval run otherwise writes under eval.toml's workdir, and R
     reads it under --workdir when one is given."""
-    return ["EVAL", "run", "--set", str(a.set_dir), "--label", label, "--out", str(run_dir(a, label)), CONDUCTED]
+    from boxes import pin_rules
+    index = pathlib.Path(a.out) / pin_rules.INDEX_FILE
+    return ["EVAL", "run", "--set", str(a.set_dir), "--label", label, "--out", str(run_dir(a, label)), CONDUCTED,
+            # The state of the search index R read before this run (index_whole): the run keeps it.
+            *(["--search-index-file", str(index)] if index.is_file() else [])]
 
 
 def paid_for(run: pathlib.Path) -> tuple[int, int]:
@@ -2379,6 +2383,10 @@ def cmd_show(a) -> int:
         out.append(f"spent: {rep['spent']}")
     if rep["judge_check"]:
         out.append(f"judge check: {rep['judge_check']}")
+    if (st.get("index") or {}).get("line"):
+        # The search index the newest measurement ran on, as the server reported its build (index_whole).
+        out.append(f"the newest measurement ran on: {st['index']['line']}"
+                   + (f" (measured as it is: {st['index']['as_is']})" if st["index"].get("as_is") else ""))
     out += [f"headline: {x}" for x in headline_lines(rep.get("headline"))]
     for ck in rep["checks"]:
         who = ck["role"] + (f" c{ck['candidate']}" if ck["candidate"] else "")
@@ -5719,19 +5727,9 @@ def side_complete(side: list[dict], slices: dict[str, str]) -> bool:
 # and how often it asks. run_baseline's own gate waits two minutes, which a
 # large package can outlast.
 def index_state(base: str, env: str, target: str) -> dict | None:
-    """The target's `GET …/embedding-index`, or the package resource's
-    `embeddingIndex` on a server from before that route. None when neither
-    has one (a server with no index to describe)."""
-    import urllib.error
-    import urllib.parse
-    root = f"api/v0/environments/{urllib.parse.quote(env)}/packages/{urllib.parse.quote(target)}"
-    try:
-        got = publisher_rest.get_json(base, f"{root}/embedding-index")
-    except urllib.error.HTTPError as exc:
-        if exc.code != 404:
-            raise
-        got = (publisher_rest.get_json(base, root) or {}).get("embeddingIndex")
-    return got if isinstance(got, dict) else None
+    """The target's embedding-index object (pin_rules.index_state)."""
+    from boxes import pin_rules
+    return pin_rules.index_state(base, env, target)
 
 
 def live_search_mode(a) -> str | None:
@@ -5785,6 +5783,50 @@ def search_ready(a, st: State) -> None:
     the run pinned (search_mode_guard)."""
     if wait_for_index(a, st):
         search_mode_guard(a, st)
+        index_whole(a, st)
+
+
+def index_whole(a, st: State) -> None:
+    """Before every measurement of the served model, once its index has finished building: the index is
+    whole (pin_rules.index_not_whole, read against the run's search mode), and its state is kept for the
+    measurement that follows: in the state (R show says the line) and in <out>/search_index.json, which the
+    answer runner copies into run.json and the search check stores as the Measurement's `index` setting.
+    A server whose index cannot be read is not refused here."""
+    from boxes import pin_rules
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+        base, env = cfg.model_publisher(), cfg.get("model", "environment")
+        target = st.get("target") or cfg.get("model", "package")
+        index = index_state(base, env, target)
+    except Exception:  # noqa: BLE001 -- wait_for_index said what it could not read
+        return
+    f = pathlib.Path(a.out) / pin_rules.INDEX_FILE
+    kept = pin_rules.index_record(index)
+    if kept is None:
+        st.pop("index", None)
+        f.unlink(missing_ok=True)
+        st.save()
+        return
+    as_is = (getattr(a, "index_as_is", "") or "").strip()
+    mode = st.get("pinned_search_mode")
+    why = pin_rules.index_not_whole(index, mode, reason_given=bool(as_is))
+    if why:
+        by_setting = pin_rules.index_faults(index, mode)["skipped"] and not pin_rules.index_faults(index, mode)["broken"]
+        raise Refused(f"{target}'s search index is not whole: {why}. Nothing was measured and nothing was paid "
+                      f"for. What it holds: {kept['line']}.",
+                      f"wait for its build or fix what it names (the server's log has the build's own line), then "
+                      f"run this again; GET {base.rstrip('/')}/api/v0/environments/{env}/packages/{target}"
+                      f"/embedding-index shows it"
+                      + ('; or, when the server is set to skip that step, R measure --index-as-is "<the reason>"'
+                         if by_setting else ""))
+    if as_is and pin_rules.index_faults(index, mode)["skipped"]:
+        kept = {**kept, "as_is": as_is}
+        print(f"# measured on the index as it is: {as_is}", file=sys.stderr)
+    st["index"] = kept
+    f.write_text(json.dumps(kept))
+    st.save()
+    print(f"# {target}: {kept['line']}", file=sys.stderr)
 
 
 def wait_for_index(a, st: State) -> bool:
@@ -7334,7 +7376,7 @@ def measure_search(a, st: State) -> int:
                                                        headers=measure_rules.TRACE_HEADERS), label,
         fields=fields, bookkeeping={**base_row(st), "run_id": label, "seq": st.next_seq(), "candidate_id": cid,
                                     "role": ""},
-        batch=label, timeout=timeout)
+        batch=label, timeout=timeout, index=st.get("index"))
     print(f"# {label}: {measure_search_box.said(m.items)}; {len(found)} finding(s) (R show, or "
           f"{box_diagnose_words(a, sc.id)})", file=sys.stderr)
     held_out = {q for q, sp in case_splits(a.set_dir).items() if sp not in WORKING_SPLITS}
@@ -11391,14 +11433,22 @@ def write_tree(a, tree: str) -> bool:
 
 
 def reload_target(a, st: State) -> None:
-    """Ask the model server to reload the target, best effort: watch mode
-    reloads a saved file by itself, and R measure waits for the index."""
+    """Make the model server read the target's files again, once. A server that watches the environment
+    recompiles a saved file by itself and builds its index: asking it to reload as well starts a second
+    build over the first (paid run 10: 22 builds on one server, five within seconds). So the reload is sent
+    only to a server that does not watch, or whose watch mode cannot be read. R measure waits for the index."""
     try:
         import config
         cfg = config.load(a.set_dir)
         if not cfg.path:
             return
         base, env = cfg.model_publisher(), cfg.get("model", "environment")
+        try:
+            watch = publisher_rest.get_json(base, "api/v0/watch-mode/status")
+        except (OSError, ValueError):
+            watch = None
+        if isinstance(watch, dict) and watch.get("enabled") and watch.get("environmentName") == env:
+            return
         publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{st.get('target')}?reload=true")
     except Exception as exc:  # noqa: BLE001
         print(f"# reload of {st.get('target')} not confirmed ({exc}); watch mode reloads saved files",
@@ -14822,6 +14872,11 @@ def parser() -> argparse.ArgumentParser:
                    help="latency, with --confirm and the candidate's rewritten --workload: the "
                         "queries whose callers the candidate rewrote to run a stored named query or "
                         "view by name, comma-separated. Each must return the baseline's rows")
+    m.add_argument("--index-as-is", default="", dest="index_as_is",
+                   help="the reason to measure on a search index whose build skipped a step for want of a model, "
+                        "on a server that has one: the server is set to skip that step. Stored with the "
+                        "measurement's index state. A build that failed, was capped or left fields without a "
+                        "question is refused whatever is given")
     m.add_argument("--why", default="",
                    help="quality: the reason to start the answer check of the kept edits while search "
                         "findings are open, which ends the search phase; stored on the row of the candidate "

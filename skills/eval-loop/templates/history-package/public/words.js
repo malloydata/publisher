@@ -2219,6 +2219,17 @@ export function heldOutSearchWords(rows) {
   if (!n) return ''
   return `${n} held-out question${n === 1 ? ' is' : 's are'} not listed: ${list.map((r) => `${r.questions} ${lower1(r.label)}`).join(', ')}.`
 }
+/**
+ * The search index a measurement ran on, in one line, from the stored measurement's rows (`settings_json`, whose
+ * `index` is what the harness kept: pin_rules.index_record). Null when the measurement kept none.
+ */
+export function searchIndexLine(rows) {
+  for (const r of rows || []) {
+    const index = parse(r?.settings_json)?.index
+    if (index?.line) return `${cap1(String(index.line))}.${index.as_is ? ` Measured as it is: ${index.as_is}.` : ''}`
+  }
+  return null
+}
 /** Under the routes that rest on the judges: how many held-out questions have one. Empty with none. */
 export const heldOutRoutesRestWords = (n) => (n ? `${n} held-out question${n === 1 ? ' has' : 's have'} such a route too. ${n === 1 ? 'It is' : 'They are'} not shown.` : '')
 /** Under a change's written routes: how many held-out questions had theirs written again. Empty with none. */

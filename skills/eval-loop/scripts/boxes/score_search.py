@@ -315,8 +315,21 @@ def measure_cli(a: Any, w: values.Workload, s: values.Subject) -> values.Measure
     timeout = a.timeout or measure_rules.SEARCH_TIMEOUT_S
     send = lambda args: rb.mcp_call(s.mcp_url, "get_context", args, timeout=timeout,  # noqa: E731
                                     headers=measure_rules.TRACE_HEADERS)
+    # The index the check runs on: refused when it is not whole, kept with the Measurement when the server
+    # says (pin_rules). A server whose index cannot be read is measured as before.
+    from boxes import pin_rules
     try:
-        return measure_search.measure(w.items, s, w.id, send, settings={"timeout": timeout})
+        index = pin_rules.index_state(s.publisher, s.environment, s.package) if s.publisher else None
+    except (OSError, ValueError):
+        index = None
+    why = pin_rules.index_not_whole(index, s.search_mode)
+    if why:
+        raise SystemExit(f"Refused: {s.package}'s search index is not whole: {why}. Nothing was measured. Fix: wait "
+                         f"for its build or fix what it names, then measure again.")
+    kept = pin_rules.index_record(index)
+    try:
+        return measure_search.measure(w.items, s, w.id, send,
+                                      settings={"timeout": timeout, **({"index": kept} if kept else {})})
     except measure_search.NotReady as e:
         raise SystemExit(f"Refused: {e} Fix: {e.fix}.") from None
 

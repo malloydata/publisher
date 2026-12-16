@@ -50,7 +50,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, storyLines, examplesLine, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown, ringPhases, phaseOf, stepsWords,
   countText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, rightSomeLine, rightBeforeAndWith, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, keptMarks, runChange, runTries, qualityScoreLine, measurementScoreLine, measuredOnce, NO_QUALITY, NO_PAIR,
-  heldOutSearchWords, heldOutRoutesRestWords, heldOutFindingWords, heldOutRoutesWords, measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEEDS_HUMAN, tryOutcomeWords, setAsideWords, editKindLine, routeCheckWords, answerSearch, staleRoutes, seriesOf, seriesTriesLine, seriesReadingLine, targetTries, searchMarks, restsOn, settledLines, routesByQuestion, routesWrittenLine, unattestedWords, overfitLine, OVERFIT_NOTE_WORDS, HELD_OUT_SPLITS, modelFinding, MODEL_READER, signerWords, awaitsSignoff, routesBySource, readsLine, queryRunLine, authorityWords, notRightReason, nothingGroups, nothingCount, notCheckedCount, notCheckedLine, nothingLine, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, rubricParts, askedAgainLine, SECOND_WAY_NOT_STORED, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive, leftOutLines } from './words.js'
+  searchIndexLine, heldOutSearchWords, heldOutRoutesRestWords, heldOutFindingWords, heldOutRoutesWords, measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEEDS_HUMAN, tryOutcomeWords, setAsideWords, editKindLine, routeCheckWords, answerSearch, staleRoutes, seriesOf, seriesTriesLine, seriesReadingLine, targetTries, searchMarks, restsOn, settledLines, routesByQuestion, routesWrittenLine, unattestedWords, overfitLine, OVERFIT_NOTE_WORDS, HELD_OUT_SPLITS, modelFinding, MODEL_READER, signerWords, awaitsSignoff, routesBySource, readsLine, queryRunLine, authorityWords, notRightReason, nothingGroups, nothingCount, notCheckedCount, notCheckedLine, nothingLine, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, rubricParts, askedAgainLine, SECOND_WAY_NOT_STORED, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive, leftOutLines } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 
 const MODEL = 'history.malloy'
@@ -95,6 +95,8 @@ const Q = {
   timeline: (id) => one('timeline', 'by_time', 'workflow_run_id', id),
   runSearch: (id) => one('retrieval_points', 'in_run', 'workflow_run_id', id),
   measurement: (id) => one('measurements', 'one', 'run_id', id),
+  // The state of the search index a measurement ran on: in the stored measurement's own settings.
+  measurementIndex: (id) => `run: stored_measurement -> { where: target = ${S.lit(TARGET)}, run_id = ${S.lit(id)}; select: settings_json; limit: 5 }`,
   splits: (id) => one('measurement_splits', 'by_split', 'run_id', id),
   answers: (id) => one('answers', 'by_question', 'run_id', id),
   timings: (id) => one('timings', 'by_query', 'run_id', id),
@@ -2463,10 +2465,10 @@ function measurementPage(s) {
     answersFold,
     fold('How it was measured', blocks(
       block({
-        kicker: 'How it was measured', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.measurement(id), Q.splits(id)],
+        kicker: 'How it was measured', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.measurement(id), Q.splits(id), Q.measurementIndex(id)],
         what: `The model it ran on, the agent and the judge, the turn limit, and what it took in time, turns and tokens. For a replay, what it cost the database. Each split's rate has a 95% confidence range: given how few questions there are, the true rate is likely inside it.`,
         headline: null,
-        draw: ([[m], sp], body) => {
+        draw: ([[m], sp, kept], body) => {
           if (!m) return hide(body)
           put(body, facts([['Kind', m.kind === 'latency' ? 'Replay (query time)' : m.rerun != null ? `Rerun of chosen questions, round ${m.rerun}` : 'Every question answered and judged (quality)'],
             ['Model', m.draft ? `An editable copy of ${m.base_version || 'the published model'}, with the change` : m.test_package_words ? cap(m.test_package_words)
@@ -2474,7 +2476,7 @@ function measurementPage(s) {
             ['Which try', m.side ? `${cap(TRY[m.side] || m.side)} of the two on this model` : null], ['Questions it answered', m.kind === 'quality' ? selectionText(m) : null],
             ['Part of the set', m.parts > 1 ? `Part ${m.part} of ${m.parts}: this try measured the set in ${m.parts} parts, ${of(m.try_passed, m.try_questions) ?? 'not scored'}${m.try_passed == null ? '' : ' right'} over the whole try` : null],
             ['Started (UTC)', when(m.started_at)], ['Took', dur(m.seconds)], ['Agent turns', m.kind === 'quality' && m.turns_total != null ? `${count(m.turns_total)}${m.questions ? ` over ${plural(m.questions, 'answer')} (about ${countText(m.turns_total / m.questions)} each)` : ''}` : null], ['Agent tokens', m.kind === 'quality' && m.answerer_model != null ? (tokenWords(m.input_tokens, m.output_tokens) ? `${tokenWords(m.input_tokens, m.output_tokens)}${m.questions ? `, over ${plural(m.questions, 'answer')}` : ''}` : NO_TOKENS) : null],
-            ['Agent', m.answerer_model], ['Judge', m.judge_model], ['Turn limit', m.max_turns], ['Search', m.retrieval_mode], ['Ended as', m.status],
+            ['Agent', m.answerer_model], ['Judge', m.judge_model], ['Turn limit', m.max_turns], ['Search', m.retrieval_mode], ['Search index', searchIndexLine(arr(kept))], ['Ended as', m.status],
             ['Id', m.run_id], ['Stored as', [m.check_n != null ? `check ${m.check_n} of its run, try ${m.side === 'a' ? 1 : m.side === 'b' ? 2 : m.side}` : null, m.slice ? `slice ${m.slice}` : null, m.role ? ({ baseline: 'the model before the change', candidate: 'the model with a change', confirm: 'the published version' }[m.role] || m.role) : null].filter(Boolean).join('; ') || null]]))
           if (m.kind === 'quality' && m.answerer_model == null) put(body, missing('The agent, judge, turn limit and time were not stored: an older run did not record them.'))
           if (m.kind === 'latency' && usable(m)) put(body, part('What it cost the database', replayBytes(m)))

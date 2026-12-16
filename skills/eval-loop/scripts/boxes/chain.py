@@ -384,7 +384,8 @@ def searched_workload(set_dir: pathlib.Path, runs: list[pathlib.Path]
 
 def search_check(st: box_store.Store, w: values.Workload, k: values.Golden, s: values.Subject,
                  send: Any, run_id: str, fields: list[dict[str, Any]] | None = None,
-                 bookkeeping: dict[str, Any] | None = None, batch: str = "", timeout: int | None = None
+                 bookkeeping: dict[str, Any] | None = None, batch: str = "", timeout: int | None = None,
+                 index: dict[str, Any] | None = None
                  ) -> tuple[values.Measurement, values.Scorecard, list[values.Finding]]:
     """Measure, Score and Diagnose the search check of the served model `s`
     with `w`'s searches, and store each value under `run_id`. `send` asks
@@ -397,7 +398,9 @@ def search_check(st: box_store.Store, w: values.Workload, k: values.Golden, s: v
         st.write_subject(s)
     if fields and st.subject_fields(s.id) is None:
         st.write_subject_fields(s.id, fields)
-    m = measure_search.measure(w.items, s, w.id, send, settings={"timeout": timeout} if timeout else None)
+    # `index`: the state of the search index the check ran on (pin_rules.index_record), kept as a setting.
+    settings = {**({"timeout": timeout} if timeout else {}), **({"index": index} if index else {})}
+    m = measure_search.measure(w.items, s, w.id, send, settings=settings or None)
     by = score_search.scorer()
     routes = pin.routes_for(st, w.set_dir, w, s.id)
     sc = score_search.score(m, k, w, by, routes)

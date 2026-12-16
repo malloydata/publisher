@@ -182,6 +182,9 @@ class FakeEval:
             (d / "run.json").write_text(json.dumps({"status": "complete", "package": TARGET,
                                                     "packageVersion": {"id": "1.0.0"}, "modelSha": "c0ffee",
                                                     "datasetSha": ledger.dataset_sha(pathlib.Path(flag("--set"))),
+                                                    **({"searchIndex": json.loads(pathlib.Path(
+                                                        flag("--search-index-file")).read_text())}
+                                                       if flag("--search-index-file") else {}),
                                                     **({"retrievalMode": "semantic",
                                                         "retrievalJudgeModel": self.picker} if self.picker else {}),
                                                     "answererModel": "sonnet", "judgeModel": "opus",
@@ -3478,6 +3481,27 @@ class SearchFirstTest(Base):
         # The fake server sends no trace, as an older or a hosted one: said once, and nothing fails.
         self.assertEqual(self.err.count("sent no trace of its ranking"), 1)
         self.assertEqual(self.rows("opt_search_candidate__"), [])
+
+    def test_a_search_check_keeps_the_index_it_ran_on_and_refuses_one_that_is_not_whole(self):
+        """Paid run 10: a search check ran against whatever index it met, and nothing stored which. The check
+        keeps the build's report as the server gave it, and a partial index decides nothing."""
+        from boxes import pin_rules, pin_rules_test
+        (self.set / "eval.toml").write_text('[model]\npublisher = "http://box"\nenvironment = "e"\npackage = "%s"\n' % TARGET)
+        raw = [pin_rules_test.built()]
+        with mock.patch.object(record, "wait_for_index", lambda a, st: True), \
+                mock.patch.object(record, "search_mode_guard", lambda a, st: None), \
+                mock.patch.object(record, "index_state", lambda base, env, target: raw[0]):
+            self.baseline()
+            self.assertEqual(self.R("measure", "--search")[0], 0)
+            (m,) = [r for r in self.rows("opt_measurement__") if r["instrument"] == "search"]
+            kept = json.loads(m["settings_json"])["index"]
+            self.assertEqual((kept["report"], kept["line"]), (raw[0], pin_rules.index_line(pin_rules.index_counts(raw[0]))))
+            # The next check meets an index most of whose questions are missing: refused, nothing stored.
+            self.R("candidate", "--targets", "q0", "--title", "t")
+            raw[0] = pin_rules_test.built(questions={"written": 9, "reused": 0, "missing": 59})
+            why = self.refused("measure", "--search")
+            self.assertIn("search index is not whole: 59 of its 68 fields have no question written", why)
+            self.assertEqual(len([r for r in self.rows("opt_measurement__") if r["instrument"] == "search"]), 1)
 
     def test_a_search_check_with_too_many_calls_the_picking_step_did_not_answer_for_is_refused(self):
         """3 of 20 tries served unpicked: the check is no measurement under its mode. It is refused like a
@@ -7601,6 +7625,67 @@ class ServedGuardTest(Base):
     def test_a_clean_server_measures(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.assertEqual(self.R("measure")[0], 0)
+
+    def test_a_measure_on_an_index_that_is_not_whole_is_refused_before_anything_is_paid_for(self):
+        """Paid run 10: checks ran against whatever index they met (281 rows, 131 with most questions missing,
+        77 with no vectors). R reads the build's report before a measurement and refuses a partial one."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built(questions={"written": 9, "reused": 0, "missing": 59})]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        msg = self.refused("measure")
+        self.assertIn(f"{TARGET}'s search index is not whole: 59 of its 68 fields have no question written. "
+                      f"Nothing was measured and nothing was paid for.", msg)
+        self.assertIn("embedding-index", msg)
+        self.assertFalse([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]])
+        # A step the build skipped for want of a model, on a server with one, needs a person's reason.
+        self.index = [pin_rules_test.built(questions={"nodes": 68, "written": 0, "reused": 0, "missing": 0,
+                                                      "skipped": "retrieval.fcj.questions is false"})]
+        with mock.patch.object(record, "live_search_mode", lambda a: "semantic+model"):
+            msg = self.refused("measure")
+            self.assertIn("no question was written, and this run's server has a model", msg)
+            self.assertIn('--index-as-is "<the reason>"', msg)
+            self.assertEqual(self.R("measure", "--index-as-is", "questions are off on this server")[0], 0)
+        self.assertIn("measured on the index as it is: questions are off on this server", self.err)
+
+    def test_each_measurement_keeps_the_state_of_the_index_it_ran_on(self):
+        from boxes import pin_rules, pin_rules_test
+        raw = pin_rules_test.built()
+        self.index = [raw]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertEqual(self.R("measure")[0], 0)
+        line = pin_rules.index_line(pin_rules.index_counts(raw))
+        self.assertIn(f"# {TARGET}: {line}", self.err)
+        # The run folder holds it for the runner's own Measurement, and R show says the line.
+        kept = self.state()["index"]
+        self.assertEqual((kept["report"], kept["line"]), (raw, line))
+        (m,) = [r for r in self.rows("opt_measurement__") if r.get("settings_json")]
+        self.assertEqual(json.loads(m["settings_json"])["index"]["report"], raw)
+        self.R("show")
+        self.assertIn(f"the newest measurement ran on: {line}", self.err + self.R("show")[1])
+
+    def test_a_server_that_watches_is_not_asked_to_reload_as_well(self):
+        """A saved file makes a watching server recompile and build its index. Asking it to reload too started a
+        second build over the first (five builds within seconds in the paid run's log)."""
+        asked = []
+        http = record.publisher_rest.get_json
+
+        def spy(base, path, timeout=30):
+            asked.append(path)
+            return http(base, path, timeout)
+        record.publisher_rest.get_json = spy
+        try:
+            self.R("begin", "--task", "improve-quality", "--target", TARGET)
+            st = record.State.load(self.out)
+            a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work)
+            record.reload_target(a, st)
+            self.assertFalse([p for p in asked if "reload=true" in p])
+            # A server that does not watch gets the one reload: nothing else makes it read the files.
+            self.watch = {"enabled": False, "environmentName": ""}
+            self.served[f"{TARGET}?reload=true"] = {}
+            record.reload_target(a, st)
+            self.assertEqual(len([p for p in asked if "reload=true" in p]), 1)
+        finally:
+            record.publisher_rest.get_json = http
 
     def test_a_measure_waits_for_the_retrieval_index_a_reload_started(self):
         self.index = [{"status": "indexing", "embeddedRows": 10, "totalRows": 40},

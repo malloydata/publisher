@@ -150,5 +150,87 @@ class SetAudit(unittest.TestCase):
             self.assertNotIn("stopping_gaps", (SCRIPTS / f).read_text(), f)
 
 
+def built(**parts):
+    """An embedding-index object as main's server gives it once built (engine_state.fcjStatusOf, under `fcj`),
+    with a whole build of 281 rows unless `parts` say otherwise."""
+    build = {"catalog": {}, "summaries": {"stored": 6, "sources": 6},
+             "docParts": {"longDocs": 12, "byModel": 12, "byRules": 0},
+             "questions": {"nodes": 68, "written": 0, "reused": 68, "missing": 0},
+             "vectors": {"rows": 281, "embedded": 0, "reused": 281, "deleted": 0, "charsEmbedded": 0, "dims": 1536},
+             "keywordDocs": 281, "ms": 14200}
+    for part, value in parts.items():
+        build[part] = value if not isinstance(value, dict) else {**build.get(part, {}), **value}
+    return {"status": "ready", "totalRows": 281, "embeddedRows": 281, "totalEntities": 77, "embeddedEntities": 77,
+            "fcj": {"engine": "fcj", "status": "ready", "build": build}}
+
+
+class TheIndexAMeasurementRanOn(unittest.TestCase):
+    """Paid run 10: one server built its search index 22 times, and checks ran against whatever index they met:
+    281 rows, 131 with most questions missing, or 77 with no model output and no vectors. Each measurement keeps
+    the build's report as the server gave it and a few counts, and none is made on an index that is not whole."""
+
+    def test_the_counts_r_prints_are_read_by_presence(self):
+        from boxes import pin_rules as P
+        c = P.index_counts(built())
+        self.assertEqual((c["status"], c["embeddedRows"], c["totalRows"], c["questions"], c["vectors"]["dims"]),
+                         ("ready", 281, 281, {"nodes": 68, "written": 0, "reused": 68, "missing": 0}, 1536))
+        self.assertEqual(P.index_line(c), "the search index is ready: 281 of 281 rows hold a vector (1536 dims); "
+                         "questions: 0 written, 68 reused, 0 missing of 68 fields; long docs: 12 split by the "
+                         "model, 0 by rules; built in 14.2 s")
+        # A server that says less says less, and nothing is made up: the report's fields are changing.
+        self.assertEqual(P.index_counts({"status": "ready"}), {"status": "ready"})
+        self.assertEqual(P.index_line({"status": "ready"}), "the search index is ready")
+        self.assertEqual(P.index_counts(None), {})
+        self.assertEqual(P.index_line({}), "")
+        # What a measurement stores: the object as the server gave it, and those counts.
+        raw = built()
+        kept = P.index_record(raw)
+        self.assertEqual((kept["report"], kept["counts"], kept["line"]), (raw, c, P.index_line(c)))
+        self.assertIsNone(P.index_record(None))
+
+    def test_a_whole_index_is_measured_on(self):
+        from boxes import pin_rules as P
+        self.assertIsNone(P.index_not_whole(built(), "semantic+model"))
+        # Every question written again is whole: it is another index, and the check says its counts.
+        self.assertIsNone(P.index_not_whole(built(questions={"written": 68, "reused": 0}), "semantic+model"))
+        # A server with no model and no embeddings builds neither: that is its mode, not a partial index.
+        plain = built(questions={"nodes": 68, "written": 0, "reused": 0, "missing": 0, "skipped": "no LLM is configured"},
+                      vectors={"rows": 0, "dims": 0, "skipped": "no embedding provider"})
+        self.assertIsNone(P.index_not_whole({**plain, "status": "lexical"}, "lexical"))
+        # An object with no engine report at all (an older server) cannot be judged, and is not refused.
+        self.assertIsNone(P.index_not_whole({"status": "ready"}, "semantic+model"))
+        self.assertIsNone(P.index_not_whole(None, "semantic+model"))
+
+    def test_an_index_that_is_not_whole_is_refused_with_what_it_lacks(self):
+        from boxes import pin_rules as P
+        # The paid run's three bad states, and a step that failed or was capped.
+        missing = built(questions={"written": 9, "reused": 0, "missing": 59},
+                        vectors={"rows": 131, "deleted": 150})
+        self.assertEqual(P.index_not_whole(missing, "semantic+model"), "59 of its 68 fields have no question written")
+        bare = built(questions={"nodes": 68, "written": 0, "reused": 0, "missing": 0, "skipped": "no LLM is configured"},
+                     docParts={"byModel": 0, "byRules": 12, "skipped": "no LLM is configured: split by rules"},
+                     vectors={"rows": 77, "embedded": 0, "reused": 0, "dims": 0, "skipped": "no embedding provider"})
+        why = P.index_not_whole(bare, "semantic+model")
+        self.assertIn("it holds no vectors, and this run ranks by embeddings (no embedding provider)", why)
+        self.assertIn("no question was written, and this run's server has a model (no LLM is configured)", why)
+        self.assertIn("its long docs were not split by the model (no LLM is configured: split by rules)", why)
+        self.assertEqual(P.index_not_whole(built(questions={"failure": "429 from the provider"}), "semantic"),
+                         "its questions step failed: 429 from the provider")
+        self.assertEqual(P.index_not_whole({**built(), "keyphraseProgress": {"done": 3, "total": 9, "capped": True}},
+                                           "semantic"), "its keyphraseProgress step was capped before it finished")
+        self.assertEqual(P.index_not_whole({**built(), "embeddedRows": 120}, "semantic"),
+                         "120 of its 281 rows hold a vector")
+        engine = {"status": "ready", "fcj": {"engine": "fcj", "status": "error", "lastError": {"message": "boom"}}}
+        self.assertEqual(P.index_not_whole(engine, "semantic"), "its build failed: boom")
+        self.assertEqual(P.index_not_whole({"status": "ready", "fcj": {"status": "indexing"}}, "semantic"),
+                         "its build has not finished")
+
+    def test_an_engine_still_building_reads_as_indexing(self):
+        from boxes import pin_rules as P
+        self.assertEqual(P.index_reading({"status": "ready", "fcj": {"engine": "fcj", "status": "indexing"}})[0],
+                         "indexing")
+        self.assertEqual(P.index_reading(built())[0], "semantic")
+
+
 if __name__ == "__main__":
     unittest.main()

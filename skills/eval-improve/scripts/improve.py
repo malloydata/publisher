@@ -131,6 +131,33 @@ if sha:
     print("\\"sourceContentSha\\":\\"%s\\"" % sha)
 '"""
 
+# On a server that watches the model's files: no reload. The watching server recompiles a saved file by
+# itself and builds its search index; a reload on top of that starts a second build over the first. The
+# helper waits until the served content differs from what it printed last time (kept beside it), up to a
+# minute, and prints what is served.
+WATCH_WAIT = """# the watching server recompiles a saved file by itself: no reload is asked for
+python3 -c '
+import json, pathlib, time, urllib.request
+base = "{rest_url}/api/v0"
+seen = pathlib.Path("{seen}")
+def sha():
+    try:
+        with urllib.request.urlopen(base + "/environments/{environment}/packages/{package}/status", timeout=30) as r:
+            return json.load(r).get("sourceContentSha")
+    except Exception:
+        return None
+before = seen.read_text().strip() if seen.is_file() else None
+now = sha()
+for _ in range(30):
+    if now and now != before:
+        break
+    time.sleep(2)
+    now = sha()
+if now:
+    seen.write_text(now)
+    print("\\"sourceContentSha\\":\\"%s\\"" % now)
+'"""
+
 SYNC_SCRIPT = """#!/bin/bash
 set -euo pipefail
 {sync}{reload}
@@ -563,7 +590,10 @@ def improve_cluster(issue: dict[str, Any], cases: dict[str, Any],
             experiment_py=shlex.quote(str(EXPERIMENT_PY)), name=shlex.quote(a.experiment),
             set_dir=shlex.quote(str(a.set_dir.resolve())),
             model_dir=shlex.quote(str(a.model_dir.resolve())))
-    elif not a.watch_mode:
+    elif a.watch_mode:
+        reload_cmd = WATCH_WAIT.format(rest_url=a.rest_url.rstrip("/"), environment=a.environment,
+                                       package=a.package, seen=str((d / "served_sha.txt").resolve()))
+    else:
         served = (a.server_root / "publisher_data" / a.environment / a.package
                   if a.server_root else None)
         if served:
