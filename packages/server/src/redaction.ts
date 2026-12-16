@@ -855,7 +855,7 @@ export function redactLocation(
       if (/^[a-z][a-z0-9+.-]*:/i.test(text)) return location;
       // Text with no scheme at all but an authority (`ht!tp://u:p@h/x?s=1`, `//u:p@h/x?s=1`) is cut as unparsed text is.
       // A `://` after a `/`, `?`, `#` or `@` is inside a path, query or userinfo, not an opener.
-      const opener = /^[^/?#@]*:\/\//.exec(text)?.[0];
+      const opener = /^[^/?@#]*:\/\//.exec(text)?.[0];
       if (opener !== undefined) return unparsedHostAndPath(text, opener);
       if (text.startsWith("//")) return unparsedHostAndPath(text, "//");
       return text.includes("://") ? "<unparsed>" : location;

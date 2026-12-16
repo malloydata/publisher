@@ -34,6 +34,16 @@ export class HttpFetchError extends Error {
 /** Why a location failed: it `refused` (it answered no, which a retry does not change) or was `unreachable` (the server's or the network's, which may clear). */
 export type FetchFailureClass = "refused" | "unreachable";
 
+/** S3 error names for a condition that passes, which can arrive with no status. */
+const TRANSIENT_S3_NAMES = new Set([
+   "ServiceUnavailable",
+   "SlowDown",
+   "InternalError",
+   "RequestTimeout",
+   "ThrottlingException",
+   "TimeoutError",
+]);
+
 /** Network and TLS failures a read can end in: a retry may clear them. */
 const TRANSPORT_CODE =
    /^(?:ECONN[A-Z]+|ETIMEDOUT|ESOCKETTIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EAI_AGAIN|EPROTO|UND_ERR_[A-Z_]+|ERR_SOCKET_[A-Z_]+|ERR_STREAM_PREMATURE_CLOSE|ERR_SSL_[A-Z0-9_]+|ERR_TLS_[A-Z_]+|CERT_[A-Z_]+|UNABLE_TO_[A-Z_]+|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|HOSTNAME_MISMATCH)$/;
@@ -45,8 +55,9 @@ const TRANSPORT_CODE =
  * forbidden address and a host that does not resolve. Unreachable: a 408, a
  * 429, a 5xx, a reset, a timeout, a TLS certificate error. The status is read
  * off the error or its cause chain: `status`, an SDK's
- * `$metadata.httpStatusCode`, or a numeric `code`. An {@link HttpFetchError}
- * is a transport failure whatever it carries. Anything else with neither a
+ * `$metadata.httpStatusCode`, a gaxios `response.status` or a numeric `code`.
+ * An {@link HttpFetchError}, an SDK error marked `$retryable` and a throttling
+ * or 5xx S3 error name are transport failures whatever else they carry. Anything else with neither a
  * status nor a known network or TLS code (a local EACCES or EIO, an empty S3
  * body, a TypeError) is not a transport failure: undefined, which stays the
  * server's own 500.
@@ -62,6 +73,7 @@ export function classifyFetchFailure(
    ) {
       const status = [
          current.status,
+         (current.response as { status?: unknown } | undefined)?.status,
          (current.$metadata as { httpStatusCode?: unknown } | undefined)
             ?.httpStatusCode,
          current.code,
@@ -85,7 +97,9 @@ export function classifyFetchFailure(
       }
       if (
          current instanceof HttpFetchError ||
-         current.name === "TimeoutError"
+         current.$retryable ||
+         (typeof current.name === "string" &&
+            TRANSIENT_S3_NAMES.has(current.name))
       ) {
          return "unreachable";
       }

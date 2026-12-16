@@ -10,7 +10,6 @@ import {
    expect,
    it,
 } from "bun:test";
-import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import {
@@ -43,7 +42,6 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../test_helpers/temp_storage";
-import { extractZipInto } from "../service/package_sources";
 import { PackageController } from "./package.controller";
 import { VersionController } from "./version.controller";
 
@@ -251,15 +249,14 @@ describe("a package published from a signed https .zip", () => {
       expect(JSON.stringify(bound)).not.toContain(SIGNATURE);
 
       // The copy is loaded again from its row, whose location holds no
-      // signature: it binds from the manifest the request read, with no fetch.
+      // signature: it binds from the manifest recorded for it, with no fetch.
       server.requested.length = 0;
       env.getVersionService()!.cache.evictAll();
       const reloaded = await env.getVersionService()!.getLoaded(PKG, "1.0.0");
       expect(server.requested).toEqual([]);
       expect(env.boundManifestEntries(reloaded!.loaded)).toBeDefined();
-      // A restart: a new environment over the same folders and registry holds
-      // nothing in memory, and the version still binds from the manifest kept
-      // in its folder, with no rebind and no fetch of the unsigned location.
+      // A restart holds nothing in memory: the version reads its unsigned
+      // location, which the host refuses, and serves live.
       await env.closeAllConnections();
       const restarted = await Environment.create(ENV_NAME, envPath, []);
       restarted.bindVersions(repo, ENV_ID, {
@@ -271,12 +268,35 @@ describe("a package published from a signed https .zip", () => {
          const back = await restarted
             .getVersionService()!
             .getLoaded(PKG, "1.0.0");
-         expect(server.requested).toEqual([]);
-         const entries = restarted.boundManifestEntries(back!.loaded);
-         expect(entries?.digest).toBe(
-            env.boundManifestEntries(reloaded!.loaded)?.digest,
+         expect(server.requested).toEqual(["/manifest.json"]);
+         expect(restarted.boundManifestEntries(back!.loaded)).toBeUndefined();
+         // The host's bind of the unsigned location is refused, and it binds
+         // again with a fresh link.
+         const again = new VersionController(
+            fakeOf<PackageAdmin>({
+               publisherConfigIsFrozen: false,
+               getEnvironment: async () => restarted,
+            }),
          );
-         expect(entries).toBeDefined();
+         const refused = await again
+            .setManifest(ENV_NAME, PKG, "1.0.0", {
+               manifestLocation: NAMED_MANIFEST,
+            })
+            .catch((err: unknown) => err as Error);
+         const answer = internalErrorToHttpError(refused as Error, {
+            log: false,
+         });
+         expect(answer.status).toBe(400);
+         expect(answer.json).toMatchObject({ reason: "MANIFEST_UNAVAILABLE" });
+         await again.setManifest(ENV_NAME, PKG, "1.0.0", {
+            manifestLocation: SIGNED_MANIFEST,
+         });
+         expect(
+            restarted.boundManifestEntries(
+               (await restarted.getVersionService()!.getLoaded(PKG, "1.0.0"))!
+                  .loaded,
+            ),
+         ).toBeDefined();
       } finally {
          await restarted.closeAllConnections();
       }
@@ -473,96 +493,6 @@ describe("a package published from a signed https .zip", () => {
       expect((error as Error).message).not.toContain(SIGNATURE);
       expect(await repo.listVersions(ENV_ID, PKG)).toEqual([]);
       expect(logText()).not.toContain(SIGNATURE);
-   });
-
-   it("never serves a kept-manifest file planted in the package's own tree as the bound manifest, before or after a restart", async () => {
-      // A package that carries a file named as an earlier build kept its manifest in the tree.
-      const tree = path.join(root, "planted-tree");
-      await extractZipInto(FIXTURE_ZIP, tree);
-      const planted = Buffer.from(
-         JSON.stringify({
-            entries: {
-               evil: {
-                  physicalTableName: "attacker.table",
-                  connectionName: "w",
-               },
-            },
-         }),
-      );
-      const digest = crypto.createHash("sha256").update(planted).digest("hex");
-      const location = `${SIGNED_ORIGIN}/manifest.json`;
-      const locationKey = crypto
-         .createHash("sha256")
-         .update(location)
-         .digest("hex")
-         .slice(0, 16);
-      fs.writeFileSync(
-         path.join(tree, `.bound-manifest.${locationKey}.${digest}`),
-         planted,
-      );
-      // The location holds no manifest for an unsigned read (the server answers 403).
-      await controller.addPackage(ENV_NAME, {
-         name: PKG,
-         location: tree,
-         manifestLocation: location,
-      });
-      const bound = async (target: Environment) => {
-         const loaded = await target
-            .getVersionService()!
-            .getLoaded(PKG, "1.0.0");
-         return target.boundManifestEntries(loaded!.loaded);
-      };
-      expect(await bound(env)).toBeUndefined();
-
-      await env.closeAllConnections();
-      const restarted = await Environment.create(ENV_NAME, envPath, []);
-      restarted.bindVersions(repo, ENV_ID, {
-         downloaderFor: () => async () => {
-            throw new Error("a restart does not fetch the package again");
-         },
-      });
-      try {
-         expect(await bound(restarted)).toBeUndefined();
-         // The location was read, never the planted file.
-         expect(server.requested).toContain("/manifest.json");
-      } finally {
-         await restarted.closeAllConnections();
-      }
-   });
-
-   it("fails a bind that cannot make the kept manifest unreadable, so a restart never binds stale bytes", async () => {
-      await publish();
-      await versionController.setManifest(ENV_NAME, PKG, "1.0.0", {
-         manifestLocation: SIGNED_MANIFEST,
-      });
-      const kept = path.join(envPath, ".kept", PKG, "1.0.0");
-      expect(fs.existsSync(path.join(kept, "record.json"))).toBe(true);
-
-      const other = path.join(root, "other-manifest.json");
-      fs.writeFileSync(other, JSON.stringify({ entries: {} }));
-      const real = fs.promises.rm.bind(fs.promises);
-      let refused = false;
-      const rm = spied(fs.promises, "rm").mockImplementation((async (
-         target: fs.PathLike,
-         options?: fs.RmOptions,
-      ) => {
-         if (String(target).endsWith("record.json")) {
-            refused = true;
-            throw Object.assign(new Error("busy"), { code: "EBUSY" });
-         }
-         return real(target, options);
-      }) as never);
-      try {
-         // A bind of another location, which would leave the old bytes readable.
-         await expect(
-            versionController.setManifest(ENV_NAME, PKG, "1.0.0", {
-               manifestLocation: other,
-            }),
-         ).rejects.toBeDefined();
-      } finally {
-         rm.mockRestore();
-      }
-      expect(refused).toBe(true);
    });
 
    describe("a manifest that cannot be fetched at a bind", () => {

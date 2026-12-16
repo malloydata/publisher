@@ -493,6 +493,8 @@ export interface FetchedManifest {
     * entries that were not fetched from a manifest.
     */
    digest?: string;
+   /** Read with a credential its stored location has lost (a signed link), so a rebind binds this and never reads the location. */
+   credentialed?: true;
 }
 
 /**
@@ -502,8 +504,5 @@ export interface FetchedManifest {
  */
 export interface ManifestPreread {
    location: string;
-   read(options?: {
-      timeoutMs?: number;
-      signal?: AbortSignal;
-   }): Promise<FetchedManifest>;
+   read(options?: { timeoutMs?: number }): Promise<FetchedManifest>;
 }

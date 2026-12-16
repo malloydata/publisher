@@ -14,6 +14,7 @@ import {
 } from "../../../test_helpers/signed_archive_server";
 import {
    fetchManifestEntries,
+   ManifestFetchTimeoutError,
    ManifestUnusableError,
    MANIFEST_HTTPS_FOR_TESTS,
 } from "./manifest_loader";
@@ -218,11 +219,10 @@ describe("fetchManifestEntries over https", () => {
       }
    });
 
-   it("aborts a read's request when its signal does", async () => {
-      const controller = new AbortController();
+   it("gives up a read that never answers: a timeout error that names no signature and classifies as unreachable", async () => {
       const seen: (AbortSignal | null | undefined)[] = [];
       const original = MANIFEST_HTTPS_FOR_TESTS.fetch;
-      MANIFEST_HTTPS_FOR_TESTS.fetch = async (_url, init) => {
+      MANIFEST_HTTPS_FOR_TESTS.fetch = (_url, init) => {
          seen.push(init?.signal);
          return new Promise<Response>((_resolve, reject) =>
             init?.signal?.addEventListener("abort", () =>
@@ -233,15 +233,20 @@ describe("fetchManifestEntries over https", () => {
          );
       };
       try {
-         const pending = failure(
-            fetchManifestEntries(SIGNED, { signal: controller.signal }),
+         const error = await failure(
+            fetchManifestEntries(SIGNED, { timeoutMs: 50 }),
          );
-         controller.abort();
-         const error = await pending;
-         expect(seen[0]).toBe(controller.signal);
+         expect(error).toBeInstanceOf(ManifestFetchTimeoutError);
          expect(error.message).toBe(
-            `Could not download the build manifest from ${NAMED}: ABORT_ERR`,
+            `Timed out after 50ms fetching manifest ${NAMED}`,
          );
+         expect(JSON.stringify([error.message, error.cause])).not.toContain(
+            SIGNATURE,
+         );
+         expect((error as ManifestFetchTimeoutError).code).toBe("ETIMEDOUT");
+         expect(classifyFetchFailure(error)).toBe("unreachable");
+         // The deadline aborts the request, so its socket is released.
+         expect(seen[0]?.aborted).toBe(true);
       } finally {
          MANIFEST_HTTPS_FOR_TESTS.fetch = original;
       }

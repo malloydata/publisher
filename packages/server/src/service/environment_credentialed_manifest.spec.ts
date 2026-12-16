@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A manifest a request read with a credential (a signed URL) is kept with the
- * package it bound, since the recorded location has lost the credential: a
- * reload binds from it, where a fetch of the location would fail.
+ * A manifest a request read with a credential (a signed URL) is recorded with
+ * the package it bound, since the recorded location has lost the credential:
+ * every rebind (a reload, the background retry) binds from it, never reading
+ * the location, which would be refused.
  */
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
@@ -13,6 +14,7 @@ import os from "os";
 import path from "path";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { Environment } from "./environment";
+import { setTransientRetryPolicyForTesting } from "./transient_retry";
 import { parsePackageName } from "./identity";
 import type { ManifestPreread } from "./materialization";
 import type { Package } from "./package";
@@ -35,7 +37,7 @@ type Internals = {
       location: string,
       preread: ManifestPreread,
    ) => Promise<unknown> | undefined;
-   keptManifests: Map<string, unknown>;
+   lastBoundManifests: Map<string, unknown>;
 };
 
 const SIGNED_LOCATION = "https://h.test/m.json";
@@ -79,19 +81,31 @@ describe("an unversioned package bound from a credentialed read", () => {
    });
 
    afterEach(async () => {
+      setTransientRetryPolicyForTesting(undefined);
       await env.closeAllConnections().catch(() => undefined);
       await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
    });
 
-   it("is bound again by a reload from the manifest it kept, with no read of the location", async () => {
+   it("is bound again by a reload from the manifest it recorded, with no read of the location", async () => {
       await credentialedBind();
       expect(reads).toBe(1);
       expect(env.boundManifestEntries(pkg)).toBeDefined();
-      expect(internals().keptManifests.size).toBe(1);
+      expect(internals().lastBoundManifests.size).toBe(1);
 
       // The watch-mode reload binds a package with no request: what it would
       // fetch is the recorded location, which holds no credential.
-      await internals().bindManifestIfConfigured(pkg);
+      const fetches = spyOn(
+         env as unknown as {
+            fetchManifestEntriesWithTimeout(location: string): Promise<unknown>;
+         },
+         "fetchManifestEntriesWithTimeout",
+      );
+      try {
+         await internals().bindManifestIfConfigured(pkg);
+         expect(fetches).not.toHaveBeenCalled();
+      } finally {
+         fetches.mockRestore();
+      }
 
       expect(reads).toBe(1);
       expect(env.boundManifestEntries(pkg)).toBeDefined();
@@ -99,7 +113,7 @@ describe("an unversioned package bound from a credentialed read", () => {
 
    it("keeps what it kept when a refused bind's restore binds the same bytes again", async () => {
       await credentialedBind();
-      expect(internals().keptManifests.size).toBe(1);
+      expect(internals().lastBoundManifests.size).toBe(1);
       const bound = (
          env as unknown as {
             boundManifests: WeakMap<
@@ -116,7 +130,7 @@ describe("an unversioned package bound from a credentialed read", () => {
          "always",
          Promise.resolve(bound.manifest),
       );
-      expect(internals().keptManifests.size).toBe(1);
+      expect(internals().lastBoundManifests.size).toBe(1);
    });
 
    it("is read inside a request that names no manifest, and not inside one that reads this location", async () => {
@@ -198,24 +212,86 @@ describe("an unversioned package bound from a credentialed read", () => {
       } finally {
          clear.mockRestore();
       }
-      expect(internals().keptManifests.size).toBe(1);
+      expect(internals().lastBoundManifests.size).toBe(1);
    });
 
    it("drops what it kept when the binding is cleared", async () => {
       await credentialedBind();
-      expect(internals().keptManifests.size).toBe(1);
+      expect(internals().lastBoundManifests.size).toBe(1);
       await env.updatePackage("pkg", { manifestLocation: null }, {});
-      expect(internals().keptManifests.size).toBe(0);
+      expect(internals().lastBoundManifests.size).toBe(0);
    });
 
    it("drops what it kept when another location is bound", async () => {
       await credentialedBind();
-      expect(internals().keptManifests.size).toBe(1);
+      expect(internals().lastBoundManifests.size).toBe(1);
       const file = path.join(rootDir, "manifest.json");
       await fs.writeFile(file, JSON.stringify({ entries: {} }));
       pkg.updateStoredMetadata({ manifestLocation: file });
       await internals().bindManifest(pkg, file, "always");
-      expect(internals().keptManifests.size).toBe(0);
+      expect(internals().lastBoundManifests.size).toBe(0);
+   });
+
+   it("is bound again by the background retry of a read that failed transiently, from the record, never reading the location", async () => {
+      setTransientRetryPolicyForTesting({
+         firstDelayMs: 20,
+         maxDelayMs: 40,
+         windowMs: 2_000,
+      });
+      await credentialedBind();
+      const fetches = spyOn(
+         env as unknown as {
+            fetchManifestEntriesWithTimeout(location: string): Promise<unknown>;
+         },
+         "fetchManifestEntriesWithTimeout",
+      );
+      try {
+         // A newer signed read the object store throttled: the retry runs
+         // outside the request, where the location holds no credential.
+         const throttled = Object.assign(new Error("Slow Down"), {
+            name: "SlowDown",
+         });
+         await internals().bindManifest(
+            pkg,
+            SIGNED_LOCATION,
+            "always",
+            Promise.reject(throttled),
+         );
+         expect(pkg.getOperationalFields().manifestBindingStatus).toBe(
+            "bind_failed",
+         );
+         const deadline = Date.now() + 10_000;
+         while (
+            pkg.getOperationalFields().manifestBindingStatus !== "bound" &&
+            Date.now() < deadline
+         ) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+         }
+         expect(pkg.getOperationalFields().manifestBindingStatus).toBe("bound");
+         expect(fetches).not.toHaveBeenCalled();
+         expect(reads).toBe(1);
+      } finally {
+         fetches.mockRestore();
+      }
+   });
+
+   it("reads the unsigned location again once nothing is recorded, as after a restart, and a refusal is not retried", async () => {
+      pkg.updateStoredMetadata({ manifestLocation: SIGNED_LOCATION });
+      const fetches = spyOn(
+         env as unknown as {
+            fetchManifestEntriesWithTimeout(location: string): Promise<unknown>;
+         },
+         "fetchManifestEntriesWithTimeout",
+      ).mockRejectedValue(
+         Object.assign(new Error("Forbidden"), { status: 403 }),
+      );
+      try {
+         await internals().bindManifest(pkg, SIGNED_LOCATION, "always");
+         expect(fetches).toHaveBeenCalledTimes(1);
+         expect(env.boundManifestEntries(pkg)).toBeUndefined();
+      } finally {
+         fetches.mockRestore();
+      }
    });
 
    it("keeps nothing from a read that held no credential", async () => {
@@ -223,12 +299,12 @@ describe("an unversioned package bound from a credentialed read", () => {
       await fs.writeFile(file, JSON.stringify({ entries: {} }));
       pkg.updateStoredMetadata({ manifestLocation: file });
       await internals().bindManifest(pkg, file, "if-changed");
-      expect(internals().keptManifests.size).toBe(0);
+      expect(internals().lastBoundManifests.size).toBe(0);
    });
 
    it("drops what it kept when the package goes", async () => {
       await credentialedBind();
       await env.deletePackage("pkg");
-      expect(internals().keptManifests.size).toBe(0);
+      expect(internals().lastBoundManifests.size).toBe(0);
    });
 });

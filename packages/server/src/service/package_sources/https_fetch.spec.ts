@@ -402,6 +402,7 @@ describe("classifyFetchFailure", () => {
       ["an unresolvable host", coded("ENOTFOUND")],
       ["an S3 SDK error with a 403", { $metadata: { httpStatusCode: 403 } }],
       ["a GCS ApiError with the numeric code 404", { code: 404 }],
+      ["a gaxios 403", { response: { status: 403 } }],
    ])("reads %s as refused", (_label, error) => {
       expect(classifyFetchFailure(error)).toBe("refused");
    });
@@ -425,6 +426,9 @@ describe("classifyFetchFailure", () => {
          coded("the transfer failed"),
       ],
       ["a wrapped reset", new Error("x", { cause: { code: "ECONNRESET" } })],
+      ["a gaxios 502", { response: { status: 502 } }],
+      ["an S3 SlowDown with no status", { name: "SlowDown" }],
+      ["an SDK error marked retryable", { $retryable: { throttling: true } }],
    ])("reads %s as unreachable", (_label, error) => {
       expect(classifyFetchFailure(error)).toBe("unreachable");
    });

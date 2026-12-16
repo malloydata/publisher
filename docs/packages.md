@@ -323,9 +323,10 @@ There is no directory scan: a package on disk serves only once it is registered.
   and fragment, since a signed URL's query is a credential, so a package installed from one cannot be
   fetched again: publish it again. A `manifestLocation` may be an `https://` URL the same way: the
   request that names it reads it once.
-  The server keeps the manifest that request read, beside the version's folder, so an unload under memory
-  pressure, a reload and a restart bind from it rather than from the recorded location, which has lost
-  the signature; deleting the version deletes it. A `PATCH` or `PUT` that names the location again reads it afresh.
+  The server keeps the manifest that request read in memory, so an unload under memory pressure and a
+  reload bind from it rather than from the recorded location, which has lost the signature; deleting the
+  package or version drops it. A restart loses it: bind again with a fresh link. A `PATCH` or `PUT` that
+  names the location again reads it afresh.
   The download connects to the host directly and does not use `HTTPS_PROXY`, so a server whose only
   egress is a proxy cannot fetch an https location. See
   [configuration.md](configuration.md#bring-your-own-config) for the full recipe.

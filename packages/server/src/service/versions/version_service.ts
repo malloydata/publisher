@@ -167,7 +167,7 @@ export interface VersionHost<P> {
    shareManifestFetches?<T>(
       fn: () => Promise<T>,
       preread?: ManifestPreread,
-      /** The location the request names, with or without a credential: read fresh, never from what the version kept. */
+      /** The location the request names, with or without a credential: read fresh, never from the manifest last bound. */
       named?: string | null,
    ): Promise<T>;
    /**
@@ -1916,8 +1916,9 @@ export class VersionService<P = unknown> {
       // not exist leaves no lock behind.
       const existing = await this.getVersion(packageName, versionId);
       // A request that names a location other than the recorded one reads it
-      // afresh; naming the recorded one again with no credential binds what
-      // the version kept, since its stored location has lost the credential.
+      // afresh; naming the recorded one again with no credential binds the
+      // manifest last bound from a credentialed read, whose stored location
+      // has lost the credential.
       const named =
          manifestLocation && manifestLocation !== existing.manifestPath
             ? manifestLocation

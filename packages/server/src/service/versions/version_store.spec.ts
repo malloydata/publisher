@@ -392,33 +392,6 @@ describe("VersionStore.cleanup", () => {
       expect(fs.existsSync(path.join(envPath, "plain", "1.0.0"))).toBe(true);
    });
 
-   it("removes what is kept beside a version no row owns, and for a package with no versions", async () => {
-      for (const v of ["1.0.0", "2.0.0"]) {
-         await store.place(await store.stage("sales", writes({ version: v })));
-      }
-      const kept = (pkg: string, dir: string) =>
-         path.join(envPath, ".kept", pkg, dir);
-      for (const [pkg, dir] of [
-         ["sales", "1.0.0"],
-         ["sales", "2.0.0"],
-         ["gone", "1.0.0"],
-      ]) {
-         fs.mkdirSync(kept(pkg, dir), { recursive: true });
-         fs.writeFileSync(path.join(kept(pkg, dir), "record.json"), "{}");
-      }
-
-      await store.cleanup(new Map([["sales", new Set(["1.0.0"])]]));
-
-      expect(fs.existsSync(kept("sales", "1.0.0"))).toBe(true);
-      expect(fs.existsSync(kept("sales", "2.0.0"))).toBe(false);
-      // A package left with nothing kept loses its folder too.
-      await store.cleanup(new Map([["sales", new Set(["1.0.0"])]]));
-      fs.rmSync(kept("sales", "1.0.0"), { recursive: true });
-      await store.cleanup(new Map([["sales", new Set(["1.0.0"])]]));
-      expect(fs.existsSync(path.join(envPath, ".kept", "sales"))).toBe(false);
-      expect(fs.existsSync(path.join(envPath, ".kept", "gone"))).toBe(false);
-   });
-
    it("drops a held tree whose package has versions, and puts back one whose package has none", async () => {
       await writes({ name: "a" }, { "a.malloy": "a" })(path.join(envPath, "a"));
       await writes({ name: "b" }, { "b.malloy": "b" })(path.join(envPath, "b"));

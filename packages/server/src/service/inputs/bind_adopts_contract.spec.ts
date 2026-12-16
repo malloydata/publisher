@@ -19,7 +19,6 @@ import {
    openTempStorage,
 } from "../../test_helpers/temp_storage";
 import { writePackageFiles } from "../../test_helpers/temp_package";
-import { manifestFromBytes } from "../materialization/run/manifest_loader";
 import { Environment } from "../environment";
 import { Package } from "../package";
 import type { BindingRecord } from "./binding_record";
@@ -330,7 +329,7 @@ describe("a manifest bind naming a contract location", () => {
       }
    });
 
-   it("keeps a credentialed manifest bound when a bind names only another contract: the load reads what was kept, once", async () => {
+   it("keeps a credentialed manifest bound when a bind names only another contract: the load binds what was recorded, with one read", async () => {
       const env = await newEnvironment();
       const location = "https://h.example.test/m.json";
       let reads = 0;
@@ -349,11 +348,11 @@ describe("a manifest bind naming a contract location", () => {
                   location,
                   read: async () => {
                      reads++;
-                     // As a read of the location makes it: parsed from bytes, which are what is kept.
-                     return manifestFromBytes(
-                        Buffer.from(JSON.stringify({ entries: {} })),
-                        location,
-                     );
+                     return {
+                        tableNameManifest: {},
+                        extractEntries: {},
+                        digest: "d1",
+                     };
                   },
                },
             },
@@ -376,7 +375,7 @@ describe("a manifest bind naming a contract location", () => {
          otherInputs,
       );
       // The same recorded location, no credential, and a contract that makes
-      // the version load again: that load binds what was kept.
+      // the version load again: that load binds what was recorded.
       const bound = await env
          .getVersionService()!
          .setManifest(PKG, V, location, hosted);

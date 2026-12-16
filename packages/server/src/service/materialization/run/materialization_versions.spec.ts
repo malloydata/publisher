@@ -1590,7 +1590,7 @@ describe("memory pressure's unload of an idle version", () => {
       }
    });
 
-   it("rebinds a version bound from a credentialed read from the manifest it kept, after a memory unload, with no fetch", async () => {
+   it("rebinds a version bound from a credentialed read from the manifest it recorded, after a memory unload, with no fetch", async () => {
       const location = writePackage("1.0.0", 1, "version");
       const manifestLocation = "https://h.example.test/m.json";
       let reads = 0;
@@ -1624,7 +1624,13 @@ describe("memory pressure's unload of an idle version", () => {
       expect(reads).toBe(1);
    });
 
-   it("keeps no manifest for a publish that rolled back", async () => {
+   /** Whether the version's last-bound manifest is recorded. */
+   const recorded = () =>
+      (
+         env as unknown as { lastBoundManifests: Map<string, unknown> }
+      ).lastBoundManifests.has(`${PKG}@1.0.0`);
+
+   it("records no manifest for a publish that rolled back", async () => {
       const location = writePackage("1.0.0", 1, "version");
       const manifestLocation = "https://h.example.test/m.json";
       await expect(
@@ -1647,14 +1653,10 @@ describe("memory pressure's unload of an idle version", () => {
             },
          ),
       ).rejects.toThrow("refused");
-      expect(
-         fs.existsSync(
-            path.join(env.getEnvironmentPath(), ".kept", PKG, "1.0.0"),
-         ),
-      ).toBe(false);
+      expect(recorded()).toBe(false);
    });
 
-   it("forgets the manifest it kept when the version is deleted", async () => {
+   it("forgets the manifest it recorded when the version is deleted", async () => {
       const location = writePackage("1.0.0", 1, "version");
       const manifestLocation = "https://h.example.test/m.json";
       const versions = env.getVersionService()!;
@@ -1673,15 +1675,10 @@ describe("memory pressure's unload of an idle version", () => {
             },
          },
       );
-      // Kept in a folder of the server's beside the version's, which goes with it.
-      const kept = () =>
-         fs.existsSync(
-            path.join(env.getEnvironmentPath(), ".kept", PKG, "1.0.0"),
-         );
-      expect(kept()).toBe(true);
+      expect(recorded()).toBe(true);
       await publish("2.0.0", 2, "version");
       await versions.deleteVersion(PKG, "1.0.0");
-      expect(kept()).toBe(false);
+      expect(recorded()).toBe(false);
    });
 
    it("keeps every version a write named latest since the last registry read unloadable", async () => {

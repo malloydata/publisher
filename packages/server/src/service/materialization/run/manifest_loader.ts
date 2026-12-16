@@ -25,6 +25,7 @@ import { components } from "../../../api";
 import { logger } from "../../../logger";
 import { redactLocation } from "../../../redaction";
 import {
+   classifyFetchFailure,
    guardedFetch,
    HttpFetchError,
    httpsGet,
@@ -284,76 +285,19 @@ export class ManifestFetchTimeoutError extends Error {
    }
 }
 
-/** HTTP statuses an object store answers for a condition that passes. */
-const isTransientHttpStatus = (status: unknown): boolean =>
-   typeof status === "number" &&
-   (status === 408 || status === 429 || (status >= 500 && status < 600));
-
-/** Network codes a read meets while a store or the route to it is down. */
-const TRANSIENT_NETWORK_CODES = new Set([
-   "ECONNRESET",
-   "ECONNREFUSED",
-   "ECONNABORTED",
-   "ETIMEDOUT",
-   "EPIPE",
-   "EAI_AGAIN",
-   "ENETUNREACH",
-   "EHOSTUNREACH",
-   "ENETDOWN",
-   "UND_ERR_SOCKET",
-   "UND_ERR_CONNECT_TIMEOUT",
-   "UND_ERR_HEADERS_TIMEOUT",
-   "UND_ERR_BODY_TIMEOUT",
-]);
-
-/** S3 error names for a condition that passes (throttling, a 5xx). */
-const TRANSIENT_S3_NAMES = new Set([
-   "ServiceUnavailable",
-   "SlowDown",
-   "InternalError",
-   "RequestTimeout",
-   "ThrottlingException",
-   "TimeoutError",
-]);
-
 /**
  * Whether a manifest fetch failed for a reason that passes on its own, so
- * fetching the same location again later can succeed: the fetch timed out,
- * the object store answered 408, 429 or a 5xx, or the network failed on the
- * way. Never a {@link ManifestUnusableError} (nothing at the location, or
- * not a manifest), which the caller must fix, and never a refusal (401,
- * 403), which a retry meets again. Reads the error's cause chain.
+ * fetching the same location again later can succeed: what
+ * {@link classifyFetchFailure} reads as unreachable (a deadline, a 408, 429
+ * or 5xx, a network or TLS failure). Never a {@link ManifestUnusableError}
+ * (nothing at the location, or not a manifest), which the caller must fix, and
+ * never a refusal (401, 403), which a retry meets again.
  */
 export function isTransientManifestFetchError(error: unknown): boolean {
-   for (
-      let e: unknown = error, depth = 0;
-      typeof e === "object" && e !== null && depth < 5;
-      e = (e as { cause?: unknown }).cause, depth++
-   ) {
-      if (e instanceof ManifestUnusableError) return false;
-      if (e instanceof ManifestFetchTimeoutError) return true;
-      const err = e as {
-         code?: unknown;
-         name?: unknown;
-         status?: unknown;
-         response?: { status?: unknown };
-         $metadata?: { httpStatusCode?: unknown };
-         $retryable?: unknown;
-      };
-      // @google-cloud/storage's ApiError, and gaxios's (gcsObjectStream)
-      if (isTransientHttpStatus(err.code)) return true;
-      if (isTransientHttpStatus(err.response?.status)) return true;
-      if (isTransientHttpStatus(err.status)) return true;
-      // @aws-sdk/client-s3
-      if (isTransientHttpStatus(err.$metadata?.httpStatusCode)) return true;
-      if (err.$retryable) return true;
-      if (typeof err.name === "string" && TRANSIENT_S3_NAMES.has(err.name)) {
-         return true;
-      }
-      if (typeof err.code === "string" && TRANSIENT_NETWORK_CODES.has(err.code))
-         return true;
-   }
-   return false;
+   return (
+      !(error instanceof ManifestUnusableError) &&
+      classifyFetchFailure(error) === "unreachable"
+   );
 }
 
 /** Thrown when a bounded read passes its byte cap. */
@@ -486,9 +430,9 @@ export async function readLocationBounded(
  */
 async function readBytesWithin(
    uri: string,
-   { timeoutMs, signal }: { timeoutMs?: number; signal?: AbortSignal },
+   timeoutMs: number | undefined,
 ): Promise<Uint8Array> {
-   if (timeoutMs === undefined) return readManifestBytes(uri, signal);
+   if (timeoutMs === undefined) return readManifestBytes(uri);
    const abort = new AbortController();
    let timer: ReturnType<typeof setTimeout> | undefined;
    const deadline = new Promise<never>((_, reject) => {
@@ -497,10 +441,7 @@ async function readBytesWithin(
          reject(new ManifestFetchTimeoutError(redactLocation(uri), timeoutMs));
       }, timeoutMs);
    });
-   const reading = readManifestBytes(
-      uri,
-      signal ? AbortSignal.any([signal, abort.signal]) : abort.signal,
-   );
+   const reading = readManifestBytes(uri, abort.signal);
    // Once the deadline has answered, the aborted read's own end is not awaited.
    reading.catch(() => {});
    try {
@@ -525,15 +466,13 @@ export async function fetchManifestEntries(
        * {@link ManifestFetchTimeoutError}. Unbounded when absent.
        */
       timeoutMs?: number;
-      /** Aborting it releases an https read's socket. */
-      signal?: AbortSignal;
    } = {},
 ): Promise<FetchedManifest> {
    // Named in every message and log: an https location can be a signed URL.
    const uri = redactLocation(location);
    let bytes: Uint8Array;
    try {
-      bytes = await readBytesWithin(location, options);
+      bytes = await readBytesWithin(location, options.timeoutMs);
    } catch (err) {
       if (isManifestNotFound(err)) {
          const http = (err as { httpStatus?: number }).httpStatus;
@@ -560,20 +499,9 @@ export async function fetchManifestEntries(
    return manifestFromBytes(bytes, uri);
 }
 
-/** The bytes a {@link FetchedManifest} was parsed from, held only as long as it lives. */
-const BYTES_OF = new WeakMap<FetchedManifest, Uint8Array>();
-
-/** The bytes `manifest` was read from, when it was parsed from some. */
-export function manifestBytesOf(
-   manifest: FetchedManifest,
-): Uint8Array | undefined {
-   return BYTES_OF.get(manifest);
-}
-
 /**
  * Parse a build manifest's `bytes` (read from `uri`, named in messages) and
- * split it by tier; its digest is the bytes'. What a fetch does after the read,
- * and what a manifest kept with a version is loaded by.
+ * split it by tier; its digest is the bytes'. What a fetch does after the read.
  */
 export function manifestFromBytes(
    bytes: Uint8Array,
@@ -625,12 +553,10 @@ export function manifestFromBytes(
    // declaration alone decides a table's freshness (domain/freshness.ts), so
    // a host that still sends one is neither refused nor obeyed.
 
-   const manifest: FetchedManifest = {
+   return {
       ...splitManifestEntries(entries ?? {}, uri),
       digest: createHash("sha256").update(bytes).digest("hex"),
    };
-   BYTES_OF.set(manifest, bytes);
-   return manifest;
 }
 
 /**

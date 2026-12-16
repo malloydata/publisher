@@ -97,6 +97,8 @@ export class S3PackageSource implements PackageSource {
       // and the first failure aborts the others' requests (see
       // settledOrThrow).
       await settledOrThrow(objects.Contents, signal, async (object, group) => {
+         // Against the group: a sibling the first failure cut rethrows that failure, logging none of its own.
+         const failedIn = asFetchFailure(s3Path, group);
          const key = object.Key;
          if (!key) {
             return;
@@ -123,11 +125,11 @@ export class S3PackageSource implements PackageSource {
          const item = await unlessAborted(
             s3Client.send(command, { abortSignal: group }),
             group,
-         ).catch(failed);
+         ).catch(failedIn);
          if (!item.Body) {
             return;
          }
-         await writeBody(item.Body, absoluteFilePath).catch(failed);
+         await writeBody(item.Body, absoluteFilePath).catch(failedIn);
       });
       logger.info(`Downloaded S3 directory ${s3Path} to ${absoluteDirPath}`);
    }
