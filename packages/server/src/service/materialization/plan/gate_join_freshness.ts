@@ -240,10 +240,11 @@ export function gateJoinFreshnessWarnings(
       const node = map.node(sourceID)!;
       // A bound limits the staleness whatever the fallback: past it the
       // table is not read (it answers live, or is refused).
+      const declared = declaredFreshnessFacts(freshness);
       const bound = freshnessBoundSeconds({
-         freshnessWindowSeconds: declaredFreshnessFacts([freshness])
-            ?.freshnessWindowSeconds,
-         freshnessMaxSeconds,
+         freshnessWindowSeconds: declared?.freshnessWindowSeconds,
+         freshnessMaxSeconds:
+            declared?.freshnessMaxSeconds ?? freshnessMaxSeconds,
       });
       if (bound !== undefined) continue;
       const fields = gateFieldsBakedThroughJoin(map, sourceID, inline);
