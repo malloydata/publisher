@@ -149,9 +149,11 @@ describe.skipIf(!hasOpenssl)("the guarded https fetch", () => {
          { key: fs.readFileSync(key, "utf8"), cert },
          (socket) => {
             socket.on("error", () => undefined);
-            socket.once("data", () =>
+            socket.once("data", (request: Buffer) =>
                socket.end(
-                  "HTTP/1.1 600 Odd\r\ncontent-length: 2\r\nconnection: close\r\n\r\nhi",
+                  request.toString().startsWith("GET /upgrade")
+                     ? "HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\n\r\n"
+                     : "HTTP/1.1 600 Odd\r\ncontent-length: 2\r\nconnection: close\r\n\r\nhi",
                ),
             );
          },
@@ -305,6 +307,24 @@ describe.skipIf(!hasOpenssl)("the guarded https fetch", () => {
       ).catch((err: unknown) => err as Error);
       expect((error as Error).message).toBe(
          `Could not download the package from https://${GOOD}:${port}/x.zip: HTTP 600`,
+      );
+   });
+
+   it("fails a 101 upgrade response instead of hanging", async () => {
+      if (!oddStatus.listening) {
+         await new Promise((ready) => oddStatus.once("listening", ready));
+      }
+      const { port } = oddStatus.address() as net.AddressInfo;
+      const error = await Promise.race([
+         httpsGet(
+            `https://${GOOD}:${port}/upgrade.zip?sig=${SECRET}`,
+            "the package",
+            guarded(),
+         ).catch((err: unknown) => err as Error),
+         new Promise<string>((done) => setTimeout(() => done("hung"), 3000)),
+      ]);
+      expect((error as Error).message).toBe(
+         `Could not download the package from https://${GOOD}:${port}/upgrade.zip: HTTP 101`,
       );
    });
 

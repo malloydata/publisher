@@ -341,6 +341,11 @@ export function createGuardedFetch(
             },
          );
          arm();
+         // Unhandled, Node closes the socket of a 101 and settles nothing.
+         request.on("upgrade", (res, socket) => {
+            socket.destroy();
+            reject(new UnrepresentableStatusError(res.statusCode ?? 101));
+         });
          request.on("close", () => clearTimeout(idle));
          request.on("error", reject);
          request.end();
