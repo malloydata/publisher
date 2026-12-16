@@ -7450,6 +7450,57 @@ class AbandonTest(Base):
         self.assertAlmostEqual(steps[label], aside, places=4)
         self.assertAlmostEqual(record.spent_usd(a, st), 6.0, places=2)
 
+    def test_a_run_set_aside_keeps_its_measurement_row_under_the_name_of_its_folder(self):
+        """Paid run 10 (FeederWatch): an aborted run was recorded, set aside and run again under the same
+        label. The new run's measurement row replaced the first one's, so the first run's Scorecard named
+        a Measurement with no row, and the history read it as a second Scorecard of the new run."""
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        label = f"q-{wf}-1a"
+
+        def incomplete():
+            for d in (self.work / "runs").iterdir():
+                m = json.loads((d / "run.json").read_text())
+                (d / "run.json").write_text(json.dumps({**m, "status": "incomplete"}))
+        self.fake.after_run = incomplete
+        self.assertEqual(self.R("measure")[0], 1)
+        (first,) = record.read_rows(self.out, "measurement", run_id=label)
+        cards = {r["scorecard_id"] for r in record.read_rows(self.out, "scorecard", measurement_id=first["measurement_id"])}
+        self.assertTrue(cards)
+        self.fake.after_run = None
+        # The run made again is another Measurement: it started later.
+        self.fake.run_meta[label] = {"started": "2031-01-01T00:00:00+00:00"}
+        self.assertEqual(self.R("measure")[0], 0)
+        rows = {r["run_id"]: r for r in record.read_rows(self.out, "measurement", workflow_run_id=wf)}
+        # The label is the new run's. The run set aside keeps its row, under the name of its folder.
+        self.assertEqual(set(rows), {label, f"{label}-1"})
+        self.assertNotEqual(rows[label]["measurement_id"], first["measurement_id"])
+        aside = rows[f"{label}-1"]
+        self.assertEqual((aside["measurement_id"], aside["status"], aside["started_at"]),
+                         (first["measurement_id"], first["status"], first["started_at"]))
+        # It is no try of a check: the label's new run is.
+        self.assertEqual((aside["check_n"], aside["side"]), ("", ""))
+        self.assertEqual({r["qid"] for r in record.read_rows(self.out, "measurement_item", run_id=f"{label}-1")},
+                         {r["qid"] for r in record.read_rows(self.out, "measurement_item", run_id=label)})
+        # Every Scorecard names a Measurement that has a row, and the new run's own is not the first run's.
+        from boxes import store as box_store
+        known = {r["measurement_id"] for r in rows.values()}
+        self.assertEqual([r["scorecard_id"] for r in record.read_rows(self.out, "scorecard")
+                          if r["measurement_id"] not in known], [])
+        st = box_store.Store(self.out, TARGET)
+        self.assertNotIn(st.run_scorecard_row(label)["scorecard_id"], cards)
+        self.assertIn(st.run_scorecard_row(f"{label}-1")["scorecard_id"], cards)
+        # Resuming reads the same check: one run a, the label's.
+        self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
+        self.assertEqual([r["label"] for r in self.state()["pending"]["a"]], [label])
+        # Recording the label again with the Measurement it holds, or with one already kept under another
+        # name, stores nothing more.
+        self.assertIsNone(st.keep_replaced(label, rows[label]["measurement_id"]))
+        st.put("measurement", label, [{c: first.get(c) or None for c in record.columns("measurement")[1:]}])
+        self.assertIsNone(st.keep_replaced(label, rows[label]["measurement_id"]))
+        self.assertEqual({r["run_id"] for r in record.read_rows(self.out, "measurement", workflow_run_id=wf)},
+                         {label, f"{label}-1"})
+
     def test_a_run_that_crashed_after_its_answers_were_paid_for_is_sent_to_the_free_rebuild(self):
         """Paid run 6, item 1: the run crashed writing its ledger, after every answer and verdict was paid
         for. R said "R measure runs it again", which would have paid for all of it again."""
@@ -7547,8 +7598,10 @@ class RecoverTest(Base):
         self.assertIn(f"{b}: q3 (out of turns)", self.err)
         st = self.state()
         self.assertEqual((st["baseline_check"], st["checks"]["2"]["b"]), (2, [b]))
-        # The same measurement, written again: its rows now belong to check 2.
-        self.assertEqual({r["check_n"] for r in self.rows("opt_measurement__")}, {"2"})
+        # The same run, recorded again: its label's rows now belong to check 2. The Measurement it held before
+        # the recovery, which check 1 scored, keeps a row under <label>-1, and is no try of a check.
+        self.assertEqual({r["run_id"]: r["check_n"] for r in self.rows("opt_measurement__")},
+                         {f"q-{wf}-1a": "2", b: "2", f"{b}-1": ""})
         self.R("candidate", "--targets", "q1", "--title", "t")  # a VALID baseline
 
     def test_still_voided_after_its_second_attempt_stays_invalid(self):

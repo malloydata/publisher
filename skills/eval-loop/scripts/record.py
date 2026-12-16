@@ -1964,7 +1964,8 @@ def set_aside_unfinished(a, run: pathlib.Path, asked: int = 0) -> None:
     """Move a run that ended incomplete or aborted out of runs/, so the next
     R measure runs it again under the same label instead of re-reading it.
     Its folder is kept, in <workdir>/set-aside/; the rerun writes the
-    label's measurement rows again, with the new status. A rerun of a
+    label's measurement rows again, with the new status, and the store keeps
+    the first run's under <label>-<k> (Store.keep_replaced). A rerun of a
     candidate's questions never reaches here with a recorded label:
     rerun_label gives the next try a label of its own. A run that stopped
     with every answer of its `asked` questions paid for is not set aside:

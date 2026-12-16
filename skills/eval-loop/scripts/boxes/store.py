@@ -328,6 +328,42 @@ class Store:
         return values.read_as(values.Routes(workload_id=r0["workload_id"], subject_id=r0["subject_id"],
                                             content_hash=r0["content_hash"], items=[items[q] for q in order]), rid)
 
+    # The tables that hold a run's Measurement under the run's label: the rows the run made again writes over.
+    REPLACED_RUN_TABLES = ("measurement", "measurement_item", "query_run")
+
+    def keep_replaced(self, label: str, measurement_id: str) -> str | None:
+        """Before a run's label is recorded with the Measurement
+        `measurement_id`: when the label already holds a different Measurement,
+        store that one again under `<label>-<k>`, and return the name. R
+        measures a label twice when the first run did not finish: it moves the
+        run's folder to set-aside/<label>-<k> and makes the run again, or it
+        recovers the run and records it again. Writing the label's row over
+        left the first Measurement's Scorecard, verdicts and search rows naming
+        a Measurement with no row (paid run 10), and a reader that joined them
+        to the label took them for the new run's.
+
+        The row keeps what was measured and how it ended. It drops the check
+        and the try it was for: those are the label's. A Measurement already
+        stored under another name is not stored again."""
+        stored = self.rows("measurement")
+        mine = [r for r in stored if r["run_id"] == label and r.get("measurement_id")]
+        if not mine or mine[-1]["measurement_id"] in (measurement_id, label):
+            return None
+        if any(r["run_id"] != label and r.get("measurement_id") == mine[-1]["measurement_id"] for r in stored):
+            return None
+        taken, k = {r["run_id"] for r in stored}, 1
+        while f"{label}-{k}" in taken:
+            k += 1
+        aside = f"{label}-{k}"
+
+        def again(table: str, r: dict[str, Any], **change: Any) -> dict[str, Any]:
+            # A row as it was read (with the key column a reader adds) is written as the table's own columns.
+            return {**{c: r.get(c) for c in record.columns(table)[1:]}, "run_id": aside, **change}
+        self.put("measurement", aside, [again("measurement", mine[-1], check_n=None, side="")])
+        for table in self.REPLACED_RUN_TABLES[1:]:
+            self.put(table, aside, [again(table, r) for r in self.rows(table, run_id=label)])
+        return aside
+
     def write_measurement(self, m: values.Measurement, s: values.Subject, w: values.Workload,
                           run_id: str = "", bookkeeping: dict[str, Any] | None = None,
                           searches: bool = True, batch: str = "") -> str:
@@ -338,6 +374,8 @@ class Store:
         leaves the search rows to a writer that has them already (R). `batch`
         is R's batch name for the row, which `R begin --resume` reads."""
         rid = run_id or m.id
+        if run_id:
+            self.keep_replaced(rid, m.id)
         own = {"run_id": rid, "measurement_id": m.id, "target": self.target,
                "kind": instruments.get(m.instrument).loop, "content_hash": s.content_hash,
                "set_sha": w.version, "retrieval_mode": m.search_mode, "started_at": m.started_at,
