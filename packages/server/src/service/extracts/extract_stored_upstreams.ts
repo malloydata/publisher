@@ -19,8 +19,8 @@
  *
  * When every table that would answer is one the plan refused (a refused
  * source, view or query; for a rollup base, every rollup on it), the extract
- * is refused alone: its readers answer 409 `SOURCE_REFUSED` (legacy reason
- * `EXTRACT_REFUSED`) naming that
+ * is refused alone: its readers answer 409 `SOURCE_REFUSED` (its own
+ * `extract-*` finding) naming that
  * upstream, and the load does not fail.
  *
  * A view's and a rollup's author names come from the plan's own records
