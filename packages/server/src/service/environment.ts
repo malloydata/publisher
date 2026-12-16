@@ -9937,7 +9937,17 @@ export class Environment {
          const recompiled = await this.trackPackageLoad(packageName, () =>
             this.bindLocalStoreOrLive(_package, wasBound),
          ).catch(async (error: unknown) => {
-            if (undoesOnFailure) await undoPatch();
+            if (undoesOnFailure) {
+               await undoPatch();
+               // The clear may have gone live before it failed.
+               if (
+                  _package.materialization().bindingState()
+                     .manifestBindingStatus !==
+                  bindingBefore.manifestBindingStatus
+               ) {
+                  await this.restoreBinding(_package, bindingBefore);
+               }
+            }
             throw error;
          });
          // After the clear, which a failure leaves bound to what was kept.

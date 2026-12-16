@@ -220,6 +220,35 @@ describe("an unversioned package bound from a credentialed read", () => {
       expect(await fs.readFile(manifestFile, "utf-8")).toBe(fileBefore);
    });
 
+   it("puts the binding's status back when a clear fails after it has gone live", async () => {
+      await credentialedBind();
+      pkg.materialization().markManifestBound(SIGNED_LOCATION, "d1");
+      const before = pkg.getOperationalFields().manifestBindingStatus;
+      expect(before).toBe("bound");
+      // Fails once, as a clear that went live and then could not recompile
+      // does; the put-back that follows runs the real step.
+      const clear = spyOn(
+         env as unknown as {
+            bindLocalStoreOrLive(
+               pkg: Package,
+               wasBound: boolean,
+            ): Promise<boolean>;
+         },
+         "bindLocalStoreOrLive",
+      ).mockImplementationOnce(async (target: Package) => {
+         target.materialization().markServingLive();
+         throw new Error("the models could not be recompiled");
+      });
+      try {
+         await expect(
+            env.updatePackage("pkg", { manifestLocation: null }, {}),
+         ).rejects.toThrow("the models could not be recompiled");
+      } finally {
+         clear.mockRestore();
+      }
+      expect(pkg.getOperationalFields().manifestBindingStatus).toBe(before);
+   });
+
    it("drops what it kept when the binding is cleared", async () => {
       await credentialedBind();
       expect(internals().lastBoundManifests.size).toBe(1);
