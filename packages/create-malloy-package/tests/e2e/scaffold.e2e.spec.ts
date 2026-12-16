@@ -676,10 +676,11 @@ describe("Publisher's own parser honours --host=<address>", () => {
          // The same string the server was just booted with, in the place the
          // tool reads it from: it fails if the tool ever calls the joined form
          // anything but the loopback bind just observed. A script naming a
-         // server before 0.26.0 predates the joined form, which that server
+         // server before 0.27.0 predates the joined form, which that server
          // drops, so there the same script is declined.
          for (const [pin, adopted] of [
-            ["@0.26.0", true],
+            ["@0.27.0", true],
+            ["@0.26.0", false],
             ["@0.25.5", false],
          ] as const) {
             const dir = fs.mkdtempSync(

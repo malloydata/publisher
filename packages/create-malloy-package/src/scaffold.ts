@@ -375,8 +375,8 @@ const BIND_HOST = "127.0.0.1";
  */
 export const SERVER_VERSION = "0.18.7";
 
-/** The first release whose server reads `--flag=value`: the server a script runs is the one it names, and an older one drops the joined form and binds 0.0.0.0. */
-const JOINED_FLAGS_SINCE = "0.26.0";
+/** The first release whose server reads `--flag=value`: the server a script runs is the one it names, and an older one drops the joined form and binds 0.0.0.0. Set to 0.27.0, not the first patch that may carry it: a late gate costs a needless warning, an early one hides a LAN exposure. */
+const JOINED_FLAGS_SINCE = "0.27.0";
 
 /**
  * The version in the `@malloy-publisher/server@<version>` token of a command, or

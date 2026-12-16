@@ -132,7 +132,7 @@ is not the last word. On boot it prints
 `MCP server listening at ...`, and those two lines are the addresses it really bound.
 An unknown flag is accepted without a word of complaint, so a mistyped `--hostt` is
 dropped in silence and the bind falls back to Publisher's own `0.0.0.0` while the
-command still reads as loopback. A server before 0.26 drops the joined `--host=127.0.0.1`
+command still reads as loopback. A server before 0.27 drops the joined `--host=127.0.0.1`
 form in exactly that way, so write a space: it reads `--host` and its address as two
 arguments, matches no flag for the `=` form, and binds `0.0.0.0`. It is the same log
 you scroll through hunting `EADDRINUSE`, so read the listening lines while you are in

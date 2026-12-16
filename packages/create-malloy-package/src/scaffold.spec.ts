@@ -129,7 +129,7 @@ function resolveCommand(command: string, scripts: Record<string, string>) {
  * quotes stripped, and undefined when it would read none.
  *
  * `--host <addr>`, and `--host=<addr>` when `joined`: the flag reader in
- * packages/server/src/settings/settings.ts reads the joined form from 0.26.0, and
+ * packages/server/src/settings/settings.ts reads the joined form from 0.27.0, and
  * before that it is the name of no flag, so it is dropped in silence and the bind
  * falls back to `PUBLISHER_HOST || "0.0.0.0"`. A helper that accepted `=` for the
  * pinned server agreed with the bug it was supposed to catch. This is the second
@@ -1787,16 +1787,16 @@ describe("scaffold: AGENTS.md across every start/reset script state", () => {
  *
  * The `--host=<addr>` rows are why this table is judged against Publisher's
  * parser rather than against what a command line looks like it means. A
- * script runs the server it names, and before 0.26.0 that server's flag reader
+ * script runs the server it names, and before 0.27.0 that server's flag reader
  * matches `--host` as a whole argument and takes the next one: the joined form is
- * dropped without a word and the bind is 0.0.0.0. From 0.26.0 the server reads
+ * dropped without a word and the bind is 0.0.0.0. From 0.27.0 the server reads
  * both spellings (packages/server/src/settings/settings.ts), so each joined row
  * has a verdict per side of that gate. The server that counts is the one the
  * script itself names (`@malloy-publisher/server@<version>`), whatever version
  * the scaffolder pins for the scripts it writes.
  * tests/e2e/scaffold.e2e.spec.ts boots this tree's server with the joined form
  * and asks the network what it bound, which is the only thing that keeps the
- * 0.26.0 side honest.
+ * 0.27.0 side honest.
  */
 describe("scaffold: which existing start script counts as ours", () => {
    /** `adopted` for the pinned server; `adoptedJoined` for one that reads `--flag=value`, when it differs. */
@@ -1815,14 +1815,14 @@ describe("scaffold: which existing start script counts as ours", () => {
          // A different flag that merely starts with the same letters.
          { host: "--hostname 127.0.0.1", adopted: false },
          // The joined form: dropped by the pinned server, so it is the same
-         // exposure as carrying no --host at all; read as loopback from 0.26.0.
+         // exposure as carrying no --host at all; read as loopback from 0.27.0.
          { host: "--host=127.0.0.1", adopted: false, adoptedJoined: true },
          { host: "--host=localhost", adopted: false, adoptedJoined: true },
          { host: "--host=0.0.0.0", adopted: false },
          // An empty joined value is ignored, so the bind is the default.
          { host: "--host=", adopted: false },
          // And a joined form cannot rescue a real one, in either order; the last
-         // one wins from 0.26.0.
+         // one wins from 0.27.0.
          { host: "--host=127.0.0.1 --host 0.0.0.0", adopted: false },
          {
             host: "--host 0.0.0.0 --host=127.0.0.1",
@@ -1836,7 +1836,7 @@ describe("scaffold: which existing start script counts as ours", () => {
       const label = host === "" ? "no --host at all" : host;
       for (const [version, expected] of [
          ["0.25.5", adopted],
-         ["0.26.0", adoptedJoined],
+         ["0.27.0", adoptedJoined],
       ] as const) {
          test(`${label} is ${expected ? "adopted" : "not adopted"} by a script pinning server ${version}`, () => {
             const script =
@@ -1853,7 +1853,7 @@ describe("scaffold: which existing start script counts as ours", () => {
             }
             // The invariant either way: nothing this run wrote tells anyone to
             // boot a server that is not private.
-            expectEveryBootIsPrivatePublisher(version === "0.26.0");
+            expectEveryBootIsPrivatePublisher(version === "0.27.0");
          });
       }
    }
@@ -1926,14 +1926,14 @@ describe("scaffold: which existing start script counts as ours", () => {
     */
    test.each([
       ["@0.25.5", false],
-      ["@0.26.0", true],
-      ["@0.26.1", true],
-      ["@0.27.0-rc.1", true],
+      ["@0.26.0", false],
+      ["@0.26.5", false],
+      ["@0.27.0", true],
+      ["@0.27.0-rc.1", false],
+      ["@0.27.1", true],
       ["@1.0.0", true],
-      // A canary of 0.26.0 can predate the change.
-      ["@0.26.0-canary.3", false],
       ["@latest", false],
-      ["@^0.26.0", false],
+      ["@^0.27.0", false],
       ["", false],
    ])(
       "a script naming server%s reads --host=127.0.0.1 as loopback: %p",
@@ -1950,7 +1950,7 @@ describe("scaffold: which existing start script counts as ours", () => {
             // The exposure is named: this is Publisher on 0.0.0.0. A range is
             // declined earlier, as a shape this tool does not read.
             expect(result.declinedStartScript).toMatchObject(
-               pin === "@^0.26.0"
+               pin === "@^0.27.0"
                   ? { reason: "unrecognised-shape" }
                   : { reason: "no-host-flag", joinedHostFlag: "127.0.0.1" },
             );
@@ -1977,7 +1977,7 @@ describe("scaffold: which existing start script counts as ours", () => {
    test("a joined non-loopback --host is a non-loopback host for a server that reads it", () => {
       writePackageJson({
          start:
-            `npx -y @malloy-publisher/server@0.26.0 --root . ` +
+            `npx -y @malloy-publisher/server@0.27.0 --root . ` +
             `--config ./publisher.config.json --host=0.0.0.0 ` +
             `--watch-env default`,
       });
