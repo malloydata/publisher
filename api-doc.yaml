@@ -13085,19 +13085,67 @@ components:
       required:
         - authType
 
+    AzureStorageConnection:
+      type: object
+      description: >-
+        Azure Blob Storage (ADLS Gen2) for a DuckLake catalog's data files,
+        reached through DuckDB's `azure` extension. The data path is written
+        `abfss://<container>@<account>.dfs.core.windows.net/<path>`. No
+        account key, connection string or SAS token is taken: an identity
+        signs every request.
+      properties:
+        provider:
+          type: string
+          enum:
+            - credential_chain
+            - service_principal
+          description: >-
+            How requests are signed. `credential_chain` uses the host's own
+            Azure identity (workload identity on AKS, a managed identity, an
+            `AZURE_*` service principal in the environment, or an `az login`
+            when `chain` names `cli`), so no secret is stored, and supplying one
+            is rejected; it is gated by the `allow.azureCredentialChain`
+            setting. `service_principal` signs as the Microsoft Entra
+            application `tenantId`, `clientId` and `clientSecret` name, which
+            are then required.
+        chain:
+          type: string
+          description: >-
+            For `provider: credential_chain`, DuckDB's CHAIN: the credential
+            sources to try, semicolon-separated, from `env`,
+            `workload_identity`, `managed_identity`, `cli` and `default`. Omit
+            to use Publisher's default, `env;workload_identity;managed_identity`.
+            Rejected under `provider: service_principal`.
+        accountName:
+          type: string
+          description: The storage account the data path is in.
+        tenantId:
+          type: string
+          description: "Microsoft Entra tenant ID (required for `provider: service_principal`)"
+        clientId:
+          type: string
+          description: "Microsoft Entra application (client) ID (required for `provider: service_principal`)"
+        clientSecret:
+          type: string
+          description: "Microsoft Entra client secret (required for `provider: service_principal`); never returned."
+      required:
+        - provider
+        - accountName
+
     DucklakeConnection:
       type: object
       description: DuckLake lakehouse connection configuration
       properties:
         storage:
           type: object
-          description: Data storage connection configuration (S3 or GCS)
+          description: Data storage connection configuration (S3, GCS or Azure Blob Storage)
           properties:
             bucketUrl:
               type: string
               description: >-
                 The catalog's data path, a URL of the storage location (e.g.
-                s3://my-bucket/path or gs://my-bucket/path). Given, it is the
+                s3://my-bucket/path, gs://my-bucket/path or
+                abfss://container@account.dfs.core.windows.net/path). Given, it is the
                 path every attach uses, and the first read-write attach of a
                 catalog that does not exist yet creates it there: the
                 pre-existing behavior. Omitted, the catalog must already exist,
@@ -13115,6 +13163,9 @@ components:
             gcsConnection:
               $ref: "#/components/schemas/GCSConnection"
               description: Google Cloud Storage connection configuration for data storage
+            azureConnection:
+              $ref: "#/components/schemas/AzureStorageConnection"
+              description: Azure Blob Storage connection configuration for data storage
         catalog:
           type: object
           description: Catalog metadata connection configuration

@@ -46,6 +46,8 @@ import {
 } from "../ducklake_catalog_unavailable";
 import {
    resolveCloudStorageCredentials,
+   type StorageAttachment,
+   validateAzureStorageShape,
    validateS3ProviderShape,
 } from "../gcs_s3_utils";
 import {
@@ -103,7 +105,7 @@ import type {
 } from "./types";
 import { runSQLBounded } from "../bounded_sql";
 
-type AttachedDatabase = components["schemas"]["AttachedDatabase"];
+type AttachedDatabase = StorageAttachment;
 
 export const DUCKLAKE: ConnectionDialect = Object.freeze({
    type: "ducklake",
@@ -191,6 +193,13 @@ function validateDuckLakeShape(
    const storage = connection.ducklakeConnection.storage;
    if (storage?.s3Connection) {
       validateS3ProviderShape(storage.s3Connection, connection.name, origin);
+   }
+   if (storage?.azureConnection) {
+      validateAzureStorageShape(
+         storage.azureConnection,
+         connection.name,
+         origin,
+      );
    }
    // The attach applies the catalog's own sslmode (buildPgConnectionString) and
    // throws on a value it cannot honor, at every query or build. An enum check,
@@ -642,6 +651,9 @@ async function attachDuckLakeWithMode(
    await installAndLoadExtension(connection, "postgres");
    await installAndLoadExtension(connection, "aws");
    await installAndLoadExtension(connection, "httpfs");
+   if (ducklakeConfig.storage?.azureConnection) {
+      await installAndLoadExtension(connection, "azure");
+   }
    if (!ducklakeConfig.catalog?.postgresConnection) {
       throw new Error(
          `PostgreSQL connection configuration is required for DuckLake catalog: ${dbName}`,
@@ -818,6 +830,7 @@ async function storageAttachment(
 ): Promise<AttachedDatabase | undefined> {
    const hasS3 = !!ducklakeConfig.storage?.s3Connection;
    const hasGCS = !!ducklakeConfig.storage?.gcsConnection;
+   const hasAzure = !!ducklakeConfig.storage?.azureConnection;
    if (hasS3) {
       // DuckDB signs an S3 read that no secret matches with a legacy key seeded
       // from the AWS_* environment, which would bypass the scope on the secret
@@ -845,7 +858,13 @@ async function storageAttachment(
              type: "gcs",
              gcsConnection: ducklakeConfig.storage!.gcsConnection,
           }
-        : undefined;
+        : hasAzure
+          ? {
+               name: `${dbName}_storage`,
+               type: "azure_storage",
+               azureStorageConnection: ducklakeConfig.storage!.azureConnection,
+            }
+          : undefined;
    if (storage) {
       resolveCloudStorageCredentials(storage, origin ?? "connection");
    }

@@ -207,13 +207,18 @@ function objectParts(
       return undefined;
    }
    const { account, container } = parsed;
-   const head = location.startsWith("abfss://")
-      ? `abfss://${container}@${account}.dfs.core.windows.net/`
-      : `https://${account}.blob.core.windows.net/${container}/`;
+   // The key starts after the host's `/`, and in the https form after the
+   // container's too (the abfss form names the container before the host).
+   const hostEnd = location.indexOf("/", location.indexOf("://") + 3);
+   let keyStart = hostEnd < 0 ? -1 : hostEnd + 1;
+   if (keyStart >= 0 && !location.startsWith("abfss://")) {
+      const containerEnd = location.indexOf("/", keyStart);
+      keyStart = containerEnd < 0 ? -1 : containerEnd + 1;
+   }
    return {
       scheme: "azure",
       bucket: `${account}/${container}`,
-      key: location.startsWith(head) ? location.slice(head.length) : "",
+      key: keyStart < 0 ? "" : location.slice(keyStart),
    };
 }
 

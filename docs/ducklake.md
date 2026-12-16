@@ -45,7 +45,28 @@ that holds the Parquet data. Publisher reaches it through DuckDB's `ducklake` ex
   `search_path` names. See [Several catalogs in one database](#several-catalogs-in-one-database).
 - `storage.bucketUrl` — the object-storage data path. Required unless the catalog already exists and
   records one; see [A catalog created elsewhere](#a-catalog-created-elsewhere-served-and-built-into).
-- `storage.s3Connection` **or** `storage.gcsConnection` — credentials for the data path.
+- `storage.s3Connection`, `storage.gcsConnection` **or** `storage.azureConnection` — credentials for the
+  data path.
+
+On Azure Blob Storage the data path is written `abfss://<container>@<account>.dfs.core.windows.net/<path>`
+(an ADLS Gen2, hierarchical-namespace, account) and `storage.azureConnection` names the account and how
+requests are signed. No account key, connection string or SAS token is taken:
+
+```jsonc
+"storage": {
+  "bucketUrl": "abfss://ducklake@mylakehouse.dfs.core.windows.net/data",
+  "azureConnection": {
+    "provider": "credential_chain",   // the host's identity: an AKS pod's workload identity
+    "chain": "workload_identity",     // optional; default env;workload_identity;managed_identity
+    "accountName": "mylakehouse"
+  }
+}
+```
+
+`provider: credential_chain` is gated by `allow.azureCredentialChain`, as the S3 chain is by
+`allow.s3CredentialChain`. `provider: service_principal` signs as the Microsoft Entra application its
+`tenantId`, `clientId` and `clientSecret` name. The identity needs **Storage Blob Data Contributor** on the
+container to build, and **Storage Blob Data Reader** to serve.
 
 In the Docker image, a local-path `bucketUrl` must be writable by uid 1000, the user the server runs
 as. The image prepares `/publisher/ducklake_data` for it: a new named volume mounted there is seeded
@@ -220,8 +241,9 @@ malloy-publisher --root .
 ```
 
 `PUBLISHER_ADMIN_CATALOG_DATABASE` is the Postgres database your catalogs live in. For files in a cloud
-bucket, add `PUBLISHER_ADMIN_STORAGE_PROVIDER` (`s3`, `s3_credential_chain` or `gcs`) and its key
-variables ([configuration.md](configuration.md)); for a local directory, nothing more. No request carries
+bucket, add `PUBLISHER_ADMIN_STORAGE_PROVIDER` (`s3`, `s3_credential_chain`, `gcs`, or
+`azure_credential_chain` with `PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME`) and its key variables
+([configuration.md](configuration.md)); for a local directory, nothing more. No request carries
 a credential and no response returns one. The listener binds `127.0.0.1` unless `PUBLISHER_ADMIN_HOST`
 says otherwise (`PUBLISHER_HOST` does not move it), and it is unauthenticated: it can drop tables, so keep
 it on loopback or behind an authenticating proxy.

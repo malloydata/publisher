@@ -1845,6 +1845,51 @@ describe("validateStorageDestinations — S3 credential, checked in full", () =>
       expect(accepted).toHaveLength(1);
    });
 
+   // The Azure arm too: a destination is checked whole when it is configured.
+   const azureDestination = (azureConnection: Record<string, unknown>) =>
+      ({
+         name: "credible",
+         type: "ducklake",
+         ducklakeConnection: {
+            catalog: {
+               postgresConnection: {
+                  host: "h",
+                  port: 5432,
+                  userName: "u",
+                  password: "p",
+                  databaseName: "d",
+               },
+            },
+            storage: {
+               bucketUrl: "abfss://ducklake@acct.dfs.core.windows.net/",
+               azureConnection,
+            },
+         },
+      }) as unknown as ApiConnection;
+
+   it("accepts an Azure destination on the host's identity, and refuses a partial service principal", () => {
+      const ok = validateStorageDestinations([
+         azureDestination({
+            provider: "credential_chain",
+            accountName: "acct",
+            chain: "workload_identity",
+         }),
+      ]);
+      expect(ok.rejected).toHaveLength(0);
+      expect(ok.accepted).toHaveLength(1);
+      const partial = validateStorageDestinations([
+         azureDestination({
+            provider: "service_principal",
+            accountName: "acct",
+            tenantId: "t",
+         }),
+      ]);
+      expect(partial.accepted).toHaveLength(0);
+      expect(partial.rejected[0].reason).toMatch(
+         /tenantId, clientId and clientSecret are required/,
+      );
+   });
+
    // The GCS arm is the same late failure, so it gets the same treatment.
    it("rejects a destination with a partial gcsConnection", () => {
       const gcs = {

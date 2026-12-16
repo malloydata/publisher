@@ -39,6 +39,7 @@ import { snowflakeAttachSQL } from "./dialects/snowflake";
 import { buildPgConnectionString } from "./postgres_conninfo";
 import { countStatements } from "./single_select";
 import {
+   DEFAULT_AZURE_CREDENTIAL_CHAIN,
    DEFAULT_S3_CREDENTIAL_CHAIN,
    resolveCloudStorageCredentials,
 } from "./gcs_s3_utils";
@@ -5545,5 +5546,54 @@ describe("a configured Postgres connection before its first use", () => {
             .status()
             .some((d) => d.connections.some((c) => c.connection === "pg_a")),
       ).toBe(false);
+   });
+});
+
+describe("buildCloudStorageSecretSQL for a DuckLake catalog's Azure storage", () => {
+   const azureSQL = (azureStorageConnection: Record<string, unknown>) =>
+      buildCloudStorageSecretSQL("azure_storage_lake", {
+         ...resolveCloudStorageCredentials({
+            name: "lake",
+            type: "azure_storage",
+            azureStorageConnection: azureStorageConnection as never,
+         }),
+         scope: ["abfss://ducklake@acct.dfs.core.windows.net/org_a/"],
+      });
+
+   it("signs as the host's identity through the chain it names, scoped, with no key", () => {
+      const sql = azureSQL({
+         provider: "credential_chain",
+         accountName: "acct",
+         chain: "workload_identity",
+      });
+      expect(sql).toContain("TYPE azure");
+      expect(sql).toContain("PROVIDER credential_chain");
+      expect(sql).toContain("CHAIN 'workload_identity'");
+      expect(sql).toContain("ACCOUNT_NAME 'acct'");
+      expect(sql).toContain(
+         "SCOPE ['abfss://ducklake@acct.dfs.core.windows.net/org_a/']",
+      );
+      expect(sql).not.toMatch(/CONNECTION_STRING|ACCOUNT_KEY|CLIENT_SECRET/);
+   });
+
+   it("names Publisher's default chain when the connection names none", () => {
+      expect(
+         azureSQL({ provider: "credential_chain", accountName: "acct" }),
+      ).toContain(`CHAIN '${DEFAULT_AZURE_CREDENTIAL_CHAIN}'`);
+   });
+
+   it("signs as a service principal, its values escaped", () => {
+      const sql = azureSQL({
+         provider: "service_principal",
+         accountName: "acct",
+         tenantId: "tenant",
+         clientId: "client",
+         clientSecret: "it's",
+      });
+      expect(sql).toContain("PROVIDER service_principal");
+      expect(sql).toContain("TENANT_ID 'tenant'");
+      expect(sql).toContain("CLIENT_ID 'client'");
+      expect(sql).toContain("CLIENT_SECRET 'it''s'");
+      expect(sql).not.toContain("CHAIN");
    });
 });

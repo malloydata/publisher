@@ -1370,6 +1370,39 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(undefined),
       },
    ],
+   "admin.storage.accountName": [
+      {
+         name: "azure_credential_chain",
+         env: {
+            ...CATALOG,
+            PUBLISHER_ADMIN_STORAGE_PROVIDER: "azure_credential_chain",
+            PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME: "credibledevlake",
+         },
+         expect: value({
+            azureConnection: {
+               provider: "credential_chain",
+               accountName: "credibledevlake",
+            },
+         }),
+      },
+      {
+         name: "missing under azure_credential_chain fails",
+         env: {
+            ...CATALOG,
+            PUBLISHER_ADMIN_STORAGE_PROVIDER: "azure_credential_chain",
+         },
+         expect: fails("PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME"),
+      },
+      {
+         name: "not an account name fails",
+         env: {
+            ...CATALOG,
+            PUBLISHER_ADMIN_STORAGE_PROVIDER: "azure_credential_chain",
+            PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME: "Credible-Dev",
+         },
+         expect: fails("PUBLISHER_ADMIN_STORAGE_ACCOUNT_NAME"),
+      },
+   ],
    "admin.storage.endpoint": [
       {
          name: "s3",
@@ -2693,6 +2726,19 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "an unknown policy",
          env: { S3_CREDENTIAL_CHAIN_POLICY: "none" },
          expect: fails("S3_CREDENTIAL_CHAIN_POLICY"),
+      },
+   ],
+   "allow.azureCredentialChain": [
+      { name: "unset", expect: value("any") },
+      {
+         name: "PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN",
+         env: { PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN: "destinations-only" },
+         expect: value("destinations-only"),
+      },
+      {
+         name: "an unknown policy",
+         env: { PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN: "none" },
+         expect: fails("PUBLISHER_ALLOW_AZURE_CREDENTIAL_CHAIN"),
       },
    ],
    "authorize.bypassSecret": [

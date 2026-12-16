@@ -626,7 +626,7 @@ describe("the admin listener's configuration", () => {
             PUBLISHER_ADMIN_STORAGE_PROVIDER: "azure",
          }),
       ).toThrow(
-         'admin.storage.provider from PUBLISHER_ADMIN_STORAGE_PROVIDER: expected one of "s3", "s3_credential_chain" or "gcs", got "azure"',
+         'admin.storage.provider from PUBLISHER_ADMIN_STORAGE_PROVIDER: expected one of "s3", "s3_credential_chain", "gcs" or "azure_credential_chain", got "azure"',
       );
       expect(() =>
          catalogConfigFrom({
