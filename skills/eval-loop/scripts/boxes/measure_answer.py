@@ -1573,6 +1573,18 @@ def _answer_of(f: futures.Future, c: dict[str, Any]) -> dict[str, Any]:
                 "host_tool_uses": 0, "transcriptPath": None}
 
 
+def failures_said(attempts: list[dict[str, Any]]) -> str:
+    """What failed answers themselves said, each different one once: the error, and the text the answerer's
+    CLI ended with when it has any (a refusal such as a spend limit is said there and nowhere else)."""
+    said = []
+    for att in attempts:
+        text = " ".join(str(att.get("answer_text") or "").split())[:200]
+        line = f"{att.get('error') or 'no error named'}" + (f": {text}" if text else "")
+        if line not in said:
+            said.append(line)
+    return "; ".join(said)
+
+
 def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
                art: pathlib.Path) -> tuple[dict[str, dict[str, Any]], bool, str | None]:
     """Answer every item, `a.parallel` at a time, stopping early on four
@@ -1586,6 +1598,7 @@ def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
     # nobody will trust. A contaminated answer is not a strike: it is a fence,
     # not the environment.
     strikes, aborted = 0, False
+    struck: list[dict[str, Any]] = []  # the answers of the row of failures now running
     spent, abort_reason = 0.0, None
     with futures.ThreadPoolExecutor(max_workers=a.parallel) as ex:
         fut = {ex.submit(run_answerer, c, a, art): c for c in cases}
@@ -1598,6 +1611,7 @@ def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
             attempts[c["qid"]] = att
             strikes = (strikes + 1 if measure_rules.void_kind(att) in ("truncated", "failed")
                        else 0)
+            struck = [*struck, att] if strikes else []
             flag = "!" if att.get("error") else ("." if att["submitted"] else "?")
             print(progress_line(i, len(cases), flag, c["qid"], att), flush=True)
             spent += att.get("cost_usd") or 0
@@ -1606,7 +1620,7 @@ def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
                 ex.shutdown(wait=False, cancel_futures=True)
                 print(f"  !! {strikes} answers in a row failed, were cut off at the "
                       f"turn cap, or found the server dead -- aborting the run; "
-                      f"the remaining cases were not attempted",
+                      f"the remaining cases were not attempted. What they said: {failures_said(struck)}",
                       flush=True)
                 break
             if over_cost_cap(spent, a.max_cost_usd, i, len(cases)) and not aborted:

@@ -2213,6 +2213,28 @@ class VersionPin(unittest.TestCase):
         self.assertIsNone(rb.version_moved(a, {"id": None}))
 
 
+class TheRunSaysWhyItStopped(unittest.TestCase):
+    """Paid run 10: the CLI refused every answer (the account's spend limit) and the run's log said only "4
+    answers in a row failed". The line that stops the run says what the failed answers themselves said."""
+
+    def test_four_failures_in_a_row_say_what_the_answers_said(self):
+        said = "Claude usage limit reached. Your limit will reset at 9pm."
+
+        def answer(case, a, art):
+            return {"qid": case["qid"], "submitted": False, "final_query": None, "answer_text": said, "calls": [],
+                    "error": "error_during_execution", "cost_usd": 0.0}
+        a = argparse.Namespace(parallel=1, max_cost_usd=None)
+        out = io.StringIO()
+        with mock.patch.object(ma, "run_answerer", side_effect=answer), contextlib.redirect_stdout(out):
+            attempts, aborted, why = ma.answer_all([{"qid": f"q{i}"} for i in range(6)], a, pathlib.Path("."))
+        self.assertEqual((aborted, why), (True, "four_strikes"))
+        self.assertIn("4 answers in a row failed", out.getvalue())
+        self.assertIn(f"What they said: error_during_execution: {said}", out.getvalue())
+        # An answer with no text of its own says its error alone, once.
+        self.assertEqual(ma.failures_said([{"error": "error_max_turns"}, {"error": "error_max_turns", "answer_text": ""}]),
+                         "error_max_turns")
+
+
 class Recovery(unittest.TestCase):
     """`--recover`: a voided case is answered once more, and what that makes the run."""
 
