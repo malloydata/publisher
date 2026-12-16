@@ -1234,9 +1234,12 @@ v0 `retryable: false`), its message
 `generation <n> of <address> committed, but its snapshot could not be confirmed: build generation
 <n+1> next, and never build <n> again`. Generation N may exist, so the host moves on to the next generation rather than retrying it. In `auto` mode the run reports that failure and moves on: the next build is generation N+1, and it is a full generation.
 
-**Retention in `auto` mode.** Every generation of a loaded (not archived) version is kept, without
-bound. Publisher drops an auto run's extract tables only when their version is archived or deleted
-and no other run, and no stored or bound manifest, names them, and it then expires the snapshots
+**Retention in `auto` mode.** A standalone run keeps each extract's bound generation and the one
+before it, and drops the older generations of the same serving line once nothing names them and the
+run that superseded them committed longer ago than the longest a query may run, and never sooner
+than an hour (the retention rule under [Manifest entries](#manifest-entries)). Publisher also drops
+an auto run's extract tables when their version is archived or deleted and no other run, and no
+stored or bound manifest, names them, and it then expires the snapshots
 of the generations it dropped, since a drop alone frees no files. Deltas superseded within a
 still-loaded version's table are kept.
 
