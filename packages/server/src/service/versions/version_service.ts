@@ -1441,6 +1441,11 @@ export class VersionService<P = unknown> {
       return (await this.recordsOf(packageName)).description;
    }
 
+   /** Every registered version, archived ones included, of every package here. */
+   async registeredVersions(): Promise<Version[]> {
+      return this.registry.listVersionsByEnvironment(this.environmentId);
+   }
+
    /** Every version in service (not archived), of every package here. */
    async activeVersions(): Promise<Version[]> {
       return (

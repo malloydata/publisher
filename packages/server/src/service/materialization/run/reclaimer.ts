@@ -34,6 +34,7 @@ import {
    MaterializationNotFoundError,
    MaterializedTableDropRefusedError,
    TableNotFoundError,
+   type TableHeldBy,
 } from "../../../errors";
 import { logger } from "../../../logger";
 import { UnquotableIdentifierError } from "../../quoting";
@@ -69,6 +70,7 @@ import type {
    MaterializationEnvironment,
    MaterializationPackage,
    MaterializationHost,
+   RegisteredManifest,
    RunStore,
 } from "../host";
 import {
@@ -116,6 +118,7 @@ import {
 import { previousDestinationOf, type RenamedTable } from "./run_instructions";
 import { hasReservedTableSuffix } from "../domain/table_name";
 import { readRunHistory } from "../../versions/run_history";
+import { ManifestUnusableError } from "./manifest_loader";
 
 /**
  * The one occasion a reclaim drops on: a run's delete is record-only, so
@@ -906,6 +909,37 @@ function dropRefusalOf(
  * run's). Over-wide on purpose: a reader that does not exist only keeps a
  * table.
  */
+/**
+ * Every reader the registry says may serve from a package's runs, loaded or
+ * not: each unarchived version, read as a `scope: package` version and as a
+ * `scope: version` one (which it is is the version's setting, not known
+ * without loading it), or the unversioned slot when the package has no
+ * version registered. A host-owned version (bound to a host manifest, or
+ * bound or built by a host) is none: it serves the host's manifest or live,
+ * never this server's runs (environment.ts, the same rule a run's load
+ * reads), and its manifest is held by the manifest guard instead.
+ * Over-wide on purpose otherwise: a reader that does not exist only keeps a
+ * table.
+ */
+function registeredReadersOf(
+   versionRows: readonly {
+      versionId: string;
+      manifestPath?: string | null;
+      hostOwned?: boolean;
+   }[],
+   unarchived: ReadonlySet<string>,
+): ServingReader[] {
+   if (versionRows.length === 0) return [{}];
+   const hostOwned = new Set(
+      versionRows
+         .filter((v) => v.manifestPath || v.hostOwned)
+         .map((v) => v.versionId),
+   );
+   return [...unarchived]
+      .filter((v) => !hostOwned.has(v))
+      .flatMap((v) => [{ versionId: v }, { versionId: v, owned: v }]);
+}
+
 function servingReadersOf(runs: Materialization[]): ServingReader[] {
    const readers: ServingReader[] = [{}];
    const versions = new Set(
@@ -1559,6 +1593,13 @@ export class Reclaimer {
     *    say what it is bound to refuses every drop.
     * 3. Not a build's staging or backup copy of a table a run records
     *    (`InvalidArgumentError`): it is dropped with its table.
+    * 4. Not named by a registered manifest (`TABLE_IN_USE`): no build
+    *    manifest a registered version (loaded or not; an archived one only
+    *    where the site's `archivedRunsHold`) or an unversioned package of any
+    *    package in the environment binds names it, as its bytes read now
+    *    ({@link assertNoRegisteredManifest}). One that cannot be read refuses.
+    *
+    * Every `TABLE_IN_USE` with one holder names it (`heldBy`).
     *
     * Then the site drops it, handed what the records say: whether the run
     * `materializationId` names records it here, and the entry of a terminal
@@ -1579,6 +1620,9 @@ export class Reclaimer {
       refuseUnderSimulation("dropping a materialized table");
       const { environment, environmentId, packageName, physicalTableName } =
          request;
+      // Read over the network, so before the locks: checked under them
+      // against the registry as it then stands.
+      const manifests = await this.readRegisteredManifests(environment, site);
       const withRunLock =
          this.deps.withRunLock ??
          (<T>(
@@ -1613,6 +1657,11 @@ export class Reclaimer {
                   // A loaded copy's binding: read after the records, under the
                   // lock no run's start or commit passes.
                   await this.assertNotBound(request, site);
+                  await this.assertNoRegisteredManifest(
+                     request,
+                     site,
+                     manifests,
+                  );
                   return site.drop(evidence);
                }),
             ),
@@ -1627,6 +1676,7 @@ export class Reclaimer {
     */
    private async assertDroppable(
       request: {
+         environment: MaterializationEnvironment;
          environmentId: string;
          packageName: string;
          physicalTableName: string;
@@ -1636,6 +1686,7 @@ export class Reclaimer {
       runs: Materialization[],
    ): Promise<DropEvidence> {
       const {
+         environment,
          environmentId,
          packageName,
          physicalTableName,
@@ -1657,27 +1708,34 @@ export class Reclaimer {
             `Materialization ${materializationId} not found for package ${packageName}`,
          );
       }
-      const inUse = (why: string) =>
-         new MaterializedTableDropRefusedError(
+      const inUse = (why: string, run: Materialization) => {
+         const versionId = run.version ?? undefined;
+         return new MaterializedTableDropRefusedError(
             "TABLE_IN_USE",
             `Table ${site.where} is not dropped (TABLE_IN_USE): ${why}. ` +
                `Delete or replace that run first.`,
+            {
+               packageName,
+               ...(versionId !== undefined ? { versionId } : {}),
+               loaded: isLoadedCopy(environment, packageName, versionId),
+               via: "run",
+            },
          );
+      };
       const atSite = (e: { physicalTableName: string } & ManifestEntryPlace) =>
-         !!e.physicalTableName &&
-         (site.place?.(e) ?? true) &&
-         site.names(e.physicalTableName);
+         namesAtSite(site, e);
       const entriesOf = (m: Materialization) =>
          Object.values(m.manifest?.entries ?? {});
+      const versionRows = (
+         await this.repository.listVersionsByEnvironment(environmentId)
+      ).filter((v) => v.packageName === packageName);
+      // The registered versions in service (not archived or deleted).
+      const unarchived = new Set(
+         versionRows.filter((v) => !v.archivedAt).map((v) => v.versionId),
+      );
       // The versions whose runs hold the table, when an archived or deleted
       // version's do not. A run of no version is the package's own, and holds.
-      const loaded = site.archivedRunsHold
-         ? undefined
-         : new Set(
-              (await this.repository.listVersionsByEnvironment(environmentId))
-                 .filter((v) => v.packageName === packageName && !v.archivedAt)
-                 .map((v) => v.versionId),
-           );
+      const loaded = site.archivedRunsHold ? undefined : unarchived;
       const holding = runs.find(
          (m) =>
             m.id !== materializationId &&
@@ -1691,6 +1749,38 @@ export class Reclaimer {
          throw inUse(
             `committed run ${holding.id} of the package names a table ` +
                `'${physicalTableName}'`,
+            holding,
+         );
+      }
+      // Whatever version ran it, a run holds the table while a registered
+      // reader would serve it as its newest run, loaded or not: a version
+      // binds its newest serving run from the store when it next loads, and
+      // a `scope: package` version reads an archived version's runs. The
+      // readers come from the registry, not the runs: an unarchived version
+      // with no run of its own still reads the package's.
+      for (const reader of registeredReadersOf(versionRows, unarchived)) {
+         const served = newestServingRun(runs, reader);
+         if (
+            !served ||
+            served.id === materializationId ||
+            !entriesOf(served).some(atSite)
+         ) {
+            continue;
+         }
+         const { versionId } = reader;
+         throw new MaterializedTableDropRefusedError(
+            "TABLE_IN_USE",
+            `Table ${site.where} is not dropped (TABLE_IN_USE): ` +
+               `${versionId !== undefined ? `version ${versionId} of the package` : "the package"} ` +
+               `serves run ${served.id}, which names it, as its newest run ` +
+               `(${isLoadedCopy(environment, packageName, versionId) ? "loaded" : "not loaded"}). ` +
+               `Archive or delete that version, or build it again, first.`,
+            {
+               packageName,
+               ...(versionId !== undefined ? { versionId } : {}),
+               loaded: isLoadedCopy(environment, packageName, versionId),
+               via: "run",
+            },
          );
       }
       if (
@@ -1703,6 +1793,7 @@ export class Reclaimer {
          throw inUse(
             `run ${named.id} is the newest run the package or one of its ` +
                `versions serves from`,
+            named,
          );
       }
       // A build's staging or backup copy goes with its table (its leftovers),
@@ -1775,6 +1866,7 @@ export class Reclaimer {
             `Table ${site.where}`,
             unknown.label,
             unknown.kind,
+            boundHolder(unknown),
          );
       }
       const bound = copies.find((c) => c.names!.some(site.names));
@@ -1784,6 +1876,198 @@ export class Reclaimer {
             `Table ${site.where} is not dropped (TABLE_IN_USE): ${bound.label} ` +
                `is bound to it and may be serving it. Rebind it (build ` +
                `again, or delete the run it serves) first.`,
+            boundHolder(bound),
+         );
+      }
+   }
+
+   /**
+    * Guard 4's reads, made before {@link dropRecordedTable} takes its locks,
+    * since they go over the network: the current bytes of every registered
+    * manifest that holds a table at the site ({@link holdingManifests}),
+    * loaded or not, since they are what the next load or rebind binds. Read
+    * in parallel, each location once. A read that fails is kept as its
+    * error, which refuses the drop.
+    */
+   private async readRegisteredManifests(
+      environment: MaterializationEnvironment,
+      site: DropSite,
+   ): Promise<RegisteredManifestsRead> {
+      const port = environment as Partial<MaterializationEnvironment>;
+      if (
+         typeof port.registeredManifests !== "function" ||
+         typeof port.readRegisteredManifest !== "function"
+      ) {
+         return { unknown: true };
+      }
+      const readManifest = port.readRegisteredManifest.bind(environment);
+      let holders: RegisteredManifest[];
+      try {
+         holders = holdingManifests(
+            await port.registeredManifests.call(environment),
+            site,
+         );
+      } catch {
+         // Listed again under the locks, where a failure refuses the drop.
+         return { read: [] };
+      }
+      // Each location once, at most REGISTERED_MANIFEST_READS at a time.
+      type Fetched = Awaited<ReturnType<typeof readManifest>>;
+      const locations = [
+         ...new Set(
+            holders
+               .filter((h) => h.unreadable === undefined)
+               .map((h) => h.manifestLocation),
+         ),
+      ];
+      const fetched = new Map<
+         string,
+         { manifest: Fetched } | { error: unknown }
+      >();
+      let next = 0;
+      await Promise.all(
+         Array.from(
+            { length: Math.min(REGISTERED_MANIFEST_READS, locations.length) },
+            async () => {
+               while (next < locations.length) {
+                  const location = locations[next++];
+                  try {
+                     fetched.set(location, {
+                        manifest: await readManifest(location),
+                     });
+                  } catch (error) {
+                     fetched.set(location, { error });
+                  }
+               }
+            },
+         ),
+      );
+      const read = holders.map((holder): RegisteredManifestRead => {
+         if (holder.unreadable !== undefined) {
+            return { holder, error: holder.unreadable };
+         }
+         const result = fetched.get(holder.manifestLocation)!;
+         if ("error" in result) {
+            return {
+               holder,
+               error: errMessage(result.error),
+               // Nothing usable is there: a retry fails the same way.
+               permanent: result.error instanceof ManifestUnusableError,
+            };
+         }
+         {
+            const { tableNameManifest, extractEntries } = result.manifest;
+            return {
+               holder,
+               entries: [
+                  ...Object.values(tableNameManifest).map((e) => ({
+                     physicalTableName: e.tableName,
+                     connectionName: e.connectionName,
+                  })),
+                  ...Object.values(extractEntries).map((e) => ({
+                     physicalTableName: e.physicalTableName,
+                     connectionName: e.connectionName,
+                     storageDestinationName: entryDestination(e),
+                  })),
+               ],
+            };
+         }
+      });
+      return { read };
+   }
+
+   /**
+    * Guard 4 of {@link dropRecordedTable}, under its locks: no registered
+    * manifest that holds a table at the site, of any package in the
+    * environment, names the table, as its bytes read before the locks
+    * (`before`). The registry is listed again first: a manifest placed,
+    * rebound, archived or unarchived since those reads refuses the drop, as
+    * does a manifest that could not be read, or an environment that cannot
+    * list them. A bind that arrives after this check is the host's to order
+    * (it serializes its placements and drops for a package).
+    */
+   private async assertNoRegisteredManifest(
+      request: { environment: MaterializationEnvironment },
+      site: DropSite,
+      before: RegisteredManifestsRead,
+   ): Promise<void> {
+      const refuse = (why: string, holder?: RegisteredManifest) =>
+         new MaterializedTableDropRefusedError(
+            "TABLE_IN_USE",
+            `Table ${site.where} is not dropped (TABLE_IN_USE): ${why}`,
+            holder ? manifestHolder(holder) : undefined,
+         );
+      if (before.unknown) {
+         throw refuse(
+            "this server cannot list the build manifests its registered " +
+               "versions bind (its environment does not implement " +
+               "registeredManifests), so one may name it.",
+         );
+      }
+      let now: RegisteredManifest[];
+      try {
+         now = holdingManifests(
+            await request.environment.registeredManifests(),
+            site,
+         );
+      } catch (error) {
+         throw refuse(
+            `the build manifests registered on this server could not be ` +
+               `listed (${errMessage(error)}), so one may name it. Retry.`,
+         );
+      }
+      const read = new Set(before.read.map((r) => manifestKey(r.holder)));
+      const listed = new Set(now.map(manifestKey));
+      const moved =
+         now.find((m) => !read.has(manifestKey(m))) ??
+         before.read
+            .map((r) => r.holder)
+            .find((m) => !listed.has(manifestKey(m)));
+      if (moved) {
+         throw refuse(
+            `the manifest of ${manifestLabel(moved)} changed while the drop ` +
+               `was checked, so the one it binds now may name it. Retry the ` +
+               `drop.`,
+            moved,
+         );
+      }
+      for (const { holder, entries } of before.read) {
+         if (!entries?.some((e) => namesAtSite(site, e))) continue;
+         // An archived version's manifest still holds a connection's table
+         // (archivedRunsHold), so archiving clears only a destination's.
+         const fix =
+            holder.versionId === undefined
+               ? "Bind the package to a manifest without it, or delete the package, first."
+               : site.archivedRunsHold
+                 ? "Delete that version, or bind a manifest without it, first."
+                 : "Archive or delete that version, or bind a manifest without it, first.";
+         throw refuse(
+            `${manifestLabel(holder)} is registered on this server ` +
+               `(${holder.loaded ? "loaded" : "not loaded"}) and its ` +
+               `manifest names it. ${fix}`,
+            holder,
+         );
+      }
+      const unread = before.read.find((r) => r.error !== undefined);
+      if (unread?.permanent) {
+         // Not there, or not a manifest: a retry fails the same way.
+         const fix =
+            unread.holder.versionId === undefined
+               ? "Bind the package to a manifest that can be read, or delete the package, first."
+               : site.archivedRunsHold
+                 ? "Bind that version to a manifest that can be read, or delete it, first."
+                 : "Bind that version to a manifest that can be read, or archive or delete it, first.";
+         throw refuse(
+            `the manifest of ${manifestLabel(unread.holder)} cannot be ` +
+               `used (${unread.error}), so it may name it. ${fix}`,
+            unread.holder,
+         );
+      }
+      if (unread) {
+         throw refuse(
+            `the manifest of ${manifestLabel(unread.holder)} could not be ` +
+               `read (${unread.error}), so it may name it. Retry.`,
+            unread.holder,
          );
       }
    }
@@ -1885,6 +2169,7 @@ export class Reclaimer {
       for (const pkg of environment.getLoadedPackages()) {
          copies.push({
             label: `package '${pkg.getPackageName()}'`,
+            packageName: pkg.getPackageName(),
             names: names(pkg),
          });
       }
@@ -1897,6 +2182,8 @@ export class Reclaimer {
          if (!pkg) continue;
          copies.push({
             label: `version ${row.versionId} of package '${row.packageName}'`,
+            packageName: row.packageName,
+            versionId: row.versionId,
             names: names(pkg),
          });
       }
@@ -3419,6 +3706,9 @@ export class Reclaimer {
 /** A loaded copy of a package, and the tables it is bound to: undefined when it cannot say. */
 interface LoadedCopy {
    label: string;
+   packageName: string;
+   /** Absent for the package's unversioned slot. */
+   versionId?: string;
    names: string[] | undefined;
 }
 
@@ -3502,11 +3792,119 @@ function unknownBindings(
    table: string,
    label: string,
    method: string,
+   heldBy?: TableHeldBy,
 ): MaterializedTableDropRefusedError {
    return new MaterializedTableDropRefusedError(
       "TABLE_IN_USE",
       `${table} is not dropped (TABLE_IN_USE): ${label} cannot say which ` +
          `tables it is bound to (its host does not implement ${method}), so ` +
          `it may be serving it.`,
+      heldBy,
    );
+}
+
+/** A loaded copy, as the holder a `TABLE_IN_USE` names. */
+function boundHolder(copy: LoadedCopy): TableHeldBy {
+   return {
+      packageName: copy.packageName,
+      ...(copy.versionId !== undefined ? { versionId: copy.versionId } : {}),
+      loaded: true,
+      via: "binding",
+   };
+}
+
+/**
+ * Whether a copy of the package's version `versionId` (its unversioned slot
+ * when absent) is in memory now. Never loads anything.
+ */
+function isLoadedCopy(
+   environment: MaterializationEnvironment,
+   packageName: string,
+   versionId: string | undefined,
+): boolean {
+   const port = environment as Partial<MaterializationEnvironment>;
+   if (versionId !== undefined) {
+      return (
+         typeof port.peekVersion === "function" &&
+         port.peekVersion.call(environment, packageName, versionId) !==
+            undefined
+      );
+   }
+   return (
+      typeof port.getLoadedPackages === "function" &&
+      port.getLoadedPackages
+         .call(environment)
+         .some((pkg) => pkg.getPackageName() === packageName)
+   );
+}
+
+/** Whether an entry names a table the drop's site may be. */
+function namesAtSite(
+   site: Pick<DropSite, "place" | "names">,
+   e: { physicalTableName?: string | null } & ManifestEntryPlace,
+): boolean {
+   return (
+      !!e.physicalTableName &&
+      (site.place?.(e) ?? true) &&
+      site.names(e.physicalTableName)
+   );
+}
+
+/** A registered manifest a drop read before its locks: its entries, or why it could not be read. */
+interface RegisteredManifestRead {
+   holder: RegisteredManifest;
+   entries?: ({ physicalTableName: string } & ManifestEntryPlace)[];
+   error?: string;
+   /** The location holds no usable manifest (`ManifestUnusableError`): a retry fails the same way. */
+   permanent?: boolean;
+}
+
+/** How many registered manifests one drop reads at a time. */
+const REGISTERED_MANIFEST_READS = 8;
+
+/**
+ * What {@link Reclaimer.dropRecordedTable} read of the registered manifests
+ * before its locks; `unknown` when the environment cannot list them.
+ */
+type RegisteredManifestsRead =
+   | { unknown: true }
+   | { unknown?: false; read: RegisteredManifestRead[] };
+
+/**
+ * The registered manifests that hold a table at the site: every one, but an
+ * archived version's only where the site's archived runs hold
+ * (`archivedRunsHold`), so manifests hold as runs do.
+ */
+function holdingManifests(
+   all: readonly RegisteredManifest[],
+   site: Pick<DropSite, "archivedRunsHold">,
+): RegisteredManifest[] {
+   return all.filter((m) => site.archivedRunsHold || !m.archived);
+}
+
+/** One registered manifest's identity, to tell the set read before the locks from the one under them. */
+function manifestKey(m: RegisteredManifest): string {
+   return JSON.stringify([
+      m.packageName,
+      m.versionId ?? null,
+      m.manifestLocation,
+      m.unreadable ?? null,
+   ]);
+}
+
+/** A registered manifest, as a refusal names it. */
+function manifestLabel(m: RegisteredManifest): string {
+   return m.versionId !== undefined
+      ? `version ${m.versionId} of package '${m.packageName}'`
+      : `package '${m.packageName}'`;
+}
+
+/** A registered manifest, as the holder a `TABLE_IN_USE` names. */
+function manifestHolder(m: RegisteredManifest): TableHeldBy {
+   return {
+      packageName: m.packageName,
+      ...(m.versionId !== undefined ? { versionId: m.versionId } : {}),
+      loaded: m.loaded,
+      via: "manifest",
+   };
 }

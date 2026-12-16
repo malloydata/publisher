@@ -24,7 +24,10 @@
  */
 
 import { freshnessWindowSeconds } from "../../service/materialization/domain/freshness";
-import { CronEvaluator } from "../../service/materialization";
+import {
+   CronEvaluator,
+   resolveIndexFreshness,
+} from "../../service/materialization";
 
 /** How often an undeclared live-source index re-reads its values. */
 export const UNDECLARED_LIVE_INDEX_REFRESH_SECONDS = 24 * 60 * 60;
@@ -58,21 +61,33 @@ function secondsOf(window: string | null | undefined): number | undefined {
 
 /**
  * A live-source dimension's refresh rule: its own window, else the
- * package's, else the package schedule, else the 24-hour default.
+ * package's, else the package schedule, else the 24-hour default. The order
+ * is `resolveIndexFreshness`'s, the one home of the index rule the freshness
+ * checks read too; a window that does not parse, or a cron that is not
+ * valid, is passed over here.
  */
 export function valueRefreshOf(
    ownWindow: string | undefined,
    pkg: PackageRefresh,
 ): ValueRefresh {
-   const own = secondsOf(ownWindow);
-   if (own !== undefined)
-      return { kind: "window", seconds: own, origin: "index" };
-   const fromPackage = secondsOf(pkg.window);
-   if (fromPackage !== undefined) {
-      return { kind: "window", seconds: fromPackage, origin: "package" };
+   const resolved = resolveIndexFreshness({
+      stored: false,
+      ...(secondsOf(ownWindow) !== undefined ? { window: ownWindow } : {}),
+      ...(secondsOf(pkg.window) !== undefined && pkg.window
+         ? { packageWindow: pkg.window }
+         : {}),
+      schedule:
+         pkg.schedule && cron.isValid(pkg.schedule) ? pkg.schedule : null,
+   });
+   if (resolved && "window" in resolved) {
+      return {
+         kind: "window",
+         seconds: secondsOf(resolved.window)!,
+         origin: resolved.origin,
+      };
    }
-   if (pkg.schedule && cron.isValid(pkg.schedule)) {
-      return { kind: "schedule", cron: pkg.schedule };
+   if (resolved && "schedule" in resolved) {
+      return { kind: "schedule", cron: resolved.schedule };
    }
    return {
       kind: "window",
