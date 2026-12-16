@@ -436,6 +436,10 @@ function maxBelowWindow(ctx: CheckContext): FreshnessCheckFinding[] {
          });
          continue;
       }
+      // A follower that declares no max of its own holds its base's max
+      // against its base's window: the base's own finding (or its route's
+      // `*-invalid`) already reports that pair.
+      if (facts.follows[id] && own?.max === undefined) continue;
       const from = facts.follows[id]
          ? "the window of the stored table it follows"
          : `the package default window in ${PACKAGE_FILE}`;
@@ -459,8 +463,12 @@ function maxBelowScheduleGap(ctx: CheckContext): FreshnessCheckFinding[] {
    const out: FreshnessCheckFinding[] = [];
    // 9. Under a schedule, `freshness.max` at least the longest gap.
    if (schedule !== null && ctx.scheduleGap) {
+      // A follower that declares no max of its own holds its base's, which
+      // the base's own finding reports.
       const maxes = Object.entries(sources).filter(
-         ([, e]) => e.freshnessMaxSeconds !== undefined,
+         ([id, e]) =>
+            e.freshnessMaxSeconds !== undefined &&
+            !(facts.follows[id] && facts.declared[id]?.max === undefined),
       );
       if (maxes.length > 0) {
          // Scanning stops once a gap exceeds every declared max.

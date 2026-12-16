@@ -602,6 +602,25 @@ source: persisted is ${ROWS} -> { select: * } extend {
       expect(warnings(pkg, KEY_ON_FOLLOWER)).toHaveLength(1);
    });
 
+   it("reports a stored base's max once: a rollup that follows it and declares nothing is not warned again", async () => {
+      const pkg = await load(
+         `${HEAD}
+#(materialize) freshness.max="2h"
+source: persisted is ${ROWS} -> { select: * } extend {
+  #(rollup) grain=["category"]
+  measure: total is amount.sum()
+}
+`,
+         { freshness: { window: "24h" } },
+      );
+      // The rollup is held to the same 24h window and 2h bound, which it
+      // takes from its base and does not declare.
+      expect(rollupOf(pkg, "persisted")?.freshnessMaxSeconds).toBe(2 * 3600);
+      const found = warnings(pkg, MAX_BELOW_WINDOW);
+      expect(found).toHaveLength(1);
+      expect(found[0]?.subject).toBe("persisted");
+   });
+
    it("does not warn a max at or above the default", async () => {
       const pkg = await load(
          `${HEAD}
@@ -698,6 +717,23 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
          schedule: "0 0 * * 0",
       });
       expect(warnings(pkg, MAX_BELOW_GAP)).toEqual([]);
+   });
+
+   it("reports a stored base's max once: a rollup that follows it and declares nothing is not warned again", async () => {
+      const pkg = await load(
+         `${HEAD}
+#(materialize) freshness.max="1d"
+source: persisted is ${ROWS} -> { select: * } extend {
+  #(rollup) grain=["category"]
+  measure: total is amount.sum()
+}
+`,
+         { scope: "version", schedule: "0 0 * * 0" },
+      );
+      expect(rollupOf(pkg, "persisted")?.freshnessMaxSeconds).toBe(86_400);
+      const found = warnings(pkg, MAX_BELOW_GAP);
+      expect(found).toHaveLength(1);
+      expect(found[0]?.subject).toBe("persisted");
    });
 
    it("warns a max shorter than the gap of a schedule that fires more than once a day", async () => {
