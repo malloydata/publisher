@@ -60,6 +60,22 @@ const read = (tables: string[], connection: Connection, refresh: boolean) =>
    });
 
 describe("R-13: reading the upstream tables' column types", () => {
+   it("never reads an extract's address, which no build writes, whatever the catalog holds", async () => {
+      // A table of that name exists here: it is still not read, so a source
+      // over it is refused upstream_unread rather than folded as read.
+      await duckdb.runSQL(
+         "CREATE TABLE orders__x0123456789abcdef AS SELECT 1 AS n",
+      );
+      expect(
+         (await read(["orders__x0123456789abcdef"], duckdb, true))[
+            key("orders__x0123456789abcdef")
+         ],
+      ).toEqual({
+         unread: "not_read",
+         detail: "an extract's address, which no build writes",
+      });
+   });
+
    it("reads each column's native type, precision and scale included", async () => {
       const readings = await read(["t_dec"], duckdb, true);
       expect(readings[key("t_dec")]).toEqual({

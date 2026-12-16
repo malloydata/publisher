@@ -32,6 +32,7 @@ import { logger } from "../../../logger";
 import { redactSecrets } from "../../../redaction";
 import { isDuckDBRelationMissing } from "../../../relation_errors";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
+import { namesExtractAddress } from "../domain/extract_generation";
 import { isFailedRead } from "../domain/types";
 import {
    type UpstreamSchemaReading,
@@ -155,6 +156,17 @@ export async function readUpstreamSchemas(args: {
    const toRead: { key: string; table: UpstreamTable; cached: string }[] = [];
    for (const table of args.tables) {
       const key = upstreamTableKey(table);
+      // An extract's address is never read: no build writes it (a reader
+      // reads the extract's bound generation), so whatever the catalog says
+      // of it, it has no columns to fold, and a source over it is refused
+      // (`upstream_unread`) and answered from the extract it reads.
+      if (namesExtractAddress(table.table)) {
+         out[key] = {
+            unread: "not_read",
+            detail: "an extract's address, which no build writes",
+         };
+         continue;
+      }
       if (!connections.get(table.connectionName)) {
          const failure = connectionFailures.get(table.connectionName);
          out[key] = {
