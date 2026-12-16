@@ -29,6 +29,7 @@ import {
    Version,
 } from "../../storage/DatabaseInterface";
 import { compareSemver, isSemver, versionSpellingKey } from "./semver";
+import { isVersionFault } from "./load_fault";
 import { VersionCache, VersionEvictedDuringLoadError } from "./version_cache";
 import { StagedVersion, VersionStore } from "./version_store";
 import { readPackageManifest } from "../package_manifest";
@@ -157,6 +158,11 @@ export interface VersionHost<P> {
    hostMarked?(loaded: P): boolean;
    /** A version became served; `isLatest` says whether it is `latest`. */
    onVersionLoaded?(packageName: string, loaded: P, isLatest: boolean): void;
+   /**
+    * A copy of a version was cached, the moment it was: what failed for the
+    * version before that copy loaded is over.
+    */
+   onVersionCached?(packageName: string, versionId: string, loaded: P): void;
    /**
     * A write to the package's version rows or its `latest` settled (or
     * failed). Awaited before the write returns, so what the host reads then
@@ -429,6 +435,7 @@ export class VersionService<P = unknown> {
             this.loadFromRegistry(packageName, versionId),
          release: (packageName, versionId, loaded) =>
             this.requireHost().releaseVersion(packageName, versionId, loaded),
+         isVersionFault,
          // After the cache has kept it: a load an evict overtook is released
          // instead, and must not report itself served.
          loaded: (packageName, versionId, loaded) =>
@@ -442,6 +449,7 @@ export class VersionService<P = unknown> {
       versionId: string,
       loaded: P,
    ): void {
+      this.host?.onVersionCached?.(packageName, versionId, loaded);
       void this.latestOf(packageName).then(
          (latest) => {
             // Still the one served: an archive or a delete may have
@@ -745,6 +753,16 @@ export class VersionService<P = unknown> {
       );
    }
 
+   /**
+    * When a publish of this version, in flight now, named it (see
+    * publishingVersions); undefined when none is.
+    */
+   publishingSince(packageName: string, versionId: string): number | undefined {
+      return this.versionsPublishing.get(
+         publishingKeyOf(packageName, versionId),
+      )?.since;
+   }
+
    /** Publish a staged version; the stage is consumed. */
    private async publishStagedVersion(
       staged: StagedVersion,
@@ -760,12 +778,13 @@ export class VersionService<P = unknown> {
          packageName,
          (this.publishesInFlight.get(packageName) ?? 0) + 1,
       );
-      const publishingKey = `${packageName}@${staged.versionId}`;
+      const publishingKey = publishingKeyOf(packageName, staged.versionId);
       const publishing = this.versionsPublishing.get(publishingKey);
       this.versionsPublishing.set(publishingKey, {
          packageName,
          versionId: staged.versionId,
          count: (publishing?.count ?? 0) + 1,
+         since: publishing?.since ?? Date.now(),
       });
       try {
          await this.refuseWatchMounted(packageName);
@@ -1634,6 +1653,7 @@ export class VersionService<P = unknown> {
             // Again after the row: a load that read it before is overtaken by
             // this evict and released, and one that reads it now finds none.
             this.cache.evict(packageName, versionId);
+            this.cache.forgetNotLoaded(packageName, versionId);
             this.restoreFailedAt.delete(
                `${packageName}@${versionId}@${current.contentHash}`,
             );
@@ -1792,7 +1812,7 @@ export class VersionService<P = unknown> {
    /** The same publishes by `package@version` (see publishingVersions). */
    private readonly versionsPublishing = new Map<
       string,
-      { packageName: string; versionId: string; count: number }
+      { packageName: string; versionId: string; count: number; since: number }
    >();
    /** Packages whose last version was deleted while a publish of them ran. */
    private readonly packagesToRemove = new Set<string>();
@@ -1876,6 +1896,10 @@ export class VersionService<P = unknown> {
             : undefined;
       const restoreContractLocation = recorded?.restore;
       const resident = this.cache.peek(packageName, versionId);
+      // Why it is not loaded before this bind: a load against a proposed
+      // contract location that is then rolled back says nothing about the
+      // version, so the rollback puts this back.
+      const causeBefore = this.cache.notLoadedCause(packageName, versionId);
       // Read with the copy: a delete, an archive or a memory unload while
       // the bind loads a copy in its place bumps it (replaceCopy).
       const generation = this.cache.generationOf(packageName, versionId);
@@ -2064,13 +2088,20 @@ export class VersionService<P = unknown> {
             resident === undefined ||
             residentLeft ||
             this.cache.peek(packageName, versionId) !== resident;
-         if (
+         const evictLoadedHere =
             loadedHere &&
             loaded !== undefined &&
-            restoreContractLocation !== undefined
+            restoreContractLocation !== undefined;
+         if (evictLoadedHere) this.cache.evict(packageName, versionId);
+         if (restoreContractLocation !== undefined) {
+            this.cache.restoreNotLoaded(packageName, versionId, causeBefore);
+         }
+         if (
+            !evictLoadedHere &&
+            written &&
+            loadedHere &&
+            loaded !== undefined
          ) {
-            this.cache.evict(packageName, versionId);
-         } else if (written && loadedHere && loaded !== undefined) {
             await host
                .bindVersionManifest(loaded, current.manifestPath, {
                   withoutFetch: true,
@@ -2440,6 +2471,7 @@ export class VersionService<P = unknown> {
       const failedAt = this.restoreFailedAt.get(failureKey);
       const missing = new VersionFilesMissingError(
          `The files of version ${versionId} of package ${packageName} are missing and could not be fetched again from where it was published.`,
+         true,
       );
       if (
          failedAt !== undefined &&
@@ -2496,6 +2528,10 @@ export class VersionService<P = unknown> {
    /** Put a version compiled by its publish into the cache. */
    private adopt(packageName: string, versionId: string, loaded: P): void {
       this.cache.put(packageName, versionId, loaded);
+      // Cached, unless a copy already was (put released this one).
+      if (this.cache.peek(packageName, versionId) === loaded) {
+         this.host?.onVersionCached?.(packageName, versionId, loaded);
+      }
    }
 
    private requireHost(): VersionHost<P> {
@@ -2584,4 +2620,9 @@ function loadTimeoutOf(error: unknown): PackageLoadTimeoutError | undefined {
       if (current instanceof PackageLoadTimeoutError) return current;
    }
    return undefined;
+}
+
+/** A publish in flight's key in {@link VersionService} (`package@version`). */
+function publishingKeyOf(packageName: string, versionId: string): string {
+   return `${packageName}@${versionId}`;
 }
