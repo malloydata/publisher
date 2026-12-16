@@ -1329,6 +1329,11 @@ A `materializationSummary` is `{ mode, counts, items }`. `counts` has `bound`, `
 | `message`     | The verdict's or the failure's sentence.                                                                                                                                                                                                      |
 | `fixes`       | The verdict's fixes.                                                                                                                                                                                                                          |
 | `facts`       | `{ fact, value, basis }`: `table` and `builtAt` of a bound table, `basis: exact`.                                                                                                                                                             |
+| `freshnessWindow` | The planned table's freshness window, as declared. Absent with none. |
+| `freshnessOrigin` | Where the window came from: `table` (its own declaration) or `package` (the package default). |
+| `freshnessState` | The bound table's state now: `fresh`, `stale` or `expired` ([freshness](freshness.md)). Absent while nothing is bound. |
+| `nextDueAt` | When its next refresh is due: under the package schedule, the first fire after it was last built (a missed fire stays past due until a run builds it); else when its data's age reaches its window (in the past when it is due now). Absent with no window and no schedule (built once), or with a schedule this server does not arm: the scheduler off, a host owning the binding, or a policy that disarms it. |
+| `lastSkipReason` | Why this server's last run skipped its due refresh: `inputs_unchanged`, a table built only from the package's own stored tables, none of which had new data. Cleared once a run builds it; kept in memory. |
 
 The `/status` digest, `materializationDigest` on each loaded package's entry, is `{ mode, counts,
 hiddenNotServed, notServed }`. `counts` covers every item. `notServed` lists each item that is not
@@ -1344,11 +1349,10 @@ and the recorded failures stand.
 
 ## Freshness: a window and a fallback
 
-> **Planned (freshness design v1).** This section describes 0.25.0. The approved design changes
-> several of these rules: the model file's `##` layer goes, a table takes only its own declaration
-> or the package default, sources sharing a table must agree rather than fold, a reader with a
-> shorter window than the stored table it reads fails the load, and a rollup over a stored table
-> follows that table. None of it is built. See
+> **Freshness design v1.** 0.26.0 builds its declaration half: the model file's `##` layer goes,
+> a table takes only its own declaration or the package default, sources sharing a table no
+> longer fold, a rollup over a stored table follows that table, and the new rules warn (from
+> 0.27.0 they fail the load). This section describes that, and notes what 0.25.0 did. See
 > [freshness §3](freshness.md#3-planned-freshness-design-v1) for the design and
 > [§4](freshness.md#4-0250-as-built-vs-v1) for each difference.
 
@@ -1371,10 +1375,12 @@ answer, so past its bound its readers are refused.
   (the start of the run that built it), not from when the build finished. Age equal to the window is
   still fresh.
 - **`freshness.max`** is the table's bound: past it the table loses its binding. The declaration
-  owns it, for every kind, read from the source's own declaration only (never inherited from the
-  model file or the package); a table several sources share takes the narrowest bound, counting
-  twice the window of a source that declares no max. With no `freshness.max`, the bound is twice
-  the declared window. No manifest entry changes it. One shorter than the window fails the load.
+  owns it, for every kind, read from the table's own declaration only (never from the package),
+  except that a rollup over a stored base that writes no `freshness.max` takes that base table's
+  bound. Otherwise, with no `freshness.max`, the bound is twice the window. No manifest entry
+  changes it. One shorter than a window the same declaration writes fails the load; one shorter
+  than a window the table takes from the package default or a stored base, or a rollup's own window
+  longer than the bound it takes from its base, warns `freshness-max-below-window`.
 - **Within the bound** the table serves, whatever its fallback: past its window it is marked
   `stale: true` on the path report's `servedBy` and in the access record. A table with no window
   and no `freshness.max` never expires.
@@ -1415,35 +1421,25 @@ that table within its bound: a rebuild over the changed upstream fails, and the 
 serving ([inputs §5](inputs.md#5-serving-and-refusal)). Before 0.25.0 such a table was withdrawn
 and its source answered live (`upstream_altered`, `upstream_unread`).
 
-Each key but `freshness.max` resolves on its own, most specific first: the source's own declaration, then the model
-file's (`## freshness.window="…"`, or inside `## materialization { … }`), then `materialization.freshness`
-in `publisher.json`. A rollup's own declaration comes first, then its base's own, so a rollup and
-its base go stale together unless the rollup says otherwise (see
+A table's freshness is its own declaration, else `materialization.freshness` in
+`publisher.json`, per key; `freshness.max` is the declaration's alone. Nothing else is consulted
+(since 0.26.0, [freshness v1](freshness.md#22-where-a-window-comes-from)): a model file's
+`## freshness` (or `## materialization.freshness`) is no longer read, and warns
+`freshness-key-unknown`. A rollup over a stored base follows that base's table for every key it
+does not write; one over a live source takes its own keys, else the package default (see
 [preaggregation.md](preaggregation.md#freshness)).
 
-**One table, the narrowest window of every source it serves.** Several sources can read one table:
-two that build the same SQL into it (two rollups of bases with the same SQL among them), or an extension (or a parameter application) that only inherits
-its base's `#(materialize)` (or `#@ persist`), which has no table of its own and is served through its base's. The table
-takes the narrowest window and the narrowest bound among them (each source's own `freshness.max`,
-or twice its own window when it declares none), and the strictest
-fallback: `refuse` when any one of them refuses live (`refuse`, or the retired `stale_ok`, which
-is stamped `refuse`), and `live` otherwise (since 0.25.0, decided 2026-12-12; before, `refuse`
-held only when every source said so). So no source is served past its own window or bound, and
-one source's `refuse` refuses for every source the table serves when no stored table of it
-serves. An extension's own `#@ freshness.window="1h"` over a base declaring `24h` makes the base's
-table a 1h table, and its `freshness.fallback` applies to that table too where it is the stricter one. The base's entry in the
-build plan carries that folded declaration, as does every planned source's entry at one address, so a control plane stamping its manifest from the plan,
-a standalone run stamping its own, and the serve path reading what was stamped all agree. An
-extension that opts out (`#@ -persist`) is not served through the table and folds nothing.
-
-The same holds for an extension served through a `#(materialize)` table (one that owns no table of
-its own): its freshness folds into the table's by the same rule, resolved by the same layers, with
-its base's `#(materialize)` declaration standing where a `#@` chain would carry its base's: its own
-(and inherited) `#@ freshness`, then its base's `#(materialize) freshness.*`, then its model file's
-`##` layer, then the package's. An invalid `#@ freshness` value on it fails the publish and the
-load (`persist-invalid`). So over a base declaring `refuse`, an extension that writes no
-freshness of its own keeps `refuse`, and its own `#@ freshness.fallback="live"` makes the expired
-table answer live.
+**One table, one freshness.** Several sources can read one table: two that build the same SQL
+into it, or an extension (or a parameter application) that only inherits its base's
+`#(materialize)` (or `#@ persist`), which has no table of its own and is served through its
+base's. An extension with no table of its own follows its base's table and that table's
+freshness. In 0.26.0 freshness keys it writes of its own still fold into that table, as before
+(the narrowest window and bound, and the strictest fallback, each completed by the package
+default), and warn `freshness-key-on-follower`; from 0.27.0 they fail the load. Sources that build
+the same SQL into one table must declare the same freshness, compared after resolution (`24h`
+equals `1d`); since 0.26.0 nothing folds them together. When they disagree, the package warns
+`freshness-shared-table-mismatch`, each keeps its own declaration in the build plan, and the table
+is held to the declaration of the source whose `sourceID` sorts first.
 
 **The declaration alone decides a table's freshness.** A run, standalone or a control plane's,
 stamps each entry of the manifest it commits with `dataAsOf` and nothing else about its
@@ -1480,13 +1476,14 @@ builds by.
 
 **One grammar, checked at load.** On every mechanism (`#(materialize)` on a source, a view or a
 named query, `#(rollup)`, and the v1 source annotations), a window that is not a whole
-number and a unit, a `freshness.max` that is not one or is shorter than the window, or a fallback
+number and a unit, a `freshness.max` that is not one or is shorter than the window the same
+declaration writes (one shorter than a window taken from the package default or a stored base
+warns `freshness-max-below-window` instead), or a fallback
 other than `live` or `refuse` (the retired `fail` included; the retired `stale_ok` loads with its
 warning), fails the load with the
 route's `-invalid` code (`materialize-invalid`, `rollup-invalid`, `persist-view-invalid`, `persist-query-invalid`, `persist-invalid`), and a key
 in the group other than `window`, `fallback` and `max` with its unknown-key code. The same rule holds
-everywhere else a window or a fallback is written: a model file's own `## freshness` or
-`## materialization.freshness` group fails with `materialize-invalid`; a source served through its
+everywhere else a window or a fallback is written: a source served through its
 base's table that writes its own `#@ freshness` group fails with `persist-invalid`; a `storage=`
 declaration's fallback fails on its route (`persist-invalid`, `materialize-invalid`) before it is
 rewritten into an extract; `materialization.freshness` in `publisher.json` fails the package's load,
@@ -1520,8 +1517,8 @@ Publisher enforces these rules identically at **publish** (strict — rejected),
 1. **`scope` is a single package-level mode** — `package` (default) or `version`. There is no per-source scope or per-source schedule; those are declared once for the package, not on individual materialized sources. Declaring it in both homes with different values is rejected: scope decides whether an artifact is version-owned, so an ambiguous intent is never guessed.
    - `package`: persisted artifacts are reused across the package's published versions while they satisfy freshness.
    - `version`: each artifact is owned by one published version.
-2. **A `schedule` cron requires `scope: version`.** A package-scoped lineage is reused across versions, so a single per-version cadence is meaningless.
-3. **`schedule` and `freshness` are mutually exclusive.** Declare either a `schedule` (the power tier) or a `freshness` policy (the objective tier), never both.
+2. **A `schedule` holds in either scope.** When the cron fires, everything the package builds is rebuilt, inputs first, except a table built only from the package's own stored tables, none of which has new data: that one is skipped, and rebuilt when one of them next advances ([freshness](freshness.md)). Before freshness design v1 a schedule required `scope: version`.
+3. **`schedule` and a freshness window are mutually exclusive.** Declare either a `schedule` or a `freshness.window` (on the package or on a source), never both. Under a schedule, `freshness.fallback` and `freshness.max` are allowed: `max` is optional and has no default, since there is no window to double.
 4. **`schedule` must be a valid 5-field UNIX cron** (`minute hour day-of-month month day-of-week`), evaluated in **UTC**. Extensions (`L`, `W`, `#`, `?`) are rejected, so a garbage cron can't pass publish and then silently never fire.
 
 `materialization.freshness` reads `window` and `fallback`. Any other key in it, `max` included, and
@@ -1533,7 +1530,10 @@ not read and not reported.
 > load, not only the publish. Any key under `materialization` other than `scope`, `schedule`,
 > `freshness` (with `window` and `fallback`) and the deprecated `queryMetadata` fails the load,
 > `freshness.max` with its own message pointing to the table's annotation. Under a schedule, a table built only from the package's stored tables is skipped when
-> none has new data. None of it is built; see [freshness §3](freshness.md#3-planned-freshness-design-v1).
+> none has new data. In 0.26.0 the schedule and key rules warn (`freshness-schedule-with-window`,
+> `materialization-key-unknown`, `freshness-key-unknown`), and a fallback beside a schedule is
+> allowed; the rest is not built; see [freshness §2](freshness.md#2-as-built) and
+> [§3](freshness.md#3-planned-freshness-design-v1).
 
 ## Build a materialization
 
@@ -1670,7 +1670,7 @@ In both lists `reason` is a code, never the failure's message (which could quote
 | `materialize_companion_failed`     | The generated `#(materialize)` companion did not plan or compile.                                                                                                                                      |
 | `persisted_view_companion_failed`  | The persisted-view companion did not plan or compile.                                                                                                                                                  |
 
-Two more codes say why a source has no content address, and tell a host to stop serving and binding whatever it holds at that address. `address_shared_across_connections`: a source on another connection compiles to the same address (or the same compiler key), which happens when connections share a digest, such as one `fingerprint`; no table at it is told apart by connection, so neither source is built or served. `upstream_address_shared_across_connections`: the source reads such a source, or shares a table with one, so it is neither built nor served either. Give each connection a fingerprint of its own and both are planned again.
+Two more codes say why a source has no content address, and tell a host to stop serving and binding whatever it holds at that address. `address_shared_across_connections`: a source on another connection compiles to the same address (or the same compiler key), which happens when connections share a digest, such as one `fingerprint`; no table at it is told apart by connection, so neither source is built or served. `upstream_address_shared_across_connections`: the source reads such a source, or shares a table with one, so it is neither built nor served either. Give each connection a fingerprint of its own and both are planned again. `upstream_check_incomplete`: this server had no free database session to read the catalog of a table the source reads (or that a source it reads reads), it waited and retried within the load's deadline, and it holds no earlier reading of that table. The check did not finish, which says nothing of the table, so the source is not refused (no `upstream_unread`); a host should keep what it holds. Publisher reads it again on its own timer (it re-checks a published version, and re-derives an unversioned package's plan) until a read plans it, and a run that plans the source re-derives the plan at once.
 
 So: retire an anchor whose source is absent from `sources` and `refusedSources` only when no `omittedSources` entry names the source and no `omittedFiles` entry names the file it is declared in. A plan from a Publisher that predates the fields carries neither; read their absence as "completeness unknown", not as empty. Both fields are on every surface that returns a build plan, `[]` when nothing was lost: `GET …/packages/{pkg}/build-plan`, the dry run (`POST …/packages?dryRun=true`) and the deprecated `Package.buildPlan`. A plan that could not be derived at all (a model that does not compile, an import cycle) still answers 409 `BUILD_PLAN_UNAVAILABLE` rather than a partial plan. A failure while planning one model file is contained to the leg that failed (the `#(materialize)` companion, persisted views and queries, rollups, or the `#@ persist` sources): that leg's sources in that file are reported here, and every other leg and file still plans. When the `#(materialize)` leg fails, the file's views and rollups are reported too, since they read its stored tables. A source in another file built over one the failed leg would have stored (a `#(materialize)` extension, a chained `#@ persist`) is refused `upstream_table_unusable`, never built over a table no build writes, and a `#@ persist` source whose declaring file's leg failed stays omitted even where another file imports it. An invalid annotation the failed leg read still fails the load.
 
@@ -1750,15 +1750,15 @@ The fix is to hold the ledger yourself, and the whole protocol is one sentence: 
 
 When `buildInstructions.ledger` is present — even empty — it _is_ the ledger for that run. The publisher reads every boundary from it, touches its local store on no path (not on a delta, not on a seed), and seeds any incremental source with no entry, which is what a first build looks like: an orchestrator that has stored nothing sends `ledger: []`. When the field is absent the publisher uses its own store, exactly as before, so nothing changes until you opt in — and you can start _storing_ the reported entries before you start sending them.
 
-Four keys beyond the documented fields say which build of a table a boundary describes. They are Publisher-owned and opaque: the publisher writes them, and a host returns them with the rest of the entry, never reading, rebuilding or editing them. `advancedBy` is the run that last changed the table: a delta or a rebuild; a run that applied nothing keeps the one before. `seededBy` and `advances` are the table's history since its last full rebuild: `seededBy` is the run of that rebuild (or, on a table rebuilt before these keys existed, the build its first recorded delta started from), and `advances` lists each delta since, oldest first, at most 8: the run whose build it started from, the run that applied it, and the lowest watermark it restated. A rebuild starts the history over, and a run that applied nothing keeps it. On an incremental extension table (built over its parent's table), `parent` names the build of the parent's table the boundary was reached over: the parent's `sourceEntityId`, its `advancedBy`, `seededBy`, `builtAt` and `coveredThrough` (with `coveredThroughType`) when the extension read it. The next refresh deltas when the parent's table is still that build, or was reached from exactly it by deltas alone, in that run or in earlier ones the parent's `advances` list; its delta then starts no later than the lowest of their starts. Otherwise it rebuilds in full (`upstream_generation_skipped`): the parent was rebuilt in full since, a record is missing, or the parent was refreshed more than 8 times since the extension last read it (logged, with the warning code `materialize-extension-generation-unproven`). Store and return them as written, like every other field. An entry without them still validates, but each incremental extension then rebuilds in full whenever its parent moved (`upstream_generation_skipped`, and the package warns when nothing names the parent build at all), because nothing proves it did not miss a parent refresh. In a call that refreshes the extension without its parent, the parent is not instructed, so its entry cannot go in `buildInstructions.ledger` (one there is still a 400). Send it instead as the `ledger` of the parent's `referenceManifest` entry: the parent's ledger entry exactly as Publisher reported it, whole. The parent's history is read from there first, then from the bound manifest's entry, then from this worker's own newest entry for the build the reference names by its `builtAt`; a worker with none of them rebuilds the extension in full, so a host that dispatches to interchangeable workers should always send it. A reference's `ledger` must name the reference's own table and source (the same `connectionName`, `physicalTableName`, `storageDestinationName` and `sourceEntityId`). One that does not, or whose own shape is malformed as above, is dropped with a logged warning (`reference_ledger_dropped`) and the request goes on as if it were absent: never a 400. Unknown keys on it are kept. A standalone run, which keeps no `parent` or history in its local store, reads them from each source's newest manifest entry. Like `coveredThrough`, these keys are trusted as returned: a host that edits them can make an extension skip a rebuild it needs.
+Four keys beyond the documented fields say which build of a table a boundary describes. They are Publisher-owned and opaque: the publisher writes them, and a host returns them with the rest of the entry, never reading, rebuilding or editing them. `advancedBy` is the run that last changed the table: a delta or a rebuild; a run that applied nothing keeps the one before. `seededBy` and `advances` are the table's history since its last full rebuild: `seededBy` is the run of that rebuild (or, on a table rebuilt before these keys existed, the build its first recorded delta started from), and `advances` lists each delta since, oldest first, at most 8: the run whose build it started from, the run that applied it, and the lowest watermark it restated. A rebuild starts the history over, and a run that applied nothing keeps it. On an incremental extension table (built over its parent's table), `parent` names the build of the parent's table the boundary was reached over: the parent's `sourceEntityId`, its `advancedBy`, `seededBy`, `builtAt` and `coveredThrough` (with `coveredThroughType`) when the extension read it. The next refresh deltas when the parent's table is still that build, or was reached from exactly it by deltas alone, in that run or in earlier ones the parent's `advances` list; its delta then starts no later than the lowest of their starts. Otherwise it rebuilds in full (`upstream_generation_skipped`): the parent was rebuilt in full since, a record is missing, or the parent was refreshed more than 8 times since the extension last read it (logged, with the warning code `materialize-extension-generation-unproven`). Store and return them as written, like every other field. An entry without them still validates, but each incremental extension then rebuilds in full whenever its parent moved (`upstream_generation_skipped`, and the package warns when nothing names the parent build at all), because nothing proves it did not miss a parent refresh. In a call that refreshes the extension without its parent, the parent is not instructed, so its entry cannot go in `buildInstructions.ledger` (one there is dropped as stale, and its history is not read). Send it instead as the `ledger` of the parent's `referenceManifest` entry: the parent's ledger entry exactly as Publisher reported it, whole. The parent's history is read from there first, then from the bound manifest's entry, then from this worker's own newest entry for the build the reference names by its `builtAt`; a worker with none of them rebuilds the extension in full, so a host that dispatches to interchangeable workers should always send it. A reference's `ledger` must name the reference's own table and source (the same `connectionName`, `physicalTableName`, `storageDestinationName` and `sourceEntityId`). One that does not, or whose own shape is malformed as above, is dropped with a logged warning (`reference_ledger_dropped`) and the request goes on as if it were absent: never a 400. Unknown keys on it are kept. A standalone run, which keeps no `parent` or history in its local store, reads them from each source's newest manifest entry. Like `coveredThrough`, these keys are trusted as returned: a host that edits them can make an extension skip a rebuild it needs.
 
-An entry you send is validated, and one that does not fit the run is an **error**, not a quiet rebuild:
+An entry you send is checked at create, and only a request error refuses the run:
 
-- **At create (a 400, before any work starts):** a `ledger` that is not an array, or an entry that names a table the run's instructions don't build, names one twice, belongs to a source that doesn't declare `refresh="incremental"`, or carries a `sourceEntityId` that is no longer the source's.
-- **The `sourceEntityId` rejection is the one you will meet in normal operation.** It is the publisher's content address for the source (`PersistSourcePlan.sourceEntityId`), so a publish or rollback that changes the source's SQL moves it, and the entry you stored — echoed faithfully — was measured under the old one. The 400 is synchronous and says what to do: delete the entry (the source seeds and reports a fresh one) or set `reseed`.
+- **At create (a 400, before any work starts):** a `ledger` that is not an array, or two entries that name one table.
+- **A stale entry is dropped, not refused:** one that names a table the run's instructions don't build, or belongs to a source that doesn't declare `refresh="incremental"`, is ignored; one whose `sourceEntityId` is no longer the source's makes that source seed and report a fresh entry, counted under the reason `lineage_changed`. The publisher logs a warning naming the table and why. The `sourceEntityId` case is the one you will meet in normal operation: it is the publisher's content address for the source (`PersistSourcePlan.sourceEntityId`), so a publish or rollback that changes the source's SQL moves it, and the entry you stored — echoed faithfully — was measured under the old one. Before 0.26 each of these was a 400 that refused the whole run, so one stale entry stopped every build of the package.
 - **Mid-run (a failed run, rare):** a mismatch only the compiled model reveals, such as a `watermark=` or `merge_key=` that moved without moving the SQL.
 - **A malformed entry is dropped, not refused:** not an object, a required field missing, empty or not a string, an unknown `strategy`, `mergeKeys` not an array of strings, an unusable `physicalTableName`. It is dropped before the checks above, so it cannot trip one: the outcome is the same as deleting it. The publisher logs a warning naming the table and the defect, and that source seeds and reports a fresh entry, counted under the reason `ledger_entry_malformed` rather than `no_boundary` so a corrupted entry is told apart from a missing one; every other entry still applies. An entry you courier whole can only be malformed by corruption, and one corrupted entry should not stop every build of the package. A worker older than the release that made this change still answers a 400 for it.
-- **`reseed` bypasses all of it.** An entry for a source being reseeded is ignored, unvalidated — it is the documented recovery from the 400 above, so it cannot itself trip one.
+- **`reseed` bypasses all of it.** An entry for a source being reseeded is ignored, unvalidated.
 
 Facts about the _table_ are not input errors and still rebuild rather than fail, exactly as they do with a local ledger: an emptied or unreadable table, drifted columns, or an entry that lags where the table actually is (the half-open range is idempotent, so a delta from a stale-but-lagging boundary recomputes rows into themselves). `refresh` is how you watch all of this from outside: after you flip, the rate of `refresh: "full"` for unchanged sources should fall to about zero.
 

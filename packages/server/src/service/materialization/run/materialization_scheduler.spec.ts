@@ -626,12 +626,107 @@ describe("MaterializationScheduler: published versions", () => {
       expect(service.calls.map((c) => c.opts.versionId)).toEqual(["1.0.0"]);
    });
 
-   it("skips a version with no schedule, outside scope version, bound to a host's manifest, or bound by a host before", async () => {
+   it("fires a version whose schedule is in scope package (freshness design v1)", async () => {
+      const service = fakeService();
+      const sched = versionScheduler(
+         [fakeVersion("2.0.0", scheduled("package"))],
+         service,
+      );
+      await sched.tick(t0);
+      await sched.tick(dueLater);
+      expect(service.calls.map((c) => c.opts.versionId)).toEqual(["2.0.0"]);
+      expect(service.calls[0].opts.forceRefresh).toBe(true);
+   });
+
+   it("fires a scope-package schedule once, for the newest active version, and a scope-version one per version", async () => {
+      // Under scope package the versions share their tables: one fire per
+      // version would rebuild the same tables once per version.
+      const shared = fakeService();
+      const sharedSched = versionScheduler(
+         [
+            fakeVersion("1.0.0", scheduled("package")),
+            fakeVersion("1.10.0", scheduled("package")),
+            fakeVersion("1.2.0", scheduled("package")),
+         ],
+         shared,
+      );
+      await sharedSched.tick(t0);
+      await sharedSched.tick(dueLater);
+      expect(shared.calls.map((c) => c.opts.versionId)).toEqual(["1.10.0"]);
+
+      const own = fakeService();
+      const ownSched = versionScheduler(
+         [
+            fakeVersion("1.0.0", scheduled("version")),
+            fakeVersion("1.10.0", scheduled("version")),
+         ],
+         own,
+      );
+      await ownSched.tick(t0);
+      await ownSched.tick(dueLater);
+      expect(own.calls.map((c) => c.opts.versionId).sort()).toEqual([
+         "1.0.0",
+         "1.10.0",
+      ]);
+   });
+
+   it("fires no older scope-package version when the newest is the host's: the host builds the shared tables", async () => {
+      for (const host of [
+         { hostOwned: true },
+         { manifestPath: "gs://bucket/m.json" },
+      ]) {
+         const service = fakeService();
+         const sched = versionScheduler(
+            [
+               fakeVersion("1.0.0", scheduled("package")),
+               fakeVersion("2.0.0", scheduled("package"), host),
+            ],
+            service,
+         );
+         await sched.tick(t0);
+         await sched.tick(dueLater);
+         expect(service.calls).toEqual([]);
+      }
+   });
+
+   it("reads a loaded version's schedule and scope from the loaded copy", async () => {
+      const loadedCopy = (scope: string) => ({
+         ...fakePackage("v", { schedule: "* * * * *" }),
+         getPackageMetadata: () => ({
+            materialization: { scope, schedule: "* * * * *" },
+            manifestLocation: null,
+         }),
+      });
+      const run = async (scope: string) => {
+         const service = fakeService();
+         // Its publisher.json would arm nothing: only the loaded copy does.
+         const env = fakeEnv(
+            "env1",
+            [],
+            [fakeVersion("1.0.0", null), fakeVersion("2.0.0", null)],
+         );
+         env.peekVersion = (() => loadedCopy(scope)) as never;
+         const sched = new MaterializationScheduler(
+            fakeStore([env]),
+            service,
+            CONFIG,
+            fakeCron(),
+         );
+         await sched.tick(t0);
+         await sched.tick(dueLater);
+         return service.calls.map((c) => c.opts.versionId).sort();
+      };
+      // Scope package: the newest loaded version only.
+      expect(await run("package")).toEqual(["2.0.0"]);
+      // Scope version: each loaded version.
+      expect(await run("version")).toEqual(["1.0.0", "2.0.0"]);
+   });
+
+   it("skips a version with no schedule, with conflicting scopes, bound to a host's manifest, or bound by a host before", async () => {
       const service = fakeService();
       const sched = versionScheduler(
          [
             fakeVersion("1.0.0", { name: "v" }),
-            fakeVersion("2.0.0", scheduled("package")),
             fakeVersion("3.0.0", scheduled(), {
                manifestPath: "gs://bucket/m.json",
             }),

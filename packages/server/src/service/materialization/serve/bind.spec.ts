@@ -685,6 +685,149 @@ describe("applyObservedColumns: each table held to its column contract", () => {
       expect(out.incompatible).toEqual([]);
    });
 
+   it("keeps a table whose read the session broker turned away bound on its contract, read again", () => {
+      // A full metadata lane refused the bind's catalog read: it says
+      // nothing of the table, so the table keeps serving, never live.
+      for (const unread of ["catalog_query_failed", "timed_out"] as const) {
+         const out = apply({ unread, transient: true, brokerRefused: true });
+         expect(out.bindings).toEqual([binding]);
+         expect(Object.keys(out.entries)).toEqual(["addr1"]);
+         expect(out.unread).toEqual([
+            { sourceEntityId: "addr1", reason: unread, kept: true },
+         ]);
+         expect(out.incompatible).toEqual([]);
+      }
+   });
+
+   it("still leaves out a broker-refused table whose source now declares another type: declared_moved, not kept", () => {
+      const rollup = {
+         r1: {
+            tableName: "orders_by_d",
+            schema: [{ name: "total__partial", type: "DOUBLE" }],
+            contract: {
+               v: 1,
+               dialect: "postgres",
+               columns: [
+                  {
+                     name: "total__partial",
+                     nativeType: "double precision",
+                     collation: null,
+                     compare: "exact",
+                     gateExact: false,
+                     declaredType: "number",
+                  },
+               ],
+            },
+         },
+      };
+      const out = applyObservedColumns({
+         entries: rollup as never,
+         bindings: [],
+         observed: new Map([
+            [
+               "r1",
+               {
+                  unread: "catalog_query_failed",
+                  transient: true,
+                  brokerRefused: true,
+               },
+            ],
+         ]),
+         declared: () => ({
+            columns: [{ name: "total__partial", type: "date" }],
+         }),
+      });
+      expect(out.entries).toEqual({});
+      expect(out.unread).toEqual([]);
+      expect(out.incompatible).toMatchObject([
+         { sourceEntityId: "r1", code: "declared_moved" },
+      ]);
+   });
+
+   it("leaves a DuckLake 128-bit column out of a broker-refused table it keeps, as a read would", () => {
+      const lake = {
+         l1: {
+            tableName: "lake_t",
+            connectionName: "lake",
+            schema: [
+               { name: "id", type: "BIGINT" },
+               { name: "big", type: "NUMBER" },
+            ],
+            contract: {
+               v: 1,
+               dialect: "duckdb",
+               columns: [
+                  {
+                     name: "id",
+                     nativeType: "BIGINT",
+                     collation: null,
+                     compare: "exact",
+                     gateExact: true,
+                  },
+                  {
+                     // A DuckLake 128-bit integer, recorded as the DOUBLE
+                     // its files hold (deriveContract).
+                     name: "big",
+                     nativeType: "DOUBLE",
+                     collation: null,
+                     compare: "exact",
+                     gateExact: false,
+                  },
+               ],
+            },
+         },
+      };
+      const out = applyObservedColumns({
+         entries: lake as never,
+         bindings: [],
+         observed: new Map([
+            [
+               "l1",
+               { unread: "timed_out", transient: true, brokerRefused: true },
+            ],
+         ]),
+      });
+      expect(out.entries.l1?.leftOutColumns).toEqual(["big"]);
+      expect(out.unread).toEqual([
+         { sourceEntityId: "l1", reason: "timed_out", kept: true },
+      ]);
+   });
+
+   it("keeps a DOUBLE column of an older contract that recorded no gateExact in a broker-refused table it keeps", () => {
+      const older = {
+         d1: {
+            tableName: "older_t",
+            connectionName: "duck",
+            schema: [{ name: "x", type: "DOUBLE" }],
+            contract: {
+               v: 1,
+               dialect: "duckdb",
+               // Recorded before gateExact was: unknown, never a DuckLake double.
+               columns: [
+                  {
+                     name: "x",
+                     nativeType: "DOUBLE",
+                     collation: null,
+                     compare: "exact",
+                  },
+               ],
+            },
+         },
+      };
+      const out = applyObservedColumns({
+         entries: older as never,
+         bindings: [],
+         observed: new Map([
+            [
+               "d1",
+               { unread: "timed_out", transient: true, brokerRefused: true },
+            ],
+         ]),
+      });
+      expect(Object.keys(out.entries)).toEqual(["d1"]);
+      expect(out.entries.d1?.leftOutColumns).toBeUndefined();
+   });
+
    it("leaves out a table whose entry carries no contract, with or without an observation", () => {
       const bare = { addr1: { tableName: "orders_t", schema: built } };
       for (const out of [

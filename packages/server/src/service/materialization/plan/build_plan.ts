@@ -34,6 +34,7 @@ import type { KeyCheckCompiler } from "../domain/key_check";
 import {
    modelDefIfAny,
    modelDefOf,
+   plannedModelDefOf,
    sourceDefOf,
 } from "../../governance/ir/compiled_model";
 import type {
@@ -46,7 +47,7 @@ import type {
    Runtime,
    SourceDef,
 } from "@malloydata/malloy";
-import { Annotations, Manifest } from "@malloydata/malloy";
+import { Manifest } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -75,12 +76,7 @@ import {
    routeDeletesKey,
    routeGroup,
 } from "../../annotation_reader";
-import {
-   materializeNotes,
-   readNotesIfAny,
-   readRouteIfAny,
-   tableOwnerOf,
-} from "./declaration";
+import { readNotesIfAny, tableOwnerOf } from "./declaration";
 import type { AnnotationFields } from "../domain/types";
 import { ownLevelNotes, ownModelNoteObjects } from "../../annotations";
 import { persistNameProblems } from "./persist_annotation_validation";
@@ -176,6 +172,8 @@ import {
 } from "./downstream_upstreams";
 import { pairLeafCheckFailure } from "../domain/column_contract";
 import { SourceMap } from "../text/source_map";
+import { baseChainOf, freshnessFactsOf } from "./freshness_facts";
+import { FRESHNESS_KEY_UNKNOWN_CODE } from "./freshness_checks";
 import { overlayKey } from "../../overlay_key";
 import { deletingWindowsOf } from "./rolling_window";
 import {
@@ -201,6 +199,10 @@ import {
    resolveManagedConnections,
 } from "../../connection_type";
 import { sourceReads } from "../../governance/ir/source_reads";
+import {
+   declaredNotes,
+   type NotedSourceDef,
+} from "../../governance/ir/declared_notes";
 import { collectAccessReads } from "./access_closure";
 import {
    admitGivenPositions,
@@ -257,12 +259,12 @@ import {
    FRESHNESS_STALE_OK_RETIRED_CODE,
    FRESHNESS_STALE_OK_RETIRED_MESSAGE,
    freshnessValueProblem,
-   isFreshnessFallback,
    freshnessWindowSeconds,
-   narrowestFreshness,
+   isFreshnessFallback,
+   refusesPastBound,
    RETIRED_STALE_OK,
-   sharedFreshnessMax,
    type DeclaredFreshness,
+   type FreshnessFallback,
 } from "../domain/freshness";
 import {
    databaseRefusalsByAddress,
@@ -291,8 +293,8 @@ import {
    type TablePlanData,
 } from "../domain/package_plan";
 import {
-   modelFreshnessLayer,
    declaredFreshnessMaxSeconds,
+   ownFreshness,
    resolveFreshness,
    resolveQueryMetadata,
    tagFreshnessLayer,
@@ -302,6 +304,7 @@ import {
    finalizeOmissions,
    type Omission,
    type OmittedSourceReason,
+   UPSTREAM_CHECK_INCOMPLETE,
 } from "../domain/omitted_sources";
 
 import type { WirePackageMaterialization } from "./plan_layers";
@@ -599,19 +602,46 @@ function addAnnotationFinding(
    }
 }
 
-/** What every planned table records of its source: the source, its target, its model. */
+/**
+ * What every planned table records of its source: the source, its target,
+ * its model, and what its own definition says (its column origins and its
+ * base chain), read here once.
+ */
 function plannedFacts(
    source: PersistSource,
    modelPath: string,
-): Pick<TablePlan, "source" | "target" | "modelPath" | "columnOrigins"> {
+): Pick<
+   TablePlan,
+   "source" | "target" | "modelPath" | "columnOrigins" | "baseChain"
+> {
    const target = plannedTargetOf(source);
-   const columnOrigins = columnOriginsOf(sourceDefOf(source));
+   const { columnOrigins, baseChain } = definitionFacts(
+      sourceDefOf(source),
+      plannedModelDefOf(source),
+   );
    return {
       source,
       ...(target ? { target } : {}),
       modelPath,
       ...(columnOrigins.size > 0 ? { columnOrigins } : {}),
+      ...(baseChain ? { baseChain } : {}),
    };
+}
+
+/** A planned source's column origins and base chain, from its definition. */
+function definitionFacts(
+   def: unknown,
+   modelDef: unknown,
+): Pick<TablePlan, "columnOrigins" | "baseChain"> & {
+   columnOrigins: NonNullable<TablePlan["columnOrigins"]>;
+} {
+   let baseChain: TablePlan["baseChain"];
+   try {
+      baseChain = baseChainOf(def, modelDef);
+   } catch {
+      // Unreadable: no chain.
+   }
+   return { columnOrigins: columnOriginsOf(def), baseChain };
 }
 
 /**
@@ -1505,10 +1535,11 @@ type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
 
 /**
  * The model file's own `## freshness` group (or
- * `## materialization.freshness`) with a value the grammar refuses (a
- * window that is not a positive duration, or a fallback other than `live`
- * or `stale_ok`, the retired `fail` included), as a `materialize-invalid`
- * finding: it fails the publish and the load, as on every source route.
+ * `## materialization.freshness`), which is no longer read: a table's
+ * freshness is its own declaration, else the package default
+ * (docs/freshness.md, §3.1). Reported as `freshness-key-unknown`, a
+ * warning, so a file that still writes one is told rather than silently
+ * ignored.
  */
 function addModelFreshnessFindings(
    parts: BuildPlanParts,
@@ -1518,15 +1549,18 @@ function addModelFreshnessFindings(
    const tag = readNotesIfAny(ownModelNoteObjects(modelDefOf(model)), "");
    if (!tag) return;
    for (const path of [["freshness"], ["materialization", "freshness"]]) {
-      const group = routeGroup(tag, ...path);
-      if (!group) continue;
-      const problem = freshnessValueProblem(group);
-      if (problem === undefined) continue;
+      if (!tag.has(...path)) continue;
       addAnnotationFinding(parts, {
          route: "materialize",
-         outcome: "malformed",
-         code: MATERIALIZE_INVALID_CODE,
-         message: `## ${path.join(".")}: ${problem}`,
+         outcome: "unservable",
+         code: FRESHNESS_KEY_UNKNOWN_CODE,
+         message:
+            `## ${path.join(".")} is no longer read: a table's freshness is ` +
+            `its own declaration, else materialization.freshness in ` +
+            `publisher.json`,
+         rewrite:
+            "move it to each table's own #(materialize) (or #(rollup), " +
+            "#(extract)) line, or to materialization.freshness in publisher.json",
          model: modelPath,
       });
    }
@@ -1721,9 +1755,10 @@ function collectPersistLines(parts: BuildPlanParts, args: CollectArgs): void {
  * Record each source the model file at `href` declares that is served
  * through another's table rather than planned: it owns no table
  * (`tableOwnerOf` is `none`), and a source the materialize leg owns is
- * reached along its chain (an own `#@ -persist` opts out). Its effective
- * freshness, short of the package layer, is folded into that table's at
- * projection ({@link foldServedThroughFreshness}).
+ * reached along its chain (an own `#@ -persist` opts out). It follows that
+ * table's freshness; the keys it writes of its own are recorded for the
+ * freshness checks, and fold into the table for one release
+ * ({@link foldFollowingExtensionKeys}).
  */
 function recordServedThroughFreshness(
    parts: BuildPlanParts,
@@ -1760,12 +1795,31 @@ function recordServedThroughFreshness(
          name,
          args.modelPath,
       );
-      // Its own retired `stale_ok`, which the fold into its owner's table
-      // turns to `refuse` there: warned here, as a planned source's is.
-      if (
-         tagFreshnessLayer(ownAtTag(def.annotations) as ReadableTag | undefined)
-            .fallback === RETIRED_STALE_OK
-      ) {
+      // Its own keys, folded into the table it follows for one release
+      // (`foldFollowingExtensionKeys`) and reported by the freshness
+      // checks (`freshness-key-on-follower`). An
+      // extension's annotations carry its base's notes too, which are the
+      // base's declaration, not its own; and an extension that declares
+      // nothing holds the very notes of the source it extends, which may
+      // be another extension's keys (`declaredNotes`).
+      const ownerDef = SourceMap.of(authorDef).node(owner)?.def as
+         | { annotations?: unknown }
+         | undefined;
+      const inherited = new Set(ownNotes(ownerDef?.annotations).map(noteKey));
+      const declared = new Set<unknown>(
+         declaredNotes(def as NotedSourceDef, contents),
+      );
+      const mine = ownNotes(def.annotations).filter(
+         (note) => declared.has(note) && !inherited.has(noteKey(note)),
+      );
+      const own = tagFreshnessLayer(
+         (mine.length > 0 ? readNotesIfAny(mine, "@") : undefined) as
+            | ReadableTag
+            | undefined,
+      );
+      // Its own retired `stale_ok`, which folds into its owner's table as
+      // `refuse` for one release: warned here, as a planned source's is.
+      if (own.fallback === RETIRED_STALE_OK) {
          addAnnotationFinding(parts, {
             route: "materialize",
             outcome: "deprecated",
@@ -1778,11 +1832,9 @@ function recordServedThroughFreshness(
       }
       parts.servedThroughFreshness[sourceID] = {
          owner,
-         freshness: servedThroughMaterializeFreshness(
-            def.annotations,
-            ownerMaterializeTag(authorDef, owner),
-            args.malloyModel,
-         ),
+         freshness: Object.keys(own).length > 0 ? own : null,
+         name,
+         modelPath: args.modelPath,
       };
    }
 }
@@ -1818,65 +1870,6 @@ function addOwnFreshnessFindings(
    }
 }
 
-/**
- * The effective freshness, short of the package layer, of a source served
- * through a `#(materialize)` table, by {@link resolveFreshness}'s layers
- * with its base's declaration where a `#@` chain would carry it: its `#@`
- * chain, then the `#(materialize)` declaration of the source it is a chain
- * over (which no `#@` chain inherits), then its model file's `##` layer.
- */
-function servedThroughMaterializeFreshness(
-   annotations: unknown,
-   base: ReturnType<typeof readNotesIfAny>,
-   model: MalloyModel,
-): DeclaredFreshness | null {
-   const chain = readRouteIfAny(
-      new Annotations(
-         (annotations ?? {}) as ConstructorParameters<typeof Annotations>[0],
-      ),
-      "@",
-   );
-   const layers = [
-      tagFreshnessLayer(chain as ReadableTag | undefined),
-      tagFreshnessLayer(base as ReadableTag | undefined),
-      modelFreshnessLayer(
-         readNotesIfAny(ownModelNoteObjects(modelDefOf(model)), "") as
-            | ReadableTag
-            | undefined,
-      ),
-   ];
-   const window = layers.map((l) => l.window).find((v) => v !== undefined);
-   const fallback = layers.map((l) => l.fallback).find((v) => v !== undefined);
-   // `freshness.max=` is read from the source's own declaration only, never
-   // its model's or package's (plan_layers.ts).
-   const max = tagFreshnessLayer(
-      ownAtTag(annotations) as ReadableTag | undefined,
-   ).max;
-   if (window === undefined && fallback === undefined && max === undefined) {
-      return null;
-   }
-   return {
-      ...(window !== undefined ? { window } : {}),
-      ...(fallback !== undefined ? { fallback } : {}),
-      ...(max !== undefined ? { max } : {}),
-   };
-}
-
-/** The `#(materialize)` tag `owner`'s own notes write, in the compile of `modelDef`. */
-function ownerMaterializeTag(
-   modelDef: unknown,
-   owner: string,
-): ReturnType<typeof readNotesIfAny> {
-   const def = SourceMap.of(modelDef).node(owner)?.def as
-      | { annotations?: unknown }
-      | undefined;
-   const own = materializeNotes(
-      def ?? {},
-      ownNotes(def?.annotations) as { text: string }[],
-   );
-   return own.length > 0 ? readNotesIfAny(own, "materialize") : undefined;
-}
-
 /** The `#@` tag a source's own notes write, or undefined when they write none. */
 function ownAtTag(annotations: unknown): ReturnType<typeof readNotesIfAny> {
    const own = ownNotes(annotations);
@@ -1895,6 +1888,19 @@ function ownNotesOptOut(annotations: unknown): boolean {
    );
 }
 
+/** A note by its text and where it is written, to tell one note from another. */
+function noteKey(note: unknown): string {
+   const n = note as {
+      text?: unknown;
+      at?: { url?: unknown; range?: { start?: { line?: unknown } } };
+   };
+   return [
+      typeof n?.text === "string" ? n.text : "",
+      String(n?.at?.url ?? ""),
+      String(n?.at?.range?.start?.line ?? ""),
+   ].join("\u0000");
+}
+
 /** A source's own notes: its block notes and its line notes. */
 function ownNotes(annotations: unknown): readonly unknown[] {
    const { notes = [], blockNotes = [] } = (annotations ?? {}) as {
@@ -1905,109 +1911,145 @@ function ownNotes(annotations: unknown): readonly unknown[] {
 }
 
 /**
- * Fold into each planned `#@ persist` table's freshness the declarations of
- * the sources served through it ({@link recordServedThroughFreshness}), each
- * completed by the package layer: the narrowest window and the fallback the
- * stamping rule picks ({@link narrowestFreshness}), so a run stamping the
- * table, a host stamping it from the plan, and the serve reading what was
- * stamped all hold it to the narrowest of every source it serves.
+ * The one release of grace for an extension that follows a stored base's
+ * table and writes freshness keys of its own (docs/freshness.md, §2.2):
+ * they still fold into that table, as before freshness v1, each key it
+ * does not write filled from the base's own declaration, then the package
+ * default (the order 0.25.0 completed it in): the narrowest window, the
+ * narrowest bound (a
+ * declared max, else twice a window) when either declares a max, and the
+ * strictest fallback, `refuse` when either refuses. The checks warn
+ * `freshness-key-on-follower`; once that fails the load, nothing reaches
+ * here. An extension that writes no key of its own follows the table and
+ * folds nothing.
  */
-function foldServedThroughFreshness(
+function foldFollowingExtensionKeys(
    wireSources: Record<string, WirePersistSourcePlan>,
+   tables: Readonly<Record<string, TablePlan>>,
    served: Readonly<Record<string, ServedThroughFreshness>> | undefined,
    packageMaterialization: WirePackageMaterialization | null | undefined,
 ): void {
-   const byOwner = new Map<string, DeclaredFreshness[]>();
-   const boundOfServed = new Map<
-      string,
-      { freshnessMaxSeconds?: number; freshness: { window?: string } }[]
-   >();
-   for (const { owner, freshness } of Object.values(served ?? {})) {
-      if (!wireSources[owner]) continue;
+   const pkg = packageMaterialization?.freshness;
+   const pkgFallback = isFreshnessFallback(pkg?.fallback)
+      ? pkg?.fallback
+      : undefined;
+   for (const { owner, freshness: own } of Object.values(served ?? {})) {
+      const table = wireSources[owner];
+      if (!table || !own || Object.keys(own).length === 0) continue;
+      // The base's own declaration, which filled a key the extension does
+      // not write before the package default did.
+      const base = baseDeclarationOf(tables[owner]);
+      const tableWindow = table.freshness?.window ?? undefined;
+      const extWindow = own.window ?? base.window ?? pkg?.window ?? undefined;
+      const seconds = (w: string | undefined) =>
+         w === undefined ? undefined : freshnessWindowSeconds(w);
+      const window =
+         extWindow === undefined
+            ? tableWindow
+            : tableWindow === undefined ||
+                (seconds(extWindow) ?? Infinity) <
+                   (seconds(tableWindow) ?? Infinity)
+              ? extWindow
+              : tableWindow;
+      const fallbacks = [
+         table.freshness?.fallback ?? undefined,
+         own.fallback ?? base.fallback ?? pkgFallback,
+      ].filter((f): f is FreshnessFallback => f !== undefined);
+      const fallback = fallbacks.some((f) => refusesPastBound(f))
+         ? "refuse"
+         : fallbacks.length > 0
+           ? "live"
+           : undefined;
+      const extMax = own.max === undefined ? undefined : seconds(own.max);
+      const boundOf = (max: number | undefined, w: string | undefined) =>
+         max ?? (seconds(w) === undefined ? undefined : seconds(w)! * 2);
       const max =
-         freshness?.max === undefined
+         table.freshnessMaxSeconds === undefined && extMax === undefined
             ? undefined
-            : freshnessWindowSeconds(freshness.max);
-      const pkg = packageMaterialization?.freshness;
-      const window = freshness?.window ?? pkg?.window ?? undefined;
-      const fallback =
-         freshness?.fallback ??
-         (isFreshnessFallback(pkg?.fallback) ? pkg?.fallback : undefined);
-      boundOfServed.set(owner, [
-         ...(boundOfServed.get(owner) ?? []),
-         {
-            ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
-            freshness: window !== undefined ? { window } : {},
-         },
-      ]);
-      // A source with no freshness still votes: as no fallback means, stale
-      // answers live, so it can tighten the table's fallback, never loosen it.
-      byOwner.set(owner, [
-         ...(byOwner.get(owner) ?? []),
-         {
-            ...(window !== undefined ? { window } : {}),
-            ...(fallback !== undefined ? { fallback } : {}),
-         },
-      ]);
-   }
-   for (const [owner, declared] of byOwner) {
-      const source = wireSources[owner];
-      const folded = narrowestFreshness([
-         source.freshness as DeclaredFreshness | null | undefined,
-         ...declared,
-      ]);
-      // The bound folds as the window does: the narrowest max of every
-      // source the table serves, each its own declaration's.
-      const max = narrowestMax([source, ...(boundOfServed.get(owner) ?? [])]);
-      const { max: _max, ...wire } = folded ?? {};
+            : Math.min(
+                 ...[
+                    boundOf(table.freshnessMaxSeconds, tableWindow),
+                    boundOf(extMax, extWindow),
+                 ].filter((b): b is number => b !== undefined),
+              );
+      const { freshnessMaxSeconds: _max, ...rest } = table;
       wireSources[owner] = {
-         ...source,
-         freshness: folded ? wire : null,
+         ...rest,
+         freshness:
+            window === undefined && fallback === undefined
+               ? null
+               : {
+                    ...(window !== undefined ? { window } : {}),
+                    ...(fallback !== undefined ? { fallback } : {}),
+                 },
          ...maxField(max),
       };
    }
 }
 
 /**
- * Give every planned source at one content address the one freshness its
- * table is stamped with: the narrowest of theirs, and the fallback the
- * stamping rule picks ({@link narrowestFreshness}, the rule a standalone
- * run's `declaredFreshnessIndex` applies). Two sources can share a table
- * (the same SQL in two files, or two names on it), and a host schedules
- * from the plan, so the plan carries the combination rather than each
- * source's own declaration, the facts the bind holds the table to.
+ * A rollup over a stored base follows that base's table (docs/freshness.md,
+ * §3.5): each freshness field it does not write itself, and its bound, are
+ * the base entry's resolved ones. Its own keys are still read this release,
+ * and reported (`freshness-key-on-follower`). A rollup whose base the plan
+ * does not hold (refused or omitted) resolves as over a live source.
  */
-function foldSharedAddressFreshness(
+function followStoredBases(
    wireSources: Record<string, WirePersistSourcePlan>,
+   tables: Readonly<Record<string, TablePlan>>,
+   servedThrough: Readonly<Record<string, ServedThroughFreshness>>,
 ): void {
-   const byAddress = new Map<string, string[]>();
-   for (const [id, source] of Object.entries(wireSources)) {
-      byAddress.set(source.sourceEntityId, [
-         ...(byAddress.get(source.sourceEntityId) ?? []),
-         id,
-      ]);
+   for (const [id, entry] of Object.entries(wireSources)) {
+      const base = storedBaseOf(tables[id], wireSources, servedThrough);
+      if (!base) continue;
+      const own = tables[id].rollup?.freshness ?? {};
+      const window = own.window ?? base.freshness?.window ?? undefined;
+      const fallback = own.fallback ?? base.freshness?.fallback ?? undefined;
+      const max =
+         own.max !== undefined
+            ? freshnessWindowSeconds(own.max)
+            : base.freshnessMaxSeconds;
+      const { freshnessMaxSeconds: _max, ...rest } = entry;
+      wireSources[id] = {
+         ...rest,
+         freshness:
+            window === undefined && fallback === undefined
+               ? null
+               : {
+                    ...(window !== undefined ? { window } : {}),
+                    ...(fallback !== undefined ? { fallback } : {}),
+                 },
+         ...maxField(max),
+      };
    }
-   for (const ids of byAddress.values()) {
-      if (ids.length < 2) continue;
-      const folded = narrowestFreshness(
-         ids.map(
-            (id) =>
-               wireSources[id].freshness as
-                  | DeclaredFreshness
-                  | null
-                  | undefined,
-         ),
-      );
-      const max = narrowestMax(ids.map((id) => wireSources[id]));
-      const { max: _max, ...wire } = folded ?? {};
-      for (const id of ids) {
-         wireSources[id] = {
-            ...wireSources[id],
-            freshness: folded ? wire : null,
-            ...maxField(max),
-         };
-      }
+}
+
+/** A planned table's own declaration, or none when it cannot be read. */
+function baseDeclarationOf(table: TablePlan | undefined): DeclaredFreshness {
+   if (!table) return {};
+   try {
+      return table.rollup
+         ? (table.rollup.freshness ?? {})
+         : ownFreshness(table.source);
+   } catch {
+      return {};
    }
+}
+
+/**
+ * The planned entry of a rollup's stored base, or undefined: its base's own
+ * entry, or, for a base with no table of its own served through a stored
+ * base's (an extension, `servedThrough`), that table's entry.
+ */
+function storedBaseOf(
+   table: TablePlan | undefined,
+   wireSources: Readonly<Record<string, WirePersistSourcePlan>>,
+   servedThrough: Readonly<Record<string, ServedThroughFreshness>>,
+): WirePersistSourcePlan | undefined {
+   const baseID = table?.rollup?.baseSourceID;
+   if (baseID === undefined) return undefined;
+   const owner = wireSources[baseID] ? baseID : servedThrough[baseID]?.owner;
+   return owner === undefined ? undefined : wireSources[owner];
 }
 
 /**
@@ -2027,33 +2069,6 @@ function markNeverLive(
       const { neverLive: _was, ...rest } = source;
       refusedSources[id] = { ...rest, ...neverLiveOf(source.freshness) };
    }
-}
-
-/**
- * The `freshnessMaxSeconds` of a table `sources` share
- * ({@link sharedFreshnessMax}): the smallest of each one's bound, its own
- * max, else twice its own window. Undefined when none declares a max.
- */
-function narrowestMax(
-   sources: readonly {
-      freshnessMaxSeconds?: number;
-      freshness?: { window?: string | null } | null;
-   }[],
-): number | undefined {
-   return sharedFreshnessMax(
-      sources.map((s) => {
-         const windowSeconds =
-            typeof s.freshness?.window === "string"
-               ? freshnessWindowSeconds(s.freshness.window)
-               : undefined;
-         return {
-            ...(windowSeconds !== undefined ? { windowSeconds } : {}),
-            ...(s.freshnessMaxSeconds !== undefined
-               ? { maxSeconds: s.freshnessMaxSeconds }
-               : {}),
-         };
-      }),
-   );
 }
 
 /** A plan entry's `freshnessMaxSeconds`, present only when declared. */
@@ -2582,8 +2597,9 @@ export function deriveBuildPlan(
       }
    }
 
-   foldServedThroughFreshness(
+   foldFollowingExtensionKeys(
       wireSources,
+      compiled.tables,
       compiled.servedThroughFreshness,
       packageMaterialization,
    );
@@ -2593,7 +2609,11 @@ export function deriveBuildPlan(
       wireSources,
       refusedSources,
    );
-   foldSharedAddressFreshness(wireSources);
+   followStoredBases(
+      wireSources,
+      compiled.tables,
+      compiled.servedThroughFreshness ?? {},
+   );
    markNeverLive(wireSources, refusedSources);
 
    return {
@@ -2940,9 +2960,33 @@ function applyRefusals<T extends Omit<FinishedBuildPlan, "connections">>(
    passes: readonly RefusalPass<T>[],
 ): T {
    return passes.reduce((current, pass) => {
-      const { findings, dropped, missingContainers } = pass(current);
+      const { findings, dropped, missingContainers, omitted, unomitted } =
+         pass(current);
       if (dropped.size === 0) return current;
-      const kept = withoutSources(current, findings, dropped);
+      const withdrawn =
+         unomitted && unomitted.size > 0
+            ? {
+                 ...current,
+                 omittedSources: (current.omittedSources ?? []).filter(
+                    (o) => !("sourceID" in o) || !unomitted.has(o.sourceID),
+                 ),
+              }
+            : current;
+      const without = withoutSources(withdrawn, findings, dropped);
+      // Left out without a refusal: the plan says it could not plan them.
+      const kept =
+         omitted && omitted.size > 0
+            ? {
+                 ...without,
+                 omittedSources: [
+                    ...(without.omittedSources ?? []),
+                    ...[...omitted].map(([sourceID, reason]) => ({
+                       sourceID,
+                       reason,
+                    })),
+                 ],
+              }
+            : without;
       return missingContainers
          ? {
               ...kept,
@@ -3140,11 +3184,34 @@ function overMissingUpstreams(
    const omitted = omittedIn(full.omittedSources ?? []);
    const failedUpstream = (id: string) =>
       full.tables[id] === undefined && omitted(id);
+   // Left out because its upstream check could not finish (a pass above, or
+   // this one): a downstream of it is left out the same way, never refused.
+   const incomplete = new Map<string, string>();
+   const upstreamIncomplete = omittedIn(
+      compiled.omittedSources ?? [],
+      UPSTREAM_CHECK_INCOMPLETE,
+   );
+   // Left out as incomplete by a pass above (its own upstream read turned
+   // away): still refused here when an upstream of it is refused, so a
+   // refusal is never masked by an incomplete check; its omission is then
+   // withdrawn (`unomitted`).
+   const omittedEarlier = Object.entries(full.tables).filter(
+      ([id]) => compiled.tables[id] === undefined && upstreamIncomplete(id),
+   );
+   const earlier = new Set(omittedEarlier.map(([id]) => id));
+   const unomitted = new Set<string>();
    let changed = true;
    while (changed) {
       changed = false;
-      for (const [sourceID, table] of Object.entries(compiled.tables)) {
-         if (dropped.has(sourceID)) continue;
+      for (const [sourceID, table] of [
+         ...Object.entries(compiled.tables),
+         ...omittedEarlier,
+      ]) {
+         // One left out as incomplete is looked at again: an upstream refused
+         // since refuses it, and a refusal is never masked by an incomplete
+         // check of another upstream.
+         if (dropped.has(sourceID) && !incomplete.has(sourceID)) continue;
+         let incompleteUpstream = false;
          const upstreamIDs =
             table.kind === "view" || table.kind === "rollup"
                ? (table.overStoredBase?.upstreamSourceIDs ?? [])
@@ -3181,15 +3248,24 @@ function overMissingUpstreams(
                         ? `it is refused (${verdict.refused.reason}: ${verdict.refused.message})`
                         : undefined;
             if (why === undefined) continue;
+            if (
+               !refusedHere &&
+               (upstreamIncomplete(upstreamID) || incomplete.has(upstreamID))
+            ) {
+               incompleteUpstream = true;
+               continue;
+            }
+            incomplete.delete(sourceID);
+            dropped.add(sourceID);
+            if (earlier.has(sourceID)) unomitted.add(sourceID);
+            changed = true;
             const name =
                upstream?.source.name ??
                parseSourceID(upstreamID)?.name ??
                upstreamID;
-            dropped.add(sourceID);
-            changed = true;
             findings.push(
                notBuiltFinding(
-                  compiled,
+                  earlier.has(sourceID) ? full : compiled,
                   sourceID,
                   UPSTREAM_TABLE_UNUSABLE_REASON,
                   `its upstream '${name}' declares a persisted table, but ${why}, ` +
@@ -3197,11 +3273,23 @@ function overMissingUpstreams(
                      "upstream from raw",
                ),
             );
+            incompleteUpstream = false;
             break;
+         }
+         // No upstream refused it: left out unrefused while one's check is
+         // incomplete.
+         if (
+            incompleteUpstream &&
+            !dropped.has(sourceID) &&
+            !earlier.has(sourceID)
+         ) {
+            dropped.add(sourceID);
+            incomplete.set(sourceID, UPSTREAM_CHECK_INCOMPLETE);
+            changed = true;
          }
       }
    }
-   return { findings, dropped };
+   return { findings, dropped, omitted: incomplete, unomitted };
 }
 
 /**
@@ -3465,6 +3553,17 @@ export function derivePackagePlan(
       Object.keys(compiled.missingContainers).length > 0
          ? { missingContainers: { ...compiled.missingContainers } }
          : {}),
+      freshnessFacts: freshnessFactsOf(
+         compiled.tables,
+         compiled.builds,
+         compiled.servedThroughFreshness,
+         Object.fromEntries(
+            Object.entries(plan?.sources ?? {}).map(([id, e]) => [
+               id,
+               e.authorName ?? e.name,
+            ]),
+         ),
+      ),
       eligibilityRefused: { ...counts },
    };
 }
@@ -3843,6 +3942,7 @@ function upstreamUnread(
    if (!readings) return NO_REFUSALS;
    const findings: PackageAnnotationFinding[] = [];
    const dropped = new Set<string>();
+   const omitted = new Map<string, string>();
    for (const [sourceID, { source }] of Object.entries(compiled.tables)) {
       const unread = (upstreamTablesOf(source) ?? []).filter((t) => {
          const reading = readings[upstreamTableKey(t)];
@@ -3852,6 +3952,30 @@ function upstreamUnread(
       });
       if (unread.length === 0) continue;
       dropped.add(sourceID);
+      // Every read this server's session broker turned away: the check did
+      // not finish, which says nothing of the tables, so the source is left
+      // out unrefused (its address is not known yet) and a re-check plans it.
+      if (
+         unread.every((t) => {
+            const reading = readings[upstreamTableKey(t)];
+            return reading && "unread" in reading && reading.brokerRefused;
+         })
+      ) {
+         omitted.set(sourceID, UPSTREAM_CHECK_INCOMPLETE);
+         reportPlanDiagnostic(
+            "warn",
+            "upstream_check_incomplete",
+            "A source is not planned yet: this server had no free database session to read a table it reads from its warehouse's catalog; it is planned once a re-check reads it",
+            {
+               sourceID,
+               tables: unread.map((t) => ({
+                  connectionName: t.connectionName,
+                  table: t.table,
+               })),
+            },
+         );
+         continue;
+      }
       reportPlanDiagnostic(
          "warn",
          "upstream_unread",
@@ -3903,7 +4027,7 @@ function upstreamUnread(
               ),
       );
    }
-   return { findings, dropped };
+   return { findings, dropped, omitted };
 }
 
 /**

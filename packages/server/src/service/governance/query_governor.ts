@@ -13,6 +13,12 @@
  * {@link GateClassificationDeps}.
  */
 
+import {
+   surfaceOf,
+   currentSurfaceRule,
+   type SurfaceRule,
+   withHeldSources,
+} from "../surface_view";
 import type { QueryBoundaryPolicy } from "../model_policy";
 import {
    GivenValue,
@@ -549,7 +555,32 @@ export class QueryGovernor {
    /** Entry-point gates per declared source name — see
     *  {@link computeEntryPointGatesBySource}. The one answer that
     *  `sources[].authorize`, {@link getAuthorize} and the early gate all read. */
-   private entryPointGatesBySource: Map<string, GateEntry[]> = new Map();
+   private allEntryPointGatesBySource: Map<string, GateEntry[]> = new Map();
+   /**
+    * {@link allEntryPointGatesBySource} as caller text sees the model: under a
+    * request's surface rule (surface_view.ts), a source off the surface is
+    * not in it, so a name the caller declares itself is never read as that
+    * source. The model-wide questions (does any source carry a gate, which
+    * givens do gates read) read the whole map.
+    */
+   private get entryPointGatesBySource(): ReadonlyMap<string, GateEntry[]> {
+      const rule = currentSurfaceRule();
+      if (!rule) return this.allEntryPointGatesBySource;
+      let gates = this.surfaceGatesBySource.get(rule);
+      if (!gates) {
+         gates = new Map(
+            [...this.allEntryPointGatesBySource].filter(
+               ([name]) => !this.offSurface(name),
+            ),
+         );
+         this.surfaceGatesBySource.set(rule, gates);
+      }
+      return gates;
+   }
+   private readonly surfaceGatesBySource = new WeakMap<
+      SurfaceRule,
+      ReadonlyMap<string, GateEntry[]>
+   >();
    /** True when {@link entryPointGatesBySource} could not be built: it is
     *  then empty, and a reader that would read "no gate" from it answers as
     *  if every source were gated. */
@@ -626,33 +657,28 @@ export class QueryGovernor {
    constructor(private readonly host: GovernorHost) {
       this.gateRuntime = host.gateRuntime;
       this.oracle = new OracleGuard({
-         assertAuthorized: (sourceName, givens, bypassAuthorize, graftScope) =>
+         assertAuthorized: (
+            sourceName,
+            givens,
+            bypassAuthorize,
+            graftScope,
+            wholeModel,
+         ) =>
             this.assertAuthorized(
                sourceName,
                givens,
                bypassAuthorize,
                graftScope,
+               wholeModel,
             ),
-         assertCallerJoinBasesEarly: (
-            query,
-            givens,
-            phase,
-            decided,
-            includeHiddenFilesAndSources,
-         ) =>
-            this.assertCallerJoinBasesEarly(
-               query,
-               givens,
-               phase,
-               decided,
-               includeHiddenFilesAndSources,
-            ),
+         offSurface: (name) => this.offSurface(name),
+         assertCallerJoinBasesEarly: (query, givens, decided) =>
+            this.assertCallerJoinBasesEarly(query, givens, decided),
          assertLocksOnAppearingNames: (
             text,
             givens,
             bypassAuthorize,
             decided,
-            includeHiddenFilesAndSources,
             admittedRunTarget,
          ) =>
             this.assertLocksOnAppearingNames(
@@ -660,7 +686,6 @@ export class QueryGovernor {
                givens,
                bypassAuthorize,
                decided,
-               includeHiddenFilesAndSources,
                admittedRunTarget,
             ),
          assertLocksOnRequestDeclaredBases: (
@@ -685,9 +710,10 @@ export class QueryGovernor {
       // locked_src -> {...}`) would read as ungated. Computed here because
       // both load paths (in-process and worker) reach the constructor.
       try {
-         this.entryPointGatesBySource = this.computeEntryPointGatesBySource();
+         this.allEntryPointGatesBySource =
+            this.computeEntryPointGatesBySource();
       } catch (error) {
-         this.entryPointGatesBySource = new Map();
+         this.allEntryPointGatesBySource = new Map();
          this.entryPointGatesUnresolved = true;
          logger.error(
             "Could not read the entry-point gates; discovery hides every source of this model",
@@ -701,7 +727,7 @@ export class QueryGovernor {
       // route so the two wire fields cannot disagree.
       for (const source of this.sources ?? []) {
          if (!source.name) continue;
-         const gates = this.entryPointGatesBySource.get(source.name);
+         const gates = this.allEntryPointGatesBySource.get(source.name);
          const exprsForRoute = (route: string): string[] | undefined => {
             const exprs = gates
                ?.filter((g) => g.route === route)
@@ -1308,7 +1334,7 @@ export class QueryGovernor {
       const addExprs = (exprs: string[]) => {
          for (const name of gateGivens(exprs)) names.add(name);
       };
-      for (const gates of this.entryPointGatesBySource.values()) {
+      for (const gates of this.allEntryPointGatesBySource.values()) {
          for (const entry of gates) {
             addExprs(entry.exprs);
          }
@@ -1372,6 +1398,12 @@ export class QueryGovernor {
       /** The scope a row-level gate classifies against; defaults to the
        *  model-wide scope. */
       graftScope: GraftScope | undefined = this.defaultGraftScope(),
+      /**
+       * `sourceName` is the model's own source whatever caller text can name:
+       * one an exported query reads, reached through that query. Otherwise
+       * it is read as caller text sees the model (surface_view.ts).
+       */
+      wholeModel = false,
    ): Promise<void> {
       if (bypassAuthorize) {
          this.noteAuthorizeBypass("source", sourceName);
@@ -1382,7 +1414,10 @@ export class QueryGovernor {
       // wrongly admitted caller would see compile errors (`'no_such_field' is
       // not defined`) the backstop would have denied.
       const gates = sourceName
-         ? this.entryPointGatesBySource.get(sourceName)
+         ? (wholeModel
+              ? this.allEntryPointGatesBySource
+              : this.entryPointGatesBySource
+           ).get(sourceName)
          : undefined;
       if (gates) {
          for (const entry of gates) {
@@ -2159,7 +2194,7 @@ export class QueryGovernor {
    public declaresAnyGate(): boolean {
       this.declaresAnyGateMemo ??=
          this.entryPointGatesUnresolved ||
-         Array.from(this.entryPointGatesBySource.values()).some(
+         Array.from(this.allEntryPointGatesBySource.values()).some(
             (gates) => gates.length > 0,
          );
       return this.declaresAnyGateMemo;
@@ -2404,7 +2439,11 @@ export class QueryGovernor {
       }
       const authorUrls = this.authorUrls();
       const context = {
+         // Every source the model declares, on the surface or not: a
+         // compiled struct is the model's whatever caller text can name.
          isModelSource: (name: string) =>
+            this.allEntryPointGatesBySource.has(name),
+         isCallerVisibleSource: (name: string) =>
             this.entryPointGatesBySource.has(name),
          isModelQuery: (name: string) =>
             (this.modelDef?.contents[name] as { type?: string } | undefined)
@@ -2660,19 +2699,17 @@ export class QueryGovernor {
    }
 
    /**
-    * The query boundary for the joins a document's own text writes, the same
-    * two checks the query route runs on a caller join: `text` read before
-    * compiling, then the compiled `runnable` once it exists. A document that
-    * passes both runs on the query route. A no-op when the boundary is inert.
+    * The query boundary for the joins a document's own text writes, on its
+    * compiled `runnable`, as the query route checks a caller join. Before it
+    * compiles there is nothing to check: the text compiles against the
+    * published surface, where a name off it names nothing (surface_view.ts).
+    * A no-op when the boundary is inert.
     */
    public async assertDocumentJoinsQueryable(
       text: string,
       runnable?: { getPreparedQuery(): Promise<unknown> },
    ): Promise<void> {
-      if (!runnable) {
-         await this.assertCallerJoinBasesEarly(text, {}, "boundary");
-         return;
-      }
+      if (!runnable) return;
       await this.assertCallerJoinsQueryable(runnable as QueryMaterializer, {
          kind: "query",
          text,
@@ -2726,95 +2763,78 @@ export class QueryGovernor {
    }
 
    /**
-    * Decide, before compiling, what a caller-written join's TEXT reaches: the
-    * boundary (`phase: "boundary"`) or every lock (`phase: "locks"`), so a
-    * refused caller hears 404 or 403 rather than the compiler's opinion of a
-    * column on that source. Never the authority: the compiled checks decide,
-    * a chain this cannot follow just stops, and a join in a declaration the
-    * query never runs is read too — an over-denial, never an admission.
+    * Decide, before compiling, every lock a caller-written join's TEXT
+    * reaches, so a refused caller hears 403 rather than the compiler's opinion
+    * of a column on that source. Never the authority: the compiled checks
+    * decide, a chain this cannot follow just stops, and a join in a
+    * declaration the query never runs is read too — an over-denial, never an
+    * admission. A name off the published surface is not one caller text can
+    * reach, and is not decided.
     */
    private async assertCallerJoinBasesEarly(
       query: string,
       givens: Record<string, GivenValue>,
-      phase: "boundary" | "locks",
       /** Locked names this request already decided; each one decided here is added. */
       decided: Set<string> = new Set(),
-      /** The request lifted the surface: a refusal stays the lock's 403. */
-      includeHiddenFilesAndSources = false,
    ): Promise<void> {
       const joins = buildJoinBaseMap(query);
       if (joins.size === 0) return;
-      if (phase === "boundary") {
-         const { mode, exploresDeclared } = this.queryBoundary;
-         if (mode === "all" || !exploresDeclared) return;
-      } else if (!this.declaresAnyGate() || !this.modelDef) {
-         return;
-      }
+      if (!this.declaresAnyGate() || !this.modelDef) return;
       const derivations = buildDerivationBaseMap(query);
       for (const [alias, bases] of joins) {
          const seen = new Set<string>();
-         const worklist = [...bases];
+         // Each name with how it was reached: written in the text, or as the
+         // source a model query reads, which is the model's own whatever
+         // caller text can name.
+         const worklist = [...bases].map((name) => ({ name, model: false }));
          for (let i = 0; i < worklist.length; i++) {
-            const name = worklist[i];
+            const { name, model } = worklist[i];
             if (seen.has(name)) continue;
             seen.add(name);
             if (seen.size > REQUEST_CHAIN_MAX_NAMES) break;
-            if (!this.entryPointGatesBySource.has(name)) {
-               for (const base of derivations.get(name) ?? []) {
-                  worklist.push(base);
+            if (!model && this.offSurface(name)) continue;
+            const gatesBySource = model
+               ? this.allEntryPointGatesBySource
+               : this.entryPointGatesBySource;
+            if (!gatesBySource.has(name)) {
+               if (!model) {
+                  for (const base of derivations.get(name) ?? []) {
+                     worklist.push({ name: base, model: false });
+                  }
                }
-               // A named-query hop is this join's to decide, under its alias,
-               // the same way the compiled boundary check treats it: an
-               // exported query admits on its own name, so only a
-               // non-curated one follows the hop to its source.
+               // A named-query hop is this join's to decide, under its alias.
                const querySource = this.queries?.find(
                   (q) => q.name === name,
                )?.sourceName;
-               if (
-                  querySource &&
-                  (phase !== "boundary" || !this.isCuratedQuery(name))
-               ) {
-                  worklist.push(querySource);
-               }
-               continue;
-            }
-            if (phase === "boundary") {
-               if (!this.isCuratedSource(name)) {
-                  throw this.notQueryable(
-                     "Query target is not queryable.",
-                     true,
-                     "source",
-                  );
-               }
+               if (querySource)
+                  worklist.push({ name: querySource, model: true });
                continue;
             }
             if (decided.has(name)) continue;
-            try {
-               for (const entry of this.entryPointGatesBySource.get(name) ??
-                  []) {
-                  const resolution = await this.resolveGateShape(
-                     entry,
-                     this.modelDef!,
-                     this.defaultGraftScope(),
-                  );
-                  if (resolution.shape === "row_level") continue;
-                  denyUnlessAdmitted(resolution, givens, alias, "caller_join");
-               }
-            } catch (error) {
-               // A 403 naming a hidden source over this join's alias confirms
-               // it exists; convert on the source actually gated, the same
-               // way the other early lock passes do.
-               if (
-                  error instanceof AccessDeniedError &&
-                  !includeHiddenFilesAndSources
-               ) {
-                  this.refuseGatedNameAsBoundary(name);
-               }
-               throw error;
+            for (const entry of gatesBySource.get(name) ?? []) {
+               const resolution = await this.resolveGateShape(
+                  entry,
+                  this.modelDef,
+                  this.defaultGraftScope(),
+               );
+               if (resolution.shape === "row_level") continue;
+               denyUnlessAdmitted(resolution, givens, alias, "caller_join");
             }
             decided.add(name);
          }
       }
+   }
+
+   /**
+    * Whether `name` is a source or query this model declares that is off the
+    * surface caller text compiles against in this request
+    * (surface_view.ts): caller text cannot reach it by name.
+    */
+   private offSurface(name: string): boolean {
+      const rule = currentSurfaceRule();
+      if (!rule || !this.modelDef) return false;
+      if (!Object.hasOwn(this.modelDef.contents, name)) return false;
+      return !rule(name);
    }
 
    /**
@@ -3060,9 +3080,9 @@ export class QueryGovernor {
                ]),
             ).values(),
          );
-         const graftedMaterializer = this.getOrBuildGraftedMaterializer(
-            grafts,
-            graftScope,
+         // Caller text compiles against the surface here too.
+         const graftedMaterializer = await surfaceOf(
+            this.getOrBuildGraftedMaterializer(grafts, graftScope),
          );
          await this.ensureSharedQueryModel(graftedMaterializer);
          const recompiled = recompile(graftedMaterializer, grafts);
@@ -3134,7 +3154,9 @@ export class QueryGovernor {
    }> {
       try {
          const view = await readPreparedQuery(runnable);
-         const modelDef = view.modelDef ?? this.modelDef;
+         const modelDef = view.modelDef
+            ? withHeldSources(view.modelDef as ModelDef, this.modelDef)
+            : this.modelDef;
          if (!modelDef)
             return {
                struct: undefined,
@@ -3862,8 +3884,6 @@ export class QueryGovernor {
       givens: Record<string, GivenValue>,
       bypassAuthorize: boolean,
       decided: Set<string>,
-      /** The request lifted the surface: a refusal stays the lock's 403. */
-      includeHiddenFilesAndSources = false,
       /** The run target, already decided and admitted before this scan. */
       admittedRunTarget?: string,
    ): Promise<void> {
@@ -3876,30 +3896,31 @@ export class QueryGovernor {
          throughJoin.size > 0 ? namesOnlyAsPathHeads(text) : new Set<string>();
       for (const name of collectIdentifierNames(text)) {
          if (throughJoin.has(name) && pathHeads.has(name)) continue;
+         // Off the surface, the name is not one caller text can read: a use
+         // of it is the caller's own name, or names nothing.
+         if (this.offSurface(name)) continue;
          const asQuery = this.queries?.find((q) => q.name === name)?.sourceName;
+         // A query on the surface reads its source whatever caller text can
+         // name: that source's lock is the model's.
+         const throughQuery =
+            asQuery !== undefined &&
+            (this.entryPointGatesBySource.get(name)?.length ?? 0) === 0 &&
+            (this.allEntryPointGatesBySource.get(asQuery)?.length ?? 0) > 0;
          const source =
             (this.entryPointGatesBySource.get(name)?.length ?? 0) > 0
                ? name
-               : asQuery &&
-                   (this.entryPointGatesBySource.get(asQuery)?.length ?? 0) > 0
+               : throughQuery
                  ? asQuery
                  : undefined;
          if (!source || decided.has(source)) continue;
          decided.add(source);
-         try {
-            await this.assertAuthorized(source, givens, bypassAuthorize);
-         } catch (error) {
-            // A 403 that names a hidden source confirms it exists. Convert on
-            // the source actually gated, the same way the derivation walk does:
-            // a hidden one is a 404, and a curated one keeps the 403.
-            if (
-               error instanceof AccessDeniedError &&
-               !includeHiddenFilesAndSources
-            ) {
-               this.refuseGatedNameAsBoundary(source);
-            }
-            throw error;
-         }
+         await this.assertAuthorized(
+            source,
+            givens,
+            bypassAuthorize,
+            undefined,
+            throughQuery,
+         );
       }
    }
 
@@ -3964,7 +3985,11 @@ export class QueryGovernor {
       let current: string | undefined = target;
       const seen = new Set<string>();
       while (current && !seen.has(current)) {
-         if (this.filterMap.has(current)) return current;
+         // A name off the surface is the caller's own here (surface_view.ts):
+         // its filters are not the model source's.
+         if (this.filterMap.has(current) && !this.offSurface(current)) {
+            return current;
+         }
          seen.add(current);
          current = aliasOf.get(current);
       }

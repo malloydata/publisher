@@ -20,10 +20,15 @@ export interface CatalogQueries {
  * interface, so a second backend implements it rather than the repositories.
  */
 export interface CatalogDriver extends CatalogQueries {
+   /** Which database this is, for the few reads whose SQL differs (the shape check). */
+   readonly dialect: "duckdb" | "postgres";
    /**
     * Run `fn` as one transaction: every statement it issues through `tx`
     * commits together, or none does, and nothing else on this driver runs
-    * between them.
+    * between them. That holds within one process (the driver serializes its
+    * statements); across processes on one Postgres catalog the guard is a
+    * write's `expectedRevision` (#2510), and one process per catalog the
+    * store's lock enforces.
     */
    transaction<T>(fn: (tx: CatalogQueries) => Promise<T>): Promise<T>;
    /**
