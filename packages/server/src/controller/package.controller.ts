@@ -1122,8 +1122,10 @@ export class PackageController {
       }
       const manifestLocation = versionManifestLocation(fields.manifestLocation);
       // `latest` is resolved, judged and bound under the package's lock,
-      // which a move of `latest` takes too: a PATCH never binds the version
-      // that stopped being `latest` while it ran.
+      // which a move of `latest` (setLatest) takes too, so such a move
+      // cannot land while the PATCH runs. A further version's publish that
+      // promotes itself to `latest` holds only its own version lock, so it
+      // is not ordered against the PATCH.
       return environment.withPackageLock(packageName, () =>
          this.updateLatestVersionLocked(
             environment,

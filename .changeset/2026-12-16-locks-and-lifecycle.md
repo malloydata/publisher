@@ -6,7 +6,7 @@ Locks and lifecycle: concurrent writes no longer undo or race each other
 
 - **Environment create, update and delete take the environment's lock**, keyed by its name without regard to case, as its load and reload already did. An update that overlapped a delete no longer brings the deleted environment (and its row) back; concurrent creates of `Sales` and `sales` refuse the second as a create after the first always has.
 - **Package, version and version-folder locks fold the package name**, so on macOS and Windows, where `Sales` and `sales` are one folder, an install of one and a delete of the other no longer run side by side.
-- **Moving `latest` and the deprecated PATCH of a versioned package hold the package lock**, so the PATCH never binds the version that stopped being `latest` while it ran.
+- **Moving `latest` (`PUT …/packages/{packageName}/latest`) and the deprecated PATCH of a versioned package hold the package lock**, so such a move no longer lands while the PATCH resolves and binds `latest`. A publish that promotes its version to `latest` is not ordered against the PATCH.
 - **A connection update reads its stored row under the connection lock**, so two concurrent updates both keep their changes.
 - **A package delete takes every version's lock before it removes anything**, so a re-check, contract capture or manifest bind of a version finishes first.
 - **A reload or reinstall of an unversioned package keeps the copy a running build uses** until the build settles, instead of releasing its connections under it.

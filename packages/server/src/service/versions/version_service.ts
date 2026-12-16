@@ -2275,9 +2275,9 @@ export class VersionService<P = unknown> {
       // Loaded before the package's lock: a compile there would hold up
       // every other change to the package.
       const loaded = await this.loadOrRefuse(packageName, versionId);
-      // The move holds the package's lock, as every reader that acts on
-      // `latest` (a versioned package's PATCH, say) does: one never binds
-      // the version that stopped being `latest` while it ran.
+      // The move holds the package's lock, as a versioned package's PATCH
+      // does, so this move never lands while the PATCH runs. (A publish that
+      // promotes its version to `latest` holds only that version's lock.)
       return this.requireHost().withPackageLock(packageName, async () => {
          let moved: boolean;
          try {
