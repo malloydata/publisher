@@ -6,6 +6,7 @@
 // (verdict.found), whether an item is a working one (workload_item.working), and the search loop's bar
 // (decision.bar_reached). No quality number reads any of it.
 import "record.malloy"
+import "set.malloy"
 
 #(doc) Each search Scorecard, with how many of its working items the first search found on every stored try. An item the workload does not list counts as working. Only an item with one of the four ranked search outcomes counts (first_search, later_search, listing, never): one with no route, or not judged, is in neither number.
 source: search_card is scorecard extend {
@@ -264,9 +265,9 @@ source: search_items is verdict extend {
     defined_by is pick db.defined_by when status = 'no_route' and db.defined_by != coalesce(k.candidate_id, '') else null
 } extend {
   primary_key: `key`
-  #(doc) Each question at the newest search check of the model in use, missed first.
+  #(doc) Each working question at the newest search check of the model in use, missed first. A held-out question is never listed (search_answers.held_out_current counts them).
   view: current is {
-    where: is_current
+    where: is_current and working
     select: `key`, qid, status, found, lacks, searches, searches_sent, first_hits, error, causes, owners, run_id,
       workflow_run_id, started_at, candidate_id, defined_by
     order_by: found, status, qid
@@ -481,7 +482,10 @@ source: search_calls is tool_call extend {
 #(doc) Every route of every question on every model version: the source and the fields read on it (`fields_json`), what its query gave there (`state`: reproduces, runs, differs, fails, or unchecked for a copy), where it came from (`origin`: golden_agent, copy, answer; `origin_from` names the source a copy is built on or the run an answer came from) and the model version the state holds for (`content_hash`). Ask it by which routes a question can be answered on a model version.
 source: question_routes is route extend {
   where: (query ?? '') != ''
+  join_one: cn is case_now on cn.target = target and cn.qid = qid
   dimension: usable is state = 'reproduces' | 'runs'
+  #(doc) The question is held out (split holdout or test): its routes are listed on its own page only.
+  dimension: held_out is (cn.split ?? '') = 'holdout' or (cn.split ?? '') = 'test'
   measure: routes is count()
   measure: usable_routes is count() { where: usable }
   #(doc) One question's routes (filter by qid), newest model version first.
@@ -494,10 +498,15 @@ source: question_routes is route extend {
   #(doc) Per model version and origin: how many routes, and how many give the golden's value.
   #(doc) The routes taken from a right answer whose value no script could find in its query's rows: each rests on the judges who called the answer right (`attested_by` is `judges`), so a person can look. Filter by content_hash for one model version.
   view: attested is {
-    where: attested_by = 'judges'
+    where: attested_by = 'judges' and not held_out
     group_by: qid, content_hash, `source`, fields_json, origin_from
     order_by: content_hash, qid, `source`, fields_json, origin_from
     limit: 5000
+  }
+  #(doc) How many held-out questions have a route that rests on the judges (filter by content_hash): a count, with no question, source or field.
+  view: attested_held_out is {
+    where: attested_by = 'judges' and held_out
+    aggregate: questions is count(qid)
   }
   view: by_origin is {
     group_by: content_hash, origin

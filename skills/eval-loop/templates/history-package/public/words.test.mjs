@@ -2339,6 +2339,21 @@ test('a finding of the model reader and one of stale routes read in the framewor
   assert.equal(heldOutFindingWords(0), '')
   assert.equal(heldOutRoutesWords(1), 'The routes of 1 held-out question were written again too. They are not shown.')
   assert.equal(heldOutRoutesWords(0), '')
+  // The Quality page's search table: held-out questions by status, as a count.
+  const { heldOutSearchWords, heldOutRoutesRestWords } = await import('./words.js')
+  assert.equal(heldOutSearchWords([{ label: 'Found by the first search', questions: 2 }, { label: 'Never returned', questions: 1 }, { label: 'x', questions: 0 }]),
+    '3 held-out questions are not listed: 2 found by the first search, 1 never returned.')
+  assert.equal(heldOutSearchWords([{ label: 'Never returned', questions: 1 }]), '1 held-out question is not listed: 1 never returned.')
+  assert.equal(heldOutSearchWords([]), '')
+  assert.equal(heldOutRoutesRestWords(2), '2 held-out questions have such a route too. They are not shown.')
+  assert.equal(heldOutRoutesRestWords(0), '')
+  // The search index a measurement ran on, as the measurement's own settings hold it (pin_rules.index_record).
+  const { searchIndexLine } = await import('./words.js')
+  const kept = JSON.stringify({ timeout: 60, index: { report: { status: 'ready' }, counts: { status: 'ready' }, line: 'the search index is ready: 281 of 281 rows hold a vector' } })
+  assert.equal(searchIndexLine([{ settings_json: kept }]), 'The search index is ready: 281 of 281 rows hold a vector.')
+  assert.equal(searchIndexLine([{ settings_json: JSON.stringify({ index: { line: 'the search index is ready', as_is: 'questions are off' } }) }]),
+    'The search index is ready. Measured as it is: questions are off.')
+  for (const none of [[], [{ settings_json: '' }], [{ settings_json: '{"timeout":60}' }], [{ settings_json: 'not json' }], null]) assert.equal(searchIndexLine(none), null)
   // Who signs a repair off: the signer its repair note names, else a person.
   assert.equal(signerWords({ repair: { act: 'repair', signs: 'review_agent' } }), FW.signers.review_agent)
   assert.equal(signerWords('{}'), FW.signers.person)

@@ -727,9 +727,11 @@ def verified_blocker(golden: dict[str, Any], *, rederived: bool, derivations_agr
 # keeps its state for that model version.
 ROUTE_STATES = {
     "reproduces": "It runs on this model version and gives the reading's value",
-    # Only for a golden that holds no value because the data does not cover all that was asked (DATA_HOLDS).
-    "runs": "It runs on this model version. The golden holds no value to compare with: the data does not "
-            "cover all that was asked",
+    # Two routes have this state, and its words are true of both. One is of a golden that holds no value
+    # because the data does not cover all that was asked (DATA_HOLDS). The other was taken from a right
+    # answer and rests on the judges (ATTESTED_BY_JUDGES): its golden holds a value, which no script found
+    # in the query's rows. The route's own note (`route_state`, ATTESTED_NOTE) says which it is.
+    "runs": "It runs on this model version, and no script compared what it gives with the golden's value",
     "differs": "It runs on this model version and gives another value",
     "fails": "It does not compile or run on this model version",
 }

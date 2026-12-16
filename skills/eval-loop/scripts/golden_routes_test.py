@@ -503,6 +503,42 @@ class Rewrite(Checked):
         self.assertEqual([q["qid"] for q in json.loads((self.root / "work" / "questions.json").read_text())
                           ["questions"]], ["count"])
 
+    def test_a_rewrite_adds_a_way_to_answer_and_takes_none_away(self):
+        """Paid run 10: the routes written again for an edit read a field no stored search had asked for, in
+        place of the one the question's route read before. The earlier route still gave the golden's value
+        on the edit, and the aimed questions read "needed a listing" all the same: the target had moved.
+        The route written before still stands while it gives the value on this version."""
+        self.said = self.reply(count=[self.NEW])
+        self.answers[self.NEW] = answer([{"n": 943}], measures=["delivered_customer_count"])
+        gr.rewrite(self.set, self.server, ["count"], self.root / "work")
+        line = gr.routes_for(self.set, "hash-2")["count"]
+        self.assertEqual([(r["query"], r["origin"], r["state"], r.get("from") or "") for r in line["routes"]],
+                         [(self.NEW, "golden_agent", "reproduces", ""),
+                          (self.q_count, "golden_agent", "reproduces", "written before this change (hash-1)")])
+        item = self.edit_routes()["count"]
+        # A search that returns what the earlier route reads is still a search that found a way to answer.
+        was = searched(item, ["source:order_items:order_items", "dimension:order_items:status",
+                              "dimension:order_items:customers.customer_id"])
+        self.assertEqual((was["search_outcome"], was["route"]), ("first_search", 1))
+        new = searched(item, ["source:order_items:order_items", "measure:order_items:delivered_customer_count"])
+        self.assertEqual((new["search_outcome"], new["route"]), ("first_search", 0))
+
+    def test_a_rewrite_does_not_keep_an_earlier_route_that_no_longer_gives_the_value(self):
+        self.answers[self.q_count] = answer([{"n": 974}], filtered=["status"], measures=["customers.customer_id"])
+        gr.rerun(self.set, self.server, aims=["count"])
+        self.hash = "hash-3"
+        gr.rerun(self.set, self.server, aims=["count"], from_model="hash-1")
+        self.said = self.reply(count=[self.NEW])
+        self.answers[self.NEW] = answer([{"n": 943}], measures=["delivered_customer_count"])
+        gr.rewrite(self.set, self.server, ["count"], self.root / "work")
+        self.assertEqual([r["query"] for r in gr.routes_for(self.set, "hash-3")["count"]["routes"]], [self.NEW])
+
+    def test_a_rewrite_that_repeats_the_earlier_route_keeps_it_once(self):
+        self.said = self.reply(count=[self.q_count])
+        gr.rewrite(self.set, self.server, ["count"], self.root / "work")
+        self.assertEqual([(r["query"], r.get("from") or "") for r in gr.routes_for(self.set, "hash-2")["count"]["routes"]],
+                         [(self.q_count, "")])
+
     def test_a_rewritten_route_that_gives_another_value_is_not_kept_and_no_golden_changes(self):
         self.said = self.reply(count=[self.NEW])
         self.answers[self.NEW] = answer([{"n": 974}], measures=["delivered_customer_count"])

@@ -182,6 +182,9 @@ class FakeEval:
             (d / "run.json").write_text(json.dumps({"status": "complete", "package": TARGET,
                                                     "packageVersion": {"id": "1.0.0"}, "modelSha": "c0ffee",
                                                     "datasetSha": ledger.dataset_sha(pathlib.Path(flag("--set"))),
+                                                    **({"searchIndex": json.loads(pathlib.Path(
+                                                        flag("--search-index-file")).read_text())}
+                                                       if flag("--search-index-file") else {}),
                                                     **({"retrievalMode": "semantic",
                                                         "retrievalJudgeModel": self.picker} if self.picker else {}),
                                                     "answererModel": "sonnet", "judgeModel": "opus",
@@ -1671,6 +1674,31 @@ class ModelChangeTest(ModelRepoBase):
         self.R("measure"), self.R("measure"), self.R("check")
         self.R("decide")
 
+    def test_a_change_still_open_when_the_run_ends_is_undecided_with_its_diff_stored_and_its_edit_put_back(self):
+        """Paid run 10: c3's check could not be compared, the run ended, and c3 was left "open" with no decision
+        row and no diff stored. No change ends a run that way: R end stores its diff, records it undecided for
+        the reason that the run ended before it was decided, and puts its edit back."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        before = model.read_text()
+        model.write_text("source: s is t\n")
+        self.R("measure")   # a half-measured check: it was never compared
+        self.R("end", "--status", "stopped", "--reason", "budget")
+        wf = self.state()["workflow"]
+        c = self.state()["candidates"]["1"]
+        self.assertEqual(c["last"], "undecided")
+        (ev,) = [e for e in self.rows("opt_candidate_event__") if e["candidate_id"] == f"{wf}_c1" and e["event"] == "undecided"]
+        self.assertEqual(ev["reason"], "run_ended")
+        (d,) = [r for r in self.rows("opt_decision__") if r["candidate_id"] == f"{wf}_c1"]
+        self.assertEqual((d["result"], d["reason"]), ("undecided", "run_ended"))
+        (row,) = self.rows("opt_model_edit__")
+        self.assertIn("\n--- a comment\n", row["diff"])   # the edit took the comment line out
+        self.assertEqual(model.read_text(), before, "its edit is put back")
+        self.assertIn(f"{wf}_c1: undecided: the run ended before it was decided", self.err)
+        self.assertIn("its edit is put back", self.err)
+        # Nothing is left open, and a run with no open change ends as before.
+        self.assertIsNone(record.State.load(self.out).open_candidate())
+
     def test_a_kept_edit_stores_its_diff_commit_branch_and_pull_request(self):
         self.candidate()
         self.git("switch", "-qc", "edit")
@@ -2251,9 +2279,12 @@ class GoldenAuditTest(AuditFixtures, Base):
         self.R("candidate", "--targets", "q1", "--title", "t")
         t = self.transcript(self.read_of(str(self.set / "held-out" / "cases.jsonl"), "2020-01-01T00:00:00Z"))
         self.R("end", "--transcript", t)
-        self.assertEqual(self.state()["candidates"]["1"]["last"], "open")
+        # The audit changed nothing. The run's end leaves no change open: it is undecided because the run ended.
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "undecided")
         self.R("end") if self.state().get("step") else None
-        self.assertNotIn("golden_read", [r["event"] for r in self.rows("opt_candidate_event__")])
+        events = [(r["event"], r["reason"]) for r in self.rows("opt_candidate_event__")]
+        self.assertNotIn("golden_read", [e for e, _ in events] + [r for _, r in events])
+        self.assertIn(("undecided", "run_ended"), events)
 
     def test_begin_prints_a_mark_and_keeps_its_digest_and_time(self):
         import golden_audit
@@ -3478,6 +3509,27 @@ class SearchFirstTest(Base):
         # The fake server sends no trace, as an older or a hosted one: said once, and nothing fails.
         self.assertEqual(self.err.count("sent no trace of its ranking"), 1)
         self.assertEqual(self.rows("opt_search_candidate__"), [])
+
+    def test_a_search_check_keeps_the_index_it_ran_on_and_refuses_one_that_is_not_whole(self):
+        """Paid run 10: a search check ran against whatever index it met, and nothing stored which. The check
+        keeps the build's report as the server gave it, and a partial index decides nothing."""
+        from boxes import pin_rules, pin_rules_test
+        (self.set / "eval.toml").write_text('[model]\npublisher = "http://box"\nenvironment = "e"\npackage = "%s"\n' % TARGET)
+        raw = [pin_rules_test.built()]
+        with mock.patch.object(record, "wait_for_index", lambda a, st: True), \
+                mock.patch.object(record, "search_mode_guard", lambda a, st: None), \
+                mock.patch.object(record, "index_state", lambda base, env, target: raw[0]):
+            self.baseline()
+            self.assertEqual(self.R("measure", "--search")[0], 0)
+            (m,) = [r for r in self.rows("opt_measurement__") if r["instrument"] == "search"]
+            kept = json.loads(m["settings_json"])["index"]
+            self.assertEqual((kept["report"], kept["line"]), (raw[0], pin_rules.index_line(pin_rules.index_counts(raw[0]))))
+            # The next check meets an index most of whose questions are missing: refused, nothing stored.
+            self.R("candidate", "--targets", "q0", "--title", "t")
+            raw[0] = pin_rules_test.built(questions={"written": 9, "reused": 0, "missing": 59})
+            why = self.refused("measure", "--search")
+            self.assertIn("search index is not whole: 59 of its 68 fields have no question written", why)
+            self.assertEqual(len([r for r in self.rows("opt_measurement__") if r["instrument"] == "search"]), 1)
 
     def test_a_search_check_with_too_many_calls_the_picking_step_did_not_answer_for_is_refused(self):
         """3 of 20 tries served unpicked: the check is no measurement under its mode. It is refused like a
@@ -5740,6 +5792,22 @@ class RoleTest(Base):
         self.R("begin", "--task", "measure-quality", "--target", TARGET, "--new")
         self.assertNotEqual(self.state()["workflow"], wf)
 
+    def test_a_quality_confirm_check_keeps_nothing_by_itself(self):
+        """`R measure --confirm <candidate>` measures a candidate and decides nothing: no rule read its
+        check, so no `kept` is written. A candidate nothing decided is still open after it, and one the
+        keep rule kept before stays kept by that Decision alone."""
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure", "--confirm", "1")
+        self.R("measure", "--confirm", "1")
+        _, out = self.R("check")
+        err = self.err
+        self.assertEqual([r["role"] for r in self.rows("opt_check__")][-1], "confirm")
+        self.assertNotIn("kept", [r["event"] for r in self.rows("opt_candidate_event__")])
+        self.assertEqual(self.rows("opt_decision__"), [])
+        self.assertNotEqual(self.state()["candidates"]["1"].get("last"), "kept")
+        self.assertIn("decides nothing", out + err)
+
     def test_plain_measure_has_no_role(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.R("measure")
@@ -7601,6 +7669,67 @@ class ServedGuardTest(Base):
     def test_a_clean_server_measures(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.assertEqual(self.R("measure")[0], 0)
+
+    def test_a_measure_on_an_index_that_is_not_whole_is_refused_before_anything_is_paid_for(self):
+        """Paid run 10: checks ran against whatever index they met (281 rows, 131 with most questions missing,
+        77 with no vectors). R reads the build's report before a measurement and refuses a partial one."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built(questions={"written": 9, "reused": 0, "missing": 59})]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        msg = self.refused("measure")
+        self.assertIn(f"{TARGET}'s search index is not whole: 59 of its 68 fields have no question written. "
+                      f"Nothing was measured and nothing was paid for.", msg)
+        self.assertIn("embedding-index", msg)
+        self.assertFalse([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]])
+        # A step the build skipped for want of a model, on a server with one, needs a person's reason.
+        self.index = [pin_rules_test.built(questions={"nodes": 68, "written": 0, "reused": 0, "missing": 0,
+                                                      "skipped": "retrieval.fcj.questions is false"})]
+        with mock.patch.object(record, "live_search_mode", lambda a: "semantic+model"):
+            msg = self.refused("measure")
+            self.assertIn("no question was written, and this run's server has a model", msg)
+            self.assertIn('--index-as-is "<the reason>"', msg)
+            self.assertEqual(self.R("measure", "--index-as-is", "questions are off on this server")[0], 0)
+        self.assertIn("measured on the index as it is: questions are off on this server", self.err)
+
+    def test_each_measurement_keeps_the_state_of_the_index_it_ran_on(self):
+        from boxes import pin_rules, pin_rules_test
+        raw = pin_rules_test.built()
+        self.index = [raw]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertEqual(self.R("measure")[0], 0)
+        line = pin_rules.index_line(pin_rules.index_counts(raw))
+        self.assertIn(f"# {TARGET}: {line}", self.err)
+        # The run folder holds it for the runner's own Measurement, and R show says the line.
+        kept = self.state()["index"]
+        self.assertEqual((kept["report"], kept["line"]), (raw, line))
+        (m,) = [r for r in self.rows("opt_measurement__") if r.get("settings_json")]
+        self.assertEqual(json.loads(m["settings_json"])["index"]["report"], raw)
+        self.R("show")
+        self.assertIn(f"the newest measurement ran on: {line}", self.err + self.R("show")[1])
+
+    def test_a_server_that_watches_is_not_asked_to_reload_as_well(self):
+        """A saved file makes a watching server recompile and build its index. Asking it to reload too started a
+        second build over the first (five builds within seconds in the paid run's log)."""
+        asked = []
+        http = record.publisher_rest.get_json
+
+        def spy(base, path, timeout=30):
+            asked.append(path)
+            return http(base, path, timeout)
+        record.publisher_rest.get_json = spy
+        try:
+            self.R("begin", "--task", "improve-quality", "--target", TARGET)
+            st = record.State.load(self.out)
+            a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work)
+            record.reload_target(a, st)
+            self.assertFalse([p for p in asked if "reload=true" in p])
+            # A server that does not watch gets the one reload: nothing else makes it read the files.
+            self.watch = {"enabled": False, "environmentName": ""}
+            self.served[f"{TARGET}?reload=true"] = {}
+            record.reload_target(a, st)
+            self.assertEqual(len([p for p in asked if "reload=true" in p]), 1)
+        finally:
+            record.publisher_rest.get_json = http
 
     def test_a_measure_waits_for_the_retrieval_index_a_reload_started(self):
         self.index = [{"status": "indexing", "embeddedRows": 10, "totalRows": 40},

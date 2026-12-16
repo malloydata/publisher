@@ -466,7 +466,7 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def improve(self, added: str, prior=(), experiment=None, issue=None, run=None, reply=None):
+    def improve(self, added: str, prior=(), experiment=None, issue=None, run=None, reply=None, watch=True):
         def agent(prompt, **kw):
             self.prompt = prompt
             self.helper = (self.model / improve.SYNC_HELPER).read_text()
@@ -475,7 +475,7 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
             return types.SimpleNamespace(text="done", json={"edit": "doc", "editKind": "describe", **(reply or {})},
                                          cost_usd=0.1, wall_seconds=1, attempts=1, error=None)
         a = argparse.Namespace(
-            rest_url="http://x", environment="e", package="p", watch_mode=True, server_root=None,
+            rest_url="http://x", environment="e", package="p", watch_mode=watch, server_root=None,
             model_dir=self.model, set_dir=self.set, role_skills=[], roots=[], model="opus",
             mcp_url="http://x/mcp", max_turns=5, timeout=5, retries=0, isolate=True, force=False,
             prior=list(prior), experiment=experiment, run=run)
@@ -699,11 +699,19 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         self.assertIn(f"sync imp1 --set {self.set.resolve()} --dir {self.model.resolve()}",
                       self.helper)
         self.assertNotIn("reload=true", self.helper)
-        # and without one it is the reload, as before
+        # Without one, on a server that does not watch the files: the one reload.
         shutil.rmtree(self.root / "run")
-        self.improve("  #(doc) Net sales, again.")
+        self.improve("  #(doc) Net sales, again.", watch=False)
         self.assertIn("reload=true", self.helper)
         self.assertNotIn("experiment.py", self.helper)
+
+    def test_on_a_watching_server_the_helper_waits_for_the_recompile_and_asks_for_no_reload(self):
+        """A saved file makes a watching server recompile and build its search index. The helper also asked it
+        to reload, which started a second build over the first (paid run 10: 22 builds on one server)."""
+        self.improve("  #(doc) Net sales.")
+        self.assertNotIn("reload=true", self.helper)
+        self.assertIn("packages/p/status", self.helper)
+        self.assertIn("the watching server recompiles a saved file by itself", self.helper)
 
     def test_with_nothing_tried_the_prompt_says_so(self):
         self.improve("  #(doc) Net sales.")

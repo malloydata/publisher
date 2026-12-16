@@ -2213,6 +2213,45 @@ class VersionPin(unittest.TestCase):
         self.assertIsNone(rb.version_moved(a, {"id": None}))
 
 
+class TheIndexARunAnswersOn(unittest.TestCase):
+    """A run keeps the state of the search index it answered on, and answers nothing on one that is not whole
+    (paid run 10: runs met an index with most questions missing, or with no vectors)."""
+
+    def setUp(self):
+        from boxes import pin_rules, pin_rules_test
+        self.rules, self.built = pin_rules, pin_rules_test.built
+        self.where = ("http://p", "e", "pkg")
+
+    def read(self, index, **more):
+        a = argparse.Namespace(target="local", search_index_file=None, **more)
+        with mock.patch.object(self.rules, "index_state", return_value=index):
+            return rb.index_for_run(a, "http://p", self.where)
+
+    def test_a_run_started_alone_reads_the_index_and_keeps_it(self):
+        raw = self.built()
+        self.assertEqual(self.read(raw), self.rules.index_record(raw))
+        self.assertIsNone(self.read(None))
+        # A hosted target has no such route to read.
+        a = argparse.Namespace(target="platform", search_index_file=None)
+        self.assertIsNone(rb.index_for_run(a, "http://p", self.where))
+
+    def test_an_index_that_is_not_whole_answers_nothing(self):
+        with self.assertRaises(SystemExit) as e:
+            self.read(self.built(questions={"written": 9, "reused": 0, "missing": 59}))
+        self.assertIn("pkg's search index is not whole: 59 of its 68 fields have no question written. Nothing was "
+                      "answered.", str(e.exception))
+
+    def test_the_caller_s_reading_is_kept_as_given(self):
+        # R read and judged the index before it started the run: the run keeps that state and reads nothing.
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        kept = {**self.rules.index_record(self.built()), "as_is": "questions are off"}
+        (d / "search_index.json").write_text(json.dumps(kept))
+        a = argparse.Namespace(target="local", search_index_file=d / "search_index.json")
+        with mock.patch.object(self.rules, "index_state", side_effect=AssertionError("not read again")):
+            self.assertEqual(rb.index_for_run(a, "http://p", self.where), kept)
+
+
 class TheRunSaysWhyItStopped(unittest.TestCase):
     """Paid run 10: the CLI refused every answer (the account's spend limit) and the run's log said only "4
     answers in a row failed". The line that stops the run says what the failed answers themselves said."""

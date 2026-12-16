@@ -669,7 +669,32 @@ def run_retrieval_gate(a: argparse.Namespace) -> str:
             f"  the gate said: {said}\n"
             f"  Wait for the index to settle and re-run, or pass "
             f"--no-retrieval-gate to answer anyway and have run.json say so.")
+    a.search_index = index_for_run(a, publisher, where)
     return f"ready: {said}"
+
+
+def index_for_run(a: argparse.Namespace, publisher: str | None, where: tuple) -> dict[str, Any] | None:
+    """The state of the search index this run answers on (pin_rules.index_record): the caller's, when it read
+    one (--search-index-file), else read here from a local server and refused when it is not whole. None when
+    there is none to read (a hosted target, a server that describes no index)."""
+    given = getattr(a, "search_index_file", None)
+    if given:
+        try:
+            return json.loads(pathlib.Path(given).read_text())
+        except (OSError, ValueError):
+            return None
+    if getattr(a, "target", "local") == "platform" or not publisher or not all(where):
+        return None
+    try:
+        index = pin_rules.index_state(*where)
+    except Exception:  # noqa: BLE001 -- not readable: the gate above already found search steady
+        return None
+    why = pin_rules.index_not_whole(index, None)
+    if why:
+        raise SystemExit(f"{where[2]}'s search index is not whole: {why}. Nothing was answered.\n"
+                         f"  Wait for its build or fix what it names (the server's log has the build's line), "
+                         f"then run again.")
+    return pin_rules.index_record(index)
 
 
 def probe_outcome(events: list[dict[str, Any]], tools: tuple[str, ...]
@@ -2198,6 +2223,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="start even if goldens do not re-derive. The run is "
                          "then measuring against numbers nobody can reproduce, "
                          "and run.json records that you said so")
+    ap.add_argument("--search-index-file", type=pathlib.Path, default=None,
+                    help="the state of the search index the caller read before this run (R's "
+                         "search_index.json): kept in run.json as `searchIndex`. Without it the run reads "
+                         "the index itself, and refuses one that is not whole")
     ap.add_argument("--no-retrieval-gate", action="store_true",
                     help="answer cases without waiting for the semantic index "
                          "to warm. The gate exists because a restart leaves it "
@@ -2716,6 +2745,8 @@ def main(argv: list[str] | None = None) -> int:
     # runner writes (pin_rules.PIN_KEYS).
     pin_rules.write_pins(a.out, dict(
         retrievalGate=retrieval_gate,
+        # The state of the search index the run answered on, when it was read (index_for_run).
+        **({"searchIndex": a.search_index} if getattr(a, "search_index", None) else {}),
         coverageReport=coverage_report,
         runId=a.out.name, label=label, target=a.target,
         targetVersion=a.target_version,

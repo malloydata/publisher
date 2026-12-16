@@ -34,16 +34,18 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import history_freeze as hf  # noqa: E402
 
 # What the model measures today. It started the rebuild at 341 sources (2026-12-16, main df3a7e809). A count
-# may go down, never up: lower the number here in the change that lowers it.
+# may go down, never up: lower the number here in the change that lowers it. Raised once, by the loop
+# follow-ups merged on 2026-12-16 (#2626): four stored columns, one join and three queries of the app, one of
+# which reads a stored table as stored (stored_measurement).
 BUDGET = {
     "stored_tables": 63,
-    "stored_columns": 1055,
+    "stored_columns": 1059,
     "sources": 325,                   # 341 less the 16 sources that only renamed a table and had no reader
-    "joins": 282,
+    "joins": 283,
     "deepest_base_chain": 8,          # sources under latency_history, down its base chain
     "deepest_chain_with_joins": 22,   # sources under quality_tries, counting joined sources
-    "app_queries": 110,
-    "app_sources": 59,
+    "app_queries": 113,
+    "app_sources": 60,
 }
 # The same for the compiled definition of history.malloy. Written out as JSON it is counted without the
 # package folder's own path, which every source location repeats: that part moves with where the test runs.
@@ -81,12 +83,19 @@ class AppQueries(unittest.TestCase):
         self.assertEqual([s.key for s, _ in hf.shapes_of(hf.shape_text(meta, "t"), "t", shapes)], ["setMeta"])
         self.assertEqual(hf.shapes_of(hf.shape_text(meta, "other"), "t", shapes), [])
         self.assertEqual(hf.shapes_of("run: answers -> { aggregate: n is count() }", "t", shapes), [])
+        # A query written out in full that takes an id names the column the id is matched on.
+        index = next(s for s in shapes if s.key == "measurementIndex")
+        self.assertEqual((index.source, index.view, index.field), ("stored_measurement", "", "run_id"))
+        self.assertEqual([(s.key, i) for s, i in hf.shapes_of(hf.shape_text(index, "t", "q-1a"), "t", shapes)],
+                         [("measurementIndex", "q-1a")])
 
     def test_an_entry_written_a_new_way_is_refused_by_name(self):
         with self.assertRaisesRegex(ValueError, r"Cannot read Q\.odd"):
             hf.app_queries("const Q = {\n  fine: all('a', 'b'),\n  odd: build('a'),\n}\n")
         with self.assertRaisesRegex(ValueError, r"Cannot read Q\.odd"):
             hf.app_queries("const Q = {\n  odd: `run: a -> b ${more()}`,\n}\n")
+        with self.assertRaisesRegex(ValueError, r"Cannot read Q\.odd"):
+            hf.app_queries("const Q = {\n  odd: (a, b) => `run: a -> { where: x = ${S.lit(a)}, y = ${S.lit(b)} }`,\n}\n")
 
 
 class Documents(unittest.TestCase):
@@ -404,7 +413,7 @@ class Served(unittest.TestCase):
 
     def test_a_record_frozen_twice_gives_the_same_freeze(self):
         import history_malloy_test
-        history_malloy_test.page_browser()   # skips with no browser to read pages with
+        history_malloy_test.page_browser()   # skips with no browser to read pages with, unless one is required
         quiet = lambda s: None
         # The fixture's rows name their target and hold no row of the table that lists targets, so it is given.
         a = hf.freeze(self.answers(), self.tmp / "a", target="t", say=quiet)

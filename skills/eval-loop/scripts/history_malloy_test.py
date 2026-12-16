@@ -30,6 +30,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import history_model  # noqa: E402
 import history_model_test  # noqa: E402
 import history_server  # noqa: E402
+import read_pages  # noqa: E402
 import record  # noqa: E402
 import record_test  # noqa: E402
 
@@ -1002,7 +1003,30 @@ def held_out_page(d: pathlib.Path) -> None:
     routes = values.Routes(workload_id="w-1", subject_id=s.id, content_hash=s.content_hash, items=[
         {"qid": q, "routes": [], "missing": [{"term": "loon", "why": "no such family"}]} for q in ("q2", "q4")])
     found = diagnose_answer.diagnose(sc, m, at="2026-12-11T01:45:00+00:00", routes=routes)
-    Store(d, "t", workflow_run_id="w1").write_findings(sc.id, found)
+    st = Store(d, "t", workflow_run_id="w1")
+    st.write_findings(sc.id, found)
+    # A route of each taken from a right answer, resting on the judges (the Quality page lists those).
+    st.write_routes(values.Routes(workload_id="w-1", subject_id=s.id, content_hash="held0ut", items=[
+        {"qid": q, "golden_sha": "g", "state": "reproduces", "missing": [], "routes": [
+            {"query": f"run: lakes -> {{ aggregate: judged_{q} }}", "reading": 0, "source": "lakes", "view": "",
+             "joins": [], "fields": [f"judged_{q}"], "needs": [f"measure:lakes:judged_{q}"], "state": "runs",
+             "note": "", "attested_by": "judges", "origin": "answer", "origin_from": "r_a"}]}
+        for q in ("q2", "q4")]))
+    # The newest search check of the model in use reads both questions: q2 never gets its field.
+    from boxes import measure_search, score_search
+    asked = values.Workload(set_name="q", version="v1", items=[
+        {"qid": q, "question": f"question {q}", "split": split,
+         "searchTargets": [{"target_type": "measure", "search_text": "customer count"}]}
+        for q, split in (("q2", "holdout"), ("q4", "dev"))])
+    st.write_workload(asked)
+    sm = measure_search.measure(asked.items, s, asked.id, lambda args: fixtures.response(
+        "measure:customers:customer_count", text="customer count"))
+    sm = dataclasses.replace(sm, started_at="2026-12-12T00:00:00+00:00", ended_at="2026-12-12T00:01:00+00:00")
+    ssc = score_search.score(sm, values.Golden(workload_id=asked.id, items=[{"qid": "q2"}, {"qid": "q4"}]), asked,
+                             routes=st.routes_of(None, s.id))
+    st.write_measurement(sm, s, asked, run_id="s_now", bookkeeping={
+        "workflow_run_id": "w1", "candidate_id": "", "role": "", "base_version": "0.1.0"})
+    st.write_scorecard(ssc)
 
 
 def search_again(src: pathlib.Path, dest: pathlib.Path) -> None:
@@ -1165,7 +1189,8 @@ class SearchFamily(Served):
             where = f"{field} = '{ids.get(field, 'none')}'" if field else ""
             got = self.run_view("done", source, view, where)
             # The fixture's server sent no trace of its ranking, so its record holds no candidates: the view runs.
-            if source.startswith("search_") and source != "search_candidates":
+            # And this record has no held-out question, so the count of those at the newest check has no row.
+            if source.startswith("search_") and source != "search_candidates" and view != "held_out_current":
                 self.assertTrue(got, f"{source} -> {view} by {field}")
 
     def test_the_statuses_of_a_check_add_up_to_its_questions(self):
@@ -1662,48 +1687,7 @@ class PageMore(Served):
 # line breaks. It prints {page: {text, errors, queries, ready}} as JSON: `queries` is the text of each query the
 # page sent, in the order sent, and `ready` is false for a page still loading when the check gave up on it, or
 # one whose words never settled (history_freeze.py reads both).
-READ_PAGES = r"""
-const [playwright, exe, base, words, entities] = process.argv.slice(2)
-const { chromium } = await import(playwright)
-const { DETAIL_PAGES } = await import(words)
-const pages = ['', 'overview', 'quality', 'quality-search', 'latency', 'runs', 'candidates', 'candidates-quality', 'candidates-latency', 'glossary',
-  'life-of-a-question', 'life-of-a-stored-table', ...DETAIL_PAGES.map((d) => d.id), ...JSON.parse(entities)]
-const browser = await chromium.launch(exe ? { executablePath: exe } : {})
-const out = {}
-async function read(hash) {
-  // Reduced motion: the kit then draws a loading block still. Its shimmer, repainted every frame with no GPU, kept a
-  // waiting page at more than a whole processor, and four such pages starved the server they were waiting for.
-  const page = await browser.newPage({ viewport: { width: 1400, height: 2000 }, reducedMotion: 'reduce' })
-  const errors = []
-  const queries = []
-  page.on('pageerror', (e) => errors.push(`page error: ${e.message}`))
-  const isQuery = (r) => r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/query')
-  let asking = 0
-  page.on('request', (r) => { if (isQuery(r)) { asking += 1; try { queries.push(JSON.parse(r.postData()).query) } catch (e) { queries.push(null) } } })
-  for (const over of ['requestfinished', 'requestfailed']) page.on(over, (r) => { if (isQuery(r)) asking -= 1 })
-  try {
-    await page.goto(`${base}#/${hash}`, { waitUntil: 'load', timeout: 60000 })
-    await page.waitForFunction(() => document.body.dataset.check, null, { timeout: 120000 })
-    await page.evaluate(() => document.querySelectorAll('details').forEach((d) => { d.open = true }))
-    let text = null, same = 0
-    for (const until = Date.now() + 30000; same < 3 && Date.now() < until;) {
-      await page.waitForTimeout(200)
-      const now = asking > 0 ? null : await page.evaluate(() => document.querySelector('#main').innerText)
-      same = now !== null && now === text ? same + 1 : 0
-      text = now
-    }
-    text = text ?? await page.evaluate(() => document.querySelector('#main').innerText)
-    out[hash || '(how it works)'] = { text, errors, queries, ready: same >= 3 && await page.evaluate(() => document.body.dataset.ready === 'true') }
-  } catch (e) {
-    out[hash || '(how it works)'] = { text: '', errors: [...errors, `not read: ${String(e.message).split('\n')[0]}`], queries, ready: false }
-  }
-  await page.close()
-}
-const todo = [...pages]
-await Promise.all([0, 1, 2, 3].map(async () => { while (todo.length) await read(todo.shift()) }))
-await browser.close()
-console.log(JSON.stringify(out))
-"""
+READ_PAGES = read_pages.READ_PAGES
 
 
 class HeldOutOnThePagesTheLoopReads(Served):
@@ -1749,6 +1733,26 @@ class HeldOutOnThePagesTheLoopReads(Served):
             rows = self.run_view("held_out", "candidate_evidence", view, "", "t")
             self.assertNotIn(HELD_TEXT, json.dumps(rows), view)
 
+    def test_the_quality_page_s_search_table_counts_a_held_out_question_and_lists_none(self):
+        # The table of each question at the latest search check listed a held-out question with the searches
+        # sent for it, what came back, and the cause of its finding, which names a field its right answer reads.
+        rows = self.run_view("held_out", "search_answers", "current_answered", "", "t")
+        self.assertTrue(rows, "the fixture's newest search check is the one in use")
+        self.assertEqual({r["qid"] for r in rows}, {"q4"})
+        held = self.run_view("held_out", "search_answers", "held_out_current", "", "t")
+        self.assertEqual([(r["status"], r["questions"]) for r in held], [(held[0]["status"], 1)])
+        self.assertEqual(set(held[0]) - {"run_id", "status", "lacks", "questions"}, set())
+        # The other view of the same rows, and the tries that fell short, hold to it too.
+        self.assertEqual({r["qid"] for r in self.run_view("held_out", "search_items", "current", "", "t")}, {"q4"})
+        self.assertNotIn("q2", {r["qid"] for r in self.run_view("held_out", "search_tries", "fell_short_tries",
+                                                                 "check_run = 's_now'", "t")})
+        # The routes that rest on the judges: a held-out question's source and fields are never listed.
+        attested = self.run_view("held_out", "question_routes", "attested", "content_hash = 'held0ut'", "t")
+        self.assertEqual([(r["qid"], json.loads(r["fields_json"])) for r in attested], [("q4", ["judged_q4"])])
+        (n,) = self.run_view("held_out", "question_routes", "attested_held_out", "content_hash = 'held0ut'", "t")
+        self.assertEqual(n["questions"], 1)
+        self.assertNotIn("judged_q2", json.dumps([attested, n]))
+
     def test_a_change_s_page_lists_no_route_written_for_a_held_out_question(self):
         # page_later lists two routes written again for q2 under this change; here q2 is held out.
         self.assertEqual(self.run_view("held_out", "candidate_routes", "of_candidate", "candidate_id = 'w1_c2'", "t"), [])
@@ -1763,33 +1767,69 @@ def page_browser() -> tuple[str, str]:
     """(the Playwright module, the browser to run or "" for Playwright's own) for the tests that draw pages.
     HISTORY_PLAYWRIGHT names the module (default: this repository's node_modules); HISTORY_BROWSER names the
     browser, else the newest headless shell in Playwright's own cache is run. Skips with no node, no module or
-    no browser, unless HISTORY_BROWSER_REQUIRED=1."""
-    def missing(what: str):
+    no browser, unless HISTORY_BROWSER_REQUIRED=1.
+
+    These tests are asked for: HISTORY_PAGES=1 (or HISTORY_BROWSER_REQUIRED=1). A browser draws every page.
+    Timed on 2026-12-16 on a busy machine: 243 s for the three tests before the reader drew with reduced
+    motion (1,347 s of processor time), 153 s after (206 s). That is still too long to run beside every
+    other test file, so they stay asked for. Unasked, they skip and say how to run them: the loader finds
+    them either way, so a skip is printed, never silent."""
+    if os.environ.get("HISTORY_PAGES") != "1" and os.environ.get("HISTORY_BROWSER_REQUIRED") != "1":
+        raise unittest.SkipTest("the page tests draw every page in a headless browser (about three minutes): "
+                                "run them alone with HISTORY_PAGES=1")
+
+    try:
+        return read_pages.find_browser()
+    except read_pages.Refused as e:
         if os.environ.get("HISTORY_BROWSER_REQUIRED") == "1":
-            raise AssertionError(f"{what}. Fix: bun install, then `bunx playwright install chromium-headless-shell`, "
-                                 f"or set HISTORY_PLAYWRIGHT and HISTORY_BROWSER.")
-        raise unittest.SkipTest(what)
-    if not shutil.which("node"):
-        missing("no node to drive a browser with")
-    module = pathlib.Path(os.environ.get("HISTORY_PLAYWRIGHT")
-                          or history_server.REPO / "node_modules" / "playwright" / "index.mjs")
-    if not module.is_file():
-        missing(f"Playwright is not at {module}")
-    exe = os.environ.get("HISTORY_BROWSER") or ""
-    if not exe:
-        homes = [os.environ.get("PLAYWRIGHT_BROWSERS_PATH"), pathlib.Path.home() / "Library/Caches/ms-playwright",
-                 pathlib.Path.home() / ".cache/ms-playwright"]
-        found = sorted((f for h in homes if h for name in ("chrome-headless-shell", "headless_shell")
-                        for f in pathlib.Path(h).glob(f"chromium_headless_shell-*/*/{name}")),
-                       key=lambda f: int(re.sub(r"\D", "", f.parent.parent.name) or 0))
-        if not found:
-            missing("no headless browser in Playwright's cache")
-        exe = str(found[-1])
-    return str(module), exe
+            raise AssertionError(f"{e}. Fix: {e.fix}.") from None
+        raise unittest.SkipTest(str(e)) from None
 
 
 class EveryPage(Served):
-    """Each page of the app, drawn on the page_later fixture, with its folded sections opened."""
+    """Each page of the app, drawn on the page_later fixture, with its folded sections opened. And the pages of
+    a run that checked search first, drawn on the search loop's own record."""
+
+    def read_pages(self, module: str, exe: str, target: str, entities: list[str], name: str) -> dict:
+        """Each page's text and errors as a headless browser drew it: every page with no id, and each of
+        `entities` ("run/<id>", "question/<qid>"). HISTORY_PAGES_KEEP names a folder to keep them in, one
+        JSON file a fixture, for a person or a script to read."""
+        base = (f"http://127.0.0.1:{SERVER.port}/environments/default/packages/history/index.html"
+                f"?target={target}&check=1")
+        # The command's own reader (read_pages.draw), which a person or an agent runs on a served app.
+        pages = read_pages.draw(module, exe, base, [read_pages.EVERY_PAGE, *entities])
+        if os.environ.get("HISTORY_PAGES_KEEP"):
+            keep = pathlib.Path(os.environ["HISTORY_PAGES_KEEP"])
+            keep.mkdir(parents=True, exist_ok=True)
+            (keep / f"{name}.json").write_text(json.dumps(pages))
+        return pages
+
+    def test_a_run_that_checked_search_first_says_so_on_its_pages(self):
+        """These six lines sat in the test below, on a record that holds no run row, no question row and no
+        search phase. The class was never loaded (load_tests listed classes by hand), so nobody saw them fail."""
+        from boxes import decide_rules, loop_rules
+        module, exe = page_browser()
+        SERVER.use("done")
+        pages = self.read_pages(module, exe, TARGET, [f"run/{WF}", "question/q0"], "done")
+        phases, settled = loop_rules.APP_PHASES, decide_rules.SETTLED_WORDS
+        bad = {name: p["errors"] for name, p in pages.items() if p["errors"] or "[object " in p["text"]}
+        self.assertEqual(bad, {})
+        # Quality: the Search card comes before the Questions card.
+        quality = pages["quality"]["text"]
+        self.assertLess(quality.index("Answer checks saved"), quality.index("Can be scored"))
+        # A quality change says where it was settled, on the Changes page and on its run's page.
+        changes = pages["candidates-quality"]["text"]
+        self.assertIn("Settled", changes)
+        self.assertIn(settled["search"].capitalize(), changes)
+        run = pages[f"run/{WF}"]["text"]
+        self.assertIn(f"({settled['search']})", run)
+        # Runs: the run's line says how its search phase went.
+        self.assertRegex(pages["runs"]["text"], r"Search: \d+ changes? checked, \d+ dropped with no answer run; the bar was (not )?reached\.")
+        # A run: its timeline is in the parts of the run, and each search check is a row of it.
+        self.assertIn(f"{phases['search']['label']}: {phases['search']['words']}.", run)
+        self.assertIn("Checked search, with no answer run: the model before any change", run)
+        # A question: its status at each search check.
+        self.assertIn("At each search check", pages["question/q0"]["text"])
 
     def test_no_page_prints_an_object_where_its_words_belong(self):
         module, exe = page_browser()
@@ -1805,13 +1845,7 @@ class EveryPage(Served):
                                                      "record.malloy")])
         self.assertIn("question/q3", entities)
         self.assertIn("candidate/w1_c2", entities)
-        js = TMP / "read_pages.mjs"
-        js.write_text(READ_PAGES)
-        base = f"http://127.0.0.1:{SERVER.port}/environments/default/packages/history/index.html?target=t&check=1"
-        got = subprocess.run(["node", str(js), module, exe, base, str(history_model.TEMPLATE / "words.js"),
-                              json.dumps(entities)], capture_output=True, text=True, timeout=900)
-        self.assertEqual(got.returncode, 0, got.stderr[-2000:])
-        pages = json.loads(got.stdout)
+        pages = self.read_pages(module, exe, "t", entities, "page_later")
         self.assertGreater(len(pages), 30)
         bad = {name: (p["errors"] or re.findall(r".{0,60}\[object .{0,30}", p["text"]))
                for name, p in pages.items() if p["errors"] or "[object " in p["text"]}
@@ -1859,25 +1893,10 @@ class EveryPage(Served):
         # Quality: the Search card comes first, and Quality › Changes is gone: its card opens the Changes page
         # showing the quality changes alone.
         quality = pages["quality"]["text"]
-        self.assertLess(quality.index("Answer checks saved"), quality.index("Can be scored"))
         self.assertNotIn("quality-candidates", pages)
         changes = pages["candidates-quality"]["text"]
         self.assertIn("Quality changes", changes)
         self.assertIn("Show every change", changes)
-        # In a run that checked search first, a quality change says where it was settled, on the Changes page and
-        # on its run's page.
-        settled = decide_rules.SETTLED_WORDS
-        self.assertIn("Settled", changes)
-        self.assertIn(settled["search"].capitalize(), changes)
-        run = pages["run/w1"]["text"]
-        self.assertIn(f"({settled['search']})", run)
-        # Runs: the run's line says how its search phase went.
-        self.assertRegex(pages["runs"]["text"], r"Search: \d+ changes? checked, \d+ dropped with no answer run; the bar was (not )?reached\.")
-        # A run: its timeline is in the parts of the run, and each search check is a row of it.
-        self.assertIn(f"{phases['search']['label']}: {phases['search']['words']}.", run)
-        self.assertIn("Checked search, with no answer run: the model before any change", run)
-        # A question: its status at each search check.
-        self.assertIn("At each search check", pages["question/q1"]["text"])
         # An answer measured with routes and each query stored shows all three lists.
         full = pages["answer/r_d|q2|0"]["text"]
         for part in ("What the right answer rests on", "What search returned", "What the queries used"):
@@ -1908,7 +1927,7 @@ for (const guide of ['quality', 'latency']) {
   const steps = []
   let ended = false
   try {
-    await page.goto(`${base}&guide=${guide}#/overview`, { waitUntil: 'load', timeout: 60000 })
+    await page.goto(`${base}&guide=${guide}#/overview`, { waitUntil: 'load', timeout: 180000 })
     let before = ''
     for (let i = 0; i < 20; i += 1) {
       // The next bubble: shown, beside its ring, not the one before, and the same for a second. None within the
@@ -2527,12 +2546,22 @@ class ReadersOfStoredRows(Served):
         self.assertEqual([(r["qid"], r["golden_revision"]) for r in measured], [("t-scalar", 2)])
 
 
+def own_test_classes() -> list[type]:
+    """Every test class this module defines, in the order written. A class whose name starts with `_` is a
+    harness (it drives R to make a record, and inherits record_test's own tests): it is never run here."""
+    import inspect
+    mine = [c for c in globals().values()
+            if inspect.isclass(c) and issubclass(c, unittest.TestCase) and c.__module__ == __name__
+            and not c.__name__.startswith("_")]
+    return sorted(mine, key=lambda c: inspect.getsourcelines(c)[1])
+
+
 def load_tests(loader, tests, pattern):
-    """Only this module's own tests: not the record_test methods _Loop inherits."""
+    """Only this module's own tests, and every one of them: not the record_test methods the harness classes
+    inherit. The classes are found, not listed: a hand-kept list left EveryPage, GuideWalk and AdHocJoins out,
+    and they never ran."""
     suite = unittest.TestSuite()
-    for case in (SearchFamily, CheckFamily, AnswerFamily, AnswerPage, PageMore, HeldOutOnThePagesTheLoopReads,
-                 StabilityFamily, ChangeFamily, LatencyFamily,
-                 BeforeAndAfter, StoredRecord, Compiles, ReadersOfStoredRows):
+    for case in own_test_classes():
         suite.addTests(loader.loadTestsFromTestCase(case))
     return suite
 

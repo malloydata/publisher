@@ -14,9 +14,8 @@ made before it: freeze again, then `compare`.
 
 WHAT A FREEZE HOLDS
 
-It reads every page of the app in a headless browser, with the tests' own
-page reader (history_malloy_test.READ_PAGES), and saves the text a person
-reads. Every query a page sends goes through this tool on its way to the
+It reads every page of the app in a headless browser, with the loop's own
+page reader (read_pages.py), and saves the text a person reads. Every query a page sends goes through this tool on its way to the
 server, so each query is sent once and saved once: its text, the rows that
 came back, and a hash of the rows. Then it runs the queries the scripts and
 the documents send (SCRIPT READERS below). A query the server refuses is
@@ -157,12 +156,18 @@ def app_queries(js: str | None = None) -> list[Shape]:
                                            f"run: {src} -> {view} + {{ where: target = @T, {field} = @ID }}")))
         for t in _TEXT.finditer(entry):
             text = t.group(2).replace("${scope()}", _SCOPE).replace("${S.lit(TARGET)}", "@T")
+            # A query written out in full that takes an id: `(id) => \`... run_id = ${S.lit(id)} ...\``.
+            text, ids = re.subn(r"\$\{S\.lit\(\w+\)\}", "@ID", text)
+            named = re.search(r"(`?\w+`?) = @ID", text)
+            if ids > 1 or (ids and not named):
+                raise ValueError(f"Cannot read Q.{s.group(1)} in app.js: it writes an id {ids} times, or not as "
+                                 f"`<column> = <id>`. Fix: teach history_freeze.app_queries the new form.")
             if "${" in text:
                 raise ValueError(f"Cannot read Q.{s.group(1)} in app.js: its text holds {text[text.index('${'):][:40]!r}. "
                                  f"Fix: teach history_freeze.app_queries the new form.")
             head = re.match(r"run: (\w+) -> (\w+)?", text)
             found.append((t.start(), Shape(s.group(1), 0, head.group(1) if head else "", (head.group(2) or "") if head else "",
-                                           "", text)))
+                                           named.group(1) if ids else "", text)))
         if not found:
             raise ValueError(f"Cannot read Q.{s.group(1)} in app.js: expected all(...), one(...) or a query's text. "
                              f"Fix: teach history_freeze.app_queries the new form.")
@@ -499,54 +504,46 @@ def proxy(answers: Answers, port: int = 0) -> http.server.ThreadingHTTPServer:
 
 # ---- Pages ----
 
-BATCH = 80   # entity pages a run of the reader; each run also reads the app's fixed pages again
+BATCH = 80   # pages a run of the reader
 
 
-def read_pages(base: str, entities: list[str], say: Callable[[str], None]) -> tuple[dict[str, dict], list[str]]:
-    """Every fixed page of the app and each page in `entities` ("question/q1"), read by the tests' page
-    reader. Returns ({page: {text, errors, queries, ready}}, the pages whose text changed between two reads).
-    A page that had not finished loading is read once more: what it asked for is kept by then."""
-    import unittest
-    import history_malloy_test as reader   # the reader lives with the tests that draw every page
-    import history_model
+def read_app_pages(base: str, entities: list[str], say: Callable[[str], None]) -> tuple[dict[str, dict], list[str]]:
+    """Every fixed page of the app and each page in `entities` ("question/q1"), read by the loop's own page
+    reader (read_pages.py). Returns ({page: {text, errors, queries, ready}}, the pages whose text changed
+    between two reads). A page that had not finished loading is read once more: what it asked for is kept by
+    then. A question's page and an answer's are read here, which the command refuses an agent that runs a
+    loop: a freeze is for a person or an agent changing the model."""
+    import read_pages
     try:
-        module, exe = reader.page_browser()
-    except unittest.SkipTest as e:
-        raise SystemExit(f"Cannot read the app's pages: {e}. Fix: bun install, then `bunx playwright install "
-                         f"chromium-headless-shell`, or set HISTORY_PLAYWRIGHT and HISTORY_BROWSER; or pass "
-                         f"--no-pages to freeze the queries alone.") from None
+        module, exe = read_pages.find_browser()
+    except read_pages.Refused as e:
+        raise SystemExit(f"Cannot read the app's pages: {e}. Fix: {e.fix}; or pass --no-pages to freeze the "
+                         f"queries alone.") from None
     pages: dict[str, dict] = {}
     changed: set[str] = set()
-    with tempfile.TemporaryDirectory() as d:
-        js = pathlib.Path(d) / "read_pages.mjs"
-        js.write_text(reader.READ_PAGES)
 
-        def batch(some: list[str]) -> dict[str, dict]:
-            got = subprocess.run(["node", str(js), module, exe, base, str(history_model.TEMPLATE / "words.js"),
-                                  json.dumps(some)], capture_output=True, text=True, timeout=600 + 60 * len(some))
-            if got.returncode != 0:
-                raise SystemExit(f"The page reader failed: {got.stderr[-2000:]}")
-            return json.loads(got.stdout)
+    def take(names: list[str]) -> None:
+        try:
+            got = read_pages.draw(module, exe, base, names, timeout=600 + 60 * len(names))
+        except read_pages.Refused as e:
+            raise SystemExit(f"The page reader failed: {e}") from None
+        for name, p in got.items():
+            old = pages.get(name)
+            if old and old.get("ready") and p.get("ready") and old["text"] != p["text"]:
+                changed.add(name)
+            if not (old and old.get("ready") and not p.get("ready")):
+                pages[name] = p
 
-        def take(got: dict[str, dict]) -> None:
-            for name, p in got.items():
-                old = pages.get(name)
-                if old and old.get("ready") and p.get("ready") and old["text"] != p["text"]:
-                    changed.add(name)
-                if not (old and old.get("ready") and not p.get("ready")):
-                    pages[name] = p
-
-        for i in range(0, max(len(entities), 1), BATCH):
-            take(batch(entities[i:i + BATCH]))
-            say(f"pages read: {len(pages)}")
-        for _ in range(2):
-            late = [n for n, p in pages.items() if not p.get("ready")]
-            if not late:
-                break
-            say(f"{len(late)} page(s) had not finished loading; reading again")
-            entity = [n for n in late if "/" in n]
-            for i in range(0, max(len(entity), 1), BATCH):
-                take(batch(entity[i:i + BATCH]))
+    for i in range(0, max(len(entities), 1), BATCH):
+        take(([read_pages.EVERY_PAGE] if i == 0 else []) + entities[i:i + BATCH])
+        say(f"pages read: {len(pages)}")
+    for _ in range(2):
+        late = [n for n, p in pages.items() if not p.get("ready")]
+        if not late:
+            break
+        say(f"{len(late)} page(s) had not finished loading; reading again")
+        for i in range(0, len(late), BATCH):
+            take(["" if n == "(how it works)" else n for n in late[i:i + BATCH]])
     return pages, sorted(changed)
 
 
@@ -786,7 +783,7 @@ def freeze(answers: Answers, out: pathlib.Path, target: str | None = None, entit
             base = (f"http://127.0.0.1:{front.server_address[1]}/environments/{answers.environment}/packages/"
                     f"{answers.package}/index.html?target={urllib.request.quote(target)}&check=1")
             t0 = time.time()
-            pages, unstable = read_pages(base, listed, say)
+            pages, unstable = read_app_pages(base, listed, say)
             timing["pages_seconds"] = round(time.time() - t0, 1)
         finally:
             front.shutdown()

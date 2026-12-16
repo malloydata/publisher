@@ -260,9 +260,24 @@ class Store:
     def subject_fields(self, subject_id: str) -> list[dict[str, Any]] | None:
         """The fields Pin stored for a Subject, or None when it stored none."""
         return [{**{k: r[k] for k in ("model_path", "source", "name", "kind", "described", "indexed")},
-                 # Its doc and the sentences the server's word list files as rules, when Pin read them.
-                 **{k: r[k] for k in ("doc", "rule_sentences", "rule_words") if r.get(k)}}
+                 # Its doc and the sentences the server's word list files as rules, when Pin read them. For a
+                 # field reached through a join, the source its first join reads (score_rules.joins_of).
+                 **{k: r[k] for k in ("doc", "rule_sentences", "rule_words", "joined_source") if r.get(k)}}
                 for r in self.rows("subject_field", subject_id=subject_id)] or None
+
+    def fields_of_version(self, subject_id: str, content_hash: str | None = None) -> list[dict[str, Any]] | None:
+        """The fields of a Subject's model version: those Pin stored for it, else those stored for another
+        Subject of the same content (an answer run's Subject and the search check's pin of the same model
+        are two Subjects, and the fields are stored once). None when no Subject of that content has any."""
+        got = self.subject_fields(subject_id)
+        if got:
+            return got
+        content = content_hash or next((r.get("content_hash") for r in self.rows("subject", subject_id=subject_id)),
+                                       None)
+        if not content:
+            return None
+        return next((fs for fs in (self.subject_fields(r["subject_id"])
+                                   for r in self.rows("subject", content_hash=content)) if fs), None)
 
     def write_routes(self, r: values.Routes) -> str:
         """A Routes value as `route` rows: one per route, and one with no query
