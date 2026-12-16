@@ -161,6 +161,31 @@ describe("S3PackageSource", () => {
       expect(error!.message).toContain("s3://bucket/pkg");
    });
 
+   it("names an unreadable credentials file in the answer, rather than a generic 500", async () => {
+      const failing = {
+         listObjectsV2: async () => {
+            throw Object.assign(
+               new Error("EACCES: permission denied, open '/root/.aws/config'"),
+               { code: "EACCES", syscall: "open", path: "/root/.aws/config" },
+            );
+         },
+      } as unknown as S3;
+      const error = await new PackageSources(
+         { s3Client: failing },
+         (location) => location,
+      )
+         .fetchForPublish("env", "pkg", "s3://bucket/pkg", path.join(root, "p"))
+         .then(
+            () => undefined,
+            (e: Error) => e,
+         );
+      const answer = internalErrorToHttpError(error!, { log: false });
+      expect(JSON.stringify(answer.json)).toMatch(/EACCES/);
+      expect(answer.json).not.toMatchObject({
+         message: "Internal server error.",
+      });
+   });
+
    it.each([
       ["a 403", { $metadata: { httpStatusCode: 403 } }, 424],
       ["a 400, ExpiredToken", { $metadata: { httpStatusCode: 400 } }, 424],
@@ -362,6 +387,68 @@ describe("S3PackageSource cancellation", () => {
       ]);
       expect(outcome).toBe(failure);
       expect(siblings.map((signal) => signal.aborted)).toEqual([true]);
+   });
+
+   it("logs one failure when a sibling's body is cut by the group's abort and fails as a reset", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(
+         (() => logger) as never,
+      );
+      let slowStarted!: () => void;
+      const slowInFlight = new Promise<void>((r) => (slowStarted = r));
+      const s3 = () =>
+         ({
+            listObjectsV2: async () => ({
+               Contents: [
+                  { Key: "pkg/slow.malloy" },
+                  { Key: "pkg/bad.malloy" },
+               ],
+            }),
+            send: async (
+               command: { input: { Key: string } },
+               opts: { abortSignal: AbortSignal },
+            ) => {
+               if (command.input.Key === "pkg/bad.malloy") {
+                  await slowInFlight;
+                  throw Object.assign(new Error("SDK text"), {
+                     $metadata: { httpStatusCode: 503 },
+                  });
+               }
+               // A body being read when the abort lands fails as the network does.
+               slowStarted();
+               return {
+                  Body: {
+                     transformToWebStream: () =>
+                        new ReadableStream<Uint8Array>({
+                           start(controller) {
+                              opts.abortSignal.addEventListener("abort", () =>
+                                 controller.error(
+                                    Object.assign(new Error("socket closed"), {
+                                       code: "ECONNRESET",
+                                    }),
+                                 ),
+                              );
+                           },
+                        }),
+                  },
+               };
+            },
+         }) as unknown as S3;
+      try {
+         const error = await new S3PackageSource(s3)
+            .fetch("s3://bucket/pkg", path.join(root, "pkg"), {
+               environmentName: "env",
+               packageName: "pkg",
+            })
+            .catch((err: unknown) => err);
+         expect(error).toBeInstanceOf(PackageFetchFailedError);
+         expect(
+            warn.mock.calls.filter(([message]) =>
+               String(message).startsWith("Failed to download the package"),
+            ),
+         ).toHaveLength(1);
+      } finally {
+         warn.mockRestore();
+      }
    });
 
    it("stops waiting on a request that ignores the abort (credentials still resolving)", async () => {

@@ -245,3 +245,44 @@ describe("GcsPackageSource failures answer PACKAGE_FETCH_FAILED", () => {
       },
    );
 });
+
+describe("GcsPackageSource credentials", () => {
+   it("names an unreadable credentials file in the answer, rather than a generic 500", async () => {
+      const denied = Object.assign(
+         new Error(
+            "EACCES: permission denied, open '/var/secrets/google/credentials.json'",
+         ),
+         {
+            code: "EACCES",
+            syscall: "open",
+            path: "/var/secrets/google/credentials.json",
+         },
+      );
+      const storage = () =>
+         ({
+            bucket: () => ({
+               getFiles: async () => {
+                  throw denied;
+               },
+            }),
+         }) as unknown as Storage;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gcs-src-"));
+      try {
+         const error = await new GcsPackageSource(storage)
+            .fetch("gs://bucket/orders.zip", path.join(dir, "pkg"), {
+               environmentName: "env",
+               packageName: "pkg",
+            })
+            .catch((e: Error) => e);
+         const answer = internalErrorToHttpError(error as Error, {
+            log: false,
+         });
+         expect(JSON.stringify(answer.json)).toMatch(/EACCES/);
+         expect(answer.json).not.toMatchObject({
+            message: "Internal server error.",
+         });
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+});

@@ -144,16 +144,19 @@ export function asFetchFailure(
             `The package location ${named} is not a valid URL.`,
          );
       }
-      // This disk's own failure: the code, and no path of the server's.
-      if (
-         !(error instanceof HttpFetchError) &&
-         filesystemAccessFailure(error)
-      ) {
+      // This disk's own failure (the archive's write, an SDK's credentials
+      // read): its code and syscall, which the mappers name, and no path of the
+      // server's; the cause stays for the log.
+      const disk = !(error instanceof HttpFetchError)
+         ? filesystemAccessFailure(error)
+         : undefined;
+      if (disk) {
          throw Object.assign(
             new Error(
-               `Could not write the package archive from ${named}: ${transportCode(error)}`,
+               `Could not use the disk for the package from ${named}: ${transportCode(error)}`,
+               { cause: error },
             ),
-            { code: (error as { code?: unknown }).code },
+            { code: disk.code, syscall: disk.syscall },
          );
       }
       const failure = classifyFetchFailure(error);
