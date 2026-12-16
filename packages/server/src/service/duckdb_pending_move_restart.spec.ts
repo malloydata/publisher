@@ -6,6 +6,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { ConnectionService } from "./connection_service";
+import * as sharing from "./duckdb_instance_sharing";
 import { Environment } from "./environment";
 import { EnvironmentStore } from "./environment_store";
 import { installSettings } from "../test_helpers/settings_env";
@@ -189,5 +190,51 @@ describe("a deleted DuckDB file's move a previous run did not finish", () => {
       expect(JSON.parse(fs.readFileSync(marker, "utf-8"))).toEqual({
          files: ["x.duckdb", "x.duckdb.wal"],
       });
+   });
+
+   it("runs the startup's deferred move once when two opens call it together", async () => {
+      const dir = path.join(root, "env");
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, "x.duckdb"), "deleted");
+      const entry = path.join(dir, ".retired", "x.duckdb-previous-run");
+      fs.mkdirSync(entry, { recursive: true });
+      fs.writeFileSync(
+         path.join(entry, "pending-move.json"),
+         JSON.stringify({ files: ["x.duckdb", "x.duckdb.wal"] }),
+      );
+      const rename = fs.promises.rename.bind(fs.promises);
+      let busy = true;
+      let moves = 0;
+      const renames = spyOn(fs.promises, "rename").mockImplementation(
+         async (from, to) => {
+            if (String(from).endsWith(`${path.sep}x.duckdb`)) {
+               if (busy) {
+                  throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+               }
+               moves += 1;
+            }
+            return rename(from, to);
+         },
+      );
+      let deferred: (() => Promise<void>) | undefined;
+      const realRetire = sharing.retireDuckDBFile;
+      const retire = spyOn(sharing, "retireDuckDBFile").mockImplementation(
+         async (file, moveAside, owner) => {
+            deferred = moveAside;
+            return realRetire(file, moveAside, owner);
+         },
+      );
+      try {
+         const env = await Environment.create(ENV, dir, []);
+         created.push(env);
+         expect(deferred).toBeDefined();
+         busy = false;
+         await Promise.all([deferred!(), deferred!()]);
+      } finally {
+         retire.mockRestore();
+         renames.mockRestore();
+      }
+      expect(moves).toBe(1);
+      expect(fs.existsSync(path.join(dir, "x.duckdb"))).toBe(false);
    });
 });

@@ -2994,14 +2994,23 @@ export class Environment {
                "Could not finish moving a deleted connection's DuckDB file aside; it moves before its path is next opened",
                { entry, error },
             );
+            // One move at a time, and none after one succeeds: a second,
+            // racing the open the first let through (two connection
+            // generations opening the path), would move the new database
+            // aside. As retireDuckDBConnectionFile does.
+            let moving: Promise<void> | undefined;
             await retireDuckDBFile(
                safeJoinUnderRoot(environmentPath, files[0]!),
-               async () => {
-                  await move();
-                  await fs.promises
-                     .rm(entryPath, { recursive: true, force: true })
-                     .catch(() => {});
-               },
+               () =>
+                  (moving ??= (async () => {
+                     await move();
+                     await fs.promises
+                        .rm(entryPath, { recursive: true, force: true })
+                        .catch(() => {});
+                  })().catch((error: unknown) => {
+                     moving = undefined;
+                     throw error;
+                  })),
             );
          }
       }
