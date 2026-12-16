@@ -587,8 +587,7 @@ async function buildFromOrigin(
          site,
          { connection },
          staged,
-         nonce,
-         context.owner,
+         { nonce, owner: context.owner },
          context.describeOrigin,
          {
             ...(context.signal ? { signal: context.signal } : {}),
@@ -649,8 +648,7 @@ async function buildFromOrigin(
                      deltaSQL,
                      queryMetadata,
                   ).then((r) => r.selectSQL),
-               nonce,
-               context.owner,
+               { nonce, owner: context.owner },
             );
          },
       }).catch((error: unknown) => {
@@ -660,7 +658,12 @@ async function buildFromOrigin(
       });
       return confirmDelta(site, order, applied!);
    }
-   const commit = fullGenerationCommit(order, site, nonce, context.owner, read);
+   const commit = fullGenerationCommit(
+      order,
+      site,
+      { nonce, owner: context.owner },
+      read,
+   );
    const built = await buildGeneration({
       ...common,
       declaredColumns: planned.columns,
@@ -720,8 +723,7 @@ async function buildChained(
    const commit = fullGenerationCommit(
       order,
       site,
-      nonce,
-      context.owner,
+      { nonce, owner: context.owner },
       plainRead(),
    );
    const written = await withDestinationSession(
@@ -758,8 +760,7 @@ async function buildChained(
                sql,
                plainRead(),
                async (d) => d,
-               nonce,
-               context.owner,
+               { nonce, owner: context.owner },
             );
          }
          const schema = await createTableAndDescribe(

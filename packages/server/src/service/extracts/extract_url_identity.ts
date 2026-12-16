@@ -85,7 +85,12 @@ export function urlRefusal(
    url: string,
    conn: string,
 ): { code: "extract-origin-unsupported"; message: string; why: string } {
-   const shown = redactLocation(url, { anyScheme: true });
+   // A URL that does not parse is named by its host and path, less its userinfo,
+   // query and fragment, so the author finds it; `redactLocation` would name its scheme alone.
+   const shown =
+      refused === "unparsed"
+         ? url.replace(/[?#].*$/, "").replace(/\/\/+[^/@]*@/, "//")
+         : redactLocation(url, { anyScheme: true });
    const code = "extract-origin-unsupported" as const;
    switch (refused) {
       case "unparsed":

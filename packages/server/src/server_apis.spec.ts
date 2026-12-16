@@ -156,11 +156,20 @@ describe("assertServerApis", () => {
       ).toThrow("role is admin and adminApiEnabled is false");
    });
 
-   it("lets a build process run the main API, with or without the admin API", () => {
+   it("lets a build process run the main API, with the admin API off or with no admin port", () => {
       expect(() => assertWith({ ...BOTH, role: "build" }, {})).not.toThrow();
       expect(() =>
          assertWith({ ...BOTH, role: "build", adminApiEnabled: false }, {}),
       ).not.toThrow();
+   });
+
+   it("refuses a build process with the admin API on and its port set", () => {
+      expect(() =>
+         assertWith(
+            { ...BOTH, role: "build" },
+            { PUBLISHER_ADMIN_PORT: "4100" },
+         ),
+      ).toThrow("role is build and PUBLISHER_ADMIN_PORT is set");
    });
 
    it("refuses the admin API off with the admin port or the catalog database set", () => {

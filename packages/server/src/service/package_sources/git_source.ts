@@ -41,7 +41,7 @@ export function isGitHubURL(location: string): boolean {
 }
 
 const GITHUB_LOCATION =
-   /^(?:https:\/\/(?:[^/?#]*@)?github\.com\/|git@github\.com:)/;
+   /^(?:https:\/\/(?:[^/?#]*@)?github\.com\/|git@github\.com:)/i;
 
 /**
  * Refuses a location with a query, whatever its host. A ref is written `/tree/<ref>` (spelled in the

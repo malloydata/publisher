@@ -31,6 +31,7 @@ import {
 import { fromSubselect, subselectFor } from "../subselect";
 import {
    claimGeneration,
+   type GenerationWriter,
    confirmedApart,
    settleCommit,
    quoted,
@@ -240,8 +241,7 @@ export async function commitDelta(
    sql: string,
    read: ExtractOriginRead,
    readDelta: (deltaSQL: string) => Promise<string>,
-   nonce: string,
-   owner: string,
+   writer: GenerationWriter,
 ): Promise<CommittedDelta> {
    const { planned } = order;
    const incremental = planned.incremental!;
@@ -342,20 +342,24 @@ export async function commitDelta(
       // be empty: its snapshot is then one that changed that table, which
       // confirmation and binding require. DuckLake lists it as altered even
       // for a mark of the same value.
-      await session.runSQL(ownedTableMarkStatement(site, order.table, owner));
+      await session.runSQL(
+         ownedTableMarkStatement(site, order.table, writer.owner),
+      );
       await claimGeneration(
          session,
          site,
          planned.address,
          order.generation,
-         nonce,
-         owner,
+         writer,
          planned.decision,
          await boundaryOf(session, target, w),
       );
       claimed = true;
    }).catch((error: unknown) =>
-      settleCommit(error, order, site, nonce, { claimed, committed: false }),
+      settleCommit(error, order, site, writer.nonce, {
+         claimed,
+         committed: false,
+      }),
    );
    return { target, watermark, kind };
 }

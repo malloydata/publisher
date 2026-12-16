@@ -173,6 +173,18 @@ describe("assertNoGitHubQuery", () => {
       }
    });
 
+   it("refuses a GitHub location with a query however its scheme and host are cased", () => {
+      for (const location of [
+         "HTTPS://GitHub.com/owner/repo?ref=v1.2",
+         "https://GITHUB.COM/owner/repo/tree/main?x=1",
+         "git@GitHub.com:owner/repo?ref=v1.2",
+      ]) {
+         expect(() => assertNoGitHubQuery(location), location).toThrow(
+            "A GitHub package location takes no query",
+         );
+      }
+   });
+
    it("names a location with a `#` in its ref whole, cutting only at the query", () => {
       expect(() =>
          assertNoGitHubQuery("https://u:p@github.com/o/r/tree/fix#1/pkg?x=1"),

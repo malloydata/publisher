@@ -56,7 +56,10 @@ import {
    recordPackageDryRun,
 } from "../package_load_metrics";
 import type { VersionService } from "../service/versions/version_service";
-import { versionManifestRequest } from "./manifest_location";
+import {
+   isManifestLocation,
+   versionManifestRequest,
+} from "./manifest_location";
 import { changedFields } from "./versioned_patch";
 import { admitPatch } from "../service/package_patch";
 import { plansAnyTable } from "../service/materialization";
@@ -1089,11 +1092,23 @@ export class PackageController {
       }
       // The manifest goes through the same edge as a version's: validated, and
       // stored, logged and answered without a signed URL's credential.
-      const manifest = versionManifestRequest(body.manifestLocation);
-      const applied =
-         manifest.location === undefined
-            ? body
-            : { ...body, manifestLocation: manifest.location };
+      // A client that echoes the package back sends the location it stores,
+      // which a relative one from before the refusal (see isManifestLocation)
+      // is: nothing rebinds, so it is neither refused nor stored again.
+      const stored = target.getManifestLocation();
+      const echoed =
+         typeof body.manifestLocation === "string" &&
+         body.manifestLocation === stored &&
+         !isManifestLocation(stored);
+      const manifest = echoed
+         ? { location: undefined, preread: undefined }
+         : versionManifestRequest(body.manifestLocation);
+      const { manifestLocation: _echoed, ...unechoed } = body;
+      const applied = echoed
+         ? unechoed
+         : manifest.location === undefined
+           ? body
+           : { ...body, manifestLocation: manifest.location };
       // A change a reload would discard is refused (see admitPatch), judged
       // under the package lock against the metadata the update applies to.
       const result = await environment.updatePackage(packageName, applied, {

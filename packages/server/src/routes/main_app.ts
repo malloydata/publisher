@@ -44,7 +44,7 @@ const DEV_CONSOLE_ORIGIN = "http://localhost:5173";
 export interface MainAppOptions {
    controllers: AppServices;
    /** What this process is; a `build` process answers only the routes a host drives. */
-   role?: SettingValue<"role">;
+   role: SettingValue<"role">;
    /** The `publisher.js` runtime data apps load. */
    dataAppRuntimePath: string;
    /**

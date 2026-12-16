@@ -500,10 +500,14 @@ export function formatReadinessLine(counts: {
 }): string {
    const host = displayHost(settings.get("host"));
    const port = settings.get("port");
-   const mcpPort = settings.get("mcp.port");
+   // A build process binds no MCP server, so it names none.
+   const mcp =
+      settings.get("role") === "build"
+         ? ""
+         : `mcp=http://${host}:${settings.get("mcp.port")} `;
    return (
       `PUBLISHER_READY url=http://${host}:${port} ` +
-      `mcp=http://${host}:${mcpPort} ` +
+      mcp +
       `environments=${counts.environments} packages=${counts.packages} ` +
       `load_errors=${counts.loadErrors}`
    );

@@ -138,7 +138,6 @@ export class PackageSources {
       }
 
       if (isHttpsArchiveURL(location)) {
-         const named = redactLocation(location);
          return {
             source: this.httpsArchive,
             location,

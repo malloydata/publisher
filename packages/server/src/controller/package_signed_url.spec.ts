@@ -22,7 +22,7 @@ import { logger, redactSensitive } from "../logger";
 import { Environment } from "../service/environment";
 import type { PackageAdmin } from "../service/environment_ports";
 import { EnvironmentStore } from "../service/environment_store";
-import { VersionRef } from "../service/identity";
+import { parsePackageName, VersionRef } from "../service/identity";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import { MANIFEST_HTTPS_FOR_TESTS } from "../service/materialization/run/manifest_loader";
@@ -366,6 +366,31 @@ describe("a package published from a signed https .zip", () => {
          })
          .catch((err: unknown) => err as Error);
       expect((error as Error).message).toContain("an absolute path");
+   });
+
+   it("accepts an unversioned PATCH that echoes back the relative manifestLocation the package stores, and rebinds nothing", async () => {
+      await env.installPackage(
+         PKG,
+         async (stagingPath) => {
+            fs.mkdirSync(stagingPath, { recursive: true });
+            fs.writeFileSync(
+               path.join(stagingPath, "publisher.json"),
+               JSON.stringify({ name: PKG, manifestLocation: "m.json" }),
+            );
+         },
+         { update: { name: PKG } },
+      );
+      const stored = (
+         await env.getPackage(parsePackageName(PKG), false)
+      ).getManifestLocation();
+      expect(stored).toBe("m.json");
+      const patched = await controller.updatePackage(ENV_NAME, PKG, {
+         name: PKG,
+         description: "echoed",
+         manifestLocation: "m.json",
+      });
+      expect(patched.manifestLocation).toBe("m.json");
+      expect(server.requested).toEqual([]);
    });
 
    it("answers a dry run with the location without its query", async () => {

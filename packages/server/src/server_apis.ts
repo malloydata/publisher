@@ -19,6 +19,13 @@ export function assertServerApis(apis: ServerApiSettings): void {
          "role is admin and adminApiEnabled is false, so there is nothing to run.",
       );
    }
+   // A build runner holds the host's credentials for one build, and the admin
+   // API's catalog credential reaches every catalog: the two never share a process.
+   if (role === "build" && adminApiEnabled && settings.isSet("admin.port")) {
+      throw new Error(
+         "role is build and PUBLISHER_ADMIN_PORT is set with adminApiEnabled on, so the admin API would run beside a build: set adminApiEnabled to false.",
+      );
+   }
    if (!adminApiEnabled) {
       const adminSettings = [
          settings.isSet("admin.port") ? "PUBLISHER_ADMIN_PORT" : undefined,

@@ -90,6 +90,7 @@ export function buildRouteApp(
    options: Partial<MainAppOptions> = {},
 ): express.Express {
    return createMainApp({
+      role: "serve",
       controllers: controllers({
          // The deprecated-route controller is constructed at registration and
          // only stores this reference.

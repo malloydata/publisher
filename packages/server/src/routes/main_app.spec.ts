@@ -80,6 +80,7 @@ describe("createMainApp", () => {
    it("serves the Console and its fallback only when given its root, and /metrics only when given its handler", () => {
       const app = createMainApp({
          controllers: { querySlots: new QuerySlots() } as never,
+         role: "serve",
          dataAppRuntimePath: "/nonexistent/publisher.js",
          consoleRoot: "/nonexistent/app",
          metricsHandler: (_req, res) => {
@@ -103,6 +104,7 @@ describe("createMainApp", () => {
       const names = layout(
          createMainApp({
             controllers: { querySlots: new QuerySlots() } as never,
+            role: "serve",
             dataAppRuntimePath: "/nonexistent/publisher.js",
             proxyConsoleToDevServer: true,
          }),

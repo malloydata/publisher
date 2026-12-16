@@ -5,6 +5,7 @@ import * as fs from "fs";
 import * as path from "path";
 import {
    fetchFailureWords,
+   filesystemAccessFailure,
    PackageArchiveInvalidError,
    PackageFetchFailedError,
    PackageVersionError,
@@ -86,7 +87,7 @@ export class HttpsArchivePackageSource implements PackageSource {
                // This disk's own failure: the code, and no path of the server's.
                if (
                   !(error instanceof HttpFetchError) &&
-                  isLocalWriteError(error)
+                  filesystemAccessFailure(error)
                ) {
                   throw Object.assign(
                      new Error(
@@ -132,15 +133,6 @@ export class HttpsArchivePackageSource implements PackageSource {
       );
       logger.info(`Downloaded package archive ${named} to ${absoluteDirPath}`);
    }
-}
-
-/** A failure of this disk's own file calls (a full disk), not of the transfer. */
-function isLocalWriteError(error: unknown): boolean {
-   const syscall = (error as { syscall?: unknown } | null)?.syscall;
-   return (
-      typeof syscall === "string" &&
-      ["open", "write", "close", "mkdir", "rename", "unlink"].includes(syscall)
-   );
 }
 
 /** `body` as it streams, failing with a 413 once it passes `maxBytes`, so an endless response stops at the cap; what an extract may then write is bounded by `EXTRACT_LIMITS`. */

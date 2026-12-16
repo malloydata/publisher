@@ -495,7 +495,7 @@ class Loader {
          if (flag.switches !== undefined) {
             raw = flag.switches;
             const next = this.argv[i + 1];
-            if (next !== undefined && readsAsBoolean(flag.entry, next)) {
+            if (next !== undefined && readsAsBoolean(next) !== undefined) {
                this.valuesAfterSwitches.push({ name, flag, next });
             }
          } else if (joinedValue !== undefined) {
@@ -657,7 +657,7 @@ class Loader {
       for (const retired of RETIRED_SETTINGS) {
          if (!retired.becomes) continue;
          const hit = this.winningRetired(retired);
-         if (!hit || readsBoolean(hit.raw) !== false) continue;
+         if (!hit || readsAsBoolean(hit.raw) !== false) continue;
          const mapped = this.becoming.get(retired.becomes.key) ?? [];
          mapped.push({
             ...hit,
@@ -681,7 +681,7 @@ class Loader {
          const winner = this.winningRetired(retired);
          for (const hit of this.retiredNames(retired)) {
             const name = nameOf(hit);
-            const value = becomes ? readsBoolean(hit.raw) : undefined;
+            const value = becomes ? readsAsBoolean(hit.raw) : undefined;
             if (becomes && value === undefined) {
                this.refusals.push(
                   new Error(retiredSettingRefusal(name, retired)),
@@ -1234,13 +1234,14 @@ function joinListFlags(
    ];
 }
 
-/** Whether an argument after a switch reads as a boolean: `--x false`. */
-function readsAsBoolean(entry: RegisteredSetting, next: string): boolean {
+/** The boolean a switch's value reads as (`--x false`, a retired switch's flag or file value); undefined for anything else. */
+function readsAsBoolean(raw: unknown): boolean | undefined {
+   if (typeof raw === "boolean") return raw;
+   if (typeof raw !== "string") return undefined;
    try {
-      (entry.type as BooleanType).fromString(next);
-      return true;
+      return new BooleanType().fromString(raw);
    } catch {
-      return false;
+      return undefined;
    }
 }
 
@@ -1370,17 +1371,6 @@ function flagValue(name: string): string {
    if (name.startsWith("--no-")) return "false";
    const joined = name.indexOf("=");
    return joined === -1 ? "true" : name.slice(joined + 1);
-}
-
-/** Whether a retired switch's value reads as true or false; undefined for anything else. */
-function readsBoolean(raw: unknown): boolean | undefined {
-   if (typeof raw === "boolean") return raw;
-   if (typeof raw !== "string") return undefined;
-   try {
-      return new BooleanType().fromString(raw);
-   } catch {
-      return undefined;
-   }
 }
 
 function sourceOf(candidate: Candidate): SettingSource {

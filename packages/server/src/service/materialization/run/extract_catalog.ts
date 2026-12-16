@@ -343,6 +343,16 @@ export function withClaimCheck<T>(
 }
 
 /**
+ * Who writes a generation: the build's `nonce`, tagged on its commit, and the
+ * `owner`, marked on its table. Two strings of one kind, so they travel as one
+ * object that no call can pass swapped.
+ */
+export interface GenerationWriter {
+   nonce: string;
+   owner: string;
+}
+
+/**
  * In a build's transaction, before it commits: run the build's claim check
  * ({@link withClaimCheck}), refuse a generation already
  * written, rewrite the address's head table (refusing one with no row) and
@@ -355,8 +365,7 @@ export async function claimGeneration(
    site: Site,
    address: string,
    generation: number,
-   nonce: string,
-   owner: string,
+   writer: GenerationWriter,
    /** A generated extract's decision digest, recorded in the tag. */
    decision?: string,
    /** An incremental extract's boundary, recorded in the tag. */
@@ -380,13 +389,13 @@ export async function claimGeneration(
          `the head table of ${address} does not hold its one row: drop ${head} with the admin API's table DELETE, and the next build recreates it`,
       );
    }
-   await session.runSQL(ownedTableMarkStatement(site, head, owner));
+   await session.runSQL(ownedTableMarkStatement(site, head, writer.owner));
    await session.runSQL(
       tagCommitSql(
          site.destinationName,
          address,
          generation,
-         nonce,
+         writer.nonce,
          decision,
          boundary,
       ),
@@ -681,8 +690,7 @@ export async function recordedBoundary(
 export function fullGenerationCommit(
    order: ExtractBuildOrder,
    site: Site,
-   nonce: string,
-   owner: string,
+   writer: GenerationWriter,
    read: ExtractOriginRead,
    /** When the generation's read started: its boundary's clock. */
    readStarted: Date = new Date(),
@@ -701,15 +709,14 @@ export function fullGenerationCommit(
             );
          }
          await session.runSQL(
-            ownedTableMarkStatement(site, order.table, owner),
+            ownedTableMarkStatement(site, order.table, writer.owner),
          );
          await claimGeneration(
             session,
             site,
             order.planned.address,
             order.generation,
-            nonce,
-            owner,
+            writer,
             order.planned.decision,
             watermark
                ? await boundaryOf(session, target, watermark)
@@ -721,7 +728,7 @@ export function fullGenerationCommit(
          state.committed = true;
       },
       settle: (error: unknown) =>
-         settleCommit(error, order, site, nonce, state),
+         settleCommit(error, order, site, writer.nonce, state),
       /** The written table's columns, less the read's added ones. */
       columns: (
          schema: readonly { name?: string; type?: string }[],
