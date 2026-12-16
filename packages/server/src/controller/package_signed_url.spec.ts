@@ -330,6 +330,24 @@ describe("a package published from a signed https .zip", () => {
       expect(server.requested).toEqual([]);
    });
 
+   it("rebinds a versioned PATCH that names an ordinary https manifest again, reading its bytes now", async () => {
+      await publish(SIGNED, `${SIGNED_ORIGIN}/plain-manifest.json`);
+      const before = await controller.getPackage(
+         ENV_NAME,
+         PKG,
+         false,
+         VersionRef.parse("1.0.0"),
+      );
+      server.requested.length = 0;
+
+      await controller.updatePackage(ENV_NAME, PKG, {
+         ...before,
+         description: "Sales, renamed",
+      } as never);
+
+      expect(server.requested).toEqual(["/plain-manifest.json"]);
+   });
+
    it("keeps a signed manifest sent to an unversioned PATCH out of the file, the answer, the logs and its refusal", async () => {
       await env.installPackage(
          PKG,

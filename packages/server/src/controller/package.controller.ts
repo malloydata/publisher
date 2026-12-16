@@ -1202,11 +1202,15 @@ export class PackageController {
          throw refuse("it has no latest version to apply this to.");
       }
       const version = await versions.getVersion(packageName, latest);
-      const current = (await environment.describePackage(
-         await environment.getPackage(parsePackageName(packageName), false, {
-            versionId: VersionRef.parse(latest),
-         }),
-      )) as Record<string, unknown>;
+      const served = await environment.getPackage(
+         parsePackageName(packageName),
+         false,
+         { versionId: VersionRef.parse(latest) },
+      );
+      const current = (await environment.describePackage(served)) as Record<
+         string,
+         unknown
+      >;
       const changed = changedFields(
          fields,
          current,
@@ -1232,12 +1236,13 @@ export class PackageController {
       // a generated client serializes a field it was never given as null,
       // which would otherwise turn latest back to serving live. Clearing a
       // binding is PUT .../versions/{version}/manifest's.
-      // An https location is stored without its credential, so a client that
-      // echoes the package back sends the bound location, and nothing rebinds.
+      // A manifest bound from a signed link is stored without its credential,
+      // so a client that echoes the package back sends the bare location, and
+      // nothing rebinds. An ordinary https manifest rebinds, as on PUT.
       const echoed =
          !preread &&
-         manifestLocation?.startsWith("https://") &&
-         manifestLocation === version.manifestPath;
+         manifestLocation === version.manifestPath &&
+         environment.boundManifestEntries(served)?.credentialed === true;
       const loaded =
          manifestLocation && !echoed
             ? await versions.setManifest(
@@ -1248,13 +1253,7 @@ export class PackageController {
                  undefined,
                  preread,
               )
-            : await environment.getPackage(
-                 parsePackageName(packageName),
-                 false,
-                 {
-                    versionId: VersionRef.parse(latest),
-                 },
-              );
+            : served;
       return environment.describePackage(loaded);
    }
 
