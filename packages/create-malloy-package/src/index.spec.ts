@@ -1573,8 +1573,8 @@ describe("formatSuccess: a package.json this run could not read", () => {
 });
 
 /**
- * The joined `--host=<addr>` form, from the CLI's side. The server a workspace
- * pins (SERVER_VERSION, 0.18.7) reads `--host` and its address as two arguments,
+ * The joined `--host=<addr>` form, from the CLI's side. A server before 0.26.0
+ * (and a script that names no version) reads `--host` and its address as two arguments,
  * so the joined form matches nothing, is dropped in silence, and the bind falls
  * back to 0.0.0.0. Adopted as loopback, it was the one shape that suppressed the
  * exposure warning while serving the whole network, and the shape most easily
@@ -1582,11 +1582,11 @@ describe("formatSuccess: a package.json this run could not read", () => {
  * adopted.
  */
 describe("formatSuccess: a start script writing --host=<address>", () => {
-   const script = (host: string) =>
-      "npx -y @malloy-publisher/server --root . " +
+   const script = (host: string, version = "") =>
+      `npx -y @malloy-publisher/server${version} --root . ` +
       `--config ./publisher.config.json --host=${host} --watch-env default`;
 
-   test("npm start is not offered for the pinned server, and the exposure is named", () => {
+   test("npm start is not offered for a script naming a server before 0.26.0, and the exposure is named", () => {
       writeForeignPackageJson({ start: script("127.0.0.1") });
       const result = runHere();
       const output = formatSuccess(result);
@@ -1612,15 +1612,15 @@ describe("formatSuccess: a start script writing --host=<address>", () => {
    });
 
    test("a loopback address is offered as npm start for a server that reads it", () => {
-      writeForeignPackageJson({ start: script("127.0.0.1") });
-      const result = runHere({ serverVersion: "0.26.0" });
+      writeForeignPackageJson({ start: script("127.0.0.1", "@0.26.0") });
+      const result = runHere();
       expect(result.hasStartScript).toBe(true);
       expect(offeredCommands(formatSuccess(result))).toContain("npm start");
    });
 
    test("npm start is not offered over 0.0.0.0 for a server that reads it, and the exposure is named", () => {
-      writeForeignPackageJson({ start: script("0.0.0.0") });
-      const result = runHere({ serverVersion: "0.26.0" });
+      writeForeignPackageJson({ start: script("0.0.0.0", "@0.26.0") });
+      const result = runHere();
       const output = formatSuccess(result);
       expect(result.hasStartScript).toBe(false);
       expect(offeredCommands(output)).not.toContain("npm start");

@@ -232,7 +232,7 @@ necessarily with `--init`. So the run does not recommend them blind. It prints t
 `start` (or `reset`) script was added here; the reset is that same command with `--init`
 on the end. Where it read enough of the existing script to say something specific, it
 gives the reason as well: that the script boots Publisher with no `--host`, or writes
-the `--host=` form Publisher silently drops, or binds a non-loopback address, or names
+the `--host=` form a server before 0.26 silently drops, or binds a non-loopback address, or names
 the server inside a longer command line, or in the `reset` case carries no `--init`. A
 script that boots something else entirely (a bundler, a test runner) gets the general
 sentence rather than a named reason, because nothing here parsed what it runs.
@@ -320,9 +320,10 @@ Then read it off the server, which is the only ground truth. On boot it prints
 line beside it, and those are the addresses it really bound. Publisher accepts an
 unknown flag without complaint, so a mistyped `--hostt` is dropped in silence and the
 bind falls back to the `0.0.0.0` default while the command still reads as loopback. The
-`=` form goes the same way: Publisher reads `--host` and its address as two separate
-arguments, so `--host=127.0.0.1` matches no flag it knows, is dropped without a word,
-and binds `0.0.0.0`. Write the flag and the address with a space between them.
+`=` form goes the same way on a server before 0.26: it reads `--host` and its address
+as two separate arguments, so `--host=127.0.0.1` matches no flag it knows, is dropped
+without a word, and binds `0.0.0.0`. Write the flag and the address with a space
+between them.
 
 ## Options
 

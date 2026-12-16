@@ -1787,11 +1787,13 @@ describe("scaffold: AGENTS.md across every start/reset script state", () => {
  *
  * The `--host=<addr>` rows are why this table is judged against Publisher's
  * parser rather than against what a command line looks like it means. A
- * workspace runs the server it pins (SERVER_VERSION, 0.18.7), whose flag reader
+ * script runs the server it names, and before 0.26.0 that server's flag reader
  * matches `--host` as a whole argument and takes the next one: the joined form is
  * dropped without a word and the bind is 0.0.0.0. From 0.26.0 the server reads
  * both spellings (packages/server/src/settings/settings.ts), so each joined row
- * has a verdict per side of that gate, and `serverVersion` is injected.
+ * has a verdict per side of that gate. The server that counts is the one the
+ * script itself names (`@malloy-publisher/server@<version>`), whatever version
+ * the scaffolder pins for the scripts it writes.
  * tests/e2e/scaffold.e2e.spec.ts boots this tree's server with the joined form
  * and asks the network what it bound, which is the only thing that keeps the
  * 0.26.0 side honest.
@@ -1832,16 +1834,16 @@ describe("scaffold: which existing start script counts as ours", () => {
 
    for (const { host, adopted, adoptedJoined = adopted } of cases) {
       const label = host === "" ? "no --host at all" : host;
-      for (const [pin, serverVersion, expected] of [
-         ["pinned", undefined, adopted],
-         ["0.26.0", "0.26.0", adoptedJoined],
+      for (const [version, expected] of [
+         ["0.25.5", adopted],
+         ["0.26.0", adoptedJoined],
       ] as const) {
-         test(`${label} is ${expected ? "adopted" : "not adopted"} by a ${pin} server`, () => {
+         test(`${label} is ${expected ? "adopted" : "not adopted"} by a script pinning server ${version}`, () => {
             const script =
-               `npx -y @malloy-publisher/server --root . ` +
+               `npx -y @malloy-publisher/server@${version} --root . ` +
                `--config ./publisher.config.json ${host} --watch-env default`;
             writePackageJson({ start: script });
-            const result = run({ serverVersion });
+            const result = run();
 
             expect(result.hasStartScript).toBe(expected);
             // Adopted or not, the script is the user's and stays as it is.
@@ -1851,7 +1853,7 @@ describe("scaffold: which existing start script counts as ours", () => {
             }
             // The invariant either way: nothing this run wrote tells anyone to
             // boot a server that is not private.
-            expectEveryBootIsPrivatePublisher(serverVersion !== undefined);
+            expectEveryBootIsPrivatePublisher(version === "0.26.0");
          });
       }
    }
@@ -1923,26 +1925,40 @@ describe("scaffold: which existing start script counts as ours", () => {
     * nothing for. index.spec.ts checks the printed half.
     */
    test.each([
-      ["0.25.9", false],
-      ["0.18.7", false],
-      ["0.26.0", true],
-      ["0.26.1", true],
-      ["0.27.0-rc.1", true],
-      ["1.0.0", true],
+      ["@0.25.5", false],
+      ["@0.26.0", true],
+      ["@0.26.1", true],
+      ["@0.27.0-rc.1", true],
+      ["@1.0.0", true],
+      // A canary of 0.26.0 can predate the change.
+      ["@0.26.0-canary.3", false],
+      ["@latest", false],
+      ["@^0.26.0", false],
+      ["", false],
    ])(
-      "a workspace pinning server %s reads --host=127.0.0.1 as loopback: %p",
-      (serverVersion, adopted) => {
+      "a script naming server%s reads --host=127.0.0.1 as loopback: %p",
+      (pin, adopted) => {
          writePackageJson({
             start:
-               `npx -y @malloy-publisher/server --root . ` +
+               `npx -y @malloy-publisher/server${pin} --root . ` +
                `--config ./publisher.config.json --host=127.0.0.1 ` +
                `--watch-env default`,
          });
-         expect(run({ serverVersion }).hasStartScript).toBe(adopted);
+         const result = run();
+         expect(result.hasStartScript).toBe(adopted);
+         if (!adopted) {
+            // The exposure is named: this is Publisher on 0.0.0.0. A range is
+            // declined earlier, as a shape this tool does not read.
+            expect(result.declinedStartScript).toMatchObject(
+               pin === "@^0.26.0"
+                  ? { reason: "unrecognised-shape" }
+                  : { reason: "no-host-flag", joinedHostFlag: "127.0.0.1" },
+            );
+         }
       },
    );
 
-   test("a joined --host is reported as a declined Publisher script, as the dropped form it is for the pinned server", () => {
+   test("a joined --host is reported as a declined Publisher script, as the dropped form it is for a script that names no version", () => {
       writePackageJson({
          start:
             `npx -y @malloy-publisher/server --root . ` +
@@ -1961,11 +1977,11 @@ describe("scaffold: which existing start script counts as ours", () => {
    test("a joined non-loopback --host is a non-loopback host for a server that reads it", () => {
       writePackageJson({
          start:
-            `npx -y @malloy-publisher/server --root . ` +
+            `npx -y @malloy-publisher/server@0.26.0 --root . ` +
             `--config ./publisher.config.json --host=0.0.0.0 ` +
             `--watch-env default`,
       });
-      const result = run({ serverVersion: "0.26.0" });
+      const result = run();
       expect(result.hasStartScript).toBe(false);
       expect(result.declinedStartScript).toMatchObject({
          reason: "non-loopback-host",

@@ -579,9 +579,9 @@ describe("the bind address is the one the generated workspace promises", () => {
  *
  * If this ever fails, the server has stopped honouring the joined form, and
  * scaffold.ts's parser should be brought back into line with it rather than the
- * other way round. This boots this tree's `serverBin`, not SERVER_VERSION: the
- * scaffolder adopts the joined form only from the first release that reads it
- * (JOINED_FLAGS_SINCE), because a workspace runs SERVER_VERSION.
+ * other way round. This boots this tree's `serverBin`, not the server a script
+ * names: the scaffolder adopts the joined form only for a script that names a
+ * release that reads it (JOINED_FLAGS_SINCE), because a script runs that server.
  */
 describe("Publisher's own parser honours --host=<address>", () => {
    const lan = lanAddress();
@@ -675,12 +675,12 @@ describe("Publisher's own parser honours --host=<address>", () => {
       () => {
          // The same string the server was just booted with, in the place the
          // tool reads it from: it fails if the tool ever calls the joined form
-         // anything but the loopback bind just observed. The pinned server
-         // (SERVER_VERSION) predates the joined form and drops it, so there the
-         // same script is declined.
-         for (const [serverVersion, adopted] of [
-            ["0.26.0", true],
-            [undefined, false],
+         // anything but the loopback bind just observed. A script naming a
+         // server before 0.26.0 predates the joined form, which that server
+         // drops, so there the same script is declined.
+         for (const [pin, adopted] of [
+            ["@0.26.0", true],
+            ["@0.25.5", false],
          ] as const) {
             const dir = fs.mkdtempSync(
                path.join(os.tmpdir(), "cmp-e2e-adopt-"),
@@ -692,7 +692,7 @@ describe("Publisher's own parser honours --host=<address>", () => {
                      name: "someone-elses-app",
                      scripts: {
                         start:
-                           `npx -y @malloy-publisher/server --root . ` +
+                           `npx -y @malloy-publisher/server${pin} --root . ` +
                            `--config ./publisher.config.json --host=${BIND_HOST} ` +
                            `--watch-env default`,
                      },
@@ -703,7 +703,6 @@ describe("Publisher's own parser honours --host=<address>", () => {
                   cwd: dir,
                   host: "claude-code",
                   force: false,
-                  serverVersion,
                });
                expect(result.hasStartScript).toBe(adopted);
             } finally {
