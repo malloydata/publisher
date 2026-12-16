@@ -119,7 +119,6 @@ import { InstructedBuild, tableSiteContext } from "./instructed_build";
 import {
    ManifestCommitter,
    rebindsOwnVersionAfter,
-   referenceManifestToEntries,
 } from "./manifest_committer";
 import {
    type EligibilityTier,
@@ -1962,27 +1961,13 @@ export class MaterializationService {
          instructions = extractInstructionsSplit(opts, pkg).others;
          // Seed with the caller's upstream references so a persist upstream
          // built in a prior run resolves to its table instead of recomputing
-         // live.
-         carried = referenceManifestToEntries(opts.referenceManifest);
-         // A reference is an IDENTITY, not a full copy. Upstream entries are
-         // filled in DESCENDING precedence from:
-         //   1. the `referenceManifest` in this call;
-         //   2. the package's BOUND manifest (`manifestLocation`), which lets a
-         //      worker that never built the upstream reuse its table;
-         //   3. this worker's most recent local manifest.
-         // Each fills the fields a reference omits (sourceName, schema). Each
-         // step is best-effort: a fetch/read failure leaves the entries as
-         // they are.
-         await this.committer.seedFromBoundManifest(carried, pkg, instructions);
-         if (Object.keys(carried).length > 0) {
-            await this.committer.resolveReferencesFromStore(
-               carried,
-               environmentId,
-               packageName,
-               id,
-               reader,
-            );
-         }
+         // live (ManifestCommitter.seedFromReferences).
+         carried = await this.committer.seedFromReferences(
+            opts.referenceManifest,
+            pkg,
+            instructions,
+            { environmentId, packageName, excludeId: id, reader },
+         );
       } else {
          // Skip-if-unchanged: reuse tables from the most recent manifest for
          // sources whose sourceEntityId is unchanged. Read under
@@ -2717,8 +2702,9 @@ export class MaterializationService {
 
    /**
     * After the commit: rebind the loaded copies of the package, reclaim the
-    * tables readable names replaced, count what was carried forward, and
-    * record how the run ended.
+    * tables readable names replaced and the extract generations this run
+    * superseded, count what was carried forward, and record how the run
+    * ended.
     */
    private async finishCommittedRun(
       run: RunScope,
@@ -2786,6 +2772,17 @@ export class MaterializationService {
                : async () => false,
          );
          if (kept !== undefined) pkg.setKeptTables?.(kept);
+         // The extract generations this run superseded on its serving line:
+         // all but the one bound now and the one before it, once nothing
+         // else names them (Reclaimer.reclaimSupersededGenerations). A line
+         // the package did not bind is only reported.
+         await this.reclaimer.reclaimSupersededGenerations(
+            environmentName,
+            packageName,
+            id,
+            reader,
+            bound,
+         );
          // A version reclaim that kept tables a loaded copy was bound to is
          // tried again, now that the package's copies have rebound. Off the
          // run's path.

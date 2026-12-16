@@ -16217,6 +16217,21 @@ components:
             The upstream entry's `builtAt`, sent back as it came, so a
             downstream's `builtFrom` names which build of the table it read.
             Optional and additive.
+        builtAddress:
+          type: [string, "null"]
+          description: >-
+            From 0.26.0: the upstream entry's `builtAddress`, sent back as
+            it came: the content address its table was built at. A reference whose
+            `builtAddress` is not its `sourceEntityId` names a table built for
+            another definition, so it neither seeds this run's builds nor is
+            carried onto its manifest, and nothing else (the bound manifest,
+            this worker's own store) stands in for it; it is logged with
+            reason `address_moved`, and a build that reads it fails as one
+            whose upstream is missing. A bound manifest entry whose
+            `builtAddress` is not its key is not read as a build's upstream
+            either. A reference without it (or with `null`) behaves as
+            before; any other value that is not a string is a 400. Optional
+            and additive.
         contract:
           allOf:
             - $ref: "#/components/schemas/ColumnContract"
@@ -17218,6 +17233,23 @@ components:
             A host that stores entries keeps it as written, so a downstream's
             `builtFrom` can name the build of each table it read. Absent on an
             entry written before 0.17.2, and on a reference.
+        builtAddress:
+          type: string
+          description: >-
+            From 0.26.0: the content address (`sourceEntityId`) the table
+            was built at, written by every build of a stored table, a persisted view or
+            query, and a rollup. A host stores it and echoes it unchanged,
+            never computing or editing it, and never re-files an entry under
+            another `sourceEntityId`. A bind declines an entry whose
+            `builtAddress` is not its `sourceEntityId`: its table was built
+            for another definition (a source's pre-edit table filed under the
+            source's new address), so the source is unbound and follows
+            its declared fallback (live, or `409 SOURCE_REFUSED` under
+            `freshness.fallback=refuse`), and the decline is logged and counted on
+            `publisher_served_copy_bind_total` with reason `address_moved`.
+            An entry without it (one written before 0.26.0) binds as before.
+            Absent on an extract's entry, whose generation is matched to its
+            address by `extract.address`.
         builtFrom:
           type: array
           description: >-

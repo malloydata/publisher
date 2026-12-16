@@ -118,6 +118,32 @@ describe("autoLoadManifest", () => {
       });
    });
 
+   it("carries each entry's builtAddress into the bind, which declines one filed under another", async () => {
+      const { env, calls } = loader();
+      await manifestMethods(ctx.service).autoLoadManifest(env, "pkg", {
+         b1: {
+            sourceEntityId: "b1",
+            physicalTableName: "orders_v1",
+            connectionName: "duckdb",
+            builtAddress: "b1",
+         },
+         b2: {
+            sourceEntityId: "b2",
+            physicalTableName: "orders_v2",
+            connectionName: "duckdb",
+         },
+      });
+      expect(calls[0].database).toEqual({
+         b1: {
+            tableName: "orders_v1",
+            connectionName: "duckdb",
+            builtAddress: "b1",
+         },
+         // An entry with none binds with none.
+         b2: { tableName: "orders_v2", connectionName: "duckdb" },
+      });
+   });
+
    it("finishes the run with the load that took", async () => {
       const finished: Served[] = [];
       await manifestMethods(ctx.service).autoLoadManifest(

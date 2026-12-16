@@ -2519,7 +2519,9 @@ async function readableRollupBase(
 }
 
 /**
- * A built entry with its provenance: `builtAt`, now, and in `builtFrom` each
+ * A built entry with its provenance: `builtAt`, now, `builtAddress`, the
+ * content address it was built at (a bind declines it filed under any other,
+ * `address_moved`), and in `builtFrom` each
  * stored table a build read that its SQL did not already name (a rollup
  * built over its base's table, `readFrom`).
  */
@@ -2547,6 +2549,7 @@ function withBuiltProvenance(
    return {
       ...rest,
       builtAt: new Date().toISOString(),
+      builtAddress: address,
       ...(builtFrom.length > 0 ? { builtFrom } : {}),
    };
 }
