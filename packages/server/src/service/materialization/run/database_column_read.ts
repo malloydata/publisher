@@ -86,13 +86,15 @@ export async function observedDatabaseColumns(args: {
       ...timeout,
    });
    const refused = new Set<string>();
+   const transient = new Set<string>();
    const collations = await readTableCollations({
       tables,
       connection: args.connection,
       ...timeout,
       brokerRefused: refused,
+      transient,
    });
-   return withCollations(tables, columns, collations, refused);
+   return withCollations(tables, columns, collations, refused, transient);
 }
 
 /**
@@ -107,6 +109,8 @@ export function withCollations(
    collations: Map<string, TableCollations>,
    /** The keys whose collation read the session broker turned away. */
    brokerRefused: ReadonlySet<string> = new Set(),
+   /** The keys whose collation read timed out, was never sent, or failed transiently. */
+   transient: ReadonlySet<string> = new Set(),
 ): Map<string, ObservedColumns> {
    const out = new Map<string, ObservedColumns>();
    for (const t of tables) {
@@ -124,7 +128,9 @@ export function withCollations(
             detail: "its column collations did not read",
             ...(brokerRefused.has(t.key)
                ? { transient: true as const, brokerRefused: true as const }
-               : {}),
+               : transient.has(t.key)
+                 ? { transient: true as const }
+                 : {}),
          });
       } else {
          out.set(t.key, read);
@@ -336,6 +342,12 @@ export async function readTableCollations(args: {
     * turned away until its retries ran out ({@link isBrokerRefusedRead}).
     */
    brokerRefused?: Set<string>;
+   /**
+    * Filled with the keys whose collation read timed out, was never sent
+    * for want of time, or failed on a transient database error: reading
+    * again may succeed, so the bind's retries keep reading them.
+    */
+   transient?: Set<string>;
 }): Promise<Map<string, TableCollations>> {
    const out = new Map<string, TableCollations>();
    const byConnection = new Map<string, typeof args.tables>();
@@ -366,7 +378,10 @@ export async function readTableCollations(args: {
                args.timeoutMs ?? BIND_READ_TIMEOUT_MS,
                args.deadline,
             );
-            if (timeoutMs === undefined) return;
+            if (timeoutMs === undefined) {
+               for (const t of batch.keys) args.transient?.add(t);
+               return;
+            }
             const boundMs = args.timeoutMs ?? BIND_READ_TIMEOUT_MS;
             const until = brokerRetryUntil(boundMs, args.deadline);
             for (let bound = timeoutMs; ; ) {
@@ -397,6 +412,13 @@ export async function readTableCollations(args: {
                      // A failure of its own after a refusal: no longer one
                      // the broker alone turned away.
                      for (const t of batch.keys) args.brokerRefused?.delete(t);
+                     if (
+                        err instanceof CatalogReadTimeout ||
+                        isStatementTimeout(err) ||
+                        isTransientDatabaseError(err)
+                     ) {
+                        for (const t of batch.keys) args.transient?.add(t);
+                     }
                      return;
                   }
                   for (const t of batch.keys) args.brokerRefused?.add(t);
