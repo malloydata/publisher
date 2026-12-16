@@ -10818,7 +10818,8 @@ export class Environment {
       // Its builds stop before anything of it goes, so none writes into a
       // package being removed.
       await this.abortPackageRuns(packageName, true);
-      // Every version's lock too, under the package's (composite 2): what
+      // Every version's lock too, taken under the package's and sorted by
+      // version, so two holders never take them in opposite orders: what
       // holds only a version's lock (a re-check's load beside the served
       // copy, a contract capture, a manifest bind) finishes first, and none
       // starts on a version this delete is removing.

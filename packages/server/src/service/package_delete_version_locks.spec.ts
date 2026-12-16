@@ -3,7 +3,7 @@
 
 /**
  * A package delete takes every version's lock, under the package's lock,
- * before it removes anything (composite 2). It used to hold only the package
+ * before it removes anything. It used to hold only the package
  * lock, so what holds only a version's lock (a re-check loading the version
  * beside its served copy, a contract capture, a manifest bind) ran on while
  * the delete removed the version's rows, files and copies under it.
