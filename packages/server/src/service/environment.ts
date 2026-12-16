@@ -6822,12 +6822,6 @@ export class Environment {
             if (key.startsWith(prefix)) keys.delete(key);
          }
       }
-      this.forgetBoundManifests(packageName);
-   }
-
-   /** Drop the manifests last bound by `packageName`, whether it is versioned or not. */
-   private forgetBoundManifests(packageName: string): void {
-      const prefix = versionKey(packageName, "");
       for (const key of this.lastBoundManifests.keys()) {
          if (key.startsWith(prefix)) this.lastBoundManifests.delete(key);
       }
@@ -10539,7 +10533,6 @@ export class Environment {
          // Before the early return: a failed package is never in `packages`,
          // and a stale entry would report a loadError for an unconfigured one.
          this.clearPackageLoadFailure(packageName);
-         this.forgetBoundManifests(packageName);
          // Nor may a restore an earlier boot could not finish bring it back.
          await this.discardPendingRestores(packageName);
 
@@ -10603,6 +10596,7 @@ export class Environment {
                // Not loaded, and no versions: its rows go under the lock too,
                // so a first versioned publish cannot land between.
                await options.removeRecords?.();
+               this.lastBoundManifests.delete(versionKey(packageName, ""));
                if (retiredPath) this.removeRetiredInBackground(retiredPath);
             }
             return;
@@ -10637,6 +10631,7 @@ export class Environment {
          // Its rows, still under the lock: a first versioned publish that
          // waited for it must find the package gone, rows and all.
          await options.removeRecords?.();
+         this.lastBoundManifests.delete(versionKey(packageName, ""));
 
          if (retiredPath) this.removeRetiredInBackground(retiredPath);
       });

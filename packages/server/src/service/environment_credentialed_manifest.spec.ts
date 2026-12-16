@@ -302,6 +302,18 @@ describe("an unversioned package bound from a credentialed read", () => {
       expect(internals().lastBoundManifests.size).toBe(0);
    });
 
+   it("keeps what it recorded when the package's rows cannot be removed, so the delete fails", async () => {
+      await credentialedBind();
+      await expect(
+         env.deletePackage("pkg", {
+            removeRecords: async () => {
+               throw new Error("the registry refused the delete");
+            },
+         }),
+      ).rejects.toThrow("the registry refused the delete");
+      expect(internals().lastBoundManifests.size).toBe(1);
+   });
+
    it("drops what it kept when the package goes", async () => {
       await credentialedBind();
       await env.deletePackage("pkg");
