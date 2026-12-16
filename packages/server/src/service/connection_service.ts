@@ -22,7 +22,9 @@ type ConnectionUpdateEnvironment = {
       afterPreviousRelease?: ReleaseCallback,
    ) => void;
    deleteConnection?: (connectionName: string) => Promise<void>;
-   deleteDuckDBConnection?: (connectionName: string) => Promise<void>;
+   retireDuckDBConnectionFile?: (
+      connectionName: string,
+   ) => Promise<ReleaseCallback>;
 };
 
 async function runEnvironmentConnectionUpdate<T>(
@@ -47,15 +49,19 @@ function updateEnvironmentConnections(
    );
 }
 
-function buildDeletedConnectionCleanup(
+/**
+ * Retire a deleted connection's local file now, under the connection lock, by
+ * the type's own method when the environment has it; returns what removes the
+ * retired file once the previous generation's connections are released.
+ */
+async function retireDeletedConnectionFile(
    environment: ConnectionUpdateEnvironment,
    deletedConnection: ApiConnection,
    connectionName: string,
-): ReleaseCallback | undefined {
-   // The type's own release of its local file, when the environment has it.
-   const cleanup = connectionDialectOf(deletedConnection.type)?.fileCleanup;
-   if (cleanup !== undefined && typeof environment[cleanup] === "function") {
-      return () => environment[cleanup]!(connectionName);
+): Promise<ReleaseCallback | undefined> {
+   const retire = connectionDialectOf(deletedConnection.type)?.fileCleanup;
+   if (retire !== undefined && typeof environment[retire] === "function") {
+      return environment[retire]!(connectionName);
    }
 
    return undefined;
@@ -300,16 +306,16 @@ export class ConnectionService {
                environmentName: parseEnvironmentName(environmentName),
             },
          );
+         await releasedOnFailure(nextMalloyConfig, () =>
+            repository.deleteConnection(dbConnection.id),
+         );
+         // Once the row is gone, so a failed delete leaves the file in place.
          const deleteConnectionFilesAfterRelease =
-            buildDeletedConnectionCleanup(
+            await retireDeletedConnectionFile(
                environment,
                deletedConnection,
                connectionName,
             );
-
-         await releasedOnFailure(nextMalloyConfig, () =>
-            repository.deleteConnection(dbConnection.id),
-         );
 
          updateEnvironmentConnections(
             environment,
