@@ -489,6 +489,28 @@ export interface IncompatibleTable {
 }
 
 /**
+ * `b` with each of `doubles`, columns its engine holds as a DOUBLE, declared
+ * as the DOUBLE it holds, so the served copy's read plan leaves it out and a
+ * gate over it is never read as exact.
+ */
+function asHeldDoubles(b: Binding, doubles: readonly string[]): Binding {
+   const named = new Set(doubles.map((n) => n.toLowerCase()));
+   return {
+      ...b,
+      schema: b.schema.map((c) =>
+         named.has(c.name.toLowerCase()) ? { ...c, type: "DOUBLE" } : c,
+      ),
+      ...(b.nativeSchema
+         ? {
+              nativeSchema: b.nativeSchema.map((n) =>
+                 named.has(n.name.toLowerCase()) ? { ...n, type: "DOUBLE" } : n,
+              ),
+           }
+         : {}),
+      retypedColumns: doubles.map((name) => ({ name, type: "DOUBLE" })),
+   };
+}
+/**
  * The database bindings and entries held to the columns the bind read from
  * each table's warehouse ({@link ObservedColumns}), judged against each
  * table's column contract, the one comparator:
@@ -681,28 +703,7 @@ export function applyObservedColumns(args: {
       // columns by, never a drift.
       b = asStored(b, reads.get(b.virtualHandle));
       const doubles = lossy.get(b.virtualHandle);
-      if (!doubles) return [b];
-      // Declared as the DOUBLE it holds, so the served copy's read plan
-      // leaves it out and a gate over it is never read as exact.
-      const named = new Set(doubles.map((n) => n.toLowerCase()));
-      return [
-         {
-            ...b,
-            schema: b.schema.map((c) =>
-               named.has(c.name.toLowerCase()) ? { ...c, type: "DOUBLE" } : c,
-            ),
-            ...(b.nativeSchema
-               ? {
-                    nativeSchema: b.nativeSchema.map((n) =>
-                       named.has(n.name.toLowerCase())
-                          ? { ...n, type: "DOUBLE" }
-                          : n,
-                    ),
-                 }
-               : {}),
-            retypedColumns: doubles.map((name) => ({ name, type: "DOUBLE" })),
-         },
-      ];
+      return [doubles ? asHeldDoubles(b, doubles) : b];
    });
    return {
       entries,
