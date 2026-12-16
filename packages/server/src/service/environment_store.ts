@@ -2012,14 +2012,18 @@ export class EnvironmentStore
       }
       connectionSaveFailureCounter().add(1, { path: syncPath });
       const error = new ConnectionSaveError(
-         `Environment "${environmentName}"'s connections and storage destinations were not saved; nothing of them changed. Retry the request.`,
+         `Environment "${environmentName}"'s connections and storage destinations were not saved. The environment serves them now, but they will be missing after a restart. Retry the request to save them.`,
          environment.listApiConnections().map((c) => c.name as string),
       );
       logger.error(
          syncPath === "request"
             ? `Environment "${environmentName}" was created, but its connections did not save`
             : `Loaded environment "${environmentName}", but its connections did not save to the store`,
-         { environmentName, error: listsFailed },
+         {
+            environmentName,
+            code: errorCodeOf(listsFailed),
+            ...extractErrorDataFromError(listsFailed),
+         },
       );
       if (syncPath === "request") throw error;
    }
@@ -3169,7 +3173,11 @@ export class EnvironmentStore
          connectionSaveFailureCounter().add(1, { path: "request" });
          logger.error(
             `Environment "${environmentName}" was not updated: its change could not be saved`,
-            { environmentName, error },
+            {
+               environmentName,
+               code: errorCodeOf(error),
+               ...extractErrorDataFromError(error),
+            },
          );
          throw new ConnectionSaveError(
             `Environment "${environmentName}" was not updated: its change could not be saved, and nothing changed. Retry the request.`,

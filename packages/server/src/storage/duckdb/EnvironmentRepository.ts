@@ -5,6 +5,7 @@ import { logger } from "../../logger";
 import { EnvironmentRecord } from "../DatabaseInterface";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { RevisionedWrite } from "../revision";
+import { deleteEnvironmentSecrets } from "../secrets";
 import { newId, Row, rowRevision, rowTimestamps, updateRow } from "./rows";
 
 export class EnvironmentRepository {
@@ -127,6 +128,9 @@ export class EnvironmentRepository {
       within?: (tx: CatalogQueries) => Promise<void>,
    ): Promise<void> {
       await this.db.transaction(async (tx) => {
+         // The secrets its connections and destinations own go with them.
+         await deleteEnvironmentSecrets(tx, "connections", id);
+         await deleteEnvironmentSecrets(tx, "storage_destinations", id);
          for (const table of [
             "version_contracts",
             "incremental_ledger",

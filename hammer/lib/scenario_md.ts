@@ -327,6 +327,8 @@ type Step =
      }
    | { kind: "stop" }
    | { kind: "store"; label: string; sql: string }
+   /** `## Rows <label>`: read the stopped store with SQL, compared to Expect:. */
+   | { kind: "rows"; label: string; sql: string; expect: Table }
    | { kind: "ledger"; expect?: Table; count?: number | "all" }
    | { kind: "move" }
    | {
@@ -447,6 +449,7 @@ const SECTION_SPEC: Record<string, { attrs?: string[]; keys?: string[] }> = {
    restart: { attrs: ["init", "refused"], keys: ["cites"] },
    stop: {},
    store: {},
+   rows: {},
    ledger: { keys: ["count"] },
    move: {},
    // Package versions: publish one, move latest, archive, and assert the list.
@@ -1193,6 +1196,27 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                throw new Error(`## ${sec.header}: needs a \`\`\`sql block`);
             }
             steps.push({ kind: "store", label: arg.trim(), sql });
+            break;
+         }
+         case "rows": {
+            // A read of the stopped store, for what no route answers yet (a
+            // column the API does not carry). Read-only: a write belongs in
+            // `## Store`.
+            const sql = extractCode(sec.body, "sql");
+            if (!sql) {
+               throw new Error(`## ${sec.header}: needs a \`\`\`sql block`);
+            }
+            if (!/^\s*(select|with)\b/i.test(sql)) {
+               throw new Error(
+                  `## ${sec.header}: the sql must be a read (SELECT or WITH); a write is ## Store`,
+               );
+            }
+            steps.push({
+               kind: "rows",
+               label: arg.trim(),
+               sql,
+               expect: requireExpectTable(sec.body, sec.header),
+            });
             break;
          }
          case "ledger": {
@@ -3260,6 +3284,25 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                );
                break;
             }
+            case "rows": {
+               if (ctx.isRunning(activeName)) {
+                  throw new Error(
+                     `## Rows ${step.label}: the publisher is running and holds publisher.db; add ## Stop before it`,
+                  );
+               }
+               // Read-only, so a statement that writes after its SELECT is
+               // refused by DuckDB rather than changing the fixture.
+               const rows = await withStore(
+                  ctx.storePathOf(activeName),
+                  async (c) =>
+                     (
+                        await c.runAndReadAll(step.sql)
+                     ).getRowObjectsJS() as Record<string, unknown>[],
+                  { readOnly: true },
+               );
+               compareRows(assert, `rows ${step.label}`, step.expect, rows);
+               break;
+            }
             case "ledger": {
                if (ctx.isRunning(activeName)) {
                   throw new Error(
@@ -3536,9 +3579,13 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
 async function withStore<T>(
    dbPath: string,
    fn: (c: import("@duckdb/node-api").DuckDBConnection) => Promise<T>,
+   { readOnly = false }: { readOnly?: boolean } = {},
 ): Promise<T> {
    const { DuckDBInstance } = await import("@duckdb/node-api");
-   const instance = await DuckDBInstance.create(dbPath);
+   const instance = await DuckDBInstance.create(
+      dbPath,
+      readOnly ? { access_mode: "READ_ONLY" } : undefined,
+   );
    const connection = await instance.connect();
    try {
       return await fn(connection);

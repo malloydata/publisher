@@ -55,6 +55,14 @@ export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
       "74987ae9cd7c8751928b36ec4464f028cb51746ef76df3d12f1b0deeb7f94d94",
    "0024_rows_without_api_json":
       "042132e0e3ca933f72402e7166fff1b383b8a0f1bd9f870f6f3c62771eeec011",
+   "0025_version_lineage":
+      "12aab7841a047a64dc21089b6f4de8187e8eeaf4a5019ef25f8e067ea15edf34",
+   "0026_version_seq_unique":
+      "c46b59a9458e7d9398509a36014f0a6f79f37c98a3d6a83b1b33d0faf36e1901",
+   "0027_run_control_columns":
+      "c879a31ee036b8b74761ffd8f83cb1cdd1e284427d4b1086173085103f23ac29",
+   "0028_settings_and_secrets":
+      "6dd8548242cfd58401fd313f38864af157dfa7c4936a0b6d66f6a381466ad068",
 };
 
 // Checksums of earlier copies of a shipped migration that was rewritten on
