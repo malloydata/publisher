@@ -3,6 +3,7 @@
 
 import { requestContractLocation } from "../service/inputs/contract_location";
 import { parseBindingRecord } from "../service/inputs/binding_record";
+import { contractForms } from "../service/inputs/contract";
 import {
    isManifestLocation,
    MANIFEST_LOCATION_FORMS,
@@ -22,6 +23,7 @@ import { assertEnvironmentWritable } from "../service/logs/builtin_environment";
 
 type ApiPackageVersion = components["schemas"]["PackageVersion"];
 type ApiPackage = components["schemas"]["Package"];
+type ApiVersionContract = components["schemas"]["StoredVersionContract"];
 
 /**
  * A version's inputs, with the generation of the binding record it has
@@ -223,6 +225,29 @@ export class VersionController {
             row.versionId,
          ),
       };
+   }
+
+   /**
+    * The input contract this server holds for a published version (docs/
+    * inputs.md, §2), in both forms, with its `origin`: `host` (read from the
+    * location a host recorded) or `captured` (the version's own capture,
+    * stored here). 404 when it holds none. Loads, compiles and writes
+    * nothing: a version that is not loaded stays unloaded.
+    */
+   async getContract(
+      environmentName: string,
+      packageName: string,
+      version: unknown,
+   ): Promise<ApiVersionContract> {
+      const { versions, environment } = await this.service(environmentName);
+      const row = await versions.getVersion(packageName, version);
+      const held = await environment.storedVersionContract(packageName, row);
+      if (!held) {
+         throw new PackageNotFoundError(
+            `Version ${row.versionId} of package ${packageName} has no stored contract: no contractLocation that reads is recorded for its content, and this server stored no capture of it. The capture load (reload=true&strict=true) captures one.`,
+         );
+      }
+      return { origin: held.origin, ...contractForms(held.contract) };
    }
 
    /**

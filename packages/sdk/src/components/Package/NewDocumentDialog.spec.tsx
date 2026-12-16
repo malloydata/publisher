@@ -52,6 +52,9 @@ const serve = (
    _pkg: string,
    path: string,
    _versionId?: string,
+   _includeHidden?: boolean,
+   _givens?: string,
+   _include?: string[],
 ): Promise<{ data: unknown }> => Promise.resolve({ data: MODELS[path] });
 const getModel = mock(serve);
 mockServerProvider({ models: { getModel } });
@@ -478,6 +481,9 @@ describe("NewDocumentDialog: what a model read is cached under", () => {
          "pkg",
          "storefront.malloy",
          "v3",
+         undefined,
+         undefined,
+         ["modelInfo"],
       ]);
       const [key] = cacheKeys("new-document-model");
       expect(key).toContain('"v3"');

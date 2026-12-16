@@ -989,6 +989,39 @@ describe("a bind that serves new data", () => {
       expect(reads).toEqual({ cities: 2, flights: 1 });
    });
 
+   it("re-reads a live-source dimension once its package window passes, on the next request (freshness v1)", async () => {
+      const { pkg, reads, args, landed } = await bound();
+      // `flights` reads no stored table: it refreshes on the package
+      // default window. `cities` follows its bound data, unchanged.
+      (pkg as Record<string, unknown>).getMaterializationConfig = () => ({
+         freshness: { window: "1h" },
+      });
+      // A frozen clock, so a slow runner cannot make the read due early.
+      const start = Date.now();
+      setSystemTime(new Date(start));
+      try {
+         await untilSemantic(harness.handlerFor(pkg), ask);
+         expect(reads).toEqual({ cities: 1, flights: 1 });
+         const state = fcjStateOf(harness.registry, pkg as Package);
+         const dueAt =
+            state?.status === "ready" ? state.valuesDueAt : undefined;
+         expect(dueAt).toBe(start + 3_600_000);
+
+         // Not due yet: a request rebuilds nothing.
+         kickFcjBuild(args);
+         expect(await landed()).toBe(true);
+         expect(reads).toEqual({ cities: 1, flights: 1 });
+
+         // Past the window: the next request reads the live dimension again.
+         setSystemTime(new Date(start + 3_600_000 + 1));
+         kickFcjBuild(args);
+         expect(await landed()).toBe(true);
+         expect(reads).toEqual({ cities: 1, flights: 2 });
+      } finally {
+         setSystemTime();
+      }
+   });
+
    it("does nothing when the bind reaches no indexed dimension, or value search is off", async () => {
       const { pkg, generation, reads, args } = await bound();
       await untilSemantic(harness.handlerFor(pkg), ask);

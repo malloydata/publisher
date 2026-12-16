@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Stats } from "fs";
 import fs from "fs/promises";
 import { join, resolve } from "path";
+import { pathToFileURL } from "url";
 import sinon from "sinon";
 import { PackageNotFoundError } from "../errors";
 import { installSettings } from "../test_helpers/settings_env";
@@ -227,6 +228,68 @@ describe("service/package", () => {
          },
          { timeout: 30000 },
       );
+   });
+
+   describe("importedModelPaths", () => {
+      const urlOf = (rel: string) =>
+         pathToFileURL(join(testPackageDirectory, rel)).toString();
+      const modelImporting = (imports: string[]) =>
+         ({
+            getModelDef: () => ({
+               imports: imports.map((importURL) => ({ importURL })),
+            }),
+         }) as unknown as Model;
+
+      it("names a model's direct imports by their paths under the package, once each, in order", () => {
+         const pkg = new Package(
+            "testProject",
+            "testPackage",
+            testPackageDirectory,
+            { name: "testPackage" },
+            [],
+            new Map([
+               [
+                  "index.malloy",
+                  modelImporting([
+                     urlOf("lib/airports.malloy"),
+                     urlOf("broken.malloy"),
+                     urlOf("lib/airports.malloy"),
+                  ]),
+               ],
+               ["lib/airports.malloy", modelImporting([])],
+            ]),
+         );
+         // broken.malloy is not among the package's models (it did not
+         // compile), and is still named by its path under the package.
+         expect(pkg.importedModelPaths("index.malloy")).toEqual([
+            "lib/airports.malloy",
+            "broken.malloy",
+         ]);
+         expect(pkg.importedModelPaths("lib/airports.malloy")).toEqual([]);
+         expect(pkg.importedModelPaths("missing.malloy")).toEqual([]);
+      });
+
+      it("never names a file outside the package, or a URL that is not a file", () => {
+         const pkg = new Package(
+            "testProject",
+            "testPackage",
+            testPackageDirectory,
+            { name: "testPackage" },
+            [],
+            new Map([
+               [
+                  "index.malloy",
+                  modelImporting([
+                     pathToFileURL(
+                        join(testPackageDirectory, "..", "x.malloy"),
+                     ).toString(),
+                     "https://example.com/y.malloy",
+                  ]),
+               ],
+            ]),
+         );
+         expect(pkg.importedModelPaths("index.malloy")).toEqual([]);
+      });
    });
 
    describe("instance methods", () => {
