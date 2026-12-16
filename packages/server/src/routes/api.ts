@@ -29,7 +29,11 @@ import { readBypassAuthorize } from "../authorize_bypass_header";
 import type { AppServices } from "../app_services";
 import { accessIdentityOf } from "../service/access_record";
 import { setPackagePatchDeprecationHeaders } from "../controller/package.controller";
-import { BadRequestError, ServiceUnavailableError } from "../errors";
+import {
+   AdmissionRefusedError,
+   BadRequestError,
+   ServiceUnavailableError,
+} from "../errors";
 import { setFilterDeprecationHeaders } from "../filter_deprecation";
 import { logger, redactSensitive } from "../logger";
 import { normalizeQueryArray } from "../query_param_utils";
@@ -39,6 +43,7 @@ import {
    assertListingTakesNoVersionId,
    booleanParam,
    optionalBooleanParam,
+   includeHiddenParam,
    createBodyWithVersionId,
    queryVersionRefOf,
    assertNoCollectionReload,
@@ -68,10 +73,19 @@ import {
    VersionRef,
 } from "../service/identity";
 import { requestTimeoutMs } from "../query_request_timeout";
+import { isRestIncludeHiddenFilesAndSources } from "../config";
+import { assertTestSeam } from "../test_seam";
 
 // Caps long-lived SSE streams so they cannot exhaust sockets or memory.
 // Generous: legitimate use is one stream per open dashboard tab.
 const MAX_SSE_CONNECTIONS = 1000;
+let maxSseConnections = MAX_SSE_CONNECTIONS;
+
+/** Lower the live-reload stream cap, so a spec can reach it; undefined restores it. */
+export function setMaxSseConnectionsForTests(max: number | undefined): void {
+   assertTestSeam("setMaxSseConnectionsForTests");
+   maxSseConnections = max ?? MAX_SSE_CONNECTIONS;
+}
 
 export function registerApiRoutes(
    app: express.Express,
@@ -200,8 +214,8 @@ function registerWatchModeRoutes(
          return;
       }
 
-      if (sseConnectionCount >= MAX_SSE_CONNECTIONS) {
-         const full = new ServiceUnavailableError(
+      if (sseConnectionCount >= maxSseConnections) {
+         const full = new AdmissionRefusedError(
             "Too many live-reload connections; try again shortly.",
          );
          sendRouteError(res, full, logRefusal(req, full));
@@ -741,9 +755,9 @@ function registerPackageRoutes(
    app.get(
       `${pkg}/models`,
       apiRoute((req) => {
-         const includeHiddenFilesAndSources = booleanParam(
+         const includeHiddenFilesAndSources = includeHiddenParam(
             req,
-            "includeHiddenFilesAndSources",
+            isRestIncludeHiddenFilesAndSources(),
          );
          return modelController.listModels(
             req.params.environmentName,
@@ -755,9 +769,9 @@ function registerPackageRoutes(
    app.get(
       `${pkg}/models/*?`,
       apiRoute(async (req, res) => {
-         const includeHiddenFilesAndSources = booleanParam(
+         const includeHiddenFilesAndSources = includeHiddenParam(
             req,
-            "includeHiddenFilesAndSources",
+            isRestIncludeHiddenFilesAndSources(),
          );
          const givens = givensParam(req);
          // Absent: every part, as a read has always been answered; empty
@@ -838,9 +852,9 @@ function registerPackageRoutes(
    app.get(
       `${pkg}/entities`,
       apiRoute((req) => {
-         const includeHiddenFilesAndSources = booleanParam(
+         const includeHiddenFilesAndSources = includeHiddenParam(
             req,
-            "includeHiddenFilesAndSources",
+            isRestIncludeHiddenFilesAndSources(),
          );
          return packageController.getPackageEntities(
             req.params.environmentName,
@@ -981,9 +995,10 @@ function registerQueryRoutes(
          let includeHiddenFilesAndSources: boolean;
          let timeoutMs: number | undefined;
          try {
-            includeHiddenFilesAndSources =
-               optionalBooleanParam(req, "includeHiddenFilesAndSources") ??
-               false;
+            includeHiddenFilesAndSources = includeHiddenParam(
+               req,
+               isRestIncludeHiddenFilesAndSources(),
+            );
             timeoutMs = requestTimeoutMs(req.body?.timeoutMs);
          } catch (error) {
             await recordRefusal(req, error as Error);

@@ -274,6 +274,10 @@ const openedSecretDirectory = new WeakMap<object, string>();
  * exit leaves it, and nothing reads it again).
  */
 const secretDirectoryOf = new WeakMap<object, string>();
+/** Instances holding a file whose connection was deleted (retireDuckDBFile): never joined again; a later open of the path waits for each to close. Keyed by the instance, which outlives a join that replaces its file entry. */
+const retiredInstances = new WeakSet<DuckDBActiveInstance>();
+/** A deleted connection's file not yet moved aside (it was open where an open file cannot be renamed, as on Windows): any open of the path moves it first, or is refused. */
+const pendingMoves = new Map<string, () => Promise<void>>();
 /** Dead instances by file, with the scope that held them: a file reopens only after its dead instance closes, never a second open of it. */
 const deadFiles = new Map<string, OpenFile>();
 /** The share key each no-file instance was opened under: its connection's identity once the instance is gone. */
@@ -825,6 +829,34 @@ export function installDuckDBInstanceSharing(): void {
          openFiles.delete(file);
          open = undefined;
       }
+      if (open && retiredInstances.has(open.activeDB)) {
+         // Its connection was deleted: never joined, and never a second
+         // instance of the path while it is open. Wait for the deleted
+         // generation to drain, then open the path afresh.
+         const held = open;
+         return releasedWithin(held, lockedReopenWaitMs).then((released) => {
+            if (!released) {
+               this.setupError = new DuckDBInstanceReplacingError();
+               return;
+            }
+            return proto.init.call(this);
+         });
+      }
+      const moveAside = open ? undefined : pendingMoves.get(file);
+      if (moveAside) {
+         // The deleted database is moved before the path opens, never opened.
+         return moveAside().then(
+            () => {
+               if (pendingMoves.get(file) === moveAside) {
+                  pendingMoves.delete(file);
+               }
+               return proto.init.call(this);
+            },
+            () => {
+               this.setupError = new DuckDBInstanceReplacingError();
+            },
+         );
+      }
       if (open && open.scope !== scope) {
          // Never aliased across scopes, and never a second instance of one
          // file: another environment, package or connection reaches this
@@ -950,6 +982,43 @@ export function installDuckDBInstanceSharing(): void {
 }
 
 let bindingWarned = false;
+
+/**
+ * Retire a deleted connection's file. The instance still holding it, if one
+ * is open, keeps serving the calls its draining generation still runs, but no
+ * later connection joins it, so a connection recreated under the same name
+ * never reads the deleted database: a later open of `databasePath` waits for
+ * it to close. Until `moveAside` succeeds, an open of the path runs it first
+ * (after any retired instance closes), and is refused when it fails. An open
+ * of the file in flight is waited for first, so the instance it registers is
+ * retired too. Returns what forgets the pending move once the caller has
+ * moved the file itself, and whether its move is still the pending one.
+ */
+export async function retireDuckDBFile(
+   databasePath: string,
+   moveAside: () => Promise<void>,
+): Promise<RetiredDuckDBFile> {
+   const file = canonicalDuckDBFile(databasePath);
+   if (!file) return { forget: () => {}, isCurrent: () => true };
+   await pendingOpens.get(file)?.catch(() => undefined);
+   const open = openFiles.get(file);
+   if (open && isLive(open)) retiredInstances.add(open.activeDB);
+   pendingMoves.set(file, moveAside);
+   return {
+      forget: () => {
+         if (pendingMoves.get(file) === moveAside) pendingMoves.delete(file);
+      },
+      isCurrent: () => pendingMoves.get(file) === moveAside,
+   };
+}
+
+/** A retired file's pending move, as {@link retireDuckDBFile} registered it. */
+export interface RetiredDuckDBFile {
+   /** Drop the pending move: the caller moved the file itself. */
+   forget(): void;
+   /** Whether the move is still pending: not yet run by a reopen, and not superseded by a later retirement of the same path. */
+   isCurrent(): boolean;
+}
 
 /** Tie a connection's handle to `activeDB`, the instance its open joined (a dead one has left the share key), so a fatal error marks that instance only. */
 function bindHandle(

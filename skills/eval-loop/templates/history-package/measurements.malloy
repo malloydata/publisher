@@ -1,0 +1,122 @@
+// A measurement as the history reads it: only the ones the workflow named, which are a quality or a latency
+// number, with whether it was voided and whether it measured the whole set. Every Malloy file of the history
+// reads measurements from here.
+import "record.malloy"
+import "candidates.malloy"
+
+#(doc) A measurement the workflow named, of its loop's full instrument: an answer run (kind quality) or a replay (kind latency). A measurement box.py made alone (its run_id is its Measurement's id) is not a quality or latency number: the search check and the simulation have sources of their own. An empty instrument is a row R wrote before its measurements were values.
+source: measurement_named is measurement extend {
+  where: (measurement_id ?? '') != run_id
+    and ((kind = 'quality' and (instrument ?? '') = '' | 'answer')
+      or (kind = 'latency' and (instrument ?? '') = '' | 'replay'))
+  join_one: void is measurement_void on void.run_id = run_id
+  #(doc) Voided by `R void --run`: its rows stay and its own page shows them, but no number, chart or "latest" reads it.
+  dimension: voided is void.run_id is not null
+  #(doc) Why it was voided, as the person who voided it said.
+  dimension: void_why is void.why
+  #(doc) When it was voided.
+  dimension: voided_at is void.`at`
+  #(doc) Who voided it.
+  dimension: voided_by is void.`by`
+  #(doc) Which questions it answered: `all` for a row that stored none.
+  dimension: selection_read is pick selection when (selection ?? '') != '' else 'all'
+  #(doc) A full measurement: the stored column (record.full_measurement), else, on a row written before it, the same test: no rerun, every question, and it ran to the end.
+  dimension: is_full is `full` ?? (rerun is null and selection_read = 'all' and status = 'complete')
+  join_one: kc is candidate_kept on kc.candidate_id = candidate_id
+  #(doc) A measurement of the model people use: a baseline or plain measure, one linked to no candidate, or a candidate's that was kept. After a kept change, its candidate's own check is the first measurement of the model in use; the measurement of a change that was not kept never is. checks.malloy reads a check the same way.
+  dimension: in_use is
+    pick (kc.kept ?? false) when role = 'candidate'
+    pick true when (role ?? '') = '' or role = 'baseline'
+    else (candidate_id ?? '') = '' or (kc.kept ?? false)
+}
+
+#(doc) Each target's first workflow run with a baseline of each kind: its baseline measured the model before any change.
+source: first_baseline is measurement_named -> {
+  where: role = 'baseline'
+  group_by: target, kind
+  aggregate: first_run is min(workflow_run_id)
+}
+
+#(doc) Each try of a check: whether the check has a second try.
+source: check_tries is measurement_named -> {
+  group_by: workflow_run_id, check_key is check_n ?? -1
+  aggregate: second_tries is count() { where: side = 'b' }
+}
+
+#(doc) Each part of a try measured in several sittings (`slice`): its place among the try's parts, and how many parts the try has.
+source: try_parts is measurement_named -> {
+  group_by: workflow_run_id, check_key is check_n ?? -1, side_key is side ?? '', slice
+  calculate: part is row_number() { partition_by: workflow_run_id, check_key, side_key; order_by: slice }
+} extend {
+  join_one: n is measurement_named -> {
+    group_by: workflow_run_id, check_key is check_n ?? -1, side_key is side ?? ''
+    aggregate: parts is count()
+  } on n.workflow_run_id = workflow_run_id and n.check_key = check_key and n.side_key = side_key
+}
+
+#(doc) Each rerun of a candidate's chosen questions: which repeat of its round it is, and how many repeats the round had.
+source: rerun_repeats is measurement_named -> {
+  where: rerun is not null
+  group_by: run_id, workflow_run_id, cand_key is candidate_id ?? '', role_key is role ?? '', rerun, started_at
+  calculate: repeat_n is row_number() { partition_by: workflow_run_id, cand_key, role_key, rerun; order_by: started_at, run_id }
+} extend {
+  join_one: n is measurement_named -> {
+    where: rerun is not null
+    group_by: workflow_run_id, cand_key is candidate_id ?? '', role_key is role ?? '', rerun
+    aggregate: repeats is count()
+  } on n.workflow_run_id = workflow_run_id and n.cand_key = cand_key and n.role_key = role_key and n.rerun = rerun
+}
+
+#(doc) A measurement with what the app calls it. Its `label` says which model it measured and which try it was: "before any change · try 1 of 2", "with Quality change 1 · try 2 of 2". The first run's baseline is the model before any change; a later run's is named by the first change the run tried on it. A rerun names its round, and its repeat when the round asked its questions more than once. `part` and `parts` number a try measured in several sittings.
+source: measurement_labelled is measurement_named extend {
+  join_one: kn is candidate_named on kn.candidate_id = candidate_id
+  join_one: fb is first_baseline on fb.target = target and fb.kind = kind
+  join_one: fc is first_change on fc.workflow_run_id = workflow_run_id and fc.kind = kind
+  join_one: cf is candidate_run -> { where: role = 'confirm'; group_by: run_id } on cf.run_id = run_id
+  join_one: tb is check_tries on tb.workflow_run_id = workflow_run_id and tb.check_key = (check_n ?? -1)
+  join_one: tp is try_parts on tp.workflow_run_id = workflow_run_id and tp.check_key = (check_n ?? -1)
+    and tp.side_key = (side ?? '') and tp.slice = slice
+  join_one: rr is rerun_repeats on rr.run_id = run_id
+  #(doc) The confirm check of the kept edits: a draft measured on every question, linked to the newest kept candidate as its confirm.
+  dimension: confirms_kept is cf.run_id is not null and role = 'candidate'
+  #(doc) Which model it measured and which try it was, in words.
+  dimension: label is concat(
+    pick 'every kept change, on every question' when confirms_kept
+    pick concat('with ', kn.name ?? 'a change') when role = 'candidate'
+    pick concat('with ', kn.name ?? 'a change', ', its tables built') when role = 'confirm'
+    pick concat('before ', kn.name ?? 'the change') when rerun is not null
+    pick 'before any change' when role = 'baseline' and workflow_run_id = fb.first_run
+    pick concat('before ', fc.first_change ?? 'this run\'s change') when role = 'baseline'
+    else 'the model',
+    pick ' · replay' when kind = 'latency'
+    pick concat(' · rerun of chosen questions, round ', rerun::string,
+      pick concat(', repeat ', rr.repeat_n::string, ' of ', rr.n.repeats::string) when rr.n.repeats > 1 else '')
+      when rerun is not null
+    pick concat(' · try 1 of ', (1 + pick 1 when tb.second_tries > 0 else 0)::string) when side = 'a'
+    pick ' · try 2 of 2' when side = 'b'
+    else '',
+    pick ' · focus questions' when selection = 'focus' else '',
+    pick ' · voided' when voided else '')
+  #(doc) Its place among its try's parts, when the try was measured in several sittings.
+  dimension: part is pick tp.part when (slice ?? '') != '' else null
+  #(doc) How many parts its try was measured in, when it was measured in several sittings.
+  dimension: parts is pick tp.n.parts when (slice ?? '') != '' else null
+}
+
+#(doc) A measurement with its stored `selection` under a stored name (`stored_selection`). The source that totals a measurement declares `selection` for what a page shows: `all` when none was stored. The rename is here and not beside that declaration because Publisher refuses a document that moves a column aside and declares its old name in one text.
+source: measurement_as_stored is measurement_labelled extend {
+  rename: stored_selection is selection
+}
+
+#(doc) Each query a measurement ran, with its stored error, workflow run and target under stored names (`item_error`, `item_workflow_run_id`, `item_target`). The replay sources declare those names from the measurement the query belongs to.
+source: replay_item_as_stored is measurement_item extend {
+  rename: item_error is error
+  rename: item_workflow_run_id is workflow_run_id
+  rename: item_target is target
+}
+
+#(doc) Each call a replay sent, with its stored workflow run and target under stored names (`call_workflow_run_id`, `call_target`). The replay sources declare those names from the measurement the call belongs to.
+source: replay_call_as_stored is replay_call extend {
+  rename: call_workflow_run_id is workflow_run_id
+  rename: call_target is target
+}

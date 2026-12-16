@@ -96,7 +96,7 @@ Decision 4:
 - **Pipeline children.** An ingest runs dlt, and a dbt run runs Apache dbt-core, each as a
   [pipeline child](external-pipelines.md) that executes code Publisher does not load (a dlt source the
   operator installed, or a built-in one; dbt models and macros the package supplies). Decided: a hosted dbt run needs runner isolation, the same as dlt.
-  Relayed, to confirm with Kyle: it runs only in a per-build runner ([dbt §9](dbt.md#9-hosted));
+  Relayed, to confirm: it runs only in a per-build runner ([dbt §9](dbt.md#9-hosted));
   the child's identity holds only its target connection's credential, with no lake key; its egress
   reaches the warehouse only (its query hosts, and the authentication, certificate-status, staging
   and result-download endpoints its driver needs), since its deps are vendored; and parsing never
@@ -124,7 +124,7 @@ From the database-sessions design, proposed in
 
 Candidates to move off the serving pool, each open (Decision 6): extracts, `#(materialize)` tables,
 rollups, ingest (proposed), and dbt runs of the [dbt child](dbt.md) (proposed). A hosted dbt run
-runs only here ([§6](#6-isolation); relayed, to confirm with Kyle). Each would go through the same plan entry, instruction, run,
+runs only here ([§6](#6-isolation); relayed, to confirm). Each would go through the same plan entry, instruction, run,
 manifest and status as the others ([shared contracts](materialization-architecture.md)).
 
 ## 9. Open decisions
@@ -136,7 +136,7 @@ entry point.
 
 *Proposed (by the ingest design's authors; see [ingest
 §10](ingest-design.md#10-open-questions-for-the-maintainers-review)):* a Publisher server the host starts for one build
-with `role: build`. `role` (`serve` | `build` | `admin`, name pending: Kyle) is the setting a separate Publisher PR adds, in place of
+with `role: build`. `role` (`serve` | `build` | `admin`) is the setting a separate Publisher PR adds, in place of
 `servingApiEnabled`. A runner also runs with `adminApiEnabled: false`, since the admin API's catalog credential
 reaches every catalog. The host drives it over today's API:
 it publishes the version from a location the host names and starts the run with `buildInstructions`
@@ -175,8 +175,8 @@ run ([ingest §5](ingest-design.md#5-stopping-cadence-serving-retention)), so th
 
 **Decision 4 (open, for the maintainers): isolation.** Which of a lake-only identity, network
 isolation and an image variant a runner requires, and whether a dlt child process runs only in a
-runner. For dbt, Kyle decided that a hosted run needs runner isolation; the specifics are relayed,
-to confirm with Kyle: a hosted dbt child runs only in a runner, after the dlt prerequisites, with
+runner. For dbt, it is decided that a hosted run needs runner isolation; the specifics are relayed,
+to confirm: a hosted dbt child runs only in a runner, after the dlt prerequisites, with
 its target credential only and egress to the warehouse only ([§6](#6-isolation)). A dbt runner
 holds a warehouse credential, not a lake-only identity, until dbt writes into the managed lake
 ([dbt, future work](dbt.md#future-work)).
@@ -216,7 +216,7 @@ hosted](materialization.md#standalone-vs-hosted-control-plane-deployments), "Phy
 
 **Decision 6 (open, for the maintainers): which builds move.** Whether extracts, `#(materialize)`,
 rollups and ingest all move to runners, which stay on the serving pool, and whether a standalone
-Publisher keeps building in process. Hosted dbt runs move (Decision 4; relayed, to confirm with Kyle). A
+Publisher keeps building in process. Hosted dbt runs move (Decision 4; relayed, to confirm). A
 standalone Publisher runs its dbt child as a child of its own process
 ([external pipelines §5](external-pipelines.md#5-where-a-child-runs)). Also whether a runner runs one source or a whole run's plan
 (with internal parallelism, within its session broker's cap).

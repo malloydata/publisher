@@ -4,7 +4,7 @@
 /**
  * A manifest this server writes still loads and serves on the last release's
  * worker (v0.17.2), during a rolling deploy where both read one manifest.
- * The new fields (`contract`, `builtAt`, `builtFrom`, and a reference's
+ * The new fields (`contract`, `builtAt`, `builtFrom`, `builtAddress`, and a reference's
  * `schema`, `dataAsOf`, `contract` and `builtAt`) must be ignored there, and
  * no field v0.17.2 reads may be dropped or change meaning.
  *
@@ -61,7 +61,7 @@ const GOLDEN = path.join(
 );
 
 /** The fields an older worker never reads: what this server added. */
-const NEW_ENTRY_FIELDS = ["contract", "builtAt", "builtFrom"];
+const NEW_ENTRY_FIELDS = ["contract", "builtAt", "builtFrom", "builtAddress"];
 
 const withoutNewFields = (entry: FrozenEntry): FrozenEntry =>
    Object.fromEntries(
@@ -285,6 +285,11 @@ describe("a manifest a DuckDB run writes now, on v0.17.2's loader", () => {
       expect(
          Object.values(entries).some((e) => (e.builtFrom ?? []).length > 0),
       ).toBe(true);
+      // Each stored table's entry names the address it was built at
+      // (0.26.0), a field v0.17.2 never reads.
+      for (const e of Object.values(entries)) {
+         if (!e.error) expect(e.builtAddress).toBe(e.sourceEntityId);
+      }
       expectServedByOldLoader(entries);
    });
 

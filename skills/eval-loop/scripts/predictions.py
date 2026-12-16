@@ -57,6 +57,7 @@ sys.path.insert(0, str(HERE))
 import config  # noqa: E402
 import flip_table  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
+from boxes import score_rules  # noqa: E402
 from judge_sample import basis as judge_basis  # noqa: E402
 from optimization_package import APPENDED, append, install_for, metric_version, read, read_actual  # noqa: E402
 
@@ -119,7 +120,7 @@ def from_quality_run(run: pathlib.Path) -> list[dict[str, Any]]:
         passed, decided = sum(1 for v in verdicts if flip_table.passed(v) is True), len(verdicts)
         low, high = wilson(passed, decided)
         out.append({"metric": "quality_rate", "metric_version": metric_version(meta), "basis": b,
-                    "predicted": round(passed / decided, 4), "low": low, "high": high,
+                    "predicted": round(score_rules.rate(passed, decided - passed), 4), "low": low, "high": high,
                     "method": f"pass rate on {decided} decided cases of {run.name} judged on "
                               f"{b}; 90% Wilson interval"})
     return out

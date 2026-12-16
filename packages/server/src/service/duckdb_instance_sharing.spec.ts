@@ -25,6 +25,7 @@ import {
    instanceKeyOf,
    isMotherDuckDatabasePath,
    openDuckDBFilesForTesting,
+   retireDuckDBFile,
    serializeAttachRun,
    setDuckDBCloseWaitMsForTesting,
    setDuckDBLockedReopenWaitMsForTesting,
@@ -2044,5 +2045,35 @@ describe("a release under a running call", () => {
       await settle();
       expect(activeDBOf(a)).toBeUndefined();
       expect(pendingDuckDBReleases()).toBe(before);
+   });
+});
+
+describe("a deleted connection's file (retireDuckDBFile)", () => {
+   it("is never joined again, even through a join that was in flight when it was retired", async () => {
+      const file = path.join(dir, "retired-join.duckdb");
+      const scoped = () =>
+         withDuckDBIsolationScope(
+            { owner: "environment", root: dir, kind: "duckdb" },
+            () => open({ databasePath: file }),
+         );
+      const deleted = scoped();
+      await deleted.runSQL("CREATE TABLE deleted_data AS SELECT 1 AS v");
+      // Another generation's wrapper joins the open instance; its join
+      // completes after the retirement and records the file again.
+      const held = holdConnects(deleted);
+      const joining = scoped().runSQL("SELECT 1");
+      await retireDuckDBFile(file, async () => {});
+      held.release();
+      await joining;
+
+      setDuckDBLockedReopenWaitMsForTesting(100);
+      try {
+         const recreated = await scoped()
+            .runSQL("SELECT count(*) AS n FROM deleted_data")
+            .catch((error: unknown) => error);
+         expect(recreated).toBeInstanceOf(DuckDBInstanceReplacingError);
+      } finally {
+         setDuckDBLockedReopenWaitMsForTesting(undefined);
+      }
    });
 });

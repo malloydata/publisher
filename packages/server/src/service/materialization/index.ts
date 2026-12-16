@@ -24,6 +24,7 @@ export { plansAnyTable } from "./domain/one_plan";
 export { sourceChain } from "./text/source_map";
 export { withheldKeysOf, withoutWithheldKeys } from "./plan/addressing";
 export { connectionMismatch, connectionsByAddress } from "./serve/bind";
+export { addressMoved } from "./domain/binding";
 export { loadVerdictOfPlan } from "./package_warnings";
 export {
    materializationSummary,
@@ -41,6 +42,7 @@ export { gateReadsOfSource, queryFilterReadsOfQuery } from "./reads/gate_reads";
 export type { OriginDescribe } from "./host";
 export {
    isUsableTableName,
+   LocationNotAFileError,
    LocationTooLargeError,
    readLocationBounded,
    readManifestBytes,
@@ -48,6 +50,9 @@ export {
 // The admin API refuses a write into a table a build marked as its own.
 export { parseOwnedTableComment } from "./run/table_mark_sql";
 export { MaterializationScheduler } from "./run/materialization_scheduler";
+export { CronEvaluator } from "./run/cron_evaluator";
+// The live-source index window rule, read by the index refresh.
+export { resolveIndexFreshness } from "./plan/freshness_checks";
 // The statements the raw-SQL route tries, in order (Postgres needs row_to_json).
 export {
    driverStatements,

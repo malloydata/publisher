@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { compileFacts } from "./compile_facts";
+import { surfaceOf, type SurfaceRule } from "./surface_view";
 import type { InputVerdict } from "./inputs/refusal";
-import { parseSourceID } from "./source_identity";
 import {
    EMPTY_BUILD_MANIFEST,
    GivenValue,
@@ -16,7 +16,10 @@ import {
    QueryMaterializer,
 } from "@malloydata/malloy";
 import * as Malloy from "@malloydata/malloy-interfaces";
-import { indexedFieldsOf, type ModelAnnotationFacts } from "./annotation_facts";
+import {
+   modelAnnotationFactsOf,
+   type ModelAnnotationFacts,
+} from "./annotation_facts";
 import { DataStyles } from "@malloydata/render";
 import { withSpan } from "../telemetry";
 import { recordServedCopyOutcome } from "../materialization_metrics";
@@ -62,6 +65,7 @@ import { type QueryAudit } from "./access_record";
 import {
    type Binding,
    EMPTY_SNAPSHOT,
+   extractEntriesOf,
    makeSnapshot,
    pin,
    pinDeclared,
@@ -1850,19 +1854,10 @@ export class Model {
     * compile, so a model read does not walk its sources again.
     */
    public annotationFacts(): ModelAnnotationFacts {
-      this.annotationFactsMemo ??= {
-         indexed: indexedFieldsOf(this.sourceInfos ?? []),
-         declarationOf: (name) => {
-            const def = this.modelDef?.contents?.[name] as
-               | { sourceID?: string; location?: { url?: string } }
-               | undefined;
-            // `<declared name>@<declaring file URL>`, whatever name an
-            // import gives the source here.
-            const id = parseSourceID(def?.sourceID);
-            if (!id) return undefined;
-            return { name: id.name, url: def?.location?.url ?? id.url };
-         },
-      };
+      this.annotationFactsMemo ??= modelAnnotationFactsOf(
+         this.sourceInfos ?? [],
+         this.modelDef,
+      );
       return this.annotationFactsMemo;
    }
 
@@ -1952,6 +1947,47 @@ export class Model {
          this.queryBoundary.packageCuratedQueries,
       );
    }
+
+   /**
+    * The rule caller text compiles under (surface_view.ts): a source or query
+    * is in the namespace caller text sees only when `run:` of it would pass
+    * the boundary. Undefined under an inert boundary, where every name is on
+    * the surface. One function per model, so its views are cached with it.
+    */
+   public surfaceRule(): SurfaceRule | undefined {
+      const boundary = this.queryBoundary;
+      const { mode, exploresDeclared } = boundary;
+      if (mode === "all" || !exploresDeclared) return undefined;
+      // A package metadata update can replace the boundary in place: a new
+      // boundary is a new rule, so the views cached under the old one go.
+      if (this.surfaceRuleBoundary !== boundary) {
+         this.surfaceRuleBoundary = boundary;
+         this.surfaceRuleMemo = undefined;
+         this.onSurfaceMemo.clear();
+      }
+      this.surfaceRuleMemo ??= (name) => {
+         let onSurface = this.onSurfaceMemo.get(name);
+         if (onSurface === undefined) {
+            try {
+               this.assertQueryBoundaryEarly(
+                  undefined,
+                  undefined,
+                  `run: ${quotedIdentifier(name)}`,
+               );
+               onSurface = true;
+            } catch (error) {
+               if (!(error instanceof NotQueryableError)) throw error;
+               onSurface = false;
+            }
+            this.onSurfaceMemo.set(name, onSurface);
+         }
+         return onSurface;
+      };
+      return this.surfaceRuleMemo;
+   }
+   private surfaceRuleMemo: SurfaceRule | undefined;
+   private surfaceRuleBoundary: unknown;
+   private readonly onSurfaceMemo = new Map<string, boolean>();
 
    /**
     * Query boundary, step 1 of 2 — the PRE-compilation gate for "queryable ==
@@ -2378,8 +2414,9 @@ export class Model {
       }
       const prepared = beforeCompile?.();
       if (prepared !== undefined) return { stage: "prepare", value: prepared };
-      if (shareQueryModel) await this.ensureSharedQueryModel(materializer);
-      const runnable = materializer.loadRestrictedQuery("\n" + query);
+      const surface = await surfaceOf(materializer, this.surfaceRule());
+      if (shareQueryModel) await this.ensureSharedQueryModel(surface);
+      const runnable = surface.loadRestrictedQuery("\n" + query);
       try {
          await runnable.getPreparedQuery();
       } catch (error) {
@@ -2438,6 +2475,8 @@ export class Model {
       if (!this.modelMaterializer) return undefined;
       let compiledSource: string | undefined;
       try {
+         // The whole model, not the surface: this lint explains to the
+         // author which source a tile reads off the surface.
          const runnable = this.modelMaterializer.loadRestrictedQuery(
             "\n" + text,
          );
@@ -3217,8 +3256,8 @@ export class Model {
          // The author's compile of a query, reading no table: what a query
          // over a table with a column left out is checked against.
          authorResultShape: async (queryString, givens) => {
-            const materializer = this.modelMaterializer;
-            if (!materializer) return undefined;
+            if (!this.modelMaterializer) return undefined;
+            const materializer = await surfaceOf(this.modelMaterializer);
             return resultShapeOf(
                await compileFacts(
                   materializer.loadRestrictedQuery(queryString),
@@ -3232,8 +3271,9 @@ export class Model {
          // The author's compile of a query: which source it runs against,
          // for a decline that names that source's left-out columns.
          authorPreparedQuery: async (queryString) =>
-            this.modelMaterializer
-               ?.loadRestrictedQuery(queryString)
+            this.modelMaterializer &&
+            (await surfaceOf(this.modelMaterializer))
+               .loadRestrictedQuery(queryString)
                .getPreparedQuery(),
          ensureSharedQueryModel: (materializer) =>
             this.ensureSharedQueryModel(materializer),
@@ -3274,7 +3314,7 @@ export class Model {
             undefined,
             contracts,
             undefined,
-            pkg.extracts,
+            extractEntriesOf(pkg),
          );
       }
       return override.snapshot;
@@ -3867,10 +3907,13 @@ export class Model {
                  [],
            )
          : undefined;
-      const query = refined
-         ? // malloy-text: the caller's own refined call, as written, restricted as the query route compiles it
-           this.modelMaterializer?.loadRestrictedQuery(`run: ${refined.call}`)
-         : undefined;
+      const query =
+         refined && this.modelMaterializer
+            ? // malloy-text: the caller's own refined call, as written, restricted as the query route compiles it
+              (await surfaceOf(this.modelMaterializer)).loadRestrictedQuery(
+                 `run: ${refined.call}`,
+              )
+            : undefined;
       if (!refined || !query) return error;
       try {
          await query.getPreparedQuery();
@@ -3966,6 +4009,7 @@ export class Model {
             this.assertQueryBoundaryEarly(sourceName, queryName, query),
          unqueryableTextRefusal: (query, compileError) =>
             this.unqueryableTextRefusal(query, compileError),
+         surfaceRule: () => this.surfaceRule(),
          resolveQueryMetadata: (input, connectionName, sourceName) =>
             this.resolveQueryMetadata(input, connectionName, sourceName),
       };

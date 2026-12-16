@@ -3,10 +3,10 @@
 
 /**
  * Two sources that share one stored table (one content address) and declare
- * different freshness: the bind holds the table to the STRICTEST of theirs,
- * the rule a standalone run stamps by (`declaredFreshnessIndex`): the
- * smallest `freshness.max`, and `refuse` over `live`, whichever source the
- * plan lists last.
+ * different freshness. One stored table has one freshness (freshness v1):
+ * the load warns `freshness-shared-table-mismatch`, and the bind holds the
+ * table to one declaration, the first sourceID's, the rule a standalone run
+ * stamps by (`declaredFreshnessIndex`). Nothing folds them together any more.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -131,22 +131,24 @@ async function boundSnapshot(sharers: readonly Sharer[]) {
 }
 
 describe("a stored table two sources share, declaring different freshness", () => {
-   it("is held to the smaller max, though the looser sharer is listed last", async () => {
-      const snapshot = await boundSnapshot([
-         { freshness: { window: "1h" }, freshnessMaxSeconds: 7200 },
-         {
-            freshness: { window: "1h" },
-            freshnessMaxSeconds: 86_400,
-         },
-      ]);
-      expect(snapshot.entries[ADDRESS]?.freshnessMaxSeconds).toBe(7200);
-      expect(snapshot.bindings.length).toBeGreaterThan(0);
-      for (const b of snapshot.bindings) {
-         expect(b.freshnessMaxSeconds).toBe(7200);
+   it("is held to the first sourceID's max, whichever is smaller", async () => {
+      for (const [first, second] of [
+         [7200, 86_400],
+         [86_400, 7200],
+      ]) {
+         const snapshot = await boundSnapshot([
+            { freshness: { window: "1h" }, freshnessMaxSeconds: first },
+            { freshness: { window: "1h" }, freshnessMaxSeconds: second },
+         ]);
+         expect(snapshot.entries[ADDRESS]?.freshnessMaxSeconds).toBe(first);
+         expect(snapshot.bindings.length).toBeGreaterThan(0);
+         for (const b of snapshot.bindings) {
+            expect(b.freshnessMaxSeconds).toBe(first);
+         }
       }
    });
 
-   it("refuses past its bound when either sharer refuses, whichever is listed last", async () => {
+   it("takes the first sourceID's fallback, never folding to the strictest", async () => {
       for (const order of [
          ["refuse", "live"],
          ["live", "refuse"],
@@ -156,9 +158,12 @@ describe("a stored table two sources share, declaring different freshness", () =
                freshness: { window: "1h", fallback },
             })),
          );
-         expect(snapshot.entries[ADDRESS]?.freshnessFallback).toBe("refuse");
+         // `live` is the default, which an entry may leave unstated.
+         expect(snapshot.entries[ADDRESS]?.freshnessFallback ?? "live").toBe(
+            order[0],
+         );
          for (const b of snapshot.bindings) {
-            expect(b.freshnessFallback).toBe("refuse");
+            expect(b.freshnessFallback ?? "live").toBe(order[0]);
          }
       }
    });

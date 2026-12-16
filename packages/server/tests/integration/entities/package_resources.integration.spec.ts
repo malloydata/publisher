@@ -25,6 +25,10 @@ type ApiPackage = components["schemas"]["Package"];
 
 const ENV_NAME = "package-resources-env";
 const INLINE = "PUBLISHER_PACKAGE_INLINE_FIELDS";
+// The cases read hidden entities over REST, which the server refuses unless
+// rest.includeHiddenFilesAndSources is on.
+const HIDDEN = { PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true" };
+let restoreHidden: (() => void) | undefined;
 
 let restoreInline: (() => void) | undefined;
 
@@ -35,7 +39,7 @@ let restoreInline: (() => void) | undefined;
  */
 function inline(mode: "on" | "off" | undefined): void {
    restoreInline?.();
-   restoreInline = installVariables({ [INLINE]: mode });
+   restoreInline = installVariables({ ...HIDDEN, [INLINE]: mode });
 }
 
 const ROWS = `duckdb.sql("select * from (values (1, 'web', 'us'), (2, 'store', 'eu')) as t(id, channel, region)")`;
@@ -112,6 +116,7 @@ describe("the package resource and its sub-resources", () => {
    }
 
    beforeAll(async () => {
+      restoreHidden = installVariables(HIDDEN);
       r = await startResourcesEnv(ENV_NAME);
       const location = writePackage(
          "shop",
@@ -126,7 +131,10 @@ describe("the package resource and its sub-resources", () => {
       restoreInline = undefined;
    });
 
-   afterAll(() => r.stop());
+   afterAll(async () => {
+      await r.stop();
+      restoreHidden?.();
+   });
 
    it("GET …/entities reports the surface by default, and every model with includeHiddenFilesAndSources", async () => {
       const surface = await get(pkgUrl("shop", "/entities"));
