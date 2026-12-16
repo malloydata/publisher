@@ -505,18 +505,45 @@ export async function predictInlineRefusal(
       > => {
          try {
             const bounded = await context.budget.run(async (abortSignal) => {
+               // One budget covers every read the check makes, so each
+               // starts only while it holds: a check that ran out of time
+               // issues no further read after the prediction moved on.
+               const live = <T>(read: () => Promise<T>): Promise<T> => {
+                  abortSignal.throwIfAborted();
+                  return read();
+               };
+               const collations = keyCollationReader(
+                  connectionName,
+                  connection,
+               );
                try {
                   // Over the joined source as compiled (no `storedJoin`):
                   // a run whose build reads the joined source's stored
                   // table checks that table instead.
                   await assertInlinedJoinsUnique(
                      plan,
-                     connection,
+                     {
+                        runSQL: (sql, options) =>
+                           live(() =>
+                              connection.runSQL(sql, {
+                                 ...options,
+                                 abortSignal,
+                              }),
+                           ),
+                     },
                      undefined,
                      undefined,
-                     keyCollationReader(connectionName, connection),
-                     async (sql) =>
-                        (await countFound(connection, sql, abortSignal)) > 0,
+                     {
+                        tables: (paths) => live(() => collations.tables(paths)),
+                        instanceCompareBytes: () =>
+                           live(() => collations.instanceCompareBytes()),
+                     },
+                     (sql) =>
+                        live(
+                           async () =>
+                              (await countFound(connection, sql, abortSignal)) >
+                              0,
+                        ),
                   );
                   return {};
                } catch (err) {
