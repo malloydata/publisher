@@ -32,6 +32,7 @@ import { DUCKLAKE } from "../dialects/ducklake";
 import { recordManagedScope } from "../dialects/ducklake_catalog";
 import { snapshotsChangingTables } from "../materialization";
 import * as lockdown from "../duckdb_lockdown";
+import { ExtractBoundConnection } from "../extracts/extract_binding";
 import { Package } from "../package";
 import { setInputCheckModeForTests } from "./binding_check";
 import type { PackageLoadInputs, VersionContract } from "./contract";
@@ -309,3 +310,82 @@ describe.each([
       });
    },
 );
+
+const original = ExtractBoundConnection.prototype.uncachedSchemaRead;
+
+describe("a package that extracts into a managed DuckLake connection with a storage destination", () => {
+   beforeAll(async () => {
+      connection = { ...lakeConnection, managed: true };
+      withDestination = true;
+      contract = (await load()).getInputContract()!;
+      await releaseAll();
+   });
+
+   afterAll(() => {
+      withDestination = false;
+      connection = lakeConnection;
+   });
+
+   it("never reads its extract's target in the binding check, which the extract binder holds", async () => {
+      setInputCheckModeForTests("enforce");
+      const target = contract.inputs.find((i) =>
+         /^lake\.extracts\.orders_x__x[0-9a-f]+$/.test(i.handle),
+      );
+      // The contract keeps the target's schema for isolation (F-58).
+      expect(target).toBeDefined();
+      // Every fresh read the binding check makes through the extract-bound
+      // connection, by what it asked for.
+      const checked: string[] = [];
+      const read = spyOn(
+         ExtractBoundConnection.prototype,
+         "uncachedSchemaRead",
+      ).mockImplementation(function (
+         this: ExtractBoundConnection,
+         tables: Record<string, string>,
+      ) {
+         checked.push(...Object.values(tables));
+         return original.call(this, tables);
+      });
+      const pkg = await load({ contract }).finally(() => read.mockRestore());
+      // The check read the ordinary tables again, and never the target.
+      expect(checked).toContain("orders");
+      expect(checked).not.toContain("orders_x");
+      // The target is awaiting its build: the check leaves it alone, so no
+      // finding names it and its verdict stays the one it had.
+      expect(
+         pkg
+            .getInputFindings()
+            .filter(
+               (f) =>
+                  (f.detail as { table?: string } | undefined)?.table ===
+                  target!.handle,
+            ),
+      ).toEqual([]);
+      expect(
+         [...(pkg.getInputVerdicts()?.values() ?? [])].find(
+            (v) => v.handle === target!.handle,
+         ),
+      ).toMatchObject({ verdict: "bound", reason: "runtime-default" });
+      expect(pkg.refusedInputCount()).toBe(0);
+   });
+
+   it("reads its upstream tables and target containers on the managed connection, not the extract-bound view", async () => {
+      const pkg = await load();
+      const upstream = await pkg.readUpstreamSchemas(
+         [{ connectionName: "lake", table: "lake.main.orders" }],
+         "run",
+      );
+      expect(Object.values(upstream)).toEqual([
+         expect.objectContaining({
+            columns: [
+               expect.objectContaining({ name: "id" }),
+               expect.objectContaining({ name: "amount" }),
+            ],
+         }),
+      ]);
+      const containers = await pkg.readTargetContainers([
+         { connectionName: "lake", container: "lake.main" },
+      ]);
+      expect(Object.values(containers)).toEqual([{ found: true }]);
+   });
+});
