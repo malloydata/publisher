@@ -23,14 +23,15 @@ const SOURCE_ID = "orders_r@m.malloy";
 const CHECK_SQL = "SELECT region FROM regions GROUP BY 1 HAVING COUNT(*) > 1";
 
 /**
- * A DuckDB connection whose DESCRIBE answers `described` and whose every
- * other statement answers one `found` count (or never answers, `hangs`).
- * Records each statement.
+ * A DuckDB connection whose DESCRIBE answers `described` (after
+ * `describeMs`) and whose every other statement answers one `found` count
+ * (or never answers, `hangs`). Records each statement.
  */
 function connection(args: {
    found?: number;
    hangs?: true;
    described?: Record<string, string>;
+   describeMs?: number;
 }) {
    const statements: string[] = [];
    return {
@@ -40,6 +41,9 @@ function connection(args: {
          runSQL: async (sql: string) => {
             statements.push(sql);
             if (sql.startsWith("DESCRIBE")) {
+               if (args.describeMs !== undefined) {
+                  await new Promise((r) => setTimeout(r, args.describeMs));
+               }
                return {
                   rows: Object.entries(args.described ?? {}).map(
                      ([column_name, column_type]) => ({
@@ -169,5 +173,36 @@ describe("predictInlineRefusal", () => {
       expect(refused?.code).toBe("inlined_join_not_unique");
       expect(refused?.message).toMatch(/HUGEINT/);
       expect(c.statements.every((s) => !/COUNT/.test(s))).toBe(true);
+   });
+
+   it("issues no read once its budget has run out, though an earlier read answers late", async () => {
+      // The key-type probe answers after the budget's per-read time; the
+      // count it would lead to must not start.
+      const c = connection({
+         found: 0,
+         describeMs: 80,
+         described: { k0_joined: "BIGINT", k0_joining: "BIGINT" },
+      });
+      const { refused, notes } = await predict(
+         plan(c.connection, {
+            sourceName: "orders_r",
+            uniquenessChecks: [check(CHECK_SQL)],
+            keyTypeProbe: {
+               queryName: "probe",
+               sql: "SELECT 1",
+               keys: [
+                  { join: "r", column: "id", joined: ["id"], joining: ["id"] },
+               ],
+            },
+         }),
+         new ReadBudget(60_000, 20),
+      );
+      expect(refused).toBeUndefined();
+      expect(notes).toEqual([
+         { step: "key_check", sourceName: "orders_r", code: "timed_out" },
+      ]);
+      await new Promise((r) => setTimeout(r, 150));
+      expect(c.statements).toHaveLength(1);
+      expect(c.statements[0]).toMatch(/^DESCRIBE/);
    });
 });
