@@ -4506,10 +4506,11 @@ export class Environment {
             // binds it again rather than answering for a bind that failed.
             // A copy serving the last-bound fallback is not bound to its
             // location either: the manifest there may have been rewritten.
+            // Undefined, not null, so a clear still clears what it names.
             boundManifestOf: (loaded) =>
                loaded.materialization().bindingState().manifestBindingStatus ===
                   "bind_failed" || this.boundFromLastBound.has(loaded)
-                  ? null
+                  ? undefined
                   : (loaded.getManifestLocation() ?? null),
             shareManifestFetches: (fn) => this.shareManifestFetches(fn),
             hostMarked: (loaded) => loaded.materialization().isHostOwned(),

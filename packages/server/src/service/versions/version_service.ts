@@ -150,10 +150,11 @@ export interface VersionHost<P> {
     */
    retireUnversioned(packageName: string): void;
    /**
-    * The build manifest a loaded version is bound to now, or null: never
-    * one whose bind failed, so naming it again binds it again.
+    * The build manifest a loaded version is bound to now, or null when it
+    * names none. Undefined when it names one that is not bound (its bind
+    * failed), so naming it again binds it again, and a clear clears it.
     */
-   boundManifestOf?(loaded: P): string | null;
+   boundManifestOf?(loaded: P): string | null | undefined;
    /**
     * Run `fn` fetching each build manifest at most once: a load and a bind
     * inside it that name the same location share one fetch, and its error.
