@@ -317,20 +317,7 @@ There is no directory scan: a package on disk serves only once it is registered.
 
 - A `{ "name": "...", "location": "..." }` entry under an environment in `publisher.config.json`.
   The `location` can be a local path (absolute, `~/`, or relative to the config file, written
-  `./sales`) or a `https://github.com/...`, `gs://`, or `s3://` URL, or an `https://` URL of a `.zip`
-  (a short-lived signed URL, for a caller with no cloud identity; it is fetched once and an
-  https redirect is followed). Publisher answers and records a location without its userinfo, query
-  and fragment, since a signed URL's query is a credential, so a package installed from one cannot be
-  fetched again: publish it again. A `manifestLocation` may be an `https://` URL the same way: the
-  request that names it reads it once.
-  The server keeps the manifest that request read in memory, so an unload under memory pressure and a
-  reload bind from it rather than from the recorded location, which has lost the signature; deleting the
-  package or version drops it. A restart, an archive, an eviction from the in-memory cap, or a first signed
-  bind that failed transiently leaves none: bind again with a fresh link. A lazy load meanwhile reads the bare
-  recorded URL as it would any location, so it serves live when the host refuses an unsigned request, and binds
-  what that URL serves when it does not. A `PATCH` or `PUT` that names the location again with a signed link reads it afresh; naming the bare recorded URL binds the kept copy.
-  The download connects to the host directly and does not use `HTTPS_PROXY`, so a server whose only
-  egress is a proxy cannot fetch an https location. See
+  `./sales`) or a `https://github.com/...`, `gs://`, or `s3://` URL. See
   [configuration.md](configuration.md#bring-your-own-config) for the full recipe.
 - On a running server, `POST /api/v0/environments/{env}/packages` with
   `{"name": "...", "location": "/absolute/path"}`. See [api-overview.md](api-overview.md). Like
@@ -485,9 +472,8 @@ follow from how an install is recorded:
   is refused (409 `PACKAGE_NOT_VERSIONED`), so a `PATCH` never changes the recorded location. To
   fetch the same location again, reload the package.
 - A `PATCH` naming a `manifestLocation` that cannot be fetched or bound is refused with `reason`
-  `MANIFEST_UNAVAILABLE`: 400 when nothing is at it or the location refused the read (an
-  expired signed URL, say), 422 when what is there is not a build manifest, 503 when the location
-  could not be reached or the bind failed on a transient database error (send it again shortly), and
+  `MANIFEST_UNAVAILABLE`: 400 when nothing is at it, 422 when what is there is not a build
+  manifest, 503 when it failed on a transient database error (send it again shortly), and
   otherwise 500; nothing of that `PATCH` is applied: `publisher.json` and the
   package's metadata stay as they were, and it serves what it served before. A manifest that binds
   with a table declined (one the warehouse does not hold) answers 200, with that source live.

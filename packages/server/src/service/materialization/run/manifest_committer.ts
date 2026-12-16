@@ -15,7 +15,7 @@
  */
 
 import { errorCodeOf } from "../../../error_code";
-import { redactLocation, redactSecrets } from "../../../redaction";
+import { redactSecrets } from "../../../redaction";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
 import { logger } from "../../../logger";
 import { recordAutoLoadOutcome, recordRebind } from "./run_telemetry";
@@ -49,7 +49,6 @@ import {
    fetchManifestEntries,
    MANIFEST_FETCH_TIMEOUT_MS,
    splitManifestEntries,
-   type FetchedManifest,
 } from "./manifest_loader";
 import { type RunLifecycle } from "./run_lifecycle";
 import { readRunHistory } from "../../versions/run_history";
@@ -127,39 +126,6 @@ export function notServed(
       },
       error: `Built, but not served (${step}): ${error}${consequence}`,
    };
-}
-
-/**
- * The manifest at `manifestLocation`, read again, when it holds nothing the
- * bind would refuse: the bind's own entry check (`splitManifestEntries`, run
- * by the read) left no entry out. Best-effort: a failed read or a refused
- * entry drops the read, for the caller's snapshot.
- */
-async function rereadBound(
-   manifestLocation: string,
-): Promise<FetchedManifest | undefined> {
-   const named = redactLocation(manifestLocation);
-   try {
-      // Bounded as a bind's fetch is: a blackholed store must not hold the
-      // run, and its build lane, until the SDK gives up.
-      const read = await fetchManifestEntries(manifestLocation, {
-         timeoutMs: MANIFEST_FETCH_TIMEOUT_MS,
-      });
-      if (read.skippedEntries?.length) {
-         logger.warn(
-            "Build upstream resolution: the bound manifest now holds an entry the bind refuses; using the manifest as bound",
-            { manifestLocation: named, skipped: read.skippedEntries.length },
-         );
-         return undefined;
-      }
-      return read;
-   } catch (err) {
-      logger.warn(
-         "Build upstream resolution: bound manifest fetch failed; ignoring",
-         { manifestLocation: named, code: errorCodeOf(err) },
-      );
-      return undefined;
-   }
 }
 
 /**
@@ -533,9 +499,8 @@ export class ManifestCommitter {
     * references. A reference is an IDENTITY, not a full copy. Upstream
     * entries are filled in DESCENDING precedence from:
     *   1. the `referenceManifest` in this call;
-    *   2. the package's BOUND manifest (a signed https one as the bind read
-    *      it, any other read again from its location), which lets a worker
-    *      that never built the upstream reuse its table;
+    *   2. the package's BOUND manifest (`manifestLocation`), which lets a
+    *      worker that never built the upstream reuse its table;
     *   3. this worker's most recent local manifest.
     * Each fills the fields a reference omits (sourceName, schema). Each step
     * is best-effort: a fetch/read failure leaves the entries as they are. A
@@ -545,7 +510,6 @@ export class ManifestCommitter {
    async seedFromReferences(
       referenceManifest: ManifestReference[] | undefined,
       pkg: { getPackageMetadata(): { manifestLocation?: string | null } },
-      snapshot: FetchedManifest | undefined,
       instructions: BuildInstruction[],
       store: {
          environmentId: string;
@@ -558,7 +522,6 @@ export class ManifestCommitter {
       await this.seedFromBoundManifest(
          carried,
          pkg,
-         snapshot,
          instructions,
          movedReferences(referenceManifest),
       );
@@ -575,34 +538,40 @@ export class ManifestCommitter {
    }
 
    /**
-    * Seed upstream reuse from the package's BOUND manifest, so a worker that
-    * never built an upstream can still reuse its table. A signed https
-    * location is recorded without its signature and cannot be read again, so
-    * it seeds from `snapshot`, the manifest the bind fetched; any other
-    * location is read again (and so is an https one with no snapshot), and
-    * the snapshot stands in for a read that fails or holds an entry the bind
-    * refuses. Adds bound upstreams not already carried and fills gaps in thin
-    * references; an explicit `referenceManifest` field always wins. Sources
-    * this build produces are skipped, and so are the addresses in `declined`
-    * (a reference the run declined, which the bound entry never stands in
-    * for) and a bound entry whose `builtAddress` is not its key
-    * (`address_moved`). Best-effort. Mutates `carried`.
+    * Seed upstream reuse from the package's BOUND manifest (`manifestLocation`),
+    * so a worker that never built an upstream can still reuse its table. Adds
+    * bound upstreams not already carried and fills gaps in thin references; an
+    * explicit `referenceManifest` field always wins. Sources this build produces
+    * are skipped, and so are the addresses in `declined` (a reference the run
+    * declined, which the bound entry never stands in for) and a bound entry
+    * whose `builtAddress` is not its key (`address_moved`). Best-effort: a
+    * fetch failure is ignored. Mutates `carried`.
     */
    async seedFromBoundManifest(
       carried: Record<string, ManifestEntry>,
       pkg: { getPackageMetadata(): { manifestLocation?: string | null } },
-      snapshot: FetchedManifest | undefined,
       instructions: BuildInstruction[],
       declined: ReadonlySet<string> = new Set(),
    ): Promise<void> {
       const manifestLocation = pkg.getPackageMetadata().manifestLocation;
       if (!manifestLocation) return;
-      // The scheme is case-insensitive, as the bind's read of it is.
-      let fetched = /^https:\/\//i.test(manifestLocation)
-         ? snapshot
-         : undefined;
-      fetched ??= (await rereadBound(manifestLocation)) ?? snapshot;
-      if (!fetched) return;
+      let fetched;
+      try {
+         // Bounded as a bind's fetch is: a blackholed store must not hold
+         // the run, and its build lane, until the SDK gives up.
+         fetched = await fetchManifestEntries(manifestLocation, {
+            timeoutMs: MANIFEST_FETCH_TIMEOUT_MS,
+         });
+      } catch (err) {
+         logger.warn(
+            "Build upstream resolution: bound manifest fetch failed; ignoring",
+            {
+               manifestLocation,
+               code: errorCodeOf(err),
+            },
+         );
+         return;
+      }
       // Storage entries carry their full shape; database ones are rebuilt from
       // the tableName manifest.
       const bound: Record<string, ManifestEntry> = {

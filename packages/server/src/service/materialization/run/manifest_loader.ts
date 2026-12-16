@@ -8,7 +8,7 @@
  * entries are kept whole for their serve bindings. Read by environment.ts when
  * it binds a package's manifest, and by the manifest committer.
  *
- * Reads the manifest from a file, GCS, S3 or https location; logs and skips an entry
+ * Reads the manifest from a file, GCS or S3 location; logs and skips an entry
  * that recorded a failed source or names no table. Never filters on freshness,
  * which the serve path does per query.
  */
@@ -23,25 +23,36 @@ import * as fs from "fs/promises";
 import { fileURLToPath } from "url";
 import { components } from "../../../api";
 import { logger } from "../../../logger";
-import { redactLocation } from "../../../redaction";
-import {
-   classifyFetchFailure,
-   guardedFetch,
-   HttpFetchError,
-   httpsGet,
-   transportCode,
-} from "../../package_sources/https_fetch";
 import {
    FreshnessManifest,
    ManifestEntry,
    entryDestination,
-   type FetchedManifest,
-   type ManifestPreread,
 } from "../domain/types";
 
-export type { FetchedManifest, ManifestPreread };
-
 type WireBuildManifest = components["schemas"]["BuildManifest"];
+
+/**
+ * A fetched build manifest, split by tier. An entry in a storage destination
+ * (an extract's, which names its destination) lives on another connection and
+ * is bound by the extract binder, so it must never enter the same-connection
+ * `tableName` substitution.
+ */
+export interface FetchedManifest {
+   /** Database entries: same-connection `tableName` substitution. */
+   tableNameManifest: FreshnessManifest;
+   /**
+    * Entries in a storage destination by sourceEntityId, kept whole for the
+    * extract bindings: an extract's generations are bound, any other is
+    * declined at bind.
+    */
+   extractEntries: Record<string, ManifestEntry>;
+   /**
+    * The sha256 (hex) of the manifest's bytes as fetched: what tells two
+    * builds' manifests at one URI apart (`boundManifestDigest`). Absent for
+    * entries that were not fetched from a manifest.
+    */
+   digest?: string;
+}
 
 /**
  * A manifest location that holds no usable build manifest: nothing is there
@@ -71,7 +82,6 @@ export function isManifestNotFound(error: unknown): boolean {
    if (typeof error !== "object" || error === null) return false;
    const e = error as {
       code?: unknown;
-      status?: unknown;
       name?: unknown;
       $metadata?: { httpStatusCode?: unknown };
    };
@@ -80,8 +90,6 @@ export function isManifestNotFound(error: unknown): boolean {
       e.code === "ENOTDIR" ||
       // @google-cloud/storage's ApiError
       e.code === 404 ||
-      // An https manifest's 404
-      e.status === 404 ||
       // @aws-sdk/client-s3
       e.name === "NoSuchKey" ||
       e.name === "NoSuchBucket" ||
@@ -142,63 +150,9 @@ function parseBucketUri(
    return { bucket: rest.slice(0, slash), key: rest.slice(slash + 1) };
 }
 
-/** The most an https build manifest may be: past it the read stops and the bind is refused. */
-const MANIFEST_MAX_BYTES = 64 * 1024 * 1024;
-
 /**
- * `chunks` gathered into one buffer, refused once they pass `maxBytes` by the
- * error `tooLarge` builds; leaving the loop stops the source.
- */
-async function gatherBounded(
-   chunks: AsyncIterable<Uint8Array | string>,
-   maxBytes: number,
-   tooLarge: () => Error,
-): Promise<Uint8Array> {
-   const parts: Uint8Array[] = [];
-   let total = 0;
-   for await (const chunk of chunks) {
-      const bytes =
-         typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Uint8Array);
-      total += bytes.byteLength;
-      if (total > maxBytes) throw tooLarge();
-      parts.push(bytes);
-   }
-   return Buffer.concat(parts);
-}
-
-/** `response`'s body, read to the end unless it passes `maxBytes`, which throws {@link LocationTooLargeError}. */
-async function readBodyBounded(
-   response: Response,
-   uri: string,
-   maxBytes: number,
-): Promise<Uint8Array> {
-   try {
-      return await gatherBounded(
-         response.body as unknown as AsyncIterable<Uint8Array>,
-         maxBytes,
-         () => new LocationTooLargeError(redactLocation(uri), maxBytes),
-      );
-   } catch (error) {
-      if (error instanceof LocationTooLargeError) throw error;
-      // A body that stalls or is cut surfaces here, outside httpsGet's mapping.
-      // A transport failure, which the bind classifies (classifyFetchFailure).
-      throw new HttpFetchError(
-         `Could not download the build manifest from ${redactLocation(uri)}: ${transportCode(error)}`,
-         undefined,
-         transportCode(error),
-      );
-   }
-}
-
-/** The fetch an https manifest is read with, and its size limit; a test swaps them. */
-export const MANIFEST_HTTPS_FOR_TESTS = {
-   fetch: guardedFetch,
-   maxBytes: MANIFEST_MAX_BYTES,
-};
-
-/**
- * Read the raw bytes of a manifest URI (gs://, s3://, https://, file://, or
- * local path), as the object stores them: what the digest covers. GCS's
+ * Read the raw bytes of a manifest URI (gs://, s3://, file://, or local
+ * path), as the object stores them: what the digest covers. GCS's
  * `download()` decompresses an object stored with `Content-Encoding: gzip`,
  * so for one the digest covers the decompressed bytes. With `signal`, the
  * read stops when it aborts: the request and the download, not only the
@@ -237,32 +191,6 @@ export async function readManifestBytes(
       }
       return res.Body.transformToByteArray();
    }
-   if (uri.startsWith("https://")) {
-      const response = await httpsGet(
-         uri,
-         "the build manifest",
-         MANIFEST_HTTPS_FOR_TESTS.fetch,
-         signal,
-      ).catch((error: unknown) => {
-         // A location the URL parser rejects holds nothing to read.
-         if ((error as { code?: unknown }).code === "ERR_INVALID_URL") {
-            throw new ManifestUnusableError(
-               "invalid",
-               `The build manifest location ${redactLocation(uri)} is not a valid URL`,
-               { cause: error },
-            );
-         }
-         // Plain, so a 4xx from the host is not this server's 400; its status
-         // and code stay, which the bind classifies (classifyFetchFailure).
-         const { status, code } = error as { status?: number; code?: string };
-         throw Object.assign(new Error((error as Error).message), {
-            status,
-            code,
-            httpStatus: status,
-         });
-      });
-      return readBodyBounded(response, uri, MANIFEST_HTTPS_FOR_TESTS.maxBytes);
-   }
    if (uri.startsWith("file://")) {
       return fs.readFile(fileURLToPath(uri), signal ? { signal } : {});
    }
@@ -277,27 +205,82 @@ export const MANIFEST_FETCH_TIMEOUT_MS = 15_000;
 
 /** A manifest fetch that passed its deadline; its download was aborted. */
 export class ManifestFetchTimeoutError extends Error {
-   /** A transport code, so a bind classifies a timeout as unreachable (classifyFetchFailure). */
-   readonly code = "ETIMEDOUT";
    constructor(uri: string, timeoutMs: number) {
       super(`Timed out after ${timeoutMs}ms fetching manifest ${uri}`);
       this.name = "ManifestFetchTimeoutError";
    }
 }
 
+/** HTTP statuses an object store answers for a condition that passes. */
+const isTransientHttpStatus = (status: unknown): boolean =>
+   typeof status === "number" &&
+   (status === 408 || status === 429 || (status >= 500 && status < 600));
+
+/** Network codes a read meets while a store or the route to it is down. */
+const TRANSIENT_NETWORK_CODES = new Set([
+   "ECONNRESET",
+   "ECONNREFUSED",
+   "ECONNABORTED",
+   "ETIMEDOUT",
+   "EPIPE",
+   "EAI_AGAIN",
+   "ENETUNREACH",
+   "EHOSTUNREACH",
+   "ENETDOWN",
+   "UND_ERR_SOCKET",
+   "UND_ERR_CONNECT_TIMEOUT",
+   "UND_ERR_HEADERS_TIMEOUT",
+   "UND_ERR_BODY_TIMEOUT",
+]);
+
+/** S3 error names for a condition that passes (throttling, a 5xx). */
+const TRANSIENT_S3_NAMES = new Set([
+   "ServiceUnavailable",
+   "SlowDown",
+   "InternalError",
+   "RequestTimeout",
+   "ThrottlingException",
+   "TimeoutError",
+]);
+
 /**
  * Whether a manifest fetch failed for a reason that passes on its own, so
- * fetching the same location again later can succeed: what
- * {@link classifyFetchFailure} reads as unreachable (a deadline, a 408, 429
- * or 5xx, a network or TLS failure). Never a {@link ManifestUnusableError}
- * (nothing at the location, or not a manifest), which the caller must fix, and
- * never a refusal (401, 403), which a retry meets again.
+ * fetching the same location again later can succeed: the fetch timed out,
+ * the object store answered 408, 429 or a 5xx, or the network failed on the
+ * way. Never a {@link ManifestUnusableError} (nothing at the location, or
+ * not a manifest), which the caller must fix, and never a refusal (401,
+ * 403), which a retry meets again. Reads the error's cause chain.
  */
 export function isTransientManifestFetchError(error: unknown): boolean {
-   return (
-      !(error instanceof ManifestUnusableError) &&
-      classifyFetchFailure(error) === "unreachable"
-   );
+   for (
+      let e: unknown = error, depth = 0;
+      typeof e === "object" && e !== null && depth < 5;
+      e = (e as { cause?: unknown }).cause, depth++
+   ) {
+      if (e instanceof ManifestUnusableError) return false;
+      if (e instanceof ManifestFetchTimeoutError) return true;
+      const err = e as {
+         code?: unknown;
+         name?: unknown;
+         status?: unknown;
+         response?: { status?: unknown };
+         $metadata?: { httpStatusCode?: unknown };
+         $retryable?: unknown;
+      };
+      // @google-cloud/storage's ApiError, and gaxios's (gcsObjectStream)
+      if (isTransientHttpStatus(err.code)) return true;
+      if (isTransientHttpStatus(err.response?.status)) return true;
+      if (isTransientHttpStatus(err.status)) return true;
+      // @aws-sdk/client-s3
+      if (isTransientHttpStatus(err.$metadata?.httpStatusCode)) return true;
+      if (err.$retryable) return true;
+      if (typeof err.name === "string" && TRANSIENT_S3_NAMES.has(err.name)) {
+         return true;
+      }
+      if (typeof err.code === "string" && TRANSIENT_NETWORK_CODES.has(err.code))
+         return true;
+   }
+   return false;
 }
 
 /** Thrown when a bounded read passes its byte cap. */
@@ -402,16 +385,21 @@ export async function readLocationBounded(
          stream.destroy?.();
          throw timedOut();
       }
-      try {
-         return await gatherBounded(
-            stream as AsyncIterable<Uint8Array | string>,
-            bounds.maxBytes,
-            () => new LocationTooLargeError(uri, bounds.maxBytes),
-         );
-      } catch (error) {
-         if (error instanceof LocationTooLargeError) stream.destroy?.();
-         throw error;
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for await (const chunk of stream as AsyncIterable<Uint8Array | string>) {
+         const bytes =
+            typeof chunk === "string"
+               ? Buffer.from(chunk)
+               : (chunk as Uint8Array);
+         total += bytes.byteLength;
+         if (total > bounds.maxBytes) {
+            stream.destroy?.();
+            throw new LocationTooLargeError(uri, bounds.maxBytes);
+         }
+         chunks.push(bytes);
       }
+      return Buffer.concat(chunks);
    };
    const reading = read();
    // Once the deadline has answered, the read's own end is not awaited.
@@ -438,7 +426,7 @@ async function readBytesWithin(
    const deadline = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
          abort.abort();
-         reject(new ManifestFetchTimeoutError(redactLocation(uri), timeoutMs));
+         reject(new ManifestFetchTimeoutError(uri, timeoutMs));
       }, timeoutMs);
    });
    const reading = readManifestBytes(uri, abort.signal);
@@ -459,7 +447,7 @@ async function readBytesWithin(
  * not a JSON object whose `entries`, if any, is an object.
  */
 export async function fetchManifestEntries(
-   location: string,
+   uri: string,
    options: {
       /**
        * Give the fetch up after this long, aborting its download, with a
@@ -468,24 +456,16 @@ export async function fetchManifestEntries(
       timeoutMs?: number;
    } = {},
 ): Promise<FetchedManifest> {
-   // Named in every message and log: an https location can be a signed URL.
-   const uri = redactLocation(location);
    let bytes: Uint8Array;
    try {
-      bytes = await readBytesWithin(location, options.timeoutMs);
+      bytes = await readBytesWithin(uri, options.timeoutMs);
    } catch (err) {
       if (isManifestNotFound(err)) {
-         const http = (err as { httpStatus?: number }).httpStatus;
          throw new ManifestUnusableError(
             "not_found",
-            `No build manifest at ${uri}${http === undefined ? "" : ` (HTTP ${http})`}`,
+            `No build manifest at ${uri}`,
             { cause: err },
          );
-      }
-      if (err instanceof LocationTooLargeError) {
-         throw new ManifestUnusableError("invalid", err.message, {
-            cause: err,
-         });
       }
       if ((err as { code?: unknown } | null)?.code === "EISDIR") {
          throw new ManifestUnusableError(
@@ -577,7 +557,6 @@ export function splitManifestEntries(
 ): FetchedManifest {
    const tableNameManifest: FreshnessManifest = {};
    const extractEntries: Record<string, ManifestEntry> = {};
-   const skippedEntries: string[] = [];
    for (const [sourceEntityId, entry] of Object.entries(entries)) {
       const physicalTableName = entry?.physicalTableName;
       if (!physicalTableName) {
@@ -594,7 +573,6 @@ export function splitManifestEntries(
       // parts, or an empty part. A quoted name that parses (an author's own manifestLocation
       // manifest, or a legacy one) is kept.
       if (!isUsableTableName(physicalTableName)) {
-         skippedEntries.push(sourceEntityId);
          if (!quiet) {
             logger.warn(
                "Manifest entry names a table this server cannot read safely (a backslash or control character, quotes that do not parse, or an empty part); skipping, so its source answers live",
@@ -634,9 +612,5 @@ export function splitManifestEntries(
             : {}),
       };
    }
-   return {
-      tableNameManifest,
-      extractEntries,
-      ...(skippedEntries.length > 0 ? { skippedEntries } : {}),
-   };
+   return { tableNameManifest, extractEntries };
 }

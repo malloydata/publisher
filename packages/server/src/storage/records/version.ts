@@ -19,11 +19,7 @@ export interface Version {
    dirName: string;
    /** SHA-256 (hex) over the version's files at publish. */
    contentHash: string;
-   /**
-    * The location it was published from, as `redactLocation` records it: a URL's userinfo,
-    * query and fragment are dropped (a GitHub location keeps its ref). Re-fetched from, except a
-    * signed https `.zip`, whose recorded location holds no signature and is refused, not fetched.
-    */
+   /** The location it was published from, exactly as given; re-fetched from. */
    sourceLocation: string | null;
    /** The build manifest the version is bound to; null serves live. */
    manifestPath: string | null;

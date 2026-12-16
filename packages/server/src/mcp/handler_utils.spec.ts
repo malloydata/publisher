@@ -426,26 +426,17 @@ describe("getModelForQuery setup failures", () => {
       [
          "an environment lookup",
          new EnvironmentNotFoundError("no env", lookup),
-         {
-            ...getEnvironmentNotFoundError(lookup),
-            reason: "ENVIRONMENT_NOT_FOUND",
-         },
+         getEnvironmentNotFoundError(lookup),
       ],
       [
          "a bare environment miss",
          new EnvironmentNotFoundError("no env"),
-         {
-            ...getNotFoundError(`environment '${ENV}'`),
-            reason: "ENVIRONMENT_NOT_FOUND",
-         },
+         getNotFoundError(`environment '${ENV}'`),
       ],
       [
          "a package miss",
          new PackageNotFoundError("no pkg"),
-         {
-            ...getNotFoundError(`package '${PKG}' in environment '${ENV}'`),
-            reason: "PACKAGE_NOT_FOUND",
-         },
+         getNotFoundError(`package '${PKG}' in environment '${ENV}'`),
       ],
       [
          "a model miss",

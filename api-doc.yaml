@@ -371,8 +371,6 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -439,8 +437,6 @@ paths:
                   $ref: "#/components/schemas/Connection"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -1914,8 +1910,6 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -2051,50 +2045,14 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "404":
-          $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
         "410":
           $ref: "#/components/responses/Gone"
-        "413":
-          description: >-
-            An archive is past a limit the server holds it to, which is fixed
-            and is not a setting, and answers with no `reason`: an `https://`
-            `.zip` download passed 2 GiB, or any archive (an `https://`,
-            `gs://`, `s3://` or local `.zip`) would expand past 8 GiB or hold
-            more than 100,000 entries. The download or extract stops and
-            nothing is installed.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
         "424":
-          description: >-
-            Either the package's publisher.json cannot be used as written (see
-            `PackageManifestError`), or the package's location answered no, with
-            `reason` `PACKAGE_FETCH_FAILED`: nothing is there, or the location
-            refused the request or its credential (a 4xx but 408 and 429, a 400
-            for an expired signed URL, a refused redirect or address, an
-            unresolvable host, a missing local path). Fix the location or
-            re-sign its URL and send again. The message names no upstream
-            status.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
+          $ref: "#/components/responses/PackageManifestError"
         "500":
           $ref: "#/components/responses/InternalServerError"
-        "502":
-          description: >-
-            The package's location could not be reached (a 408, a 429, a 5xx, a
-            reset, a timeout, a TLS error), `reason` `PACKAGE_FETCH_FAILED`.
-            Nothing is installed; send the request again shortly. The message
-            names no upstream status.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
         "504":
@@ -2934,34 +2892,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/Package"
         "400":
-          description: >-
-            The request is refused, and `reason` says which kind. `INVALID_REQUEST`:
-            the body is malformed (not JSON, not an object, an unknown field),
-            a `manifestLocation` is no location a manifest can be at, or a
-            `contractLocation` is malformed or outside `contractLocationRoots`;
-            resending it unchanged fails the same way. `CONTRACT_UNREADABLE`:
-            a `contractLocation` inside the allowed roots holds nothing this
-            server can read. `VERSION_ID_INVALID`: the version in the path is not a
-            semantic version. `MANIFEST_UNAVAILABLE`: nothing is at the
-            location (see above), which a host may resend with a fresh URL.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          description: >-
-            What is missing, as `reason`: `ENVIRONMENT_NOT_FOUND` (the
-            environment is not served), `PACKAGE_NOT_FOUND` (the package is
-            held nowhere), or `VERSION_NOT_FOUND` (the package has no such
-            version). Never a 404 without one.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
+          $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/SimulationActive"
         "410":
@@ -5998,12 +5935,7 @@ components:
           type: ["string", "null"]
           minLength: 1
           description: >-
-            Where the build manifest to bind is: a gs:// or s3:// URI, an
-            https:// URL (a signed one is answered and recorded without its
-            userinfo, query and fragment, and is read once, by the request
-            that binds it; a restart, an archive, an eviction from the in-memory
-            cap or a first signed bind that failed transiently leaves no copy,
-            so bind it again), a
+            Where the build manifest to bind is: a gs:// or s3:// URI, a
             file:// URL, or an absolute path on this server (a mounted volume).
             Once one binds, the version is the host's from then on, as it is
             once a host's instructed run of it has run, even one whose
@@ -8377,8 +8309,7 @@ components:
             Package location. A LOCAL path must start with `./`, `../`, `~/`,
             or `/`; a `./` or `../` path resolves against the config file's
             directory, and `~/` against the home directory. Anything else is
-            read as a remote URI (github, s3, gcs, or an https URL of a
-            `.zip`, which may be a short-lived signed URL), so a bare name like
+            read as a remote URI (github, s3, gcs, https), so a bare name like
             `sales` is not local and the package is skipped with
             "Invalid package path" in the server's loadErrors. At boot a local
             package is COPIED into publisher_data/ and the copy is served, so
@@ -8387,12 +8318,8 @@ components:
             and live-reloads them instead. The mount is chosen when the
             environment is first loaded from config, so adding `--watch-env`
             to a later boot needs `--init` to re-mount a package already
-            copied. An https location is answered and recorded without its
-            userinfo, query and fragment (a signed URL's query is a
-            credential), so a package installed from a signed URL is not
-            fetched again, and publishing it again takes a new URL. On an
-            update, a `location` equal to the one the package
-            was installed from, compared after that stripping, is a metadata update and nothing is fetched; a
+            copied. On an update, a `location` equal to the one the package
+            was installed from is a metadata update and nothing is fetched; a
             different one reinstalls the package from it, and an update that
             arrives while an install is in progress waits for it and is decided
             against the copy that install leaves resident. To fetch the same
@@ -8710,17 +8637,11 @@ components:
           type: ["string", "null"]
           description: |
             Where the externally-computed manifest for this package is: a gs://
-            or s3:// URI, an https:// URL (a signed one is answered and recorded
-            without its userinfo, query and fragment, and is read once by the
-            request that names it. An unload or a reload binds the copy the
-            server kept, without reading the URL; a restart, an archive, an
-            eviction from the in-memory cap or a first signed bind that failed
-            transiently leaves none, so name the URL again), a file:// URL, or
-            an absolute path on this server (a mounted volume).
-            On (re)load the publisher reads it and binds persist references
-            (sourceEntityId -> physicalTableName). Null = serve live. A
-            relative path is refused with 400, on a PATCH of an unversioned
-            package as on a version's routes.
+            or s3:// URI, a file:// URL, or an absolute path on this server (a
+            mounted volume). On (re)load the publisher reads it and binds
+            persist references (sourceEntityId -> physicalTableName). Null =
+            serve live. For a package with published versions, a relative path
+            is refused with 400.
         queryMetadata:
           oneOf:
             - $ref: "#/components/schemas/QueryMetadata"
@@ -13850,23 +13771,9 @@ components:
 
             TABLE_NOT_FOUND distinguishes a table that is not in the database
             from the other conditions that also answer 404 on these routes --
-            an environment this server does not host (ENVIRONMENT_NOT_FOUND) or
-            a connection it does not host. The former says nothing about
-            whether the caller reached the right server; the latter is a
-            routing problem worth retrying elsewhere.
-
-            ENVIRONMENT_NOT_FOUND and PACKAGE_NOT_FOUND, on a 404, tell a
-            missing environment or package from any other 404, on every route
-            that names one. ENVIRONMENT_NOT_FOUND means the environment the
-            request names is not served; watch mode also answers it for an
-            environment that has no packages. PACKAGE_NOT_FOUND means the
-            package the request names is not served by the environment. A package
-            that exists without the version asked for is VERSION_NOT_FOUND, and
-            a location that cannot be fetched is PACKAGE_FETCH_FAILED (424 when
-            the location answered no or refused the request or its credential,
-            502 when it could not be reached), with PACKAGE_ARCHIVE_INVALID (400)
-            for what a location served that is no package this server loads (an
-            archive it will not extract, or a tree with no publisher.json).
+            an environment or connection this server does not host. The former
+            says nothing about whether the caller reached the right server; the
+            latter is a routing problem worth retrying elsewhere.
 
             CONNECTION_FAILED, on a 502, means the database could not be
             reached (the connection was refused, reset or timed out, or the
@@ -14268,9 +14175,6 @@ components:
                 `latest`, in a package whose versions share their tables. A
                 package with no `latest` yet refuses none.
               * VERSION_NOT_FOUND (404): the package has no such version.
-              * INVALID_REQUEST (400): a manifest bind's body, or the
-                `manifestLocation` or `contractLocation` it names, is malformed:
-                resending it unchanged fails the same way.
               * VERSION_REGISTRY_UNBOUND (409): the environment's version
                 registry is not bound yet, so it cannot publish a version;
                 retry once the environment is added.
@@ -14322,9 +14226,8 @@ components:
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
-            VERSION_NOT_LATEST, VERSION_NOT_FOUND, ENVIRONMENT_NOT_FOUND,
-            PACKAGE_NOT_FOUND, PACKAGE_FETCH_FAILED, PACKAGE_ARCHIVE_INVALID, INVALID_REQUEST,
-            VERSION_ARCHIVED, VERSION_REGISTRY_UNBOUND,
+            VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED,
+            VERSION_REGISTRY_UNBOUND,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE,
             ROLE_NOT_SERVING.

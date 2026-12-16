@@ -1136,7 +1136,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          description: No such environment, or one with no packages (`ENVIRONMENT_NOT_FOUND`)
+          description: No such environment, or one with no packages
           content:
             application/json:
               schema:
@@ -1839,8 +1839,7 @@ components:
             LOAD_CONFLICT, LOAD_COLUMN_MISMATCH, LOAD_DELETE_LIMIT_EXCEEDED,
             LOAD_REPLACE_LIMIT_EXCEEDED, LOAD_TOO_LARGE, OBJECT_UNREADABLE, LOAD_NOT_FOUND,
             IDEMPOTENCY_KEY_REUSED, LOAD_FILES_LOST, SIMULATION_ACTIVE,
-            TABLE_OWNED_ELSEWHERE, HOST_NOT_ALLOWED, CROSS_ORIGIN_REFUSED,
-            ENVIRONMENT_NOT_FOUND.
+            TABLE_OWNED_ELSEWHERE, HOST_NOT_ALLOWED, CROSS_ORIGIN_REFUSED.
             `HOST_NOT_ALLOWED` (403): the `Host` header is empty (or absent
             on HTTP/1.0) or names a host that is not loopback and not in
             `PUBLISHER_ADMIN_ALLOWED_HOSTS`; the message is fixed text and
@@ -1850,8 +1849,6 @@ components:
             `CROSS_ORIGIN_REFUSED` (403): the request carries an `Origin` that
             is not the listener's own, or a `Sec-Fetch-Site` other than
             `same-origin` or `none`, as a browser sends from another page.
-            `ENVIRONMENT_NOT_FOUND` (404): `PUT /watch-mode` names an
-            environment that is not configured or has no packages.
             `SIMULATION_ACTIVE` (409): the server runs simulated
             materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), which makes no
             materialization write, so every catalog write and every watch-mode
@@ -1882,9 +1879,8 @@ components:
             write leaves the package serving the new rows. The message names
             the package that built the table, because this API is the
             operator's surface; the serving API's reason of the same name does
-            not. It does not cover an extract generation or head table an
-            earlier release built, which carries no mark until a build writes
-            one, a build whose mark write failed, or a compaction or a
+            not. It does not cover an extract's generation tables, which carry
+            no mark, a build whose mark write failed, or a compaction or a
             schema DELETE. It is not atomic with the write, in two ways: the
             check is its own query before the write's transaction begins, with
             the session's setup between them, so a build that replaces the table

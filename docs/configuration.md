@@ -82,10 +82,7 @@ downloads. A GitHub location of the form `https://github.com/<owner>/<repo>/tree
 cloned at that branch or tag (one path segment, so a ref with a `/` in its name cannot be named this
 way); one without `/tree/<ref>` is cloned at the repository's default branch. A `<ref>` that is not
 a branch or a tag of the repository (a commit SHA, a deleted branch) is cloned at the default branch,
-with a warning in the log. A ref is written only in the path, as `<owner>/<repo>/tree/<ref>`: a GitHub
-location with a query (`https://github.com/<owner>/<repo>?ref=v1`) is refused, naming the location
-without it, because a git ref cannot contain `?`. Only that package fails to load, under `loadErrors` in
-`/status`; the environment's other packages load. A `#` is part of the ref. Only local directories are eligible for `--watch-env`.
+with a warning in the log. Only local directories are eligible for `--watch-env`.
 
 To add a BigQuery-backed sample (`bigquery-hackernews`) alongside the bundled examples, copy
 [`packages/server/publisher.config.example.bigquery.json`](../packages/server/publisher.config.example.bigquery.json)
@@ -1403,7 +1400,7 @@ it is kept (`BUILD_ROUTES` in `routes/role_guard.ts` is the code behind it):
 | `GET` | `/api/v0/status` | the server status (not the package status, which a build process refuses) |
 | `POST` | `/api/v0/environments` | create an environment |
 | `PATCH` | `/api/v0/environments/{env}` | re-push a storage destination the first push missed |
-| `POST` | `/api/v0/environments/{env}/packages` | install a package; `location` and `manifestLocation` may be signed `https://` URLs |
+| `POST` | `/api/v0/environments/{env}/packages` | install a package |
 | `GET` | `/api/v0/environments/{env}/packages/{pkg}/build-plan` | read the build plan a host creates a build from |
 | `PUT` | `/api/v0/environments/{env}/packages/{pkg}/versions/{version}/manifest` | bind a manifest from a `{ "manifestLocation": … }` body; the legacy `PATCH …/packages/{pkg}___{version}` is rewritten to it first |
 | `POST` | `…/packages/{pkg}/materializations` | create a materialization |

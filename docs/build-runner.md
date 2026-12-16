@@ -163,22 +163,6 @@ admit `archived` and `pinned` with it. The rule that admits only the bind (for e
 reads the PATCH body) is not decided; it is an open item for the v1 step, and `BUILD_ROUTES`
 stays method and path until then.
 
-**What a host does with a failed install.** A failed install or manifest bind carries a status the
-host acts on:
-
-| Answer | Reason | The host |
-| --- | --- | --- |
-| any 4xx but 408 and 429 | any | terminal for the install, but see the two rows below |
-| 424 | `PACKAGE_FETCH_FAILED` (archive) | the location refused (nothing there, or an expired or refused signed URL): re-sign it and send again, a bounded number of times |
-| 502 | `PACKAGE_FETCH_FAILED` (archive) | the location could not be reached: send again, within the start bound |
-| 400 | `MANIFEST_UNAVAILABLE` (manifest bind) | the location refused the read: re-sign and send again, bounded |
-| 503 | `MANIFEST_UNAVAILABLE` (manifest bind) | the location could not be reached, or the database was busy: send again |
-| 422 | `MANIFEST_UNAVAILABLE` | what is at the location is not a build manifest: terminal |
-| 400 | `PACKAGE_ARCHIVE_INVALID`, `INVALID_REQUEST` | the archive or location is malformed: terminal |
-| 408, 429, 5xx | none | transient: send again, within the start bound |
-
-A 413 (an archive over its size limit, or expanding past its bound) answers with no `reason`, and is terminal.
-
 **Decision 2 (open, for the maintainers): where the manifest and run status go.** Options: (a) to a
 location the host names on the instructions, and the process exit code; (b) to the host by a
 callback; (c) to the store a serving replica reads.

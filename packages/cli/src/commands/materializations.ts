@@ -176,50 +176,17 @@ async function readSummary(
 }
 
 /**
- * The extracts a run built since it started. An extract is no `#(materialize)`
- * or `#(rollup)` item, so the summary does not list it; an older `builtAt` is
- * an entry the run carried forward, as the server's tally reads it.
- */
-export function extractsBuilt(run: {
-  startedAt?: string | null;
-  manifest?: RunManifest | null;
-}): number {
-  const startedAt = Date.parse(run.startedAt ?? "");
-  let built = 0;
-  for (const entry of Object.values(run.manifest?.entries ?? {})) {
-    if (entry?.error || entry?.extract === undefined) continue;
-    // The server's `builtBefore` (domain/types.ts), which this package cannot import.
-    const builtAt = Date.parse(entry.builtAt ?? "");
-    if (!Number.isNaN(startedAt) && builtAt < startedAt) continue;
-    built++;
-  }
-  return built;
-}
-
-const extractCount = (n: number) => `${n} ${n === 1 ? "extract" : "extracts"}`;
-
-/**
  * The summary's text. An item off the package's published surface (a
  * building block its `index.malloy` does not export) is counted by the
  * server and never named, so a package whose every item is hidden still
  * materializes something: say how many, and their states from `counts`.
- * The `extracts` the run built are not items, so they are counted beside them.
  */
-export function summaryText(
-  packageName: string,
-  summary: Summary,
-  extracts = 0,
-): string[] {
+export function summaryText(packageName: string, summary: Summary): string[] {
   const { items, hiddenItems, counts } = summary;
   const plural = (n: number) => (n === 1 ? "item" : "items");
-  const ran = extractCount(extracts);
   if (items.length === 0) {
     if (hiddenItems === 0) {
-      return extracts === 0
-        ? [`Package ${packageName} materializes nothing.`]
-        : [
-            `Package ${packageName} has no #(materialize) or #(rollup) item. This run built ${ran}.`,
-          ];
+      return [`Package ${packageName} materializes nothing.`];
     }
     const states = Object.entries(counts)
       .filter(([, n]) => n > 0)
@@ -231,7 +198,6 @@ export function summaryText(
       )} off the package's published surface, counted but not named${
         states ? `: ${states}` : ""
       }.`,
-      ...(extracts === 0 ? [] : [`This run also built ${ran}.`]),
     ];
   }
   return [
@@ -244,7 +210,6 @@ export function summaryText(
           )} off the package's published surface, counted but not named`,
         ]
       : []),
-    ...(extracts === 0 ? [] : [`  This run also built ${ran}.`]),
   ];
 }
 
@@ -253,17 +218,10 @@ async function printSummary(
   client: PublisherClient,
   environmentName: string,
   packageName: string,
-  extracts?: number,
 ): Promise<Summary | undefined> {
   const summary = await readSummary(client, environmentName, packageName);
-  if (summary === undefined) {
-    // A build worker refuses the package status; the run itself still says what it built.
-    if (extracts) logOutput(`This run built ${extractCount(extracts)}.`);
-    return undefined;
-  }
-  for (const line of summaryText(packageName, summary, extracts)) {
-    logOutput(line);
-  }
+  if (summary === undefined) return undefined;
+  for (const line of summaryText(packageName, summary)) logOutput(line);
   return summary;
 }
 
@@ -275,15 +233,7 @@ interface RunFailure {
 
 /** A run record's manifest: what it built, and what it failed to build. */
 interface RunManifest {
-  entries?: Record<
-    string,
-    {
-      error?: unknown;
-      sourceName?: string;
-      extract?: unknown;
-      builtAt?: string;
-    }
-  >;
+  entries?: Record<string, { error?: unknown; sourceName?: string }>;
   failures?: Record<string, RunFailure>;
 }
 
@@ -453,12 +403,7 @@ export async function materialize(
 
   // A settled run, built or not: what each item's state now is, and why.
   const summary = settledStatuses.includes(current.status)
-    ? await printSummary(
-        client,
-        environmentName,
-        packageName,
-        extractsBuilt(current),
-      )
+    ? await printSummary(client, environmentName, packageName)
     : undefined;
 
   if (successStatuses.includes(current.status)) {

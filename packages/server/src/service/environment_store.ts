@@ -9,7 +9,7 @@ import {
    throwIfLoadAborted,
 } from "./package_load_deadline";
 import { codesOfLines, joinLoadMessages } from "./annotation_reader";
-import { initFailedLine, redactLocation, redactSecrets } from "../redaction";
+import { initFailedLine, redactSecrets } from "../redaction";
 import { localPackageFingerprint } from "./configured_publish_retry";
 import { Mutex } from "async-mutex";
 import crypto from "crypto";
@@ -40,11 +40,7 @@ import {
    EnvironmentNotFoundError,
    FrozenConfigError,
    messageWithFilesystemCause,
-   PackageArchiveInvalidError,
-   PackageFetchFailedError,
    PackageNotFoundError,
-   PackageVersionError,
-   PayloadTooLargeError,
    PublisherConfigError,
    withFilesystemPath,
    PackageLoadTimeoutError,
@@ -144,7 +140,6 @@ import type {
    StatusReader,
 } from "./environment_ports";
 import {
-   assertNoGitHubQuery,
    isGitHubURL,
    isLocalPath,
    PackageSources,
@@ -3274,7 +3269,7 @@ export class EnvironmentStore
       mountErrors: Map<string, string>,
    ): void {
       logger.error(
-         `Failed to download or mount location "${redactLocation(location)}"`,
+         `Failed to download or mount location "${location}"`,
          extractErrorDataFromError(error),
       );
       const message = redactSecrets(
@@ -3336,18 +3331,6 @@ export class EnvironmentStore
          // packages at one ref share a clone and different refs do not.
          let locationKey = _package.location;
          if (isGitHubURL(_package.location)) {
-            try {
-               assertNoGitHubQuery(_package.location);
-            } catch (error) {
-               // Refused before grouping, so it fails this package alone and joins no clone.
-               this.recordMountFailure(
-                  error,
-                  _package.location,
-                  [_package.name],
-                  mountErrors,
-               );
-               continue;
-            }
             const githubInfo = parseGitHubUrl(_package.location);
             if (githubInfo) {
                const ref = gitHubTreeRef(_package.location);
@@ -3364,11 +3347,7 @@ export class EnvironmentStore
          });
       }
 
-      // Refused packages joined no group, so they are not in the count.
-      const totalPackages = [...locationGroups.values()].reduce(
-         (sum, group) => sum + group.length,
-         0,
-      );
+      const totalPackages = packages.length;
       let mountedCount = 0;
       for (const [groupedLocation, packagesForLocation] of locationGroups) {
          // A short hash keeps paths under Windows MAX_PATH.
@@ -3511,14 +3490,14 @@ export class EnvironmentStore
                         !isLocalPath(_package.location)
                      ) {
                         logger.warn(
-                           `Watch mode: package "${packageDir}" has remote location "${redactLocation(_package.location)}" — falling back to copy. Source-edit live reload won't work for this package; clone the source locally and use a local-dir location to enable it.`,
+                           `Watch mode: package "${packageDir}" has remote location "${_package.location}" — falling back to copy. Source-edit live reload won't work for this package; clone the source locally and use a local-dir location to enable it.`,
                         );
                      } else if (
                         this.inPlaceEnvs.has(environmentName) &&
                         isLocalArchive
                      ) {
                         logger.warn(
-                           `Watch mode: package "${packageDir}" is an archive "${redactLocation(_package.location)}" — extracted and copied. Source-edit live reload won't work for this package; use an unpacked local-dir location to enable it.`,
+                           `Watch mode: package "${packageDir}" is an archive "${_package.location}" — extracted and copied. Source-edit live reload won't work for this package; use an unpacked local-dir location to enable it.`,
                         );
                      }
                      // Clear a stale target first (e.g. a symlink from a prior
@@ -3598,9 +3577,8 @@ export class EnvironmentStore
          targetPath,
       );
       if (!selected) {
-         const named = redactLocation(location);
-         const errorMsg = `Invalid package path: "${named}". Must be an absolute mounted path or a GCS/S3/GitHub URI.`;
-         logger.error(errorMsg, { environmentName, location: named });
+         const errorMsg = `Invalid package path: "${location}". Must be an absolute mounted path or a GCS/S3/GitHub URI.`;
+         logger.error(errorMsg, { environmentName, location });
          throw new PackageNotFoundError(errorMsg);
       }
       try {
@@ -3616,17 +3594,6 @@ export class EnvironmentStore
             `Failed to ${selected.action} "${selected.subject}"`,
             errorData,
          );
-         // A location that failed to fetch keeps its own class: not found
-         // means the environment does not hold the package, never this.
-         if (
-            error instanceof PackageFetchFailedError ||
-            error instanceof PackageArchiveInvalidError ||
-            error instanceof PayloadTooLargeError ||
-            (error instanceof PackageVersionError &&
-               error.reason === "INVALID_REQUEST")
-         ) {
-            throw error;
-         }
          // A local location is a path on this server: the answer names the
          // package instead. A remote one (a URL) is the caller's own text.
          throw new PackageNotFoundError(

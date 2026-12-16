@@ -110,8 +110,7 @@ export function logRefusal(
 ): (status: number) => void {
    return (status) =>
       logger.warn("Request refused", {
-         // `baseUrl` is empty on a route; a handler mounted on a path sees only what follows it.
-         path: req.baseUrl + (req.path === "/" ? "" : req.path),
+         path: req.path,
          packageName: req.params.packageName,
          status,
          error: error.message,

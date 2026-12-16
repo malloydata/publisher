@@ -440,36 +440,15 @@ describe("the mark names its table, where the warehouse resolves it", () => {
       expect(await h.drop()).toBe("dropped");
    });
 
-   it("a mark an earlier release wrote (no table=) is not proof, and the refusal says the route cannot match it to where the table is", async () => {
+   it("a mark an earlier release wrote (no table=) is not proof", async () => {
       const h = harness(table(ownedTableComment(`${ENV}/${PKG}`)));
-      await expectReason(
-         h.drop(),
-         "TABLE_OWNERSHIP_UNVERIFIED",
-         "no Publisher ownership mark this route can match to where the table is",
-      );
+      await expectReason(h.drop(), "TABLE_OWNERSHIP_UNVERIFIED");
       expect(h.statements).toEqual([]);
    });
 
-   it("says the same when a run is named that does not record the table", async () => {
-      const h = harness(table(ownedTableComment(`${ENV}/${PKG}`)), {
-         runs: [
-            run("r1", "FAILED", [entry(TABLE, { connectionName: "other" })]),
-         ],
-      });
-      await expectReason(
-         h.drop({ materializationId: "r1" }),
-         "TABLE_OWNERSHIP_UNVERIFIED",
-         "no Publisher ownership mark this route can match to where the table is, and run r1 does not record it on this connection",
-      );
-   });
-
-   it("a probe that reports no location proves nothing (fails closed), and the refusal does not claim the table has no mark", async () => {
+   it("a probe that reports no location proves nothing (fails closed)", async () => {
       const h = harness(table(OWN, null));
-      await expectReason(
-         h.drop(),
-         "TABLE_OWNERSHIP_UNVERIFIED",
-         "this route can match to where the table is",
-      );
+      await expectReason(h.drop(), "TABLE_OWNERSHIP_UNVERIFIED");
    });
 
    it("compares the catalog's own spelling exactly: another case is another place", async () => {

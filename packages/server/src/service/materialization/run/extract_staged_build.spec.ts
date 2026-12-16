@@ -57,7 +57,6 @@ const asText = (columns: readonly string[]) => (sql: string) =>
 
 function context(columns: readonly string[]): ExtractBuildContext {
    return {
-      owner: "e1/pkg",
       environment: {
          getApiConnection: () => ({ name: "duck", type: "duckdb" }) as never,
          getStorageDestination: () => lake.destination,

@@ -175,7 +175,6 @@ import {
    ModelRefusedError,
    VersionLoadRefusedError,
    PackageManifestError,
-   PackageArchiveInvalidError,
    PackageNotFoundError,
    ServiceUnavailableError,
    ConnectionSetupCrashedError,
@@ -7080,8 +7079,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // file. So the manifest cannot tell what lies outside the package.
       const notThere = () => {
          logger.error(`Can't find ${packageConfigPath}`);
-         // The tree is no package this server loads: a location that served files with no manifest.
-         return new PackageArchiveInvalidError(
+         return new PackageNotFoundError(
             callerVisibleText(
                `Package manifest for ${packagePath} does not exist.`,
                packagePath,
@@ -7094,16 +7092,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          await fs.realpath(packagePath);
       } catch (error) {
          const code = (error as NodeJS.ErrnoException).code;
-         if (code === "ENOENT" || code === "ENOTDIR") {
-            // The server's own copy is gone: the environment does not hold the package, which a router places again.
-            logger.error(`Can't find ${packagePath}`);
-            throw new PackageNotFoundError(
-               callerVisibleText(
-                  `Package manifest for ${packagePath} does not exist.`,
-                  packagePath,
-               ),
-            );
-         }
+         if (code === "ENOENT" || code === "ENOTDIR") throw notThere();
          throw error;
       }
       let real: string;

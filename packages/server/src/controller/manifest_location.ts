@@ -4,20 +4,14 @@
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { BadRequestError } from "../errors";
-import { redactLocation } from "../redaction";
-import {
-   fetchManifestEntries,
-   type ManifestPreread,
-} from "../service/materialization";
 
 /** What a `manifestLocation` that is refused is told it may be. */
 export const MANIFEST_LOCATION_FORMS =
-   "a gs:// or s3:// URI, an https:// URL, a file:// URL or an absolute path to a build manifest";
+   "a gs:// or s3:// URI, a file:// URL or an absolute path to a build manifest";
 
 /**
  * Whether `value` names a build manifest this server can read: a gs:// or
- * s3:// URI, an https:// URL (a signed one, for a caller with no cloud
- * identity), a file:// URL, or an absolute path (a manifest on a mounted
+ * s3:// URI, a file:// URL, or an absolute path (a manifest on a mounted
  * volume), which are what the manifest loader reads. A relative path is not:
  * it would resolve against the server's working directory, which the caller
  * cannot know, so a manifest named that way could bind on one server and fail
@@ -26,7 +20,6 @@ export const MANIFEST_LOCATION_FORMS =
  */
 export function isManifestLocation(value: string): boolean {
    if (/^(gs|s3):\/\/[^/]+\/./.test(value)) return true;
-   if (/^https:\/\/[^/?#\s]+/i.test(value)) return URL.canParse(value);
    if (value.startsWith("file://")) {
       try {
          return path.isAbsolute(fileURLToPath(value));
@@ -37,38 +30,19 @@ export function isManifestLocation(value: string): boolean {
    return !value.includes("://") && path.isAbsolute(value);
 }
 
-/** What a request's `manifestLocation` comes to: the location to store, log and answer, and the one-shot read of a signed URL. */
-export interface ManifestRequest {
-   /** A manifest location as stored; null serves live; undefined when the request names none. */
-   location: string | null | undefined;
-   /** Set when the request's URL carried a credential: the only holder of it. */
-   preread?: ManifestPreread;
-}
-
 /**
- * A `manifestLocation` a request binds to: a manifest location (see
- * isManifestLocation), or null (also for an empty string) to serve live;
- * undefined when the request does not name one. Anything else is refused with
- * 400. An https URL is stored with a lower-case scheme and without userinfo,
- * query and fragment; when it carried any, `preread` reads the manifest with
- * them, once, for this request, so the credential is held nowhere else.
+ * A `manifestLocation` a request binds a published version to: a manifest
+ * location (see isManifestLocation), or null (also for an empty string) to
+ * serve live; undefined when the request does not name one. Anything else is
+ * refused with 400.
  */
-export function versionManifestRequest(value: unknown): ManifestRequest {
-   if (value === undefined) return { location: undefined };
-   if (value === null || value === "") return { location: null };
-   if (typeof value !== "string" || !isManifestLocation(value)) {
-      throw new BadRequestError(
-         `\`manifestLocation\` must be ${MANIFEST_LOCATION_FORMS}, or null to serve live.`,
-      );
-   }
-   const sent = value.replace(/^https:/i, "https:");
-   const location = redactLocation(sent);
-   if (location === sent) return { location };
-   return {
-      location,
-      preread: {
-         location,
-         read: (options) => fetchManifestEntries(sent, options),
-      },
-   };
+export function versionManifestLocation(
+   value: unknown,
+): string | null | undefined {
+   if (value === undefined) return undefined;
+   if (value === null || value === "") return null;
+   if (typeof value === "string" && isManifestLocation(value)) return value;
+   throw new BadRequestError(
+      `\`manifestLocation\` must be ${MANIFEST_LOCATION_FORMS}, or null to serve live.`,
+   );
 }

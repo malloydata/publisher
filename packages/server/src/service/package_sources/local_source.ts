@@ -4,10 +4,7 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import {
-   PackageArchiveInvalidError,
-   PackageFetchFailedError,
-} from "../../errors";
+import { PackageNotFoundError } from "../../errors";
 import { assertSafeEnvironmentPath } from "../../path_safety";
 import type { PackageFetchOptions, PackageSource } from "./types";
 import { extractZipInto } from "./zip";
@@ -65,13 +62,10 @@ export class LocalPackageSource implements PackageSource {
       // legitimately be a relative path that resolves outside the
       // server root; only the target is asserted.
       assertSafeEnvironmentPath(absoluteTargetPath);
-      // Nothing at the location is the location refusing, as an object store's 404 is
-      // (`PACKAGE_NOT_FOUND` is only that the environment does not hold the package).
       const notFound = () =>
-         new PackageFetchFailedError(
+         new PackageNotFoundError(
             // Named by the package: the location is the server's path.
             `Package ${packageName} for environment ${environmentName} not found at its configured location`,
-            "refused",
          );
       const source = await fs.promises.stat(environmentPath).catch((error) => {
          if ((error as NodeJS.ErrnoException).code === "ENOENT") {
@@ -96,10 +90,7 @@ export class LocalPackageSource implements PackageSource {
             verbatimSymlinks: true,
          });
       } else {
-         // Present, but no package this server loads.
-         throw new PackageArchiveInvalidError(
-            `Package ${packageName} for environment ${environmentName} is neither a directory nor a .zip at its configured location`,
-         );
+         throw notFound();
       }
    }
 }

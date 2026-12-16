@@ -2,13 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import * as fs from "fs";
-import * as fsp from "fs/promises";
+import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
-import { createMocks } from "../../../test_helpers/materialization_service_harness";
 import type { ManifestEntry } from "../domain/types";
-import { MANIFEST_HTTPS_FOR_TESTS } from "./manifest_loader";
 import {
    ManifestCommitter,
    movedReferences,
@@ -142,26 +139,28 @@ describe("a reference's ledger over this worker's own entry", () => {
    });
 });
 
-/** A package bound to a signed https manifest, recorded without its signature. */
-const signedHttps = {
-   getPackageMetadata: () => ({
-      manifestLocation: "https://signed.example.test/manifest.json",
-   }),
-};
-
 describe("a bound manifest's repeated merge key on an entry a run carries", () => {
+   let dir: string;
+   beforeEach(async () => {
+      dir = await fs.mkdtemp(path.join(os.tmpdir(), "bound-carry-"));
+   });
+   afterEach(async () => {
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+   });
+
    /** `carried` after seeding from a bound manifest holding `up`. */
    async function seeded(
       carried: Record<string, ManifestEntry>,
       building: string[] = [],
    ): Promise<Record<string, ManifestEntry>> {
-      await new ManifestCommitter({} as never).seedFromBoundManifest(
-         carried,
-         signedHttps,
-         {
-            tableNameManifest: {
+      const file = path.join(dir, "manifest.json");
+      await fs.writeFile(
+         file,
+         JSON.stringify({
+            entries: {
                up: {
-                  tableName: "up_t",
+                  sourceEntityId: "up",
+                  physicalTableName: "up_t",
                   connectionName: "warehouse",
                   builtAt: "2026-11-19T00:00:00.000Z",
                   ledger: {
@@ -178,8 +177,12 @@ describe("a bound manifest's repeated merge key on an entry a run carries", () =
                   schema: [{ name: "id", type: "number" }],
                },
             },
-            extractEntries: {},
-         },
+         }),
+         "utf8",
+      );
+      await new ManifestCommitter({} as never).seedFromBoundManifest(
+         carried,
+         { getPackageMetadata: () => ({ manifestLocation: file }) },
          building.map((sourceEntityId) => ({ sourceEntityId }) as never),
       );
       return carried;
@@ -283,156 +286,13 @@ describe("a bound manifest's repeated merge key on an entry a run carries", () =
    });
 });
 
-describe("seedFromBoundManifest", () => {
-   const bound = {
-      tableNameManifest: {
-         up: { tableName: "up_t", connectionName: "warehouse" },
-      },
-      extractEntries: {},
-      digest: "d",
-   };
-   const seededUp = {
-      sourceEntityId: "up",
-      physicalTableName: "up_t",
-      connectionName: "warehouse",
-   };
-   const packageAt = (manifestLocation: string | null) => ({
-      getPackageMetadata: () => ({ manifestLocation }),
-   });
-
-   it("seeds a signed https manifest from the snapshot the bind fetched, reading no location", async () => {
-      const carried: Record<string, ManifestEntry> = {};
-      // The location is unreachable here: only the snapshot can seed it.
-      await new ManifestCommitter({} as never).seedFromBoundManifest(
-         carried,
-         signedHttps,
-         bound,
-         [],
-      );
-      expect(carried.up).toEqual(seededUp);
-   });
-
-   it("reads a bound manifest at any other location again, as the base did, whatever the snapshot holds", async () => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "seed-bound-"));
-      try {
-         const file = path.join(dir, "manifest.json");
-         fs.writeFileSync(
-            file,
-            JSON.stringify({
-               entries: {
-                  up: {
-                     physicalTableName: "up_now",
-                     connectionName: "warehouse",
-                  },
-               },
-            }),
-         );
-         for (const location of [file, `file://${file}`]) {
-            const carried: Record<string, ManifestEntry> = {};
-            await new ManifestCommitter({} as never).seedFromBoundManifest(
-               carried,
-               packageAt(location),
-               bound,
-               [],
-            );
-            expect(carried.up?.physicalTableName, location).toBe("up_now");
-         }
-      } finally {
-         fs.rmSync(dir, { recursive: true, force: true });
-      }
-   });
-
-   it("drops a re-read holding an entry the bind refuses, and seeds from the snapshot instead", async () => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "seed-bound-"));
-      try {
-         const file = path.join(dir, "manifest.json");
-         // Rewritten after the bind: one usable entry and one the bind refuses.
-         fs.writeFileSync(
-            file,
-            JSON.stringify({
-               entries: {
-                  up: { physicalTableName: "up_now", connectionName: "w" },
-                  evil: { physicalTableName: "a\\b", connectionName: "w" },
-               },
-            }),
-         );
-         const carried: Record<string, ManifestEntry> = {};
-         await new ManifestCommitter({} as never).seedFromBoundManifest(
-            carried,
-            packageAt(file),
-            bound,
-            [],
-         );
-         expect(carried).toEqual({ up: seededUp });
-      } finally {
-         fs.rmSync(dir, { recursive: true, force: true });
-      }
-   });
-
-   it("reads the scheme of a signed https location in any case", async () => {
-      const carried: Record<string, ManifestEntry> = {};
-      await new ManifestCommitter({} as never).seedFromBoundManifest(
-         carried,
-         packageAt("HTTPS://signed.example.test/manifest.json"),
-         bound,
-         [],
-      );
-      expect(carried.up).toEqual(seededUp);
-   });
-
-   it("falls back to reading the location when the https manifest has no snapshot", async () => {
-      const carried: Record<string, ManifestEntry> = {};
-      // The stripped location answers nothing here; the failure is ignored.
-      await new ManifestCommitter({} as never).seedFromBoundManifest(
-         carried,
-         packageAt("/nonexistent/manifest.json"),
-         undefined,
-         [],
-      );
-      expect(carried).toEqual({});
-   });
-
-   it("reads an https manifest with no snapshot again, through the same fetch the bind uses", async () => {
-      const real = MANIFEST_HTTPS_FOR_TESTS.fetch;
-      MANIFEST_HTTPS_FOR_TESTS.fetch = async () =>
-         Response.json({
-            entries: {
-               up: { physicalTableName: "up_https", connectionName: "w" },
-            },
-         });
-      try {
-         const carried: Record<string, ManifestEntry> = {};
-         await new ManifestCommitter({} as never).seedFromBoundManifest(
-            carried,
-            signedHttps,
-            undefined,
-            [],
-         );
-         expect(carried.up?.physicalTableName).toBe("up_https");
-      } finally {
-         MANIFEST_HTTPS_FOR_TESTS.fetch = real;
-      }
-   });
-
-   it("seeds nothing when the package has no bound manifest", async () => {
-      const carried: Record<string, ManifestEntry> = {};
-      await new ManifestCommitter({} as never).seedFromBoundManifest(
-         carried,
-         packageAt(null),
-         bound,
-         [],
-      );
-      expect(carried).toEqual({});
-   });
-});
-
 describe("a reference built at another address than its own", () => {
    let dir: string;
    beforeEach(async () => {
-      dir = await fsp.mkdtemp(path.join(os.tmpdir(), "ref-built-address-"));
+      dir = await fs.mkdtemp(path.join(os.tmpdir(), "ref-built-address-"));
    });
    afterEach(async () => {
-      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
    });
 
    // `moved`: the pre-edit table of a source whose filter edit moved its
@@ -476,7 +336,7 @@ describe("a reference built at another address than its own", () => {
 
    it("is not stood in for by the bound manifest, which never seeds a moved entry either", async () => {
       const file = path.join(dir, "manifest.json");
-      await fsp.writeFile(
+      await fs.writeFile(
          file,
          JSON.stringify({
             entries: {
@@ -512,7 +372,6 @@ describe("a reference built at another address than its own", () => {
       const carried = await committer.seedFromReferences(
          refs,
          { getPackageMetadata: () => ({ manifestLocation: file }) },
-         undefined,
          [],
          { environmentId: "e", packageName: "p", excludeId: "r" },
       );
@@ -542,7 +401,6 @@ describe("seedFromBoundManifest's fetch", () => {
                   manifestLocation: "gs://bucket/m.json",
                }),
             },
-            undefined,
             [],
          );
          expect(carried).toEqual({});
@@ -552,86 +410,5 @@ describe("seedFromBoundManifest's fetch", () => {
       } finally {
          fetch.mockRestore();
       }
-   });
-});
-
-describe("an orchestrated run's seed from the bound manifest", () => {
-   const ADDRESS = "orders__x0123456789abcdef";
-
-   it("leaves out an extract the run rebuilds, as it does a source it builds, and keeps the upstream it does not build", async () => {
-      const mocks = createMocks();
-      const extract = {
-         sourceEntityId: ADDRESS,
-         sourceID: "orders_extract@a.malloy",
-         target: "credible.orders",
-         connection: "credible",
-         table: "orders",
-         address: ADDRESS,
-         queryName: "orders_extract",
-         modelPath: "a.malloy",
-         line: 0,
-         destination: { name: "lake", schema: "main" },
-         originConnection: "pg",
-         originDialect: "postgres",
-         sql: "SELECT 1",
-         columns: [],
-         upstreams: [],
-         upstreamAddresses: {},
-         exactCompare: [],
-      };
-      const snapshot = {
-         tableNameManifest: {
-            up: { tableName: "up_t", connectionName: "warehouse" },
-         },
-         extractEntries: {
-            [ADDRESS]: {
-               sourceEntityId: ADDRESS,
-               physicalTableName: `${ADDRESS}__g1`,
-               generation: 1,
-            },
-         },
-         digest: "d",
-      };
-      const derive = (
-         mocks.service as unknown as {
-            deriveRunInstructions(
-               run: unknown,
-               target: unknown,
-               incremental: undefined,
-            ): Promise<{ carried: Record<string, ManifestEntry> }>;
-         }
-      ).deriveRunInstructions.bind(mocks.service);
-      const derived = await derive(
-         {
-            id: "run-1",
-            environmentName: "my-env",
-            packageName: "pkg",
-            orchestrated: true,
-            opts: {
-               buildInstructions: [
-                  {
-                     sourceEntityId: ADDRESS,
-                     materializedTableId: "m-2",
-                     physicalTableName: `${ADDRESS}__g2`,
-                     destination: "lake",
-                     extract: { generation: 2 },
-                  },
-               ],
-            },
-         },
-         {
-            environmentId: "env-1",
-            environment: { boundManifestEntries: () => snapshot },
-            pkg: {
-               getExtractPlan: () => [extract],
-               getPackageMetadata: () => ({
-                  manifestLocation: "https://h.test/m.json",
-               }),
-            },
-            reader: undefined,
-         },
-         undefined,
-      );
-      expect(Object.keys(derived.carried)).toEqual(["up"]);
    });
 });

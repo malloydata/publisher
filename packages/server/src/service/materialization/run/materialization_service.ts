@@ -1972,9 +1972,7 @@ export class MaterializationService {
          carried = await this.committer.seedFromReferences(
             opts.referenceManifest,
             pkg,
-            environment.boundManifestEntries?.(pkg),
-            // Every instruction, an extract's too: a bound extract this run rebuilds is not carried.
-            opts.buildInstructions ?? [],
+            instructions,
             { environmentId, packageName, excludeId: id, reader },
          );
       } else {
@@ -2300,7 +2298,6 @@ export class MaterializationService {
    ): MechanismBuilder {
       const { environment } = target;
       const builder = extractBuilder(derived.extracts, {
-         owner: packageOwner(run.environmentName, run.packageName),
          environment,
          managedSchemas: async (connection) =>
             new Set(
@@ -2603,7 +2600,6 @@ export class MaterializationService {
          entries,
          failures,
          carried,
-         startedAt,
       );
       // Auto-run refusals ride the run's free-form metadata, not the manifest
       // a strict-schema caller parses. Orchestrated refusals are in

@@ -3,9 +3,7 @@
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { z } from "zod/v3";
-import { EnvironmentNotFoundError, PackageNotFoundError } from "../errors";
-import type { ErrorDetails } from "./error_messages";
-import { buildMalloyUri, classifyToolError } from "./handler_utils";
+import { buildMalloyUri } from "./handler_utils";
 import type { RequestExtra } from "./request_extra";
 import { jsonToolError, type ToolResult } from "./tool_response";
 
@@ -315,25 +313,7 @@ export function inPackageScope(
    return pkg === undefined || pkg === scope.package;
 }
 
-/** What a package URL naming no served package answers `list_packages` and `get_status` with: the answer any missing package, or an environment not served, gets. */
-export function packageNotFoundDetails(
-   scope: PackageUrlScope,
-   environmentServed: boolean,
-): ErrorDetails {
-   if (!environmentServed) {
-      return classifyToolError(
-         "environmentNotFound",
-         `environment '${scope.environment}'`,
-         new EnvironmentNotFoundError(
-            `Environment ${scope.environment} not found`,
-         ),
-      );
-   }
-   return classifyToolError(
-      "packageNotFound",
-      `package '${scope.package}' in environment '${scope.environment}'`,
-      new PackageNotFoundError(
-         `Package ${scope.package} not found in environment ${scope.environment}`,
-      ),
-   );
+/** The not-found message a package URL naming no served package answers `list_packages` and `get_status` with. */
+export function packageNotFoundContext(scope: PackageUrlScope): string {
+   return `package '${scope.package}' in environment '${scope.environment}'`;
 }

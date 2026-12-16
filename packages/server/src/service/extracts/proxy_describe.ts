@@ -41,7 +41,6 @@
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../api";
 import { logger } from "../../logger";
-import { redactLocation } from "../../redaction";
 import { connectionConfigOf } from "../connection_type";
 import type { ExtractDescribeRequest } from "./describe_request";
 import {
@@ -683,6 +682,19 @@ function pinnedTo(
    };
 }
 
+/** `url` with any userinfo and query dropped, for the log. */
+function redacted(url: string): string {
+   try {
+      const u = new URL(url);
+      u.username = "";
+      u.password = "";
+      u.search = "";
+      return u.toString();
+   } catch {
+      return "the remote";
+   }
+}
+
 /**
  * A remote's failure, as the caller reads it: a fixed message for its
  * class. The detail (the URL, a status, a body excerpt, a driver's text) is
@@ -728,7 +740,7 @@ function failed(
    detail: Record<string, unknown>,
 ): RemoteFailure {
    logger.warn("extract describe through a publisher proxy failed", {
-      remote: redactLocation(url),
+      remote: redacted(url),
       failure: message,
       ...detail,
    });

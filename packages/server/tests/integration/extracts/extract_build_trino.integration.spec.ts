@@ -206,7 +206,6 @@ describe.skipIf(!trinoUrl || !pgUrl)("extract builds from Trino", () => {
       const root = tempDir("extract-trino-env-");
       cleanups.push(root.cleanup);
       context = {
-         owner: "e1/pkg",
          environment: {
             getApiConnection: (name) => {
                if (name === "tr") return trinoConfig;

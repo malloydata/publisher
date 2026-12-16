@@ -376,7 +376,6 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
             },
          };
          return {
-            owner: "e1/pkg",
             environment: {
                getApiConnection: () =>
                   ({

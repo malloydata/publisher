@@ -329,61 +329,6 @@ describe("a manifest bind naming a contract location", () => {
       }
    });
 
-   it("keeps a credentialed manifest bound when a bind names only another contract: the load binds what was recorded, with one read", async () => {
-      const env = await newEnvironment();
-      const location = "https://h.example.test/m.json";
-      let reads = 0;
-      const dir = source();
-      const first = (
-         await env.getVersionService()!.publish(
-            PKG,
-            async (stagingPath) => {
-               await fs.promises.cp(dir, stagingPath, { recursive: true });
-            },
-            {
-               sourceLocation: dir,
-               promotion: "on-publish",
-               manifestLocation: location,
-               manifestPreread: {
-                  location,
-                  read: async () => {
-                     reads++;
-                     return {
-                        tableNameManifest: {},
-                        extractEntries: {},
-                        digest: "d1",
-                     };
-                  },
-               },
-            },
-         )
-      ).loaded;
-      expect(reads).toBe(1);
-      // A host's version holds no capture of its own, so the contract comes from a plain copy.
-      const plain = (
-         await env.getVersionService()!.publish(
-            "plain",
-            async (stagingPath) => {
-               await fs.promises.cp(dir, stagingPath, { recursive: true });
-            },
-            { sourceLocation: dir, promotion: "on-publish" },
-         )
-      ).loaded;
-      const hosted = hostContract(
-         plain,
-         "other-with-manifest.json",
-         otherInputs,
-      );
-      // The same recorded location, no credential, and a contract that makes
-      // the version load again: that load binds what was recorded.
-      const bound = await env
-         .getVersionService()!
-         .setManifest(PKG, V, location, hosted);
-      expect(bound).not.toBe(first);
-      expect(env.boundManifestEntries(bound)).toBeDefined();
-      expect(reads).toBe(1);
-   });
-
    it("loads a copy with no contract within the bind", async () => {
       const env = await newEnvironment();
       const first = await publish(env, source());

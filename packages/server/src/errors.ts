@@ -108,20 +108,6 @@ export type ErrorReason =
    // 404: no table holds the name a table route was given (a resource that is
    // absent, not a server that does not host it).
    | "TABLE_NOT_FOUND"
-   // 404: the environment, or the package, the request names is not served.
-   | "ENVIRONMENT_NOT_FOUND"
-   | "PACKAGE_NOT_FOUND"
-   // 424 or 502: a package location (an https, gs:// or s3:// one) could not
-   // be fetched. 424: it answered no (nothing is there, or the request or its
-   // credential was refused), which a retry does not change until the
-   // location or its credential does; the caller re-signs or fixes it. 502:
-   // it could not be reached (a 408, 429 or 5xx, a reset, a timeout, a TLS
-   // error), which a retry may clear. The message says which.
-   | "PACKAGE_FETCH_FAILED"
-   // 400: what a location served is not a package this server loads: an
-   // archive it will not extract (not a zip, corrupt, or holding a symbolic
-   // link), or a tree with no publisher.json. Never retried.
-   | "PACKAGE_ARCHIVE_INVALID"
    // 502: the database could not be reached; the query and model are fine.
    | "CONNECTION_FAILED"
    // 424: the database rejected the connection's credentials.
@@ -354,10 +340,7 @@ export type PackageVersionErrorReason =
    | "VERSION_IS_LAST_ACTIVE"
    | "VERSION_BUILDING"
    | "VERSION_NOT_LATEST"
-   | "VERSION_ARCHIVED"
-   // 400: the manifest bind's request is malformed (a body or a location no
-   // manifest can be at); resending it unchanged fails the same way.
-   | "INVALID_REQUEST";
+   | "VERSION_ARCHIVED";
 
 const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
    {
@@ -373,7 +356,6 @@ const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
       VERSION_BUILDING: 409,
       VERSION_NOT_LATEST: 409,
       VERSION_ARCHIVED: 410,
-      INVALID_REQUEST: 400,
    };
 
 /** A package-version request refused for `reason`, which decides its status. */
@@ -1359,50 +1341,6 @@ export class PackageNotFoundError extends Error {
 
    constructor(message: string, options?: ErrorOptions) {
       super(message, options);
-   }
-}
-
-/**
- * A package location (an https, gs:// or s3:// one) that could not be
- * fetched. 424 `PACKAGE_FETCH_FAILED` when it `refused` (nothing is there, or
- * the request or its credential was refused), 502 when it was `unreachable`
- * (a retry may clear it). The message names the class and never the upstream
- * status or errno, which a caller could use to probe what the host answers;
- * the cause carries them to the log.
- */
-export class PackageFetchFailedError extends Error {
-   get kind(): "package_fetch_failed" {
-      return "package_fetch_failed";
-   }
-
-   constructor(
-      message: string,
-      readonly failure: "refused" | "unreachable",
-      options?: ErrorOptions,
-   ) {
-      super(message, options);
-      this.name = "PackageFetchFailedError";
-   }
-}
-
-/**
- * The words a location failure answers with, by class, for a message that
- * names no upstream status or errno.
- */
-export function fetchFailureWords(failure: "refused" | "unreachable"): string {
-   return failure === "refused"
-      ? "the location did not serve it: nothing is there, or the request or its credential was refused"
-      : "the location could not be reached, so it may serve it on a retry";
-}
-
-/**
- * An archive this server will not extract: not a zip, corrupt, or holding a
- * symbolic link. 400 `PACKAGE_ARCHIVE_INVALID`; the same archive fails the
- * same way, so it is never retried.
- */
-export class PackageArchiveInvalidError extends BadRequestError {
-   override get kind(): "package_archive_invalid" {
-      return "package_archive_invalid";
    }
 }
 
@@ -3138,11 +3076,9 @@ export class WriteRolledBackError extends Error {
  * A build manifest set on a version (`PUT …/versions/{version}/manifest`) or
  * a package (`PATCH …/packages/{package}`) that could not be fetched or
  * bound. The caller's own input when `problem` says so: nothing at the
- * location, or a fetch the location refused (400), or what is there does not
- * parse or is not a manifest (422). A fetch that could not reach the location
- * is 503 with a `Retry-After`, as a transient database error is. Both are
- * told apart by the classifier a package location's fetch uses. Otherwise the
- * server's (a bind that threw on a manifest that read): 500. Every one answers `reason`
+ * location (400), or what is there does not parse or is not a manifest
+ * (422). Otherwise the server's (a fetch that timed out or was refused, or a
+ * bind that threw on a manifest that read): 500. Every one answers `reason`
  * `MANIFEST_UNAVAILABLE`. Nothing of it is applied:
  * the `manifestLocation` stays what it was (a PATCH is undone whole), and
  * the package serves what it served before, the manifest it had bound or,
@@ -3166,20 +3102,8 @@ export class ManifestBindFailedError extends Error {
        * 503, since the same manifest may bind in a moment.
        */
       readonly transient: boolean = false,
-      /**
-       * The fetch failed (nothing was applied): 400 when the location
-       * `refused` the read, 503 when it was `unreachable`. The message says
-       * which and never the upstream status or errno.
-       */
-      readonly fetchFailure?: "refused" | "unreachable",
    ) {
-      const failure =
-         fetchFailure ?? (problem === "not_found" ? "refused" : undefined);
-      const detail = failure
-         ? fetchFailureWords(failure)
-         : cause instanceof Error
-           ? cause.message
-           : String(cause);
+      const detail = cause instanceof Error ? cause.message : String(cause);
       super(
          `The build manifest ${manifestLocation} could not be bound ` +
             `(${detail}), so it was not applied: the package serves what ` +
@@ -3799,7 +3723,6 @@ type CompileRefusedKind =
    | "unparseable_text";
 type BadRequestKind =
    | "bad_request"
-   | "package_archive_invalid"
    | "table_ownership"
    | "build_instructions_invalid"
    | "contract_unreadable"
@@ -3847,7 +3770,6 @@ interface ErrorByKind {
    build_plan_refreshing: BuildPlanRefreshingError;
    version_registry_unbound: VersionRegistryUnboundError;
    bad_request: BadRequestError;
-   package_archive_invalid: PackageArchiveInvalidError;
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
    contract_unreadable: ContractLocationUnreadableError;
@@ -3927,7 +3849,6 @@ interface ErrorByKind {
    installed_from_location: InstalledFromLocationError;
    write_rolled_back: WriteRolledBackError;
    manifest_bind_failed: ManifestBindFailedError;
-   package_fetch_failed: PackageFetchFailedError;
    write_rollback_failed: WriteRollbackFailedError;
    connection_save: ConnectionSaveError;
    write_verify: WriteVerifyError;
@@ -3985,7 +3906,6 @@ const ERROR_CLASSES: {
    build_plan_refreshing: BuildPlanRefreshingError,
    version_registry_unbound: VersionRegistryUnboundError,
    bad_request: BadRequestError,
-   package_archive_invalid: PackageArchiveInvalidError,
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
    contract_unreadable: ContractLocationUnreadableError,
@@ -4065,7 +3985,6 @@ const ERROR_CLASSES: {
    installed_from_location: InstalledFromLocationError,
    write_rolled_back: WriteRolledBackError,
    manifest_bind_failed: ManifestBindFailedError,
-   package_fetch_failed: PackageFetchFailedError,
    write_rollback_failed: WriteRollbackFailedError,
    connection_save: ConnectionSaveError,
    write_verify: WriteVerifyError,
@@ -4316,30 +4235,6 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "package",
    },
    bad_request: BAD_REQUEST,
-   package_archive_invalid: {
-      status: 400,
-      reason: "PACKAGE_ARCHIVE_INVALID",
-      // Raised by a route that names a location, never while a model is set up.
-      mcpSetup: "resource",
-      mcp: {
-         advice: "fixed",
-         suggestions: [
-            "This is not transient: the archive at the location is not a zip this server will extract (it is not a zip, is corrupt, or holds a symbolic link). Publish a valid archive.",
-         ],
-      },
-   },
-   package_fetch_failed: {
-      status: (error) => (error.failure === "refused" ? 424 : 502),
-      reason: "PACKAGE_FETCH_FAILED",
-      // Raised by a route that names a location, never while a model is set up.
-      mcpSetup: "resource",
-      mcp: {
-         advice: "fixed",
-         suggestions: [
-            "The package's location could not be fetched. When the message says the location did not serve it, fix the location or its credential (a signed URL may have expired) and send again; when it says the location could not be reached, send it again shortly.",
-         ],
-      },
-   },
    extract_declarations_refused: {
       ...BAD_REQUEST,
       extractFindings: (error) => error.findings,
@@ -4525,15 +4420,10 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    environment_not_found: {
       status: 404,
-      reason: "ENVIRONMENT_NOT_FOUND",
       mcp: { advice: "environment_not_found" },
       mcpSetup: "environment",
    },
-   package_not_found: {
-      ...NOT_FOUND,
-      reason: "PACKAGE_NOT_FOUND",
-      mcpSetup: "package",
-   },
+   package_not_found: { ...NOT_FOUND, mcpSetup: "package" },
    model_not_found: { ...NOT_FOUND, mcpSetup: "model" },
    report_not_found: { status: 404, mcp: { advice: "internal" } },
    skill_not_found: { status: 404, mcp: { advice: "internal" } },
@@ -5049,20 +4939,18 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    // Logged where the bind failed, with its cause.
    manifest_bind_failed: {
       status: (error) =>
-         error.problem === "invalid"
-            ? 422
-            : error.problem === "not_found" || error.fetchFailure === "refused"
-              ? 400
-              : error.fetchFailure === "unreachable" || error.transient
+         error.problem === "not_found"
+            ? 400
+            : error.problem === "invalid"
+              ? 422
+              : error.transient
                 ? 503
                 : 500,
       reason: "MANIFEST_UNAVAILABLE",
       // A transient failure's 503 says when to send it again: the database
       // retries back off from 2 s, so sooner only meets it still busy.
       headers: (error) =>
-         error.transient || error.fetchFailure === "unreachable"
-            ? { "Retry-After": "5" }
-            : undefined,
+         error.transient ? { "Retry-After": "5" } : undefined,
       // Never raised on an MCP path; internal, so a path in it is redacted.
       mcp: { advice: "internal" },
    },

@@ -13,7 +13,7 @@ import {
 } from "fs";
 import * as path from "path";
 import { TEMP_DIR_PATH } from "../constants";
-import { BadRequestError, PackageFetchFailedError } from "../errors";
+import { BadRequestError, PackageNotFoundError } from "../errors";
 import { LocalPackageSource, unzipEnvironment } from "./package_sources";
 
 const workDir = path.join(TEMP_DIR_PATH, "unzip-environment-spec");
@@ -148,7 +148,7 @@ describe.skipIf(!hasZip)("mountLocalDirectory with a zip location", () => {
       },
    );
 
-   it("reports a missing archive as a refused package fetch", async () => {
+   it("reports a missing archive as a package that was not found", async () => {
       await expect(
          new LocalPackageSource().fetch(
             path.join(mountDir, "absent.zip"),
@@ -158,9 +158,6 @@ describe.skipIf(!hasZip)("mountLocalDirectory with a zip location", () => {
                packageName: "pkg",
             },
          ),
-      ).rejects.toMatchObject({
-         constructor: PackageFetchFailedError,
-         failure: "refused",
-      });
+      ).rejects.toBeInstanceOf(PackageNotFoundError);
    });
 });

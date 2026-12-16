@@ -54,8 +54,6 @@ describe("createMainApp", () => {
          "<anonymous>", // legacy package name (body)
          "drainingGuard",
          "<api routes>",
-         "refuseBadBody", // the manifest PUT's body-parse 400 (INVALID_REQUEST)
-         "<api routes>",
          "unhandledErrorMiddleware",
       ]);
    });

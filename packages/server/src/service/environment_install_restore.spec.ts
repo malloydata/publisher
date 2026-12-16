@@ -155,27 +155,3 @@ describe("a boot after an interrupted install rollback", () => {
       expect(await model("pkg")).toContain("SELECT 1 AS n");
    });
 });
-
-describe("a boot after an interrupted download of a configured location", () => {
-   it("removes the shared download and the archive beside it, whatever location they were hashed from", async () => {
-      const envPath = path.join(
-         await fs.mkdtemp(path.join(os.tmpdir(), "publisher-temp-")),
-         "env",
-      );
-      try {
-         await fs.mkdir(path.join(envPath, ".temp_0123456789abcdef"), {
-            recursive: true,
-         });
-         await fs.writeFile(
-            path.join(envPath, ".temp_0123456789abcdef.zip"),
-            "PK",
-         );
-         // Not a download's: a package folder that only starts alike stays.
-         await fs.mkdir(path.join(envPath, ".temp_notes"));
-         await Environment.sweepStaleInstallDirs(envPath);
-         expect(await fs.readdir(envPath)).toEqual([".temp_notes"]);
-      } finally {
-         await fs.rm(path.dirname(envPath), { recursive: true, force: true });
-      }
-   });
-});

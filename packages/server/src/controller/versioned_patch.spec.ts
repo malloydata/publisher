@@ -18,19 +18,6 @@ const current = {
 const changed = (body: Record<string, unknown>) =>
    changedFields(body, current, "sales", "gs://bucket/sales/1.1.0.zip");
 
-describe("changedFields and a GitHub location", () => {
-   const published = "https://github.com/o/r/tree/feat#1";
-   const against = (location: string) =>
-      changedFields({ location }, current, "sales", published);
-
-   it("tells a ref from another, which the recorded location keeps", () => {
-      expect(against("https://u:p@github.com/o/r/tree/feat?x=1#1")).toEqual([]);
-      expect(against("https://github.com/o/r/tree/feat#2")).toEqual([
-         "location",
-      ]);
-   });
-});
-
 describe("changedFields", () => {
    it("accepts the package sent back whole", () => {
       expect(
@@ -132,27 +119,6 @@ describe("changedFields", () => {
             scope: "version",
          }),
       ).toEqual(["name", "location", "explores", "scope"]);
-   });
-
-   it("reads a signed URL echoed back as the location latest was published from, and another path as a change", () => {
-      const signed = (location: string, publishedFrom: string) =>
-         changedFields({ location }, current, "sales", publishedFrom);
-      const stored = "https://storage.example.com/sales/1.1.0.zip";
-      expect(signed(`${stored}?X-Goog-Signature=abc&exp=1#f`, stored)).toEqual(
-         [],
-      );
-      expect(
-         signed("https://u:token@storage.example.com/sales/1.1.0.zip", stored),
-      ).toEqual([]);
-      expect(
-         signed("https://storage.example.com/sales/9.9.9.zip?sig=abc", stored),
-      ).toEqual(["location"]);
-      expect(
-         signed(
-            "gs://bucket/sales/1.1.0.zip?x=1",
-            "gs://bucket/sales/1.1.0.zip",
-         ),
-      ).toEqual(["location"]);
    });
 
    it("leaves the fields the PATCH applies to the PATCH", () => {

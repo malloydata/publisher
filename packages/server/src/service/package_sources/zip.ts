@@ -1,34 +1,12 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import extract from "extract-zip";
 import * as fs from "fs";
 import * as path from "path";
-import { Readable, Transform } from "stream";
-// Pinned ^2.10.0: not affected by GHSA-gmq8-994r-jv83, which was 3.2.0 only. Do not upgrade.
-import yauzl from "yauzl";
-import {
-   BadRequestError,
-   PackageArchiveInvalidError,
-   PayloadTooLargeError,
-} from "../../errors";
+import { BadRequestError } from "../../errors";
 import { formatDuration, logger } from "../../logger";
 import { assertSafeEnvironmentPath } from "../../path_safety";
-
-/**
- * What an extract may write, whatever the scheme: a small archive can declare
- * far more than it weighs (a zip bomb), so the compressed-size cap on a
- * download does not bound the disk the extract fills.
- */
-export interface ExtractLimits {
-   maxBytes: number;
-   maxEntries: number;
-}
-
-export const EXTRACT_LIMITS: ExtractLimits = {
-   // Four times the 2 GiB archive cap: room for a well-compressed package, not for a bomb.
-   maxBytes: 8 * 1024 ** 3,
-   maxEntries: 100_000,
-};
 
 /**
  * Run `download`, which writes the archive at `archivePath`, then extract it
@@ -39,12 +17,10 @@ export const EXTRACT_LIMITS: ExtractLimits = {
 export async function downloadAndUnzip(
    archivePath: string,
    download: () => Promise<void>,
-   /** What a refusal names the archive as: its redacted location, never this server's path. */
-   label?: string,
 ): Promise<string> {
    try {
       await download();
-      return await unzipEnvironment(archivePath, label);
+      return await unzipEnvironment(archivePath);
    } finally {
       await fs.promises.rm(archivePath, { force: true }).catch((error) =>
          logger.warn("Could not remove a downloaded package archive", {
@@ -56,46 +32,11 @@ export async function downloadAndUnzip(
 }
 
 /**
- * Write an object's body to `filePath` chunk by chunk, each write awaited,
- * so memory stays at one chunk and nothing waits on a stream's `drain`
- * (which Bun's `fs.WriteStream` can fail to emit). An error mid-transfer
- * (the network, the disk) cancels the body, closes the file and rejects the
- * download, rather than surfacing as an unhandled rejection.
- */
-export async function writeBody(
-   body: { transformToWebStream(): ReadableStream<Uint8Array> },
-   filePath: string,
-): Promise<void> {
-   const reader = body.transformToWebStream().getReader();
-   const out = await fs.promises.open(filePath, "w").catch(async (error) => {
-      await reader.cancel(error).catch(() => undefined);
-      throw error;
-   });
-   try {
-      for (
-         let chunk = await reader.read();
-         !chunk.done;
-         chunk = await reader.read()
-      ) {
-         await out.writeFile(chunk.value);
-      }
-   } catch (error) {
-      await reader.cancel(error).catch(() => undefined);
-      await out.close().catch(() => undefined);
-      throw error;
-   }
-   await out.close();
-}
-
-/**
  * Extract a downloaded archive into a sibling directory named for it
  * (`<dir>/pkg.zip` -> `<dir>/pkg`), replacing whatever is there, and return
  * that directory. Only for an archive the server downloaded itself.
  */
-export async function unzipEnvironment(
-   absoluteEnvironmentPath: string,
-   label?: string,
-) {
+export async function unzipEnvironment(absoluteEnvironmentPath: string) {
    assertSafeEnvironmentPath(absoluteEnvironmentPath);
    // Extracts to a sibling directory named for the archive. The check is in
    // the one shape CodeQL's js/path-injection accepts as a barrier (an
@@ -110,9 +51,7 @@ export async function unzipEnvironment(
          `Refusing to unzip "${absoluteEnvironmentPath}": target escapes its directory`,
       );
    }
-   await extractZipInto(absoluteEnvironmentPath, unzippedEnvironmentPath, {
-      label,
-   });
+   await extractZipInto(absoluteEnvironmentPath, unzippedEnvironmentPath);
    return unzippedEnvironmentPath;
 }
 
@@ -123,14 +62,7 @@ export async function unzipEnvironment(
  * Never pass a path derived from an operator-supplied location: a sibling of
  * an operator's zip is the operator's directory, not ours.
  */
-export async function extractZipInto(
-   archivePath: string,
-   targetDir: string,
-   {
-      limits = EXTRACT_LIMITS,
-      label = path.basename(archivePath),
-   }: { limits?: ExtractLimits; label?: string } = {},
-) {
+export async function extractZipInto(archivePath: string, targetDir: string) {
    const startedAt = Date.now();
    logger.info(`Detected zip file at "${archivePath}". Unzipping...`);
    await fs.promises.rm(targetDir, {
@@ -139,197 +71,43 @@ export async function extractZipInto(
    });
    await fs.promises.mkdir(targetDir, { recursive: true });
 
-   // Stream-extract off the main thread: a synchronous inflate of a large
-   // archive blocks the event loop long enough to fail Kubernetes liveness
-   // probes. The loop is this file's own over yauzl, whose size validation
-   // reports an entry that outgrows its declared size in a way that can leave
-   // the extract waiting for ever; the bytes written are counted here instead.
-   const written = { entries: 0, declared: 0, bytes: 0 };
-   let zipfile: yauzl.ZipFile | undefined;
+   // Stream-extract off the main thread (yauzl via extract-zip): a
+   // synchronous inflate of a large archive blocks the event loop long
+   // enough to fail Kubernetes liveness probes.
+   let entryCount = 0;
+   let totalUncompressedBytes = 0;
    try {
-      zipfile = await new Promise<yauzl.ZipFile>((resolve, reject) =>
-         yauzl.open(
-            archivePath,
-            { lazyEntries: true, autoClose: false, validateEntrySizes: false },
-            (error, opened) => (error ? reject(error) : resolve(opened)),
-         ),
-      );
-      await extractEntries(
-         zipfile,
-         path.resolve(targetDir),
-         label,
-         limits,
-         written,
-      );
+      await extract(archivePath, {
+         dir: path.resolve(targetDir),
+         onEntry: (entry) => {
+            // extract-zip 2.0.1 never validates a symlink entry's target, so a
+            // crafted archive can write outside `dir` (CVE-2026-19693,
+            // CVE-2026-56876, no upstream fix). Throwing here cancels the extract.
+            if (
+               ((entry.externalFileAttributes >>> 16) & 0o170000) ===
+               0o120000
+            ) {
+               throw new BadRequestError(
+                  `Refusing to unzip "${archivePath}": entry "${entry.fileName}" is a symbolic link`,
+               );
+            }
+            entryCount += 1;
+            totalUncompressedBytes += entry.uncompressedSize ?? 0;
+         },
+      });
    } catch (error) {
       // Leave no partial extract behind for a later load to pick up.
       await fs.promises.rm(targetDir, {
          recursive: true,
          force: true,
       });
-      throw archiveFailure(error, archivePath, label);
-   } finally {
-      zipfile?.close();
+      throw error;
    }
 
-   const mib = (written.bytes / (1024 * 1024)).toFixed(1);
+   const mib = (totalUncompressedBytes / (1024 * 1024)).toFixed(1);
    logger.info(
       `Unzipped "${archivePath}" -> "${targetDir}" ` +
-         `(${written.entries} entries, ${mib} MiB uncompressed) in ` +
+         `(${entryCount} entries, ${mib} MiB uncompressed) in ` +
          `${formatDuration(Date.now() - startedAt)}`,
    );
-}
-
-/**
- * What a failed extract answers: a refusal of this file's own, or a failure of
- * this disk (it carries a `syscall`), as raised; anything yauzl or the inflate
- * raised is an archive that is no zip or is corrupt, a 400. A failure of this
- * code itself (a TypeError, say) is none of those, and passes as a 500.
- */
-function archiveFailure(
-   error: unknown,
-   archivePath: string,
-   label: string,
-): unknown {
-   if (
-      !(error instanceof Error) ||
-      error instanceof BadRequestError ||
-      error instanceof PayloadTooLargeError ||
-      error instanceof TypeError ||
-      (error as NodeJS.ErrnoException).syscall !== undefined
-   ) {
-      return error;
-   }
-   // The library's text and this server's path stay in the log and the cause.
-   logger.warn(`Refused to unzip ${label}: not a readable zip archive`, {
-      archivePath,
-      error: error.message,
-   });
-   return new PackageArchiveInvalidError(
-      `Refusing to unzip ${label}: it is not a readable zip archive`,
-      { cause: error },
-   );
-}
-
-/** Each entry of `zipfile` under `root`, one at a time, settling when the last is written or the first fails. */
-function extractEntries(
-   zipfile: yauzl.ZipFile,
-   root: string,
-   label: string,
-   limits: ExtractLimits,
-   written: { entries: number; declared: number; bytes: number },
-): Promise<void> {
-   return new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const settle = (error?: unknown) => {
-         if (settled) return;
-         settled = true;
-         if (error === undefined) resolve();
-         else reject(error);
-      };
-      zipfile.on("error", settle);
-      zipfile.on("end", () => settle());
-      zipfile.on("entry", (entry: yauzl.Entry) => {
-         extractEntry(zipfile, entry, root, label, limits, written).then(() => {
-            if (!settled) zipfile.readEntry();
-         }, settle);
-      });
-      zipfile.readEntry();
-   });
-}
-
-async function extractEntry(
-   zipfile: yauzl.ZipFile,
-   entry: yauzl.Entry,
-   root: string,
-   label: string,
-   limits: ExtractLimits,
-   written: { entries: number; declared: number; bytes: number },
-): Promise<void> {
-   // The server never writes outside `root`: a name that resolves out of it, or is absolute, is refused.
-   const target = path.resolve(root, entry.fileName);
-   if (
-      path.isAbsolute(entry.fileName) ||
-      (target !== root && !target.startsWith(root + path.sep))
-   ) {
-      throw new PackageArchiveInvalidError(
-         `Refusing to unzip ${label}: entry "${entry.fileName}" is outside the package`,
-      );
-   }
-   // A symlink entry is never written: its target would be followed by a later entry
-   // (CVE-2026-19693, CVE-2026-56876, which extract-zip never fixed).
-   const mode = (entry.externalFileAttributes >>> 16) & 0o177777;
-   if ((mode & 0o170000) === 0o120000) {
-      throw new PackageArchiveInvalidError(
-         `Refusing to unzip ${label}: entry "${entry.fileName}" is a symbolic link`,
-      );
-   }
-   written.entries += 1;
-   written.declared += entry.uncompressedSize ?? 0;
-   if (written.entries > limits.maxEntries) {
-      throw new PayloadTooLargeError(
-         `Refusing to unzip ${label}: it holds more than ${limits.maxEntries} entries (a fixed limit).`,
-      );
-   }
-   // The declared sizes are the bound: an entry may not write more than it declares, below, so what is written never passes their sum.
-   if (written.declared > limits.maxBytes) {
-      throw new PayloadTooLargeError(
-         `Refusing to unzip ${label}: it expands past ${limits.maxBytes} bytes (a fixed limit).`,
-      );
-   }
-   if (entry.fileName.endsWith("/")) {
-      await fs.promises.mkdir(target, { recursive: true, mode: 0o755 });
-      return;
-   }
-   await fs.promises.mkdir(path.dirname(target), { recursive: true });
-   const source = await new Promise<Readable>((resolve, reject) =>
-      zipfile.openReadStream(entry, (error, stream) =>
-         error ? reject(error) : resolve(stream),
-      ),
-   );
-   let entryBytes = 0;
-   const counted = new Transform({
-      transform(chunk: Buffer, _encoding, done) {
-         entryBytes += chunk.length;
-         written.bytes += chunk.length;
-         if (entryBytes > entry.uncompressedSize) {
-            return done(
-               new PackageArchiveInvalidError(
-                  `Refusing to unzip ${label}: entry "${entry.fileName}" holds more bytes than it declares`,
-               ),
-            );
-         }
-         done(null, chunk);
-      },
-      flush(done) {
-         done(
-            entryBytes === entry.uncompressedSize
-               ? null
-               : new PackageArchiveInvalidError(
-                    `Refusing to unzip ${label}: entry "${entry.fileName}" holds fewer bytes than it declares`,
-                 ),
-         );
-      },
-   });
-   // The entry's own permission bits, never less than owner read and write.
-   const out = fs.createWriteStream(target, {
-      mode: (mode & 0o777 || 0o644) | 0o600,
-   });
-   // Not `pipeline`: it waits for the inflate stream to close, which a stream
-   // destroyed mid-entry may never do, so an entry that fails would hang the extract.
-   await new Promise<void>((resolve, reject) => {
-      let finished = false;
-      const fail = (error: unknown) => {
-         source.destroy?.();
-         counted.destroy();
-         out.destroy();
-         reject(error);
-      };
-      source.on("error", fail);
-      counted.on("error", fail);
-      out.on("error", fail);
-      out.on("finish", () => (finished = true));
-      out.on("close", () => finished && resolve());
-      source.pipe(counted).pipe(out);
-   });
 }

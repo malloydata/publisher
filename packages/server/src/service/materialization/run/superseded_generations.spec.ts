@@ -23,7 +23,6 @@ import { autoExtractOrders } from "./extract_auto_orders";
 import type { ExtractBuildContext } from "./extract_build";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { Reclaimer, supersededGraceFrom } from "./reclaimer";
-import { packageOwner } from "./table_mark_sql";
 
 const A = "orders__x0123456789abcdef";
 const ENV = "e1";
@@ -64,7 +63,6 @@ const planned: PlannedExtract = {
 
 function context(): ExtractBuildContext {
    return {
-      owner: packageOwner(ENV, PKG),
       environment: {
          getApiConnection: () => ({ name: "pg", type: "postgres" }) as never,
          getStorageDestination: () => lake.destination,

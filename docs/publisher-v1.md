@@ -131,7 +131,7 @@ No schema version is recorded. DDL is `CREATE TABLE IF NOT EXISTS`, then a colum
 <serverRoot>/
   publisher.db
   publisher_data/<env>/
-    .temp_<sha16(location)>/     boot-time shared download, removed after copy; a crashed one is swept at startup
+    .temp_<sha16(location)>/     boot-time shared download, removed after copy
     <pkg>/                       unversioned: a COPY of the source, or a SYMLINK under --watch-env
       publisher.json             rewritten in place by PATCH
     <pkg>/<versionDir>/          versioned: one full tree per version; dir = semver with '+' -> '_'

@@ -101,17 +101,6 @@ describe("PUT …/versions/{v}/manifest body", () => {
       expect(bound).toEqual([]);
    });
 
-   it("binds a signed https manifest as its location without userinfo, query and fragment", async () => {
-      const { app, bound } = serverRecordingBinds();
-      const res = await request(app).put(URL).send({
-         manifestLocation:
-            "https://storage.example.com/pkg/manifest.json?sig=s3cr3t#f",
-      });
-      expect(res.status).toBe(200);
-      expect(bound).toEqual(["https://storage.example.com/pkg/manifest.json"]);
-      expect(JSON.stringify(res.body)).not.toContain("s3cr3t");
-   });
-
    it("binds a location the loader reads", async () => {
       const { app, bound } = serverRecordingBinds();
       const res = await request(app)

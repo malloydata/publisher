@@ -10,7 +10,7 @@ import {
 import { AxiosError } from "axios";
 import { RequestHandler } from "express";
 import winston from "winston";
-import { isSecretFieldName, redactLocation, redactSecrets } from "./redaction";
+import { isSecretFieldName, redactSecrets } from "./redaction";
 
 const isTelemetryEnabled = Boolean(externalEnv("OTEL_EXPORTER_OTLP_ENDPOINT"));
 
@@ -434,13 +434,9 @@ export function redactSensitive(
    }
    const result: Record<string, unknown> = {};
    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      // A package's `location` or `manifestLocation` can carry userinfo or a signed URL's query.
       result[key] = isSecretFieldName(key)
          ? REDACTED
-         : (key === "location" || key === "manifestLocation") &&
-             typeof val === "string"
-           ? redactLocation(val)
-           : redactSensitive(val, seen);
+         : redactSensitive(val, seen);
    }
    return result;
 }

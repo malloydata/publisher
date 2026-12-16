@@ -121,19 +121,6 @@ export type RefusedSource = components["schemas"]["RefusedSource"];
 /** Why a valid declaration is not built (`RefusedSource.reason`). */
 export type RefusedReason = RefusedSource["reason"];
 
-/** Whether `entry` was built before the run started, so the run only carried it forward. */
-export function builtBefore(
-   entry: Pick<ManifestEntry, "builtAt"> | undefined,
-   startedAt: Date | string | number | null | undefined,
-): boolean {
-   const builtAt = Date.parse(entry?.builtAt ?? "");
-   return (
-      startedAt != null &&
-      !Number.isNaN(builtAt) &&
-      builtAt < new Date(startedAt).getTime()
-   );
-}
-
 /**
  * Malloy-facing build manifest: maps a sourceEntityId to the physical table backing
  * that persist source. This is the shape the Malloy runtime consumes when
@@ -468,41 +455,4 @@ export function mergeKeyColumns(
       .map((n) => n.trim())
       .filter((n) => n.length > 0);
    return names.length > 0 ? names : undefined;
-}
-
-/**
- * A fetched build manifest, split by tier. An entry in a storage destination
- * (an extract's, which names its destination) lives on another connection and
- * is bound by the extract binder, so it must never enter the same-connection
- * `tableName` substitution.
- */
-export interface FetchedManifest {
-   /** Database entries: same-connection `tableName` substitution. */
-   tableNameManifest: FreshnessManifest;
-   /**
-    * Entries in a storage destination by sourceEntityId, kept whole for the
-    * extract bindings: an extract's generations are bound, any other is
-    * declined at bind.
-    */
-   extractEntries: Record<string, ManifestEntry>;
-   /** The entries the split left out as unusable (a name this server would not put in SQL), which the bind serves live. */
-   skippedEntries?: string[];
-   /**
-    * The sha256 (hex) of the manifest's bytes as fetched: what tells two
-    * builds' manifests at one URI apart (`boundManifestDigest`). Absent for
-    * entries that were not fetched from a manifest.
-    */
-   digest?: string;
-   /** Read with a credential its stored location has lost (a signed link), so a rebind binds this and never reads the location. */
-   credentialed?: true;
-}
-
-/**
- * A manifest a request names by a location that carries a credential, read
- * once for that request: `location` is what is stored and logged, and `read`
- * holds the credential, so nothing else does.
- */
-export interface ManifestPreread {
-   location: string;
-   read(options?: { timeoutMs?: number }): Promise<FetchedManifest>;
 }

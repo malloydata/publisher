@@ -408,7 +408,6 @@ async function extractRefresh(
       },
    };
    const ctx: ExtractBuildContext = {
-      owner: "e1/pkg",
       environment: {
          getApiConnection: () => ({ name: "wh", type: "postgres" }) as never,
          getStorageDestination: () => lake.destination,

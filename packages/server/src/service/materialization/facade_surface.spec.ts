@@ -214,8 +214,6 @@ function entryExportsOf(code: string): string[] {
 const ENTRY_EXPORTS = [
    "./domain/binding:addressMoved",
    "./domain/collation:unfinalizedPostgresSQL",
-   "./domain/types:FetchedManifest",
-   "./domain/types:ManifestPreread",
    "./host:*",
    "./host:OriginDescribe",
    "./materialization_summary:MaterializationSummary",
@@ -235,7 +233,6 @@ const ENTRY_EXPORTS = [
    "./run/cron_evaluator:CronEvaluator",
    "./run/ducklake_table_stats:readDuckLakeTableStats",
    "./run/extract_catalog:snapshotsChangingTables",
-   "./run/manifest_loader:fetchManifestEntries",
    "./run/manifest_loader:isUsableTableName",
    "./run/manifest_loader:LocationNotAFileError",
    "./run/manifest_loader:LocationTooLargeError",

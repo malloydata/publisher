@@ -25,12 +25,7 @@ import type {
    PlannedExtract,
 } from "./domain/extract_generation";
 
-import type {
-   FetchedManifest,
-   KeptTable,
-   LateRows,
-   MergeKeyNotUnique,
-} from "./domain/types";
+import type { KeptTable, LateRows, MergeKeyNotUnique } from "./domain/types";
 import type {
    IncrementalCheckFinding,
    LedgerParent,
@@ -315,10 +310,6 @@ export interface MaterializationEnvironment {
    ): Promise<void>;
    getEnvironmentName(): string;
    getEnvironmentPath(): string;
-   /** The manifest a copy bound, as fetched (Environment.boundManifestEntries); absent where none is kept. */
-   boundManifestEntries?(
-      pkg: MaterializationPackage,
-   ): FetchedManifest | undefined;
    getApiConnection(connectionName: string): ApiConnection;
    getStorageDestination(destinationName: string): ApiConnection;
    /** Every configured storage destination (see `BuildEnvironment`). */

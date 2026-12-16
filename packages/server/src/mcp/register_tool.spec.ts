@@ -229,7 +229,6 @@ describe("MCP tool telemetry", () => {
          ),
       ).toEqual({
          error: details.message,
-         reason: "PACKAGE_NOT_FOUND",
          suggestions: details.suggestions,
          things: [],
       });
