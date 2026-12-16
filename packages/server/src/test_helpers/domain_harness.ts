@@ -22,6 +22,7 @@ import { EnvironmentStore } from "../service/environment_store";
 import { parseEnvironmentName } from "../service/identity";
 import { KeyedLock } from "../service/materialization/run/keyed_lock";
 import type { Package } from "../service/package";
+import type { EnvironmentKey } from "../service/registry_keys";
 import type { VersionService } from "../service/versions/version_service";
 import { installSettings } from "./settings_env";
 import { startedStore } from "./started_store";
@@ -267,15 +268,15 @@ export class LockRecorder {
          this.attachEnvironment(environment);
       }
       const holder = store as unknown as {
-         environments: Map<string, Environment>;
+         environments: Map<EnvironmentKey, Environment>;
       };
       const environments = holder.environments;
       if (!(environments as { [TRACED]?: boolean })[TRACED]) {
          const attach = (environment: Environment) =>
             this.attachEnvironment(environment);
-         class TracedEnvironments extends Map<string, Environment> {
+         class TracedEnvironments extends Map<EnvironmentKey, Environment> {
             [TRACED] = true;
-            override set(key: string, value: Environment): this {
+            override set(key: EnvironmentKey, value: Environment): this {
                attach(value);
                return super.set(key, value);
             }

@@ -135,8 +135,7 @@ describe("an environment's package nodes", () => {
 
    // Follows today's registration (package_lifecycle.ts): an unversioned
    // unload unregisters the package, so its node dies, and the read that
-   // loads it again registers a new one. P2a's create/delete protocol decides
-   // whether an unload keeps the node.
+   // loads it again registers a new one. Q9: revisited with P3's Slot state.
    it("let an unversioned unload end the node, as it ends the registration", async () => {
       server = await bootDomainServer([{ name: "dev", packages: ["a"] }], {
          PUBLISHER_WATCH: "dev",

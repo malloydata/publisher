@@ -906,13 +906,17 @@ export class EnvironmentStore
     * it to start watching before the server reads as ready.
     */
    public setReadyGate(
-      gate: (environments: ReadonlyMap<string, Environment>) => Promise<void>,
+      gate: (
+         environments: ReadonlyMap<EnvironmentKey, Environment>,
+      ) => Promise<void>,
    ): void {
       this.readyGate = gate;
    }
 
    private readyGate:
-      | ((environments: ReadonlyMap<string, Environment>) => Promise<void>)
+      | ((
+           environments: ReadonlyMap<EnvironmentKey, Environment>,
+        ) => Promise<void>)
       | null = null;
 
    /**
