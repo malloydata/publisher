@@ -7624,12 +7624,15 @@ class ServedGuardTest(Base):
 
     watch = {"enabled": True, "environmentName": "box"}
     index = [{"status": "ready"}]  # what embedding-index answers, one per read; the last repeats
+    loads: list = []  # what the package's status answers (its served load), one per read; the last repeats
 
     def http(self, base, path, timeout=30):
         if path.endswith("watch-mode/status"):
             if isinstance(self.watch, Exception):
                 raise self.watch
             return self.watch
+        if path.endswith(f"/packages/{TARGET}/status") and self.loads:
+            return self.loads.pop(0) if len(self.loads) > 1 else self.loads[0]
         if path.endswith("/embedding-index"):
             got = self.index.pop(0) if len(self.index) > 1 else self.index[0]
             if isinstance(got, Exception):
@@ -7754,6 +7757,44 @@ class ServedGuardTest(Base):
             self.assertEqual(len([p for p in asked if "reload=true" in p]), 1)
         finally:
             record.publisher_rest.get_json = http
+
+    def test_r_waits_for_a_watching_server_to_take_up_the_files_it_wrote(self):
+        """A watching server takes up a saved file by itself, a moment after the save (0.3 s on a small package,
+        longer with a larger model). Until then it serves the load it had. R wrote the files, sent no reload,
+        and said the model was served at once, so a measurement could start on the model before. R now waits
+        until the server serves another load than it did before the write, for a bounded time."""
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        st = record.State.load(self.out)
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work)
+        old = {"sourceContentSha": "c1", "servedRevision": "r1"}
+        self.loads = [old]
+        self.assertEqual(record.served_load(a, st), old)
+        # Two reads still answer the load from before the write; the third answers the new one.
+        self.loads = [old, old, {"sourceContentSha": "c2", "servedRevision": "r2"}]
+        with mock.patch("time.sleep") as slept:
+            record.reload_target(a, st, old)
+        self.assertEqual(slept.call_count, 2)
+        # A file that changes no model content (a guide) gives a new load of the same content: taken up.
+        self.loads = [old, {"sourceContentSha": "c1", "servedRevision": "r9"}]
+        with mock.patch("time.sleep") as slept:
+            record.reload_target(a, st, old)
+        self.assertEqual(slept.call_count, 1)
+        # Never taken up: R says so after the bound and goes on; the measurement's own guards read the server.
+        self.loads = [old]
+        with mock.patch("time.sleep"), mock.patch("time.monotonic", side_effect=itertools.count(0, 25)):
+            said = self.err_of(lambda: record.reload_target(a, st, old))
+        self.assertIn(f"{TARGET}: the watching server still serves the load it had before its files were "
+                      f"written", said)
+        # Nothing was written (no load was read before): no wait at all, as before.
+        with mock.patch("time.sleep") as slept:
+            record.reload_target(a, st)
+        self.assertEqual(slept.call_count, 0)
+
+    def err_of(self, f) -> str:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            f()
+        return err.getvalue()
 
     def test_a_measure_waits_for_the_retrieval_index_a_reload_started(self):
         self.index = [{"status": "indexing", "embeddedRows": 10, "totalRows": 40},
@@ -11737,11 +11778,12 @@ class KeptUnservedFilesTest(unittest.TestCase):
                    "candidates": {"1": {"id": "w_c1", "base_tree": origin, "cand_tree": kept, "last": "kept"},
                                   "2": {"id": "w_c2", "last": "open", "base_tree": origin}}})
         st.save()
-        self._reload = record.reload_target
+        self._reload = record.reload_target, record.served_load
         record.reload_target = lambda *_: None
+        record.served_load = lambda *_: None  # no model server here: nothing to ask what it serves
 
     def tearDown(self):
-        record.reload_target = self._reload
+        record.reload_target, record.served_load = self._reload
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def guard(self):

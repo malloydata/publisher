@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -712,6 +713,82 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         self.assertNotIn("reload=true", self.helper)
         self.assertIn("packages/p/status", self.helper)
         self.assertIn("the watching server recompiles a saved file by itself", self.helper)
+
+    def test_the_helper_waits_from_what_was_served_before_the_agent_edited(self):
+        """The helper waits until the served content differs from what it saw last. On its first call it had
+        seen nothing, so the content from before the edit passed at once and was printed as if the edit had
+        landed. What is served is now read before the agent starts and kept where the helper reads it."""
+        seen = {}
+
+        def agent(prompt, **kw):
+            seen["kept"] = sorted((self.root / "run").rglob("served_sha.txt"))
+            seen["text"] = [f.read_text() for f in seen["kept"]]
+            seen["helper"] = (self.model / improve.SYNC_HELPER).read_text()
+            return types.SimpleNamespace(text="done", json={"edit": "NONE"}, cost_usd=0.1, wall_seconds=1,
+                                         attempts=1, error=None)
+        a = argparse.Namespace(
+            rest_url="http://x", environment="e", package="p", watch_mode=True, server_root=None,
+            model_dir=self.model, set_dir=self.set, role_skills=[], roots=[], model="opus",
+            mcp_url="http://x/mcp", max_turns=5, timeout=5, retries=0, isolate=True, force=False,
+            prior=[], experiment=None, run=None)
+        a.keys, a.golden_queries, a.accepted = improve.golden_keys(self.cases, self.set)
+        with mock.patch.object(improve, "spawn_agent", side_effect=agent), \
+                mock.patch.object(improve, "served_sha", return_value="sha-before") as read, \
+                mock.patch.object(improve, "verify_goldens", return_value={"ran": True, "clean": True}):
+            improve.improve_cluster({"issue_id": "r:c1", "qids": ["q1"]}, self.cases, a,
+                                    self.root / "run" / "artifacts")
+        read.assert_called_once_with("http://x", "e", "p")
+        self.assertEqual(seen["text"], ["sha-before"])
+        self.assertIn(str(seen["kept"][0].resolve()), seen["helper"])
+
+    def test_the_helper_s_wait_is_one_deadline_and_ends_when_the_content_changes(self):
+        """Run for real against a server that answers slowly. Before: thirty two-second sleeps and up to
+        thirty-one requests of thirty seconds each, so "up to a minute" could be a quarter of an hour."""
+        import http.server
+        import threading
+        served = {"sha": "old", "delay": 0.0, "asked": 0}
+
+        class Status(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                served["asked"] += 1
+                time.sleep(served["delay"])
+                body = json.dumps({"sourceContentSha": served["sha"]}).encode()
+                self.send_response(200)
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Status)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        kept = self.root / "served_sha.txt"
+
+        def helper(wait):
+            script = self.root / "wait.sh"
+            script.write_text("set -euo pipefail\n" + improve.WATCH_WAIT.format(
+                rest_url=f"http://127.0.0.1:{server.server_address[1]}", environment="e", package="p",
+                seen=str(kept), wait=wait))
+            began = time.monotonic()
+            out = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=60)
+            return out.stdout.strip(), time.monotonic() - began
+        # The edit has not reached the server: the helper waits its whole bound, and no longer than it,
+        # though every answer takes a second. Then it prints what is served, which the agent sees is unchanged.
+        kept.write_text("old")
+        served["delay"] = 1.0
+        said, took = helper(wait=2)
+        self.assertEqual(said, '"sourceContentSha":"old"')
+        self.assertGreaterEqual(took, 2)
+        self.assertLess(took, 5)
+        # The server takes the edit up while the helper waits: it returns then, with the new content.
+        served["delay"] = 0.0
+        threading.Timer(0.6, lambda: served.update(sha="new")).start()
+        said, took = helper(wait=30)
+        self.assertEqual(said, '"sourceContentSha":"new"')
+        self.assertLess(took, 10)
+        self.assertEqual(kept.read_text(), "new")
+        self.assertEqual(improve.WATCH_WAIT_S, 60)
 
     def test_with_nothing_tried_the_prompt_says_so(self):
         self.improve("  #(doc) Net sales.")

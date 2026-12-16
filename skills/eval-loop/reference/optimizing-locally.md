@@ -182,7 +182,8 @@ watches the history package so the app reads new rows after `R push`.
 saved file by itself and builds its search index again. Do not reload it as
 well: the second build starts over the first, and a check can then meet an
 index with fields missing. `R` sends a reload only to a server that does not
-watch. Before every measurement it waits for the build to finish, reads the
+watch. When `R` itself writes a model's files, it waits until a watching
+server has taken them up. Before every measurement it waits for the build to finish, reads the
 build's report (`GET .../packages/<package>/embedding-index`), and refuses an
 index that is not whole: a step that failed or was capped, a field with no
 question written, rows with no vector, or no vectors in a run that ranks by

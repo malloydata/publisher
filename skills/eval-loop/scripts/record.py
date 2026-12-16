@@ -11318,9 +11318,7 @@ def serve_tree(a, st: State, c: dict, tree: str | None, under: str) -> bool:
         rc, _ = call(["sh", "-c", cmd.format(side="candidate", candidate=under, tree=tree or "")], a.env_file)
         ok = rc == 0
     else:
-        ok = bool(tree) and write_tree(a, tree)
-        if ok:
-            reload_target(a, st)
+        ok = bool(tree) and write_and_reload(a, st, tree)
     if ok:
         c["serving"] = "baseline"
         st.save()
@@ -11481,11 +11479,38 @@ def write_tree(a, tree: str) -> bool:
     return True
 
 
-def reload_target(a, st: State) -> None:
+# How long R waits for a watching server to take up files R wrote, and between two looks.
+WATCH_ADOPT_S = 60.0
+WATCH_ADOPT_PAUSE_S = 0.25
+
+
+def served_load(a, st: State) -> dict | None:
+    """What the model server says it serves now (publisher_rest.package_identity: the content hash, and
+    the id of the load, which is new on every load whatever changed), or None when eval.toml names no
+    server or it does not answer. Read before R writes a tree, so reload_target can tell when a watching
+    server has taken the files up."""
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+        if not cfg.path:
+            return None
+        return publisher_rest.package_identity(cfg.model_publisher(), cfg.get("model", "environment"),
+                                               st.get("target")) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def reload_target(a, st: State, was: dict | None = None) -> None:
     """Make the model server read the target's files again, once. A server that watches the environment
     recompiles a saved file by itself and builds its index: asking it to reload as well starts a second
     build over the first (paid run 10: 22 builds on one server, five within seconds). So the reload is sent
-    only to a server that does not watch, or whose watch mode cannot be read. R measure waits for the index."""
+    only to a server that does not watch, or whose watch mode cannot be read. R measure waits for the index.
+
+    A watching server takes the files up a moment after they are saved, and serves the load it had until
+    then. `was` is what it served before R wrote them (served_load): R waits until it serves another load,
+    up to WATCH_ADOPT_S, so the model is not said to be served while the one before still answers. Past
+    the bound R says so and goes on: a save that does not compile keeps the earlier load, and the
+    measurement's own guards refuse a stale package."""
     try:
         import config
         cfg = config.load(a.set_dir)
@@ -11497,11 +11522,35 @@ def reload_target(a, st: State) -> None:
         except (OSError, ValueError):
             watch = None
         if isinstance(watch, dict) and watch.get("enabled") and watch.get("environmentName") == env:
+            if was:
+                deadline = time.monotonic() + WATCH_ADOPT_S
+                while True:
+                    now = publisher_rest.package_identity(base, env, st.get("target"))
+                    if now and now != was:
+                        return
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(WATCH_ADOPT_PAUSE_S)
+                print(f"# {st.get('target')}: the watching server still serves the load it had before its "
+                      f"files were written ({WATCH_ADOPT_S:.0f} s): a save that does not compile keeps the "
+                      f"earlier model. GET {base.rstrip('/')}/api/v0/status names it under loadErrors",
+                      file=sys.stderr)
             return
         publisher_rest.get_json(base, f"api/v0/environments/{env}/packages/{st.get('target')}?reload=true")
     except Exception as exc:  # noqa: BLE001
         print(f"# reload of {st.get('target')} not confirmed ({exc}); watch mode reloads saved files",
               file=sys.stderr)
+
+
+def write_and_reload(a, st: State, tree: str) -> bool:
+    """Make the model's files those of `tree` (write_tree) and have the model server read them
+    (reload_target, which waits for a watching server to take them up when a file changed). False when
+    the files could not be written."""
+    was = served_load(a, st) if snapshot_tree(a) != tree else None
+    if not write_tree(a, tree):
+        return False
+    reload_target(a, st, was) if was else reload_target(a, st)
+    return True
 
 
 def serve_command(a) -> str | None:
@@ -11561,10 +11610,7 @@ def serve_as(a, st: State, side: str, who: str, tree: str | None) -> bool:
     if cmd:
         rc, _ = call(["sh", "-c", cmd.format(side=side, candidate=who, tree=tree or "")], a.env_file)
         return rc == 0
-    if tree and write_tree(a, tree):
-        reload_target(a, st)
-        return True
-    return False
+    return bool(tree) and write_and_reload(a, st, tree)
 
 
 def serve_for_confirm(a, st: State, side: str, top: dict) -> bool:
