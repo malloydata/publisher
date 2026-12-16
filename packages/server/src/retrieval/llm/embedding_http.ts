@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { recordLlmCall, recordLlmRetry } from "../../llm_metrics";
+import { EMBEDDING_BATCH_TIMEOUT_MS } from "../defaults";
 import {
    malformedReply,
    type RetryPolicy,
@@ -15,11 +16,8 @@ import type {
    ProviderName,
 } from "./types";
 
-/**
- * Default of `retrieval.embedding.timeoutMs`; read the value in force through
- * `embeddingBatchTimeoutMs()`.
- */
-export const EMBEDDING_BATCH_TIMEOUT_MS = 30_000;
+// The default lives in ../defaults so the settings registry can name it.
+export { EMBEDDING_BATCH_TIMEOUT_MS };
 
 /** Most rows one bulk (index-build) embedding request carries. */
 export const MAX_BULK_EMBED_ROWS = 256;
