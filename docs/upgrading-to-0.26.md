@@ -158,6 +158,18 @@ which costs more warehouse compute.
 | Any `TABLE_IN_USE` from either drop route                                                                                                                                                                                                                                                                         | `reason` and a message                                                 | Also `heldBy`, `{packageName, versionId?, loaded, via}` (`via`: `run`, `binding` or `manifest`), naming what on this server holds the table; absent when nothing here is named (dependent objects, or a registry that could not be listed)                                                                                                                                                                                                                                                                                                      | Nothing; read `heldBy` to find the holder when it is present, and the message otherwise (#2603)                                                                                                                                        |
 | An automatic reclaim (a retired or swept run's tables, a version's archive or delete, tables a readable name replaced) of a table a registered version's build manifest names, loaded or not, archived included | Dropped when no run record or loaded copy kept it; the version's next load bound a manifest whose table was gone | **Breaking:** kept while any registered manifest names it, and dropped by a later reclaim once none does. While the registry cannot be listed or one registered manifest cannot be read, every reclaim in the environment drops nothing (logged as kept); a location that holds no usable manifest is ignored. A destination table that only an archived version's manifest names is never reclaimed automatically: the host's `drop-storage-materialized-table` releases it | Fix or rebind a version whose manifest cannot be read, or reclaims in its environment stay paused; to free such a table, delete or rebind the versions whose manifests name it |
 
+### The single-active run conflict names its run (0.26.1)
+
+| Request | 0.26.0 | 0.26.1 | What to do |
+| --- | --- | --- | --- |
+| A materialization create (or an auto run) while a run of the package or version is active: `409 MATERIALIZATION_CONFLICT` | The active run named only in the message | Also `activeMaterializationId` and, for a version's run, `activeVersion`, beside `reason` in the body and in an MCP error's `details`. Absent for the other conflicts and when the active run could not be read | Nothing; a host that adopts or stops the active run after an ambiguous create reads these instead of parsing the message |
+
+### Table drops: `heldBy.loaded` (0.26.1)
+
+| Refusal | 0.26.0 | 0.26.1 | What to do |
+| --- | --- | --- | --- |
+| `TABLE_IN_USE` with `heldBy.via: manifest` | `loaded` (and the message's "loaded" / "not loaded") read before the drop's locks, so a load or unload in between reported it wrongly | Read from the registry listing made under the drop's locks | Nothing |
+
 ### Deprecated in 0.26.0, refusal planned for 0.27.0 (#2599)
 
 Each still works in 0.26.0. Each is logged once per source or extract with its code and counted on every
@@ -269,6 +281,15 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | Configured | 0.25.x | 0.26.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
 | A standalone (`auto` mode) package with an `#(extract)` that builds in full on each run (any extract without `refresh="incremental"`, and since 0.25.1 every chained one), such as one on `materialization.schedule` | Every generation table, with its snapshots, kept until the version is archived or deleted; an unversioned package's never | Once a run commits and binds, each extract keeps its bound generation and the one before it. Older generation tables of the same serving line are dropped and their snapshots expired, unless a committed run off that serving line (another version's own, or an orchestrated run), an active run, a loaded copy or a registered manifest names them; an older run on the same line does not keep its generation. An incremental extract's old table goes too, once a full rebuild has superseded its chain. A host-owned version, and a slot bound to a host manifest, are unchanged: their superseded generations are logged for the host to drop | Roll back by deleting only the newest run: deleting more names a generation that may be gone, and a loaded copy keeps serving the newer one it served last until the next run builds again. When a run reclaims a generation (one superseded longer ago than the longest query timeout, at least an hour), expect `publisher_materialization_drop_tables_total{tier="extract",occasion="reclaim"}` (one per table) and the `Reclaimed a superseded extract generation` log line (one per generation); a run with nothing past that delay emits neither. A `Could not expire dropped extract generations' snapshots` warning means those snapshots stay until expired in the catalog. Run the storage file cleanup to free the files ([docs/extracts.md](extracts.md#manifest-entries)) | #2604 |
+
+### Extract storage and reclaim (0.26.1)
+
+| Configured | 0.26.0 | 0.26.1 | What to do |
+| --- | --- | --- | --- |
+| A registered version (or unversioned slot) whose manifest location holds no usable manifest (nothing there, or not a manifest) | The superseded-generation reclaim dropped nothing anywhere in the environment | That location names nothing, as for every other reclaim; a manifest that cannot be read for another reason (a timeout, a server error) still pauses it | Nothing |
+| A superseded generation whose snapshot expiry failed after its table was dropped | Its snapshots stayed until expired in the catalog | The next reclaim of that serving line expires them again | Nothing; a `Could not expire dropped extract generations' snapshots` warning now clears itself at the next run |
+| Deleting a run record while a superseded-generation reclaim of its serving line runs | The delete could land between the reclaim's decision and its drops, so a second delete (a rollback two generations deep) could name a generation just dropped | The delete waits for the reclaim, which takes the same lock | Nothing; rolling back by deleting only the newest run stays the supported path |
+| A superseded-generation reclaim | Read every registered manifest twice, the second time under the run lock that run starts and record deletes also take | Reads them once, before the lock | Nothing |
 
 ### Configuration and startup
 
