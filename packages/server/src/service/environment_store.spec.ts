@@ -1197,6 +1197,57 @@ describe("EnvironmentStore Service", () => {
       expect(status.loadErrors?.[0]?.message).toBeTruthy();
    });
 
+   it("serves an environment created over the API after the server root moves (#2222)", async () => {
+      // The row holds the absolute path the environment was created at, under
+      // a root that has since moved; the moved root holds its directory.
+      const envName = "moved-env";
+      const movedFrom = path.join(TEMP_DIR_PATH, "a-root-that-moved-away");
+      rmSync(movedFrom, { recursive: true, force: true });
+      mkdirSync(path.join(serverRootPath, "publisher_data", envName), {
+         recursive: true,
+      });
+      writeFileSync(
+         path.join(serverRootPath, "publisher.config.json"),
+         JSON.stringify({ frozenConfig: false, environments: [] }),
+      );
+      mockDbEnvironments = [
+         {
+            id: "moved-env-id",
+            name: envName,
+            path: path.join(movedFrom, "publisher_data", envName),
+            metadata: {},
+         },
+      ];
+      const repository = storageManager.getRepository();
+      const update = sandbox.spy(repository, "updateEnvironment");
+      sandbox.stub(storageManager, "getRepository").returns(repository);
+
+      const newEnvironmentStore = startedStore(
+         new EnvironmentStore(serverRootPath, {
+            storageManager,
+         }),
+      );
+      await newEnvironmentStore.finishedInitialization;
+
+      const status = await newEnvironmentStore.getStatus();
+      expect(status.environments.map((e) => e.name)).toEqual([envName]);
+      expect(status.loadErrors).toBeUndefined();
+      expect(
+         (
+            await newEnvironmentStore.getEnvironment(
+               parseEnvironmentName(envName),
+               false,
+            )
+         ).getEnvironmentPath(),
+      ).toBe(path.join(serverRootPath, "publisher_data", envName));
+      // Written back, so the row names the path it is served from.
+      expect(
+         update.calledWith("moved-env-id", {
+            path: path.join(serverRootPath, "publisher_data", envName),
+         }),
+      ).toBe(true);
+   });
+
    it("should report configured storage destinations on the status endpoint", async () => {
       // The status endpoint is how an operator or orchestrator confirms a worker
       // picked up the destination it was configured with. It reports the name and
