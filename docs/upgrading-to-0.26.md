@@ -120,6 +120,7 @@ which costs more warehouse compute.
 | A request to a server whose drain window after SIGTERM has passed (anything but `/health*` and `/metrics`, which still answer; a request over the rate limit gets its 429 first) | `503 {"message", "details"}`, no `reason` | `503` with `code: 503` and `reason: SERVER_DRAINING` beside the same fields | Retry on another replica; branch on the reason, not the message | #2557 |
 | A request over the opt-in per-client rate limit (`rateLimit`) | `429 {"code", "message"}` | Also `reason: RATE_LIMITED`. `/api/v0/status` is no longer limited, as `/health*` and `/metrics` never were | Nothing | #2557 |
 | A request refused `503 ADMISSION_REFUSED` (memory back-pressure, the query or dry-run slots, live-reload connections) | `Retry-After: 5` | `Retry-After` a whole number of seconds from 5 to 10, so the callers one episode refused do not all come back at once | Honour the header rather than a fixed 5 s | #2557 |
+| An environment `PATCH` (a readme, a connection list or a storage-destination list) whose write to the store fails | `500` `connection_save`, after the environment in memory had changed, with some of its connection, destination or package rows possibly written | `500` `connection_save` with nothing changed, in the store or in memory, and a message that says so: the `PATCH` writes only what its body carried, in one transaction. A connection create, update or delete likewise writes only that connection's row, before memory changes, so a failed write answers `500` and changes nothing | Retry the request; nothing to reconcile after the failure | #2544 |
 
 ### Manifest binds (#2557, #2600)
 
@@ -270,6 +271,35 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | --- | --- | --- | --- | --- |
 | A standalone (`auto` mode) package with an `#(extract)` that builds in full on each run (any extract without `refresh="incremental"`, and since 0.25.1 every chained one), such as one on `materialization.schedule` | Every generation table, with its snapshots, kept until the version is archived or deleted; an unversioned package's never | Once a run commits and binds, each extract keeps its bound generation and the one before it. Older generation tables of the same serving line are dropped and their snapshots expired, unless a committed run off that serving line (another version's own, or an orchestrated run), an active run, a loaded copy or a registered manifest names them; an older run on the same line does not keep its generation. An incremental extract's old table goes too, once a full rebuild has superseded its chain. A host-owned version, and a slot bound to a host manifest, are unchanged: their superseded generations are logged for the host to drop | Roll back by deleting only the newest run: deleting more names a generation that may be gone, and a loaded copy keeps serving the newer one it served last until the next run builds again. When a run reclaims a generation (one superseded longer ago than the longest query timeout, at least an hour), expect `publisher_materialization_drop_tables_total{tier="extract",occasion="reclaim"}` (one per table) and the `Reclaimed a superseded extract generation` log line (one per generation); a run with nothing past that delay emits neither. A `Could not expire dropped extract generations' snapshots` warning means those snapshots stay until expired in the catalog. Run the storage file cleanup to free the files ([docs/extracts.md](extracts.md#manifest-entries)) | #2604 |
 
+### Store migrations (#2544)
+
+| Migration | What it does | Back to 0.25.x | PR |
+| --- | --- | --- | --- |
+| `0023_revisions` | Adds a nullable `revision` column (default 1) to `environments`, `packages`, `connections`, `storage_destinations`, `versions` and `materializations`; each update of a row moves it by one, for the v1 API's `ETag` and `If-Match` | `compatibleWithPrior: true`: 0.25.x opens the store and never reads the column | #2544 |
+| `0024_rows_without_api_json` | Clears the `metadata` column of `environments` and `packages`, a copy of the API's JSON that nothing reads, 0.25.x included. The column stays. `connections.config` is kept, since 0.25.x reads it | `compatibleWithPrior: true`: 0.25.x opens the store | #2544 |
+
+Both apply on the first boot of 0.26.0 with no action. Nothing in the v0 API reads or returns a
+`revision`, so no v0 request can be refused for a stale one; the check is there for the v1 API.
+[migrations.md](migrations.md) explains the ledger and the downgrade window.
+
+### Rollback to 0.25.x
+
+A `publisher.db` migrated by 0.26.0 opens on 0.25.5. This was checked by running both releases on
+one server root, over a store 0.26.0 created and over one 0.25.5 created and 0.26.0 then migrated:
+0.25.5 logs `publisher.db was migrated by a newer release ... opened as is`, naming `0023_revisions`
+and `0024_rows_without_api_json`, then serves. It lists every environment, package and connection,
+whether from the config or created over the API on 0.26.0, answers Malloy and SQL queries, and
+takes writes (a connection create and delete, an environment `PATCH`, a package add). 0.26.0 then
+opens the store again. Caveats:
+
+- **0.25.x does not move `revision`.** A row it updates keeps the revision 0.26.0 last gave it, and
+  a row it inserts reads as revision 1. Nothing in 0.26.0's v0 API reads revisions.
+- **0.25.x writes `metadata` back** on the environment and package rows it writes. 0.26.0 ignores
+  it.
+- **A Postgres store does not roll back.** `store.backend=postgres` is new in 0.26.0, and 0.25.x has
+  no such setting: it opens `publisher.db` under the server root and does not see the records kept
+  in Postgres. Roll back a Postgres-backed server only to 0.26.0 or later.
+
 ### Configuration and startup
 
 - **`rest.includeHiddenFilesAndSources`** (`PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES`,
@@ -359,3 +389,7 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 19. **Find hosts that store and echo manifest entries**, and make sure they keep unknown entry
     fields, `builtAddress` among them, as written, and never re-key an entry to another
     `sourceEntityId` ([section 2](#manifest-entries-builtaddress-2605), #2605).
+20. **If a tool outside Publisher reads `metadata` from the `environments` or `packages` table of
+    `publisher.db`**, copy it before upgrading: migration 0024 clears it. A store 0.26.0 migrated
+    still opens on 0.25.x, but a server whose records moved to Postgres (`store.backend=postgres`)
+    rolls back only to 0.26.0 or later ([section 3](#rollback-to-025x), #2544).
