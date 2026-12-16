@@ -122,13 +122,50 @@ describe("a versioned package's PATCH racing a move of latest", () => {
          },
       );
 
+      // The move's attempt at the package lock, and its registry write.
+      let moveStarted = false;
+      let attempted!: () => void;
+      const moveAttemptedLock = new Promise<void>((r) => (attempted = r));
+      const realLock = env.withPackageLock.bind(env);
+      spyOn(env, "withPackageLock").mockImplementation((name, fn) => {
+         if (moveStarted && name === PKG) attempted();
+         return realLock(name, fn);
+      });
+      let wroteLatest = false;
+      const registry = (
+         versions as unknown as {
+            registry: { setLatestVersion: (...a: unknown[]) => unknown };
+         }
+      ).registry;
+      const realSetLatest = registry.setLatestVersion.bind(registry);
+      spyOn(registry, "setLatestVersion").mockImplementation(
+         async (...args: unknown[]) => {
+            wroteLatest = true;
+            return realSetLatest(...args);
+         },
+      );
+
       const patch = controller.updatePackage(ENV_NAME, PKG, {
          manifestLocation: manifest,
       });
       await atPause;
-      const moved = versions.setLatest(PKG, "2.0.0");
-      await new Promise((r) => setTimeout(r, 50));
-      resume();
+      let moved: Promise<unknown> | undefined;
+      try {
+         moveStarted = true;
+         moved = versions.setLatest(PKG, "2.0.0");
+         // The move reaches the package lock the paused PATCH holds, and
+         // waits there: it does not write latest until the PATCH binds.
+         await Promise.race([
+            moveAttemptedLock,
+            moved.then(() => {
+               throw new Error("the move settled without the package lock");
+            }),
+         ]);
+         await new Promise((r) => setTimeout(r, 20));
+         expect(wroteLatest).toBe(false);
+      } finally {
+         resume();
+      }
       await patch;
       await moved;
 
