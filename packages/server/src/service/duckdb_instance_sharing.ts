@@ -54,6 +54,7 @@ import {
 import {
    ConnectionSetupCrashedError,
    DUCKDB_DRAIN_OVERDUE_MESSAGE,
+   DUCKDB_DELETED_FILE_UNMOVED_MESSAGE,
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
 } from "../errors";
@@ -278,6 +279,19 @@ const secretDirectoryOf = new WeakMap<object, string>();
 const retiredInstances = new WeakSet<DuckDBActiveInstance>();
 /** A deleted connection's file not yet moved aside (it was open where an open file cannot be renamed, as on Windows): any open of the path moves it first, or is refused. */
 const pendingMoves = new Map<string, () => Promise<void>>();
+/** How many opens each pending move has failed for (see DELETED_FILE_MOVE_ATTEMPTS). */
+const failedMoves = new WeakMap<() => Promise<void>, number>();
+/**
+ * The opens a deleted connection's file may fail to move for with the
+ * retryable refusal. A move that fails this often is not a file still
+ * closing (the reopen waits for the retired instance first) but one that
+ * cannot be moved, so the opens after it are refused for what it is: the
+ * file must be removed, or the server restarted, which moves it at startup.
+ * Every open still tries the move, so one that comes free is taken.
+ */
+const DELETED_FILE_MOVE_ATTEMPTS = 3;
+/** Wrappers refused because a deleted file could not be moved: replaced on the next lookup, so it tries the move again. */
+const refusedUnmoved = new WeakSet<object>();
 /** Dead instances by file, with the scope that held them: a file reopens only after its dead instance closes, never a second open of it. */
 const deadFiles = new Map<string, OpenFile>();
 /** The share key each no-file instance was opened under: its connection's identity once the instance is gone. */
@@ -403,7 +417,7 @@ export async function heldDownRefusal(
       : undefined;
 }
 
-/** Whether a cached wrapper must be replaced: its instance died, it was refused as draining, or it was held down for a drain that has since ended. An abandoned file's wrapper stays, refused. */
+/** Whether a cached wrapper must be replaced: its instance died, it was refused as draining or for a deleted file it could not move aside (the next lookup tries again), or it was held down for a drain that has since ended. An abandoned file's wrapper stays, refused. */
 export function mustEvictDuckDBConnection(
    connection: DuckDBConnection,
 ): boolean {
@@ -411,6 +425,7 @@ export function mustEvictDuckDBConnection(
    return (
       isInvalidatedDuckDBConnection(connection) ||
       refusedWhileDraining(connection) ||
+      refusedUnmoved.has(connection) ||
       (overdueOn !== undefined && closedAfterOverdue.has(overdueOn))
    );
 }
@@ -861,8 +876,21 @@ export function installDuckDBInstanceSharing(): void {
                }
                return proto.init.call(this);
             },
-            () => {
-               this.setupError = new DuckDBInstanceReplacingError();
+            (error: unknown) => {
+               const failures = (failedMoves.get(moveAside) ?? 0) + 1;
+               failedMoves.set(moveAside, failures);
+               if (failures < DELETED_FILE_MOVE_ATTEMPTS) {
+                  this.setupError = new DuckDBInstanceReplacingError();
+                  return;
+               }
+               logger.error(
+                  "A deleted connection's DuckDB file cannot be moved aside, so its path is not opened",
+                  { file, failures, errorCode: errorCodeOf(error) },
+               );
+               refusedUnmoved.add(this);
+               this.setupError = new DuckDBInstanceUnrecoverableError(
+                  DUCKDB_DELETED_FILE_UNMOVED_MESSAGE,
+               );
             },
          );
       }

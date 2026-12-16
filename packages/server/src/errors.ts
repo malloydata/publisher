@@ -1738,6 +1738,18 @@ export const DUCKDB_DRAIN_OVERDUE_MESSAGE =
    "This connection's DuckDB instance was invalidated by an internal " +
    "error and a call on it has not ended, so it is refused while that call runs; it is freed when the call ends and the instance closes, or by a server restart.";
 
+/**
+ * The fixed words of the refusal of an open of a path whose deleted
+ * connection's database could not be moved aside, after repeated attempts:
+ * opening the path would serve the deleted database. Read back like
+ * {@link DUCKDB_UNRECOVERABLE_MESSAGE}.
+ */
+export const DUCKDB_DELETED_FILE_UNMOVED_MESSAGE =
+   "This connection's DuckDB file still holds the database of a deleted " +
+   "connection of the same name, which could not be moved aside, so it is " +
+   "not opened. Remove the file (and its .wal) by hand, or restart the " +
+   "server, which moves it at startup.";
+
 /** The fixed words of {@link StoreUnrecoverableError}, which {@link duckDBRefusalOfMessage} reads back from text. */
 const STORE_UNRECOVERABLE_MESSAGE =
    "This server's own database could not be reopened after an internal error, so its liveness probe now fails. A supervised server restarts on its own; retry in a minute.";
@@ -3375,6 +3387,11 @@ export function duckDBRefusalOfMessage(
    }
    if (driverMessage.startsWith(DUCKDB_DRAIN_OVERDUE_MESSAGE)) {
       return new DuckDBInstanceUnrecoverableError(DUCKDB_DRAIN_OVERDUE_MESSAGE);
+   }
+   if (driverMessage.startsWith(DUCKDB_DELETED_FILE_UNMOVED_MESSAGE)) {
+      return new DuckDBInstanceUnrecoverableError(
+         DUCKDB_DELETED_FILE_UNMOVED_MESSAGE,
+      );
    }
    if (driverMessage.startsWith(STORE_UNRECOVERABLE_MESSAGE)) {
       return new StoreUnrecoverableError();

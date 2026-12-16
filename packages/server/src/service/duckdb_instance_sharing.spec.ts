@@ -25,6 +25,7 @@ import {
    installDuckDBInstanceSharing,
    instanceKeyOf,
    isMotherDuckDatabasePath,
+   mustEvictDuckDBConnection,
    openDuckDBFilesForTesting,
    retireDuckDBFile,
    serializeAttachRun,
@@ -37,6 +38,7 @@ import {
 import { attachmentDigest } from "./connection";
 import {
    ConnectionError,
+   DUCKDB_DELETED_FILE_UNMOVED_MESSAGE,
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
    ServiceUnavailableError,
@@ -2072,6 +2074,39 @@ describe("a deleted connection's file (retireDuckDBFile)", () => {
       } finally {
          setDuckDBLockedReopenWaitMsForTesting(undefined);
       }
+   });
+
+   it("refuses an open for what it is once the deleted file's move has failed repeatedly, and opens once it moves", async () => {
+      const file = path.join(dir, "retired-unmovable.duckdb");
+      let movable = false;
+      await retireDuckDBFile(file, async () => {
+         if (!movable) throw new Error("EPERM: operation not permitted");
+      });
+      const attempt = () =>
+         withDuckDBIsolationScope(
+            { owner: "environment", root: dir, kind: "duckdb" },
+            () => open({ databasePath: file }),
+         );
+      const refusals: unknown[] = [];
+      let last: DuckDBConnection | undefined;
+      for (let i = 0; i < 3; i++) {
+         last = attempt();
+         refusals.push(
+            await last.runSQL("SELECT 1").catch((error: unknown) => error),
+         );
+      }
+      expect(refusals[0]).toBeInstanceOf(DuckDBInstanceReplacingError);
+      expect(refusals[1]).toBeInstanceOf(DuckDBInstanceReplacingError);
+      expect(refusals[2]).toBeInstanceOf(DuckDBInstanceUnrecoverableError);
+      expect((refusals[2] as Error).message).toBe(
+         DUCKDB_DELETED_FILE_UNMOVED_MESSAGE,
+      );
+      // Replaced on the next lookup, which tries the move again.
+      expect(mustEvictDuckDBConnection(last!)).toBe(true);
+
+      movable = true;
+      const rows = await attempt().runSQL("SELECT 1 AS n");
+      expect(rows.rows).toEqual([{ n: 1 }]);
    });
 
    it("retires nothing when the instance holding the file serves another connection", async () => {
