@@ -792,6 +792,39 @@ describe("moving latest", () => {
       ]);
    });
 
+   it("reports the copy that serves when it moves, not one a re-check replaced while it waited", async () => {
+      const h = host();
+      const svc = new VersionService<Loaded>(
+         repo,
+         ENV_ID,
+         new VersionStore(envPath),
+         h,
+      );
+      await publish(svc, "1.0.0");
+      await publish(svc, "2.0.0");
+      const replacement: Loaded = { versionId: "1.0.0", manifest: "swapped" };
+      const reported: Loaded[] = [];
+      h.onVersionLoaded = (_pkg, loaded, isLatest) => {
+         if (isLatest) reported.push(loaded);
+      };
+      // A re-check holding the package lock swaps a fresh copy in before
+      // the move gets the lock.
+      const lock = h.withPackageLock;
+      let swap = true;
+      h.withPackageLock = (packageName, fn) => {
+         if (swap) {
+            swap = false;
+            svc.cache.evict(PKG, "1.0.0");
+            svc.cache.put(PKG, "1.0.0", replacement);
+         }
+         return lock(packageName, fn);
+      };
+
+      await svc.setLatest(PKG, "1.0.0");
+      expect(reported).toHaveLength(1);
+      expect(reported[0]).toBe(replacement);
+   });
+
    it("leaves latest where it was when the target cannot load", async () => {
       const svc = service();
       await publish(svc, "1.0.0");

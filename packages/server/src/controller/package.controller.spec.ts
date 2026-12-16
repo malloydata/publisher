@@ -941,6 +941,7 @@ describe("PackageController.reloadPackage", () => {
          getEnvironment: sinon.stub().resolves({
             getVersionService: () => null,
             peekPackage: () => cached,
+            packageDeletionCount: () => 3,
             getPackage,
             installPackage,
          }),
@@ -969,6 +970,7 @@ describe("PackageController.reloadPackage", () => {
       expect(installPackage.firstCall.args[2]).toEqual({
          update: { location },
          reload: true,
+         deletionsWhenRead: 3,
       });
    });
 });
@@ -1116,6 +1118,8 @@ describe("PackageController.updatePackage on a versioned package", () => {
             describePackage: sinon
                .stub()
                .resolves({ name: "pkg", versionId: "2.0.0" }),
+            withPackageLock: async (_n: string, fn: () => Promise<unknown>) =>
+               fn(),
          }),
       });
       return {

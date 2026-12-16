@@ -77,6 +77,9 @@ import { quotedIdentifier, quotedPath, stringLiteral } from "./malloy_text";
 import { INCREMENTAL_NO_MERGE_KEY_CODE } from "./materialization/plan/incremental_policy";
 import { PACKAGE_SANDBOX_CONNECTION } from "./connection_config";
 import {
+   catalogConnection,
+   inheritConnectionConfigs,
+   isExtractBound,
    managedSchemas,
    managedSchemasOf,
    publisherSchemasOf,
@@ -4893,7 +4896,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    ): Promise<TargetContainerReadings> {
       return readTargetContainers({
          containers,
-         connection: (name) => this.getMalloyConnection(name),
+         connection: (name) =>
+            catalogConnection(this.getMalloyConnection(name)),
       });
    }
 
@@ -4902,12 +4906,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       tables: UpstreamTable[],
       use: "load" | "run",
    ): Promise<UpstreamSchemaReadings> {
-      const connection = (name: string) => this.getMalloyConnection(name);
+      // Publisher's own catalog reads, on the connection the tables are
+      // built and read on (see catalogConnection).
+      const connection = (name: string) =>
+         catalogConnection(this.getMalloyConnection(name));
+      const extractBound = async (name: string) =>
+         isExtractBound(await this.getMalloyConnection(name));
       if (use === "load") {
          return readUpstreamSchemas({
             tables,
             connection,
             refresh: this.refreshesUpstreamSchemas,
+            extractBound,
          });
       }
       // A run addresses each source as the plan in force does: its load's
@@ -4919,6 +4929,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
               tables: unknown,
               connection,
               refresh: false,
+              extractBound,
            })
          : {};
       return Object.fromEntries(
@@ -6961,6 +6972,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
       // Its environment's connections: those that may share a digest.
       inheritDigestConnections(malloyConfig, getEnvironmentMalloyConfig);
+      inheritConnectionConfigs(malloyConfig, getEnvironmentMalloyConfig);
       // And the environment's session-cap findings (sessions-cap-too-small).
       inheritSessionCapConnections(malloyConfig, getEnvironmentMalloyConfig);
       malloyConfig.wrapConnections(() => {

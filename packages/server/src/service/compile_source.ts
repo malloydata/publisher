@@ -2064,8 +2064,10 @@ async function loadPackageInWorker(ctx: CompileContext) {
          defaultConnectionName: "duckdb",
          buildManifest: ctx.boundManifestEntries,
          collectProblems: true,
-         // The load's materialization verdict is read off this plan.
+         // The load's materialization verdict is read off this plan, with
+         // its `#(index)` freshness checks.
          computeBuildPlan: true,
+         withIndexFreshness: true,
          ...(ctx.pkg.getVersionId() !== undefined
             ? { publishedVersion: true }
             : {}),

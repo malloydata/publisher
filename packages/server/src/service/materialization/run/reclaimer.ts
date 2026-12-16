@@ -323,6 +323,51 @@ export function supersededGraceFrom(timeouts: {
 /** The least a superseded generation stays (see {@link supersededGraceFrom}). */
 export const SUPERSEDED_GRACE_FLOOR_MS = 60 * 60 * 1000;
 
+/**
+ * Every unarchived registered manifest's location, by its holder's label.
+ * Throws for a holder whose location cannot be told (a publisher.json that
+ * could not be read).
+ */
+function unarchivedLocations(
+   listed: readonly RegisteredManifest[],
+): Map<string, string> {
+   const locations = new Map<string, string>();
+   for (const m of listed) {
+      const label = manifestLabel(m);
+      if (m.unreadable) throw new Error(`${label}: ${m.unreadable}`);
+      if (m.archived) continue;
+      locations.set(m.manifestLocation, label);
+   }
+   return locations;
+}
+
+/**
+ * The extract generations `line`'s runs name that are not among `expired`:
+ * the ones the line keeps, whose snapshots stay. Indexed once by table, so
+ * the history is scanned in one pass.
+ */
+function lineEntriesKept(
+   line: readonly Materialization[],
+   expired: readonly ManifestEntry[],
+): ManifestEntry[] {
+   const expiredGenerations = new Map<string, Set<number | undefined>>();
+   for (const d of expired) {
+      const key = recordedTableKey(d);
+      const gens = expiredGenerations.get(key) ?? new Set();
+      gens.add(entryGeneration(d));
+      expiredGenerations.set(key, gens);
+   }
+   return line.flatMap((m) =>
+      Object.values(m.manifest?.entries ?? {}).filter(
+         (e) =>
+            isExtractGeneration(e) &&
+            !expiredGenerations
+               .get(recordedTableKey(e))
+               ?.has(entryGeneration(e)),
+      ),
+   );
+}
+
 /** Whether two maps hold the same keys. */
 function sameKeys(a: Map<string, unknown>, b: Map<string, unknown>): boolean {
    return a.size === b.size && [...a.keys()].every((k) => b.has(k));
@@ -332,14 +377,16 @@ function sameKeys(a: Map<string, unknown>, b: Map<string, unknown>): boolean {
  * The generation tables among `tables` (each a list of the generations on
  * one table) still in their destinations, by {@link recordedTableKey} of
  * each list's first entry: one read-only listing per destination, so a
- * reclaim never drops, or logs as reclaimed, a table already gone. A
+ * reclaim never drops, or logs as reclaimed, a table already gone, with the
+ * destinations that were listed (`listed`). A
  * destination that cannot be listed, or is no longer configured, holds none.
  */
 async function presentGenerationTables(
    environment: BuildEnvironment,
    tables: readonly (readonly ManifestEntry[])[],
-): Promise<Set<string>> {
+): Promise<{ present: Set<string>; listed: Set<string> }> {
    const present = new Set<string>();
+   const listed = new Set<string>();
    const byDestination = new Map<string, ManifestEntry[]>();
    for (const [first] of tables) {
       const destination = entryDestination(first);
@@ -355,7 +402,7 @@ async function presentGenerationTables(
       );
       if (!destinationConnection) continue;
       try {
-         const listed = new Set(
+         const tablesThere = new Set(
             (
                await listStorageTables({
                   destinationName,
@@ -365,8 +412,9 @@ async function presentGenerationTables(
                })
             ).map((t) => t.toLowerCase()),
          );
+         listed.add(destinationName);
          for (const e of entries) {
-            if (listed.has(leafKey(e.physicalTableName))) {
+            if (tablesThere.has(leafKey(e.physicalTableName))) {
                present.add(recordedTableKey(e));
             }
          }
@@ -377,7 +425,7 @@ async function presentGenerationTables(
          );
       }
    }
-   return present;
+   return { present, listed };
 }
 
 /**
@@ -2149,6 +2197,12 @@ export class Reclaimer {
          before.read
             .map((r) => r.holder)
             .find((m) => !listed.has(manifestKey(m)));
+      // Whether a holder is loaded is taken from this listing, made under
+      // the locks, not from the read before them: a load or an unload in
+      // between would otherwise report it wrongly in `heldBy.loaded`.
+      const listedNow = new Map(now.map((m) => [manifestKey(m), m]));
+      const current = (m: RegisteredManifest) =>
+         listedNow.get(manifestKey(m)) ?? m;
       if (moved) {
          throw refuse(
             `the manifest of ${manifestLabel(moved)} changed while the drop ` +
@@ -2157,8 +2211,9 @@ export class Reclaimer {
             moved,
          );
       }
-      for (const { holder, entries } of before.read) {
+      for (const { holder: read, entries } of before.read) {
          if (!entries?.some((e) => namesAtSite(site, e))) continue;
+         const holder = current(read);
          // An archived version's manifest still holds a connection's table
          // (archivedRunsHold), so archiving clears only a destination's.
          const fix =
@@ -2174,7 +2229,11 @@ export class Reclaimer {
             holder,
          );
       }
-      const unread = before.read.find((r) => r.error !== undefined);
+      const unreadRead = before.read.find((r) => r.error !== undefined);
+      const unread = unreadRead && {
+         ...unreadRead,
+         holder: current(unreadRead.holder),
+      };
       if (unread?.permanent) {
          // Not there, or not a manifest: a retry fails the same way.
          const fix =
@@ -2222,6 +2281,12 @@ export class Reclaimer {
          references?: (other: Materialization) => boolean;
          writer?: string;
          inFlight?: readonly string[];
+         /**
+          * The tables the registered manifests name, as the occasion already
+          * read them: not read again (see
+          * {@link reclaimSupersededGenerations}).
+          */
+         registered?: { names: readonly string[] };
       },
    ): Promise<
       { keep: Set<string>; boundOnly: Set<string> } | { unknownCopy: string }
@@ -2249,7 +2314,9 @@ export class Reclaimer {
       // not: what its next load or rebind binds (a caller drop's guard 4,
       // here for every reclaim). One that cannot be listed or read drops
       // nothing.
-      const registered = await this.registeredManifestTables(environment);
+      const registered =
+         options.registered ??
+         (await this.registeredManifestTables(environment));
       if ("unreadable" in registered) {
          return { unknownCopy: registered.unreadable };
       }
@@ -2968,7 +3035,7 @@ export class Reclaimer {
                   runId,
                   reader,
                   now,
-                  named.entries,
+                  named,
                );
             },
          );
@@ -3018,6 +3085,10 @@ export class Reclaimer {
          line.map((m) => ({
             id: m.id,
             committedAt: committedAt(m),
+            // The run being reclaimed for is bound (the caller checked);
+            // any other started an older generation's grace only if its
+            // package bound it.
+            bound: m.id === runId || m.metadata?.autoLoad === "loaded",
             entries: Object.values(m.manifest?.entries ?? {}),
          })),
          runId,
@@ -3039,12 +3110,13 @@ export class Reclaimer {
          line: Materialization[];
          superseded: ManifestEntry[][];
       },
-      named: readonly ManifestEntry[],
+      named: { entries: readonly ManifestEntry[]; names: readonly string[] },
    ): Promise<void> {
       const { runs, line, superseded } = decided;
       const lineIds = new Set(line.map((m) => m.id));
       const kept = await this.keepSet(environment, environmentId, runs, {
          references: (other) => !lineIds.has(other.id),
+         registered: { names: named.names },
       });
       if ("unknownCopy" in kept) {
          logger.warn(
@@ -3054,15 +3126,42 @@ export class Reclaimer {
          return;
       }
       const stillReferenced = kept.keep;
-      for (const e of named) {
+      for (const e of named.entries) {
          stillReferenced.add(referencedTableKey(e));
          stillReferenced.add(leafReferenceKey(e.physicalTableName));
       }
-      const present = await presentGenerationTables(environment, superseded);
+      const { present, listed } = await presentGenerationTables(
+         environment,
+         superseded,
+      );
       const candidates = superseded.filter((t) =>
          present.has(recordedTableKey(t[0])),
       );
-      if (candidates.length === 0) return;
+      // Superseded tables a listed destination no longer holds: dropped by
+      // an earlier reclaim whose snapshot expiry may have failed after the
+      // drop. Their snapshots are expired again (expiry skips any already
+      // gone), so a failed expiry is retried by the next reclaim rather
+      // than left until someone expires them in the catalog.
+      const gone = superseded
+         .filter(
+            (t) =>
+               !present.has(recordedTableKey(t[0])) &&
+               listed.has(entryDestination(t[0]) ?? "") &&
+               !stillReferenced.has(referencedTableKey(t[0])) &&
+               !stillReferenced.has(leafReferenceKey(t[0].physicalTableName)),
+         )
+         .flat();
+      if (candidates.length === 0) {
+         if (gone.length > 0) {
+            await expireDroppedGenerations(
+               environment,
+               gone,
+               runs.filter((other) => !lineIds.has(other.id)),
+               [...named.entries, ...lineEntriesKept(line, gone)],
+            );
+         }
+         return;
+      }
       const connectionFor = await this.connectionResolverFor(
          environment,
          packageName,
@@ -3100,28 +3199,12 @@ export class Reclaimer {
       }
       // Every snapshot something still names stays: a run off the line's, a
       // registered manifest's, and each generation the line keeps.
-      // Indexed once by table, so the history is scanned in one pass.
-      const droppedGenerations = new Map<string, Set<number | undefined>>();
-      for (const d of dropped) {
-         const key = recordedTableKey(d);
-         const gens = droppedGenerations.get(key) ?? new Set();
-         gens.add(entryGeneration(d));
-         droppedGenerations.set(key, gens);
-      }
-      const lineKept = line.flatMap((m) =>
-         Object.values(m.manifest?.entries ?? {}).filter(
-            (e) =>
-               isExtractGeneration(e) &&
-               !droppedGenerations
-                  .get(recordedTableKey(e))
-                  ?.has(entryGeneration(e)),
-         ),
-      );
+      const expired = [...dropped, ...gone];
       await expireDroppedGenerations(
          environment,
-         dropped,
+         expired,
          runs.filter((other) => !lineIds.has(other.id)),
-         [...named, ...lineKept],
+         [...named.entries, ...lineEntriesKept(line, expired)],
       );
    }
 
@@ -3153,54 +3236,73 @@ export class Reclaimer {
    private async registeredManifestLocations(
       environment: MaterializationEnvironment,
    ): Promise<Map<string, string>> {
-      const locations = new Map<string, string>();
-      for (const m of await environment.registeredManifests()) {
-         const label =
-            m.versionId !== undefined
-               ? `version ${m.versionId} of package '${m.packageName}'`
-               : `package '${m.packageName}'`;
-         if (m.unreadable) throw new Error(`${label}: ${m.unreadable}`);
-         if (m.archived) continue;
-         locations.set(m.manifestLocation, label);
-      }
-      return locations;
+      return unarchivedLocations(await environment.registeredManifests());
    }
 
    /**
-    * The storage-destination entries (extract generations) of every
-    * unarchived registered manifest ({@link registeredManifestLocations}),
-    * with the locations read. `unreadable` names the first that could not
-    * be read, or the registry that could not be listed.
+    * What every registered manifest of the environment names, read once for
+    * a superseded-generation reclaim, before its run lock: the
+    * storage-destination entries (extract generations, for the snapshots
+    * they keep), every table name (for {@link keepSet}, which then reads
+    * none again under the lock), and the unarchived locations
+    * ({@link registeredManifestLocations}), which the lock compares against
+    * a fresh listing. Archived versions' manifests are read too, as the
+    * keep-set reads them. A location that holds no usable manifest
+    * ({@link ManifestUnusableError}: none there, or not a manifest) names
+    * nothing, as the keep-set has it; any other failed read, or a registry
+    * that cannot be listed, is `unreadable`, and the reclaim drops nothing.
     */
    private async registeredManifestEntries(
       environment: MaterializationEnvironment,
    ): Promise<
-      | { entries: ManifestEntry[]; locations: Map<string, string> }
+      | {
+           entries: ManifestEntry[];
+           names: string[];
+           locations: Map<string, string>;
+        }
       | { unreadable: string; error?: unknown }
    > {
+      let listed: RegisteredManifest[];
       let locations: Map<string, string>;
       try {
-         locations = await this.registeredManifestLocations(environment);
+         listed = await environment.registeredManifests();
+         locations = unarchivedLocations(listed);
       } catch (error) {
          return { unreadable: "the registered manifests", error };
       }
-      if (locations.size === 0) return { entries: [], locations };
+      const all = new Map<string, string>();
+      for (const m of listed) {
+         if (!all.has(m.manifestLocation)) {
+            all.set(m.manifestLocation, manifestLabel(m));
+         }
+      }
       const entries: ManifestEntry[] = [];
+      const names: string[] = [];
+      if (all.size === 0) return { entries, names, locations };
       const results = await Promise.allSettled(
-         [...locations.keys()].map((location) =>
+         [...all.keys()].map((location) =>
             environment.readRegisteredManifest(location),
          ),
       );
       for (const [index, result] of results.entries()) {
          if (result.status === "rejected") {
+            // Nothing usable is there, so it binds nothing.
+            if (result.reason instanceof ManifestUnusableError) continue;
             return {
-               unreadable: [...locations.values()][index],
+               unreadable: [...all.values()][index],
                error: result.reason,
             };
          }
-         entries.push(...Object.values(result.value.extractEntries));
+         const { tableNameManifest, extractEntries } = result.value;
+         for (const e of Object.values(tableNameManifest)) {
+            names.push(e.tableName);
+         }
+         for (const e of Object.values(extractEntries)) {
+            entries.push(e);
+            names.push(e.physicalTableName);
+         }
       }
-      return { entries, locations };
+      return { entries, names, locations };
    }
 
    /**

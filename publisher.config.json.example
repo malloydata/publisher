@@ -149,6 +149,7 @@
       "location": null,
       "queryPrefix": null,
       "documentPrefix": null,
+      "timeoutMs": null,
       "apiKey": null,
       "model": null,
       "baseUrl": null,
