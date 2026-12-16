@@ -327,6 +327,8 @@ export interface MaterializationEnvironment {
     * last reload did not compile (a `stale: true` load error).
     */
    getRefusedReloads(): ReadonlyMap<string, unknown>;
+   /** The packages a build refuses up front (see Environment.getBuildRefusingReloads). */
+   getBuildRefusingReloads(): ReadonlySet<string>;
    /**
     * Re-derive the package's plan when a container it refused sources for
     * as `container_not_found` exists now (Environment.replanIfContainersAppeared).

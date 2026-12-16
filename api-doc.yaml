@@ -2225,7 +2225,9 @@ paths:
             nothing committed: a reloaded package keeps serving the model it
             served before. A reload that timed out while it
             recompiled reports
-            the package stale in `/status` `loadErrors`; one that timed out
+            the package stale in `/status` `loadErrors`, but refuses nothing
+            (a standalone build of the package still runs, unless an earlier
+            reload refused its files); one that timed out
             before (fetching from its location, waiting for the package's
             lock) reports nothing there. The message names the phase it was
             in. A client that disconnects from
@@ -2931,7 +2933,8 @@ paths:
             it was not loaded, or the copy a bind naming another contract
             location loads in place of the one served, each counted from that
             load's own start; or the recompile the manifest needed of the copy
-            served, counted from when a package-load worker takes its job. The
+            served, counted from when a package-load worker takes its job (or,
+            for a rebind that compiles nothing, from its own start). The
             manifest row and the contract location are put back, and a copy
             loaded before keeps serving.
           content:
@@ -13849,8 +13852,10 @@ components:
             package-load worker job stopped, a cancel sent to the database
             for each of its Postgres statements, which can fail to arrive; a
             GCS download is only no longer waited on, and a statement on a
-            database other than Postgres runs to its end) and nothing was committed: the package serves
-            what it served before. The message
+            database other than Postgres runs to its end) and nothing was committed, save what the
+            message names (a same-version publish's new manifest location, or the input contract a
+            published version's first load captured and stored before the deadline passed): the
+            package serves what it served before. The message
             names the phase the load was in and the setting, and ends
             `[package-load-timeout]`. Do not retry at once in a loop: the same
             load usually meets the same bound. A retry later can succeed when

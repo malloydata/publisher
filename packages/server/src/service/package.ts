@@ -145,6 +145,7 @@ import { isUnconditionalDenyAuthorize } from "./entities/access_gates";
 import { splitSourcePath } from "./entities/explore_walk";
 import { components } from "../api";
 import {
+   adoptOutcomeExtracts,
    getPackageLoadPool,
    type LoadPackageOutcome,
 } from "../package_load/package_load_pool";
@@ -2300,6 +2301,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // The bind that follows reports a failed read; this load serves live.
          database?.catch(() => undefined),
       ]);
+      // A first load's copy is its binder's only user: what it compiled
+      // under serves from now, and a cancelled load discards both.
+      adoptOutcomeExtracts(outcome);
       enterLoadPhase("checking the compiled package");
       assertOutcomeStagesAvailable(outcome);
       if (outcome.refused) {
@@ -5118,8 +5122,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // load (a bind before that load commits), whose deadline bounds it and
       // which commits it.
       const ownLoad = packageLoadSignal() === undefined;
-      return withPackageLoadDeadline(this.packageName, () =>
-         this.reloadAllModelsBounded(entries, options, ownLoad),
+      // A rebind that compiles nothing dispatches no worker job, so no
+      // worker would start its clock: it counts from its own start.
+      const rebindOnly =
+         options.ifChanged === true &&
+         this.isCompiledFor(Package.compileKeyOf(entries));
+      return withPackageLoadDeadline(
+         this.packageName,
+         () => this.reloadAllModelsBounded(entries, options, ownLoad),
+         rebindOnly ? { startedAt: performance.now() } : {},
       );
    }
 
@@ -5278,6 +5289,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // Nothing has changed yet: a cancelled reload stops here, and one that
       // passes installs.
       commit();
+      // The extract binding the new models compiled under serves with them,
+      // and only with them: a reload stopped before here, or one that binds
+      // over the models served (bindOverGatedModels), keeps the binding the
+      // served models were compiled under.
+      adoptOutcomeExtracts(outcome);
       this.models = nextModels;
       // A kept model was hydrated under the policy being replaced.
       this.modelPolicy.handOffTo(nextModelPolicy);
