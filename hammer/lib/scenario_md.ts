@@ -326,6 +326,8 @@ type Step =
      }
    | { kind: "stop" }
    | { kind: "store"; label: string; sql: string }
+   /** `## Rows <label>`: read the stopped store with SQL, compared to Expect:. */
+   | { kind: "rows"; label: string; sql: string; expect: Table }
    | { kind: "ledger"; expect?: Table; count?: number | "all" }
    | { kind: "move" }
    | {
@@ -1158,6 +1160,27 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                throw new Error(`## ${sec.header}: needs a \`\`\`sql block`);
             }
             steps.push({ kind: "store", label: arg.trim(), sql });
+            break;
+         }
+         case "rows": {
+            // A read of the stopped store, for what no route answers yet (a
+            // column the API does not carry). Read-only: a write belongs in
+            // `## Store`.
+            const sql = extractCode(sec.body, "sql");
+            if (!sql) {
+               throw new Error(`## ${sec.header}: needs a \`\`\`sql block`);
+            }
+            if (!/^\s*(select|with)\b/i.test(sql)) {
+               throw new Error(
+                  `## ${sec.header}: the sql must be a read (SELECT or WITH); a write is ## Store`,
+               );
+            }
+            steps.push({
+               kind: "rows",
+               label: arg.trim(),
+               sql,
+               expect: requireExpectTable(sec.body, sec.header),
+            });
             break;
          }
          case "ledger": {
@@ -3206,6 +3229,22 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                await withStore(ctx.storePathOf(activeName), (c) =>
                   c.run(step.sql),
                );
+               break;
+            }
+            case "rows": {
+               if (ctx.isRunning(activeName)) {
+                  throw new Error(
+                     `## Rows ${step.label}: the publisher is running and holds publisher.db; add ## Stop before it`,
+                  );
+               }
+               const rows = await withStore(
+                  ctx.storePathOf(activeName),
+                  async (c) =>
+                     (
+                        await c.runAndReadAll(step.sql)
+                     ).getRowObjectsJS() as Record<string, unknown>[],
+               );
+               compareRows(assert, `rows ${step.label}`, step.expect, rows);
                break;
             }
             case "ledger": {
