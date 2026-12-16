@@ -135,6 +135,25 @@ describe("a signed https manifest location", () => {
       expect(versionManifestRequest(plain)).toEqual({ location: plain });
    });
 
+   it("has no read when only the spelling normalizes, since no credential was removed", () => {
+      for (const [sent, kept] of [
+         [
+            "https://STORAGE.example.test/manifest.json",
+            "https://storage.example.test/manifest.json",
+         ],
+         [
+            "HTTPS://storage.example.test/manifest.json",
+            "https://storage.example.test/manifest.json",
+         ],
+         [
+            "https://storage.example.test:443/manifest.json",
+            "https://storage.example.test/manifest.json",
+         ],
+      ]) {
+         expect(versionManifestRequest(sent)).toEqual({ location: kept });
+      }
+   });
+
    it("is refused when it names no host", () => {
       expect(() => versionManifestRequest("https://")).toThrow(BadRequestError);
    });

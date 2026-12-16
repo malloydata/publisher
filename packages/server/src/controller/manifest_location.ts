@@ -63,7 +63,11 @@ export function versionManifestRequest(value: unknown): ManifestRequest {
    }
    const sent = value.replace(/^https:/i, "https:");
    const location = redactLocation(sent);
-   if (location === sent) return { location };
+   // Not `location !== sent`: normalizing the host's case strips no credential.
+   const url = sent.startsWith("https:") ? new URL(sent) : undefined;
+   if (!url || !(url.username || url.password || url.search || url.hash)) {
+      return { location };
+   }
    return {
       location,
       preread: {
