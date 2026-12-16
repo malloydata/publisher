@@ -8,17 +8,20 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# An intermediate over an inline extend is carried
+# An intermediate over a named extension is carried
 
-`hits is (daily extend { join_one: r is regions_kept … }) -> { … }` is the
-idiom for "join, then aggregate" in one declaration: the parenthesized source
-is never named, and the compiler embeds it in `hits`'s definition rather than
-giving it an identity. Both `daily` and `regions_kept` are stored, so `hits`
-reads only stored tables and `rollup`, stored over `hits`, is a chained build.
-The build must see through the parentheses — the base the inline source
-extends, and the join it declares — or `hits` is not carried, `rollup`'s model
-does not compile, and strict refuses a source whose every input is a stored
-table.
+`hits is daily_j -> { … }`, where `daily_j is daily extend { join_one: r is
+regions_kept … }`, is "join, then aggregate" over two stored sources. Both
+`daily` and `regions_kept` are stored, so `hits` reads only stored tables and
+`rollup`, stored over `hits`, is a chained build. The build must carry `hits`
+and the extension it reads — the base it extends, and the join it declares —
+or `rollup`'s model does not compile, and strict refuses a source whose every
+input is a stored table.
+
+The extension is named rather than written inline in `hits`'s statement
+(`(daily extend { … }) -> { … }`) because since 0.25.0 (#2395) a query that
+refines a `#@ persist` source inline is recomputed from the warehouse by design
+(docs/upgrading-to-0.25.md); only a named source reads `daily`'s table.
 
 ## Publisher
 
@@ -54,9 +57,11 @@ source: daily is orders -> {
 #@ persist name="iie_regions_t"
 source: regions_kept is regions -> { select: * }
 
-source: hits is (daily extend {
+source: daily_j is daily extend {
   join_one: r is regions_kept on region_id = r.region_id
-}) -> {
+}
+
+source: hits is daily_j -> {
   group_by: region is r.region
   aggregate: total is total.sum()
 }
@@ -117,12 +122,8 @@ Expect:
 
 ## Note (since=2026-12-12)
 
-> known-red since 93af227d7a (#2395, `#@ persist` on a source is a synonym of
-> `#(materialize)`), tracked by issue #2635. A `#@ persist` downstream that reads
-> its stored parent through a named, non-stored, query-shaped intermediate
-> (such as `mid is up -> { select: * }`) is recomputed from the warehouse instead of built
-> over the parent's table, and strict does not refuse it. The docs promise the
-> parent's table is read (materialization-migration.md "What builds the same";
-> materialization.md "Every build is strict"), so the checks here assert that
-> rule unchanged. Retire this tag when #2635 is fixed and the scenario reports
-> FIXED.
+> known-red, tracked by issue #2635: a build that reads its stored parent
+> through a named, non-stored intermediate (here `hits` over `daily_j`)
+> recomputes the parent from the warehouse instead of reading its table. The
+> checks assert the documented rule unchanged; retire this tag when #2635's fix
+> lands and the scenario reports FIXED.
