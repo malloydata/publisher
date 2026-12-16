@@ -499,99 +499,6 @@ source: \`gated-source\` is duckdb.table('customers') extend {
       expect(String(err!.message)).not.toContain("no_such_field");
    });
 
-   // DEPRECATED FEATURE COVERAGE — delete together with
-   // `.malloynb` notebooks (see RELEASE_NOTES deprecations).
-   describe("deprecated: .malloynb notebooks", () => {
-      it("gates a notebook cell that runs a NAMED QUERY targeting a gated source", async () => {
-         // `run: secret` has no `->`, so source resolution must come from the
-         // compiled query, not a text regex — otherwise the gate is bypassed.
-         await writeModel(
-            "rt_nb.malloynb",
-            `>>>malloy
-##! experimental.givens
-
-#(secure)
-given:
-  ROLE :: string
-
-#(authorize) 'analyst' = $ROLE
-source: gated is duckdb.table('customers') extend {
-  measure: c is count()
-}
-query: secret is gated -> { aggregate: c }
-
->>>malloy
-run: secret
-`,
-         );
-         // Cell 1 is `run: secret`, sent to the notebook's own path. The lock
-         // refuses a mismatched given.
-         await expect(
-            runGated("rt_nb.malloynb", "run: secret", { ROLE: "intern" }),
-         ).rejects.toBeInstanceOf(AccessDeniedError);
-         // ...and allowed when the gate passes.
-         const ok = await runGated("rt_nb.malloynb", "run: secret", {
-            ROLE: "analyst",
-         });
-         expect(ok.result).toBeDefined();
-      });
-
-      // Q21's third door, pinned deliberately. The guard covers REQUEST text; a
-      // notebook cell is PACKAGE content, compiled into the notebook's model.
-      // The bytes below are byte-for-byte the first attack shape in the describe
-      // above; written by the package author they are a curated extension, and
-      // a caller who runs `mine` on the notebook's path meets the author's gate.
-      // Do not "fix" this by extending the guard to notebook content: that would
-      // break authors declaring gates in notebooks.
-      it("does NOT reject an authorize annotation in a NOTEBOOK cell (author content, not request text)", async () => {
-         await writeModel(
-            "rt_nb_authorize.malloynb",
-            `>>>malloy
-${LOCKED_BASE}
->>>malloy
-#(authorize) 'analyst' = $ROLE
-source: mine is base_locked extend {
-  measure: cc is count()
-}
-run: mine -> { aggregate: cc }
-`,
-         );
-         const cell = "run: mine -> { aggregate: cc }";
-         // Not rejected as forged caller policy — the author's gate is honored, so
-         // it grants on the satisfying given...
-         const ok = await runGated("rt_nb_authorize.malloynb", cell, {
-            ROLE: "analyst",
-         });
-         expect(ok.result).toBeDefined();
-         // ...and still DENIES on a non-satisfying one. The cell's gate is
-         // really enforced, not merely tolerated — this is a gate, not a hole.
-         await expect(
-            runGated("rt_nb_authorize.malloynb", cell, { ROLE: "nobody" }),
-         ).rejects.toBeInstanceOf(AccessDeniedError);
-      });
-
-      it("does not gate a notebook cell whose run target merely JOINS a locked base", async () => {
-         // The notebook path uses the same entry-point rule as every other path:
-         // `secret_join`'s entry point is `joiner`, which is ungated.
-         await writeModel(
-            "rt_locked_join.malloynb",
-            `>>>malloy
-${LOCKED_BASE}
-query: secret_join is joiner -> { aggregate: c }
-
->>>malloy
-run: secret_join
-`,
-         );
-         const ok = await runGated(
-            "rt_locked_join.malloynb",
-            "run: secret_join",
-            {},
-         );
-         expect(ok.result).toBeDefined();
-      });
-   });
-
    const LOCKED_BASE = `##! experimental.givens
 
 #(secure)
@@ -3875,34 +3782,6 @@ source: dm_mixed is duckdb.table('customers') extend {
          const result = await runGated(
             "dm_gated.malloy",
             "run: dm_gated -> { aggregate: c }",
-            {},
-            undefined,
-            readBypassAuthorize({
-               headers: { [BYPASS_AUTHORIZE_HEADER]: BYPASS_SECRET },
-            }),
-         );
-         expect(countOf(result.compactResult)).toBe(2);
-      });
-
-      // A `.malloynb` cell runs as a query on the notebook's path, so the
-      // header reaches it as it reaches any query. The removed cell route
-      // accepted no bypass.
-      it("honours the bypass on a .malloynb cell sent to the notebook's path", async () => {
-         await writeModel(
-            "dm_gated_nb.malloynb",
-            `>>>malloy
-${GATED}
->>>malloy
-run: dm_gated -> { aggregate: c }
-`,
-         );
-         const cell = "run: dm_gated -> { aggregate: c }";
-         await expect(
-            runGated("dm_gated_nb.malloynb", cell, {}),
-         ).rejects.toThrow();
-         const result = await runGated(
-            "dm_gated_nb.malloynb",
-            cell,
             {},
             undefined,
             readBypassAuthorize({

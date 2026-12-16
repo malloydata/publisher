@@ -101,7 +101,6 @@ async function buildModel(opts?: {
       packageName: "pkg",
       modelPath: entry,
       dataStyles: {},
-      modelType: "model",
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       modelMaterializer: mm as any,
       modelDef,

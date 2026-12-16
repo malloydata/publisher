@@ -190,7 +190,6 @@ describe("the prefix shared with the control plane", () => {
 
    it("the file segment is the author's base name", () => {
       expect(fileSegment("models/sales/orders.malloy")).toBe("orders");
-      expect(fileSegment("orders.malloynb")).toBe("orders");
       expect(fileSegment("models/orders.malloy.persist-view.malloy")).toBe(
          "orders",
       );

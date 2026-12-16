@@ -2264,9 +2264,6 @@ export class ExtractBoundConnection implements Connection {
                   : {}),
                queryName: target.declaration.queryName,
                generated: !!target.declaration.generatedFrom,
-               ...(target.declaration.gateReadersUnreadable
-                  ? { gateReadersUnreadable: true }
-                  : {}),
                ...(target.declaration.decisionDigest !== undefined
                   ? { decisionDigest: target.declaration.decisionDigest }
                   : {}),
@@ -4349,7 +4346,6 @@ export class ExtractBinder {
       d: ExtractDeclaration,
       asWritten: Map<string, Promise<unknown>>,
    ): Promise<readonly string[] | "unreadable"> {
-      if (d.gateReadersUnreadable) return "unreadable";
       const names = new Set(d.gateReads ?? []);
       for (const reader of d.gateReaders ?? []) {
          if (reader.kind === "query") {

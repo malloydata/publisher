@@ -253,7 +253,6 @@ const KEPT_PARSES: Record<string, number> = {
    "service/annotation_placement.ts": 2,
    "service/dbmeta_note.ts": 1,
    "service/index_note.ts": 1,
-   "service/rollup_note.ts": 1,
    "retrieval/model/package_entities.ts": 1,
    // Statements as written (a quoted value, a deletion), which the parsed
    // tag loses.
@@ -263,7 +262,7 @@ const KEPT_PARSES: Record<string, number> = {
    // its groups read through `routeGroup`.
    "service/entities/field_helpers.ts": 1,
    "service/given.ts": 1,
-   "service/model.ts": 3,
+   "service/model.ts": 1,
    "service/notebook_lint.ts": 3,
    "service/report.ts": 1,
    "service/report_manifest.ts": 9,

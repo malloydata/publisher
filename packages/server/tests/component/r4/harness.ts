@@ -1010,7 +1010,6 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
       packageName: "r4",
       modelPath: entry,
       dataStyles: {},
-      modelType: "model",
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       modelMaterializer: materializer as any,
       modelDef,

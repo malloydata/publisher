@@ -90,14 +90,6 @@ describe("service/package", () => {
                   getCompilationError: () => undefined,
                } as unknown as Model,
             ],
-            [
-               "model2.malloynb",
-               {
-                  getPath: () => "model2.malloynb",
-                  getGivens: () => [],
-                  getCompilationError: () => undefined,
-               } as unknown as Model,
-            ],
          ]),
       );
 
@@ -151,7 +143,6 @@ describe("service/package", () => {
          const placeholder = Model.fromCompilationError(
             "testPackage",
             "m.malloy",
-            "model",
             new Error("does not compile"),
             { policy: ModelPolicy.standalone() },
          );
@@ -490,25 +481,7 @@ describe("service/package", () => {
                      "model1.malloy",
                      {
                         getPath: () => "model1.malloy",
-                        getType: () => "model",
                         getModel: () => "foo",
-                        getGivens: () => [],
-                        getCompilationError: () => undefined,
-                     } as unknown as Model,
-                  ],
-                  [
-                     "model2.malloynb",
-                     {
-                        getPath: () => "model2.malloynb",
-                        getNotebookError: () => {
-                           return {
-                              message: "This is the error",
-                           };
-                        },
-                        // A notebook that failed to compile has no annotations
-                        // and no cells, so it resolves no title or description
-                        // and lists as its path.
-                        getNotebookListing: () => ({}),
                         getGivens: () => [],
                         getCompilationError: () => undefined,
                      } as unknown as Model,
@@ -879,7 +852,7 @@ describe("service/package", () => {
             getPath: () => modelPath,
             getGivens: () => givens,
             getCompilationError: () => compilationError,
-            isNotebook: () => modelPath.endsWith(".malloynb"),
+            isNotebook: () => false,
             getNotebookListing: () => ({}),
             hasEmptyDiscoverySurface: () => false,
             getDeclaredQueryMetadata: () => [],
@@ -924,13 +897,13 @@ describe("service/package", () => {
          expect(pkg.getPackageMetadata().secureGivens).toEqual([]);
       });
 
-      it("is absent when any model or notebook failed to compile", () => {
+      it("is absent when any model failed to compile", () => {
          const pkg = pkgWith(
             new Map([
                ["a.malloy", stubModel("a.malloy", [roles])],
                [
-                  "nb.malloynb",
-                  stubModel("nb.malloynb", [], new Error("does not compile")),
+                  "b.malloy",
+                  stubModel("b.malloy", [], new Error("does not compile")),
                ],
             ]),
          );

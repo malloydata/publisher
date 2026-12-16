@@ -63,35 +63,26 @@ describe("summarizeSecureGivens", () => {
       ]);
    });
 
-   it("counts notebooks like models, and keeps hidden and nested files", () => {
+   it("keeps hidden and nested files", () => {
       expect(
          summarizeSecureGivens([
-            model("nb.malloynb", [secure("ROLES", "string[]")]),
-            model("only_nb.malloynb", [secure("NB_ONLY", "number")]),
             model(".hidden.malloy", [secure("ROLES", "string[]")]),
             model("sub/dir/m.malloy", [secure("ROLES", "string[]")]),
          ]),
       ).toEqual([
-         { name: "NB_ONLY", type: "number", modelPaths: ["only_nb.malloynb"] },
          {
             name: "ROLES",
             type: "string[]",
-            modelPaths: [".hidden.malloy", "nb.malloynb", "sub/dir/m.malloy"],
+            modelPaths: [".hidden.malloy", "sub/dir/m.malloy"],
          },
       ]);
    });
 
-   it("is undefined, not partial, when any model or notebook did not compile", () => {
+   it("is undefined, not partial, when any model did not compile", () => {
       expect(
          summarizeSecureGivens([
             model("ok.malloy", [secure("ROLES", "string[]")]),
             model("broken.malloy", [], false),
-         ]),
-      ).toBeUndefined();
-      expect(
-         summarizeSecureGivens([
-            model("ok.malloy", []),
-            model("broken.malloynb", [], false),
          ]),
       ).toBeUndefined();
    });

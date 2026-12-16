@@ -193,9 +193,7 @@ async function collectPackageParts(
    // One compile of each cross-file parent's file for the whole plan.
    const crossFileCompanions = newCrossFileCompanions();
    for (const modelPath of pkg.getModelPaths()) {
-      // Only `.malloy` models declare persist sources. A `.malloynb` notebook
-      // parses as a flat model and throws on its `>>>` cell delimiter, which
-      // would abort the whole plan.
+      // Only `.malloy` models declare persist sources.
       if (!modelPath.endsWith(MODEL_FILE_SUFFIX)) continue;
       // Each compile below is a long synchronous stretch; give the event loop
       // a turn between models so requests are not held for the whole plan.

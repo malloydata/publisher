@@ -51,15 +51,11 @@ export function servingIdentityOutcome(
       packageMetadata: {
          workflowsRead: structuredClone({ walk: workflowsToWire(walk) }),
       },
-      models: modelPaths.map((modelPath) => ({
-         modelPath,
-         modelType: "model" as const,
-      })),
+      models: modelPaths.map((modelPath) => ({ modelPath })),
       sourceContentSha: servedContentSha(
          packagePath,
          modelPaths.map((modelPath) => ({ modelPath })),
          fileDigests,
-         new Map(),
          {
             walk,
             ...(declaration.sha !== undefined && {

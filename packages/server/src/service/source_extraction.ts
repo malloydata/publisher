@@ -164,7 +164,7 @@ function considerNoteOwner(
 ): void {
    const location = candidate.location;
    // Raw string equality, not URL normalization: enough for file-loader URLs
-   // and notebook cells' `internal://` URLs.
+   // and inline compiles' `internal://` URLs.
    if (!location || location.url !== note.at.url) return;
    const currentLocation = declaredBy.get(note)?.location;
    // Strict `<`, so on an identical position the first-visited candidate

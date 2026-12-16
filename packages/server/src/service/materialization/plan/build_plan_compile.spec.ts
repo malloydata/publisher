@@ -26,7 +26,7 @@ import "../run/run_plan";
 
 /**
  * Compiling a package's build plan on the main thread (build_plan_compile.ts):
- * the real-compiler main path, its failure paths, notebook/flag skipping and
+ * the real-compiler main path, its failure paths, flag skipping and
  * cancellation, gate-outcome recording, and the projected plan's database
  * eligibility.
  */
@@ -132,33 +132,6 @@ source: broken is duckdb.sql("select 1 as id") extend { dimension: x is no_such_
 describe("compilePackageBuildPlan", () => {
    const flagPackages = tempBuildPlanPackages();
    afterEach(() => flagPackages.cleanup());
-   // DEPRECATED FEATURE COVERAGE — delete together with
-   // `.malloynb` notebooks (see RELEASE_NOTES deprecations).
-   describe("deprecated: .malloynb notebooks", () => {
-      it("skips .malloynb notebooks without compiling them", async () => {
-         // A notebook would throw on its `>>>` cell delimiter if compiled as a
-         // flat model, aborting the whole package plan; it must be skipped.
-         const getModelRuntime = spyOn(modelRuntime, "createModelRuntime");
-         try {
-            const pkg = {
-               getModelPaths: () => ["notes.malloynb"],
-               getMaterializationConfig: () => null,
-               getPackageMetadata: () => ({}),
-               getVersionId: () => undefined,
-               getPackagePath: () => "/test",
-               getMalloyConfig: () => ({}),
-               getMalloyConnection: async () => ({}),
-            } as unknown as Parameters<typeof compilePackageBuildPlan>[0];
-
-            const compiled = await compilePackageBuildPlan(pkg);
-
-            expect(compiled.builds).toEqual([]);
-            expect(getModelRuntime).not.toHaveBeenCalled();
-         } finally {
-            getModelRuntime.mockRestore();
-         }
-      });
-   });
 
    it("stops on a cancel that lands while it yields, before compiling the next model", async () => {
       const getModelRuntime = spyOn(modelRuntime, "createModelRuntime");

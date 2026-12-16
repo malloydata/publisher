@@ -2569,8 +2569,7 @@ function readAddresses(read: RoutedRead, recorded: ReadonlySet<string>) {
  * text names is not queryable (`offSurface`), otherwise the compiler's
  * problems as a 400. Undefined when it compiles, or when the failure is an
  * unbound given, which the run path answers. The query route's settling
- * (`ModelServing.settleCompileError`), shared with the load-time `.malloynb`
- * cell check (`Model.consoleCellRefusal`) so the two cannot settle apart.
+ * (`ModelServing.settleCompileError`).
  */
 export async function settledCompileError(
    runnable: { getPreparedQuery(): Promise<unknown> },

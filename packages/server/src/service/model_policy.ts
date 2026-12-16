@@ -43,10 +43,9 @@ export interface QueryBoundaryPolicy {
    packageCuratedQueries?: ReadonlyMap<string, ReadonlySet<string>>;
    /** Which files are the surface, for an explained refusal. */
    offSurface?: OffSurfaceContext;
-   /** This file is a served report with this layout: an entry point that,
-    *  like a `.malloynb`, admits nothing of its own, since a grid report's
-    *  tiles and a linear report's cells read only the package surface. A
-    *  linear report keeps `modelType` "model". */
+   /** This file is a served report with this layout: an entry point that
+    *  admits nothing of its own, since a grid report's tiles and a linear
+    *  report's cells read only the package surface. */
    layout?: ReportLayout;
    /** The served report's own compiled file text, so a source it declares
     *  on top of a surface source (`source: big is orders extend {...}`) can

@@ -3,7 +3,7 @@
 
 // Model info through the contract-backed connection (docs/inputs.md, §8):
 // what a served version describes of itself (its sources and their fields,
-// a notebook's model) is read off the compile against its stored contract,
+// a model that imports one) is read off the compile against its stored contract,
 // so a warehouse change after capture does not change it.
 import { MalloyConfig } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
@@ -24,10 +24,8 @@ const temp = writeTempPackage(
    {
       "data/orders.csv": CSV,
       "orders.malloy": `source: orders is duckdb.table('data/orders.csv')\n`,
-      "nb.malloynb": `>>>malloy
-import "orders.malloy"
->>>malloy
-run: orders -> { group_by: region; aggregate: d is discount.sum() }
+      "by_region.malloy": `import "orders.malloy"
+query: by_region is orders -> { group_by: region; aggregate: d is discount.sum() }
 `,
    },
    { name: "shop" },
@@ -79,10 +77,10 @@ describe("model info of a version compiled against its contract", () => {
          );
          const served = await load({ contract });
          expect(fieldsOf(served)).toEqual(fieldsOf(captured));
-         // The notebook compiles through the same connection: its cell
-         // still reads the column the warehouse dropped.
-         const notebook = served.getModel("nb.malloynb")!;
-         expect(notebook.getNotebookError()).toBeUndefined();
+         // An importing model compiles through the same connection: its
+         // query still reads the column the warehouse dropped.
+         const importer = served.getModel("by_region.malloy")!;
+         expect(importer.getCompilationError()).toBeUndefined();
       } finally {
          setInputCheckModeForTests(undefined);
          fs.writeFileSync(path.join(temp.dir, "data/orders.csv"), CSV);

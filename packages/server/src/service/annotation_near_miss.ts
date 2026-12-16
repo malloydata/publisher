@@ -111,7 +111,6 @@ import {
    oldKeyForms,
 } from "./old_key_forms";
 import { indexNoteFindings } from "./index_note";
-import { rollupNoteFindings } from "./rollup_note";
 import {
    isRetiredPreaggregate,
    retiredPreaggregateFinding,
@@ -452,13 +451,6 @@ function shown(text: string): string {
  */
 export function annotationNearMisses(
    scanned: Iterable<ScannedNote>,
-   options: {
-      /**
-       * Check each `#(rollup)` note's keys here (rollup_note.ts): a notebook
-       * plans no rollup, so its planner never reads them.
-       */
-      rollupKeys?: boolean;
-   } = {},
 ): AnnotationFinding[] {
    const notes = [...scanned];
    const findings: AnnotationFinding[] = [];
@@ -681,16 +673,6 @@ export function annotationNearMisses(
       ...misplacedRouteFindings(declared),
       ...unparseableRouteFindings(declared),
       ...dbmetaKeyFindings(declared),
-      ...(options.rollupKeys
-         ? declared
-              .filter((note) => routeOfNote(note.text.trimStart()) === "rollup")
-              .flatMap((note) =>
-                 rollupNoteFindings(note.text, note.at).map((f) => ({
-                    ...f,
-                    ...(note.subject ? { subject: note.subject } : {}),
-                 })),
-              )
-         : []),
       ...ownedTagFindings(read),
       ...statementRouteFindings(read),
       ...oldKeyFormFindings(read),
@@ -1077,8 +1059,8 @@ function statementFields(
  * join, named query and given it declares, and on the fields a join's
  * `extend {}` or an inline query source (`t extend { … } -> …`) declares. A
  * note from an imported file is that file's to report (every `.malloy` file
- * in a package is a model), so it is left out; a notebook's cells compile as
- * `internal://` documents and are kept.
+ * in a package is a model), so it is left out; text compiled inline is an
+ * `internal://` document and is kept.
  *
  * Malloy copies a note by reference onto what derives from its object (an
  * unannotated join of a source, an extension, a query's output), so the walk

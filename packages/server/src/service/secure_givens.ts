@@ -13,13 +13,12 @@ import { logger } from "../logger";
 
 export type ApiSecureGivenSummary = components["schemas"]["SecureGivenSummary"];
 
-/** One loaded model or notebook file, as the summary reads it. */
+/** One loaded model file, as the summary reads it. */
 export interface SecureGivenModelInput {
-   /** Package-relative path of the `.malloy` model or `.malloynb` notebook. */
+   /** Package-relative path of the `.malloy` model. */
    modelPath: string;
    /**
-    * The givens its compiled model surfaces (`CompiledModel.givens`); for a
-    * notebook, those of the model its cells build up to.
+    * The givens its compiled model surfaces (`CompiledModel.givens`).
     */
    givens: readonly Pick<
       components["schemas"]["Given"],

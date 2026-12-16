@@ -371,9 +371,9 @@ export class ModelController {
          options.versionId,
       );
       const model = p.getModel(modelPath);
-      // No such file, a notebook and a file off the surface answer the same
-      // 404 text as the query route, so the read cannot tell them apart.
-      if (!model || model.getType() === "notebook") {
+      // No such file and a file off the surface answer the same 404 text as
+      // the query route, so the read cannot tell them apart.
+      if (!model) {
          throw modelNotQueryable(modelPath);
       }
       if (!includeHiddenFilesAndSources) model.assertFileOnSurface();

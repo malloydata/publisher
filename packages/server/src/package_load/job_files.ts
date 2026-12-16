@@ -51,8 +51,6 @@ export interface JobFiles {
    compiledTexts: Map<string, string>;
    /** Each file's own `--! styles` data styles, by URL. */
    stylesByUrl: Map<string, DataStyles>;
-   /** The sha256 of each notebook's text, by `urlKey`; kept out of `texts` so no digest-keyed serving decision reads it. */
-   notebookShas: Map<string, string>;
    /**
     * The load's translations, by URL as Malloy spells it; give each model a
     * ModelCacheView over them.
@@ -102,7 +100,6 @@ export function jobFiles(inner: TextReader): JobFiles {
       texts,
       compiledTexts,
       stylesByUrl,
-      notebookShas: new Map<string, string>(),
       models: new Map<string, CachedModel>(),
       imported: new Set<string>(),
       stats: { stored: 0, reused: 0 },
@@ -318,10 +315,10 @@ export interface CompileOrder {
    /**
     * Each model's package imports it waits for before compiling, so their
     * translations are in the cache when it asks: every import in a lower
-    * level. Notebooks wait for nothing.
+    * level. A path that is not a `.malloy` waits for nothing.
     */
    waitsOn: Map<string, string[]>;
-   /** The `.malloy` models by level (imports first), then the notebooks. */
+   /** The `.malloy` models by level (imports first), then any other path. */
    levels: string[][];
 }
 

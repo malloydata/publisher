@@ -17,7 +17,8 @@
  *   count alike.
  * - A package load or reload: per package that sets `explores`,
  *   `queryableSources` or the no-longer-read `agents` in publisher.json, per
- *   package with a root `skills/` that no declared skill set reads, per `.malloynb` file, and per source
+ *   package with a root `skills/` that no declared skill set reads, per
+ *   `.malloynb` file the load ignores (`service/package.ts`), and per source
  *   that declares `#(filter)` annotations (`service/deprecated/*`).
  * - A run: each build instruction whose ignored `destination` names a
  *   managed connection's stored table (`build_instruction_destination`,

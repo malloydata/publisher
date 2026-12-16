@@ -273,7 +273,6 @@ async function buildGatedModel(
       packageName: "test-pkg",
       modelPath,
       dataStyles: {},
-      modelType: "model",
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       modelMaterializer: mm as any,
       modelDef,
@@ -811,35 +810,6 @@ source: mine is filtered_parent extend { except: val } extend { rename: val is n
          await cleanup();
       }
    });
-
-   it("a notebook cell's injected #(filter) stays bound when the cell re-extends the dimension (except+rename)", async () => {
-      const { model, cleanup } = await createModelWithFiles(
-         {
-            "nb.malloynb": `>>>malloy
-#(filter) dimension=val type=equal
-source: filtered_parent is duckdb.table('orgtable') extend {
-   measure: n is count()
-}
-
->>>malloy
-run: filtered_parent extend { except: val } extend { rename: val is note } -> { group_by: id; aggregate: n is count() }
-`,
-         },
-         "nb.malloynb",
-      );
-      try {
-         expect(compilationErrorOf(model)).toBeUndefined();
-         // The cell's query, run on the notebook's path with the filter value.
-         await expect(
-            model.runQuery(unrecordedAudit(), {
-               query: "run: filtered_parent extend { except: val } extend { rename: val is note } -> { group_by: id; aggregate: n is count() }",
-               filterParams: { val: "a" },
-            }),
-         ).rejects.toBeInstanceOf(AccessDeniedError);
-      } finally {
-         await cleanup();
-      }
-   });
 });
 
 /**
@@ -1199,44 +1169,6 @@ source: filtered_parent is duckdb.table('orgtable') extend {
          }
       });
    });
-
-   // DEPRECATED FEATURE COVERAGE — delete together with
-   // `.malloynb` notebooks (see RELEASE_NOTES deprecations).
-   describe("deprecated: .malloynb notebooks", () => {
-      it("serves for the notebook-cell equivalent", async () => {
-         const { model, cleanup } = await createModelWithFiles(
-            {
-               "nb.malloynb": `>>>malloy
-##! experimental.givens
-
-#(secure)
-given:
-  GROUPS :: number[]
-
-#(access_filter) org_id in $GROUPS
-source: gated_parent is duckdb.table('orgtable') extend {
-   measure: n is count()
-}
-
->>>malloy
-run: gated_parent extend { where: id = 1 } -> { aggregate: n is count() }
-`,
-            },
-            "nb.malloynb",
-         );
-         try {
-            expect(compilationErrorOf(model)).toBeUndefined();
-            const result = await model.runQuery(unrecordedAudit(), {
-               query: "run: gated_parent extend { where: id = 1 } -> { aggregate: n is count() }",
-               filterParams: {},
-               givens: { GROUPS: [1] },
-            });
-            expect(firstN(result)).toBe(1);
-         } finally {
-            await cleanup();
-         }
-      });
-   });
 });
 
 describe("filter binding guard — the bypassAuthorize (trusted) path", () => {
@@ -1269,7 +1201,7 @@ source: base_filtered is duckdb.table('orgtable') extend {
 
 // DEPRECATED FEATURE COVERAGE — delete together with
 // `#(filter)` (see RELEASE_NOTES deprecations).
-describe("deprecated: #(filter) — filter binding guard — #(filter) cross-file notebook import fallback", () => {
+describe("deprecated: #(filter) — filter binding guard — #(filter) cross-file import fallback", () => {
    // Loaded via `Package.create`: the innocent case below needs the
    // sibling-model lookup to serve at all, so proving it through a bare
    // `Model.create` (no `Package`, no resolver) would pass vacuously.
@@ -1295,41 +1227,26 @@ import "base.malloy"
 
 source: child_src is base_src extend { except: org_id } extend { dimension: org_id is owner }
 `,
-      "nb.malloynb": `>>>malloy
-import "child.malloy"
-
->>>malloy
-run: child_src -> { aggregate: n is count() }
-`,
-      "nb_unmodified.malloynb": `>>>malloy
-import "child_unmodified.malloy"
-
->>>malloy
-run: child_src -> { aggregate: n is count() }
-`,
-      "nb_dimension_misbind.malloynb": `>>>malloy
-import "child_dimension_misbind.malloy"
-
->>>malloy
-run: child_src -> { aggregate: n is count() }
-`,
+      "nb.malloy": `import "child.malloy"\n`,
+      "nb_unmodified.malloy": `import "child_unmodified.malloy"\n`,
+      "nb_dimension_misbind.malloy": `import "child_dimension_misbind.malloy"\n`,
    };
-   /** Each notebook's last cell, sent to the notebook's own path. */
+   /** The query each importer is sent, on its own path. */
    const CELL = "run: child_src -> { aggregate: n is count() }";
 
    // A MODEL-declared misbind (the model file itself, not the caller's query
    // text, does the `except:`/`rename:`), spread across an IMPORT boundary
-   // and run on a notebook's path — a shape `findFilterAnnotationDeclaringSource`
+   // and run on an importing model's path — a shape `findFilterAnnotationDeclaringSource`
    // can fail to resolve on its own (an imported base source is not always
    // carried forward as its own `modelDef.contents` entry) and needs the
    // sibling-model lookup to reach `base.malloy`'s real declaration. Reaching it must not admit THIS
    // shape merely because it cannot tell it apart from the innocent one —
    // the field-binding check that runs against the sibling's struct is what
    // still denies it.
-   it("denies a misbound derivation declared across an import, run directly from a notebook cell", async () => {
+   it("denies a misbound derivation declared across an import, run on an importing model", async () => {
       const { pkg, cleanup } = await createPackageWithFiles(FILES);
       try {
-         const model = pkg.getModel("nb.malloynb");
+         const model = pkg.getModel("nb.malloy");
          expect(model).toBeDefined();
          await expect(
             model!.runQuery(unrecordedAudit(), {
@@ -1342,10 +1259,10 @@ run: child_src -> { aggregate: n is count() }
       }
    });
 
-   it("an unmodified cross-file inheritance still serves from a notebook cell (negative)", async () => {
+   it("an unmodified cross-file inheritance still serves from an importing model (negative)", async () => {
       const { pkg, cleanup } = await createPackageWithFiles(FILES);
       try {
-         const model = pkg.getModel("nb_unmodified.malloynb");
+         const model = pkg.getModel("nb_unmodified.malloy");
          expect(model).toBeDefined();
          const result = await model!.runQuery(unrecordedAudit(), {
             query: CELL,
@@ -1364,10 +1281,10 @@ run: child_src -> { aggregate: n is count() }
    // genuinely untouched column; `assertFilterDimensionBindsToDeclaringSource`
    // catches it once the sibling lookup resolves the real declarer, by
    // comparing `child_src`'s own (redeclared) expression to `base.malloy`'s.
-   it("denies a misbind that redeclares with dimension: instead of rename:, run from a notebook cell", async () => {
+   it("denies a misbind that redeclares with dimension: instead of rename:, run on an importing model", async () => {
       const { pkg, cleanup } = await createPackageWithFiles(FILES);
       try {
-         const model = pkg.getModel("nb_dimension_misbind.malloynb");
+         const model = pkg.getModel("nb_dimension_misbind.malloy");
          expect(model).toBeDefined();
          await expect(
             model!.runQuery(unrecordedAudit(), {

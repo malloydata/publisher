@@ -214,7 +214,7 @@ export async function queryDistinctValues(
             identity: request.identity ?? {},
          },
          {
-            refuseNotebook: true,
+            refuseMissingModel: true,
             eagerCompile: true,
             modelNotFound: REST_QUERY_OPTIONS.modelNotFound,
             resolveModel: queryModelResolver

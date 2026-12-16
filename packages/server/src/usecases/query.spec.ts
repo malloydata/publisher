@@ -168,14 +168,14 @@ describe("QueryUseCase", () => {
       expect(records()[0]).toMatchObject({ status: 404, version: "2.0.0" });
    });
 
-   it("refuseNotebook refuses a missing model while resolving, before the version is recorded", async () => {
+   it("refuseMissingModel refuses a missing model while resolving, before the version is recorded", async () => {
       const onSetupError = sinon.spy();
       const err = await useCaseOver("2.0.0")
          .run(
             { ...COMMAND, modelPath: "nope.malloy" },
             {
                ...REST,
-               refuseNotebook: true,
+               refuseMissingModel: true,
                modelNotFound: () => new ModelNotFoundError("early"),
                onSetupError,
             },
@@ -210,7 +210,6 @@ describe("QueryUseCase", () => {
       const placeholder = Model.fromCompilationError(
          "pkg",
          "m.malloy",
-         "model",
          failure,
          { policy: ModelPolicy.fixed({}) },
       );
@@ -244,7 +243,7 @@ describe("QueryUseCase", () => {
          });
       /** A placeholder for `h.malloy`, on the surface or off it. */
       const broken = (onSurface: boolean) =>
-         Model.fromCompilationError("pkg", "h.malloy", "model", failure(), {
+         Model.fromCompilationError("pkg", "h.malloy", failure(), {
             policy: ModelPolicy.fixed({
                queryBoundary: {
                   mode: "declared",

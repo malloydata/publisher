@@ -76,8 +76,7 @@ describe("service/report path helpers", () => {
       expect(isReportEligiblePath("a/b/c/overview.malloy")).toBe(true);
    });
 
-   it("accepts other directories, the package root, and a .malloynb", () => {
-      expect(isReportEligiblePath("dashboards/overview.malloynb")).toBe(true);
+   it("accepts other directories and the package root", () => {
       expect(isReportEligiblePath("reports/overview.malloy")).toBe(true);
       expect(isReportEligiblePath("overview.malloy")).toBe(true);
    });
@@ -87,6 +86,7 @@ describe("service/report path helpers", () => {
       expect(isReportEligiblePath("index.malloy")).toBe(false);
       expect(isReportEligiblePath("sales/index.malloy")).toBe(true);
       expect(isReportEligiblePath("overview.json")).toBe(false);
+      expect(isReportEligiblePath("overview.malloynb")).toBe(false);
    });
 
    it("reads public/ without case: on a case-insensitive file system Public/ is public/", () => {
@@ -99,7 +99,6 @@ describe("service/report path helpers", () => {
 
    it("derives the display name from the basename", () => {
       expect(reportName("dashboards/overview.malloy")).toBe("overview");
-      expect(reportName("a/b/overview.malloynb")).toBe("overview");
    });
 });
 

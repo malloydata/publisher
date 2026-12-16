@@ -6,7 +6,7 @@
 //
 //   bun persist-keys.ts <publisher-checkout> <dir> [<dir> ...] > findings.jsonl
 //
-// Reads every .malloy and .malloynb file under each directory, places each
+// Reads every .malloy file under each directory, places each
 // note from Malloy's parse-step tokens (notes.ts), and reads each
 // declaration's notes on a route together, as Malloy merges them, so a
 // block note, a deletion (`-storage`) and a key on a later line mean what
@@ -34,7 +34,6 @@
 //   (deletedKeyResets). The retired `#(preaggregate)` and
 //   `#@ preaggregate` fail the load whatever they hold, which
 //   annotation-placement.ts reports.
-// A `.malloynb` notebook is skipped: Publisher builds no table from one.
 // A bare `# doc …` tag named for an owned route is annotation-placement.ts's,
 // which runs the server's own check.
 
@@ -80,9 +79,6 @@ const EMPTY_STORAGE_REWRITE =
   'remove storage="": it names no destination. To copy the table into a lake, write #(extract) into="<connection>.<table>"';
 
 function scanFile(file: string, out: Finding[]): void {
-  // Publisher builds no table from a `.malloynb` notebook, so a load reads
-  // none of these routes there.
-  if (file.endsWith(".malloynb")) return;
   const notes = fileNotes(file, readFileSync(file, "utf8"));
   if (!notes) return;
   for (const group of byTarget(notes.filter((n) => !n.output))) {

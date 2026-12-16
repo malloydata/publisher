@@ -47,7 +47,7 @@ export function isReservedRoute(route: string): boolean {
  * and so cannot feed `parseAsTag` — that needs each note's source location, and
  * a note without one makes every reader catch and degrade to "no layer". Same
  * document rule as `ownModelNotes`: a node counts only if it is this document or
- * one of malloy's synthetic URL-less compiles, so a notebook's per-cell nodes are
+ * one of malloy's synthetic URL-less compiles, so an inline compile's nodes are
  * in and every real-URL import is out.
  *
  * Use this for a tag that describes one document; use {@link modelAnnotations}
@@ -59,8 +59,8 @@ export function ownModelAnnotations(modelDef: ModelDef): AnnotationsDef {
 
 /**
  * Whether a model id or a note's `at.url` names the document `modelDef` was
- * compiled from: its own `modelID`, or one of Malloy's URL-less compiles (a
- * `.malloynb`'s cells). Every import resolves to a real URL and is excluded;
+ * compiled from: its own `modelID`, or one of Malloy's URL-less compiles.
+ * Every import resolves to a real URL and is excluded;
  * a renamed internal scheme fails safe, as "not this document".
  */
 export function isOwnDocument(modelDef: ModelDef, url: string): boolean {
@@ -141,8 +141,7 @@ function foldModelAnnotations(
  * panel). Read through here unless the tag is a policy gate.
  *
  * Precondition: `modelID` names either a URL-loaded file or an all-inline
- * compile chain, which is what the loader builds for a `.malloy` and a
- * `.malloynb` respectively. A URL-loaded model that was then `extendModel`ed
+ * compile chain. A URL-loaded model that was then `extendModel`ed
  * would leave its tags on the `file://` node while `modelID` is `internal://`,
  * so this returns nothing for that shape. Nothing builds it today, and the
  * failure drops a document's own tags rather than folding an import's in.
@@ -155,9 +154,9 @@ export function ownModelNotes(modelDef: ModelDef): string[] {
 export function ownModelNoteObjects(modelDef: ModelDef): AnnotationNote[] {
    const registry = modelDef.modelAnnotations ?? {};
 
-   // A `.malloynb` is compiled a cell at a time, so its `##` tags land on
-   // `internal://` nodes that the `modelID` node inherits from; reading only
-   // `modelID` would find nothing on a notebook. This is an allowlist: every
+   // An all-inline compile chain puts its `##` tags on `internal://` nodes
+   // that the `modelID` node inherits from; reading only `modelID` would
+   // find nothing on one. This is an allowlist: every
    // import resolves to a real URL and is excluded, and a renamed internal
    // scheme (malloy's `isInternalURL`) fails safe — tags dropped, not folded in.
    const isSameDocument = (id: string) => isOwnDocument(modelDef, id);

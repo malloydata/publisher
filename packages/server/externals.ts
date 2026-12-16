@@ -22,7 +22,6 @@ export const EXTERNALS: readonly string[] = [
    // tag parser at runtime, so bundling a second one ships two independent
    // copies of the same Tag implementation in every entrypoint.
    "@malloydata/malloy-tag",
-   "@malloydata/malloy-sql",
    "@malloydata/render",
    "@malloydata/db-bigquery",
    "@malloydata/db-mysql",

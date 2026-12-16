@@ -41,7 +41,6 @@ import {
    isSameDeclaration,
 } from "../../src/service/filter_binding_guard";
 import type { Package } from "../../src/service/package";
-import { lastRunStatementText } from "../../src/service/query_text";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { QueryPrivileges } from "../../src/service/model_query_request";
 
@@ -153,20 +152,6 @@ async function withDenialSpy(act: () => Promise<Outcome>): Promise<Outcome> {
 function firstValue(rows: Record<string, unknown>[]): string {
    const row = rows[0] ?? {};
    return "n" in row ? `n=${String(row.n)}` : `row=${JSON.stringify(row)}`;
-}
-
-function firstCellValue(compactResult: unknown): string {
-   const row = (compactResult as Record<string, unknown>[])[0];
-   const v = row ? Object.values(row)[0] : undefined;
-   return `n=${String(v)}`;
-}
-
-/** A `.malloynb` cell's query, as the Console sends it: the `runQuery` the reports read serves. */
-function cellQuery(notebook: string, index: number): string {
-   const text = notebook.split(/^>>>malloy\n/m).filter((c) => c !== "")[index];
-   const query = lastRunStatementText(text);
-   if (query === undefined) throw new Error(`cell ${index} runs no query`);
-   return query;
 }
 
 const roots: string[] = [];
@@ -289,35 +274,6 @@ async function serve(
       });
    }
    return result;
-}
-
-/** Run notebook cell 1's query on the path of `nb.malloynb`, as the query route does. */
-async function serveCell(id: string, notebook: string): Promise<Outcome> {
-   let outcome: Outcome;
-   try {
-      outcome = await withPackage(
-         { "nb.malloynb": notebook },
-         async ({ pkg }) =>
-            withDenialSpy(async () => {
-               const r = await pkg
-                  .getModel("nb.malloynb")!
-                  .runQuery(unrecordedAudit(), {
-                     query: cellQuery(notebook, 1),
-                     filterParams: {},
-                     givens: {},
-                  });
-               return {
-                  kind: "SERVED",
-                  detail: firstCellValue(r.compactResult),
-               };
-            }),
-      );
-   } catch (e) {
-      outcome = invalid(e);
-   }
-   check(id, outcome);
-   checkRows(id, outcome);
-   return outcome;
 }
 
 // ---------------------------------------------------------------- fixtures
@@ -1910,54 +1866,6 @@ export { ids }`;
    }
 });
 
-// ---------------------------------------------------- C: notebook-cell entry
-
-describe("C-notebook: cells compile unrestricted", () => {
-   const SOURCES = `
-source: deals_incl is ${DEAL} extend { dimension: is_open is not is_deleted  measure: n is count() }
-source: deals is deals_incl extend { where: is_open }
-source: pipeline_now is deals extend { dimension: x is 1 }
-`;
-   const nb = (cell0: string, cell1: string) =>
-      `>>>malloy\n${cell0}\n\n>>>malloy\n${cell1}\n`;
-   for (const [label, derive] of [
-      ["misbound", "except: is_open } extend { dimension: is_open is true"],
-      ["honest", "dimension: tag is 1"],
-   ]) {
-      it(`C-nb-B1-${label}: query source as the run target`, async () => {
-         await serveCell(
-            `C-nb-B1-${label}`,
-            nb(
-               `${SOURCES}\nsource: deals_x is deals extend { ${derive} }\nsource: qs is deals_x -> { group_by: deal_id } extend { primary_key: deal_id }`,
-               "run: qs -> { aggregate: n is count() }",
-            ),
-         );
-      });
-      it(`C-nb-B7-${label}: join added inside a stage`, async () => {
-         const src =
-            label === "honest"
-               ? "pipeline_now"
-               : "pipeline_now extend { except: is_open } extend { dimension: is_open is true }";
-         await serveCell(
-            `C-nb-B7-${label}`,
-            nb(
-               SOURCES,
-               `run: deals_incl -> { extend: { join_one: d is ${src} on deal_id = d.deal_id }; aggregate: n is d.count() }`,
-            ),
-         );
-      });
-   }
-   it("C-nb-direct: the misbind itself is refused in a cell", async () => {
-      await serveCell(
-         "C-nb-direct",
-         nb(
-            `${SOURCES}\nsource: deals_x is deals extend { except: is_open } extend { dimension: is_open is true }`,
-            "run: deals_x -> { aggregate: n is count() }",
-         ),
-      );
-   });
-});
-
 // ----------------------------------------------- C: givens, referencedAt
 
 describe("C-givens: a given read by a query source's pipeline where", () => {
@@ -2755,11 +2663,6 @@ const EXPECTED: Record<string, Kind> = {
    "B8-e2e-twin": "DENIED",
    "B9-misbound": "DENIED",
    "B9-honest": "SERVED",
-   "C-nb-B1-misbound": "DENIED",
-   "C-nb-B7-misbound": "DENIED",
-   "C-nb-B1-honest": "SERVED",
-   "C-nb-B7-honest": "SERVED",
-   "C-nb-direct": "DENIED",
    "C-givens": "SERVED",
    "C-givens-twin": "DENIED",
    "C-ref-same": "SERVED",

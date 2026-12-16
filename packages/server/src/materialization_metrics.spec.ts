@@ -1021,7 +1021,6 @@ const COUNTED_PRODUCER =
 
 const SET_ASIDE =
    "a counted producer writes it, and Package.annotationFindingWarnings leaves it out";
-const DEPRECATION = "a deprecation lint on the package's warnings";
 const SERVE_VERDICT =
    "a serve verdict's warning, about a table, not an annotation";
 const RUN_CHECK = "an incremental build's check, found by a run";
@@ -1040,7 +1039,6 @@ const FRESHNESS_CHECK =
  */
 const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "incremental-shared-address": SET_ASIDE,
-   "deprecated-malloynb-notebook": DEPRECATION,
    // A deprecated host input (0.26.0, refusal planned for 0.27.0): logged
    // once per lineage and counted in publisher_deprecated_usage_total, and
    // a build instruction's also on the run's metadata.deprecations.

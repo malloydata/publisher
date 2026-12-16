@@ -39,6 +39,8 @@ const ASSET_EXTS = new Set([
    ".woff",
    ".woff2",
 ]);
+// A `.malloynb` is not read, but adding or deleting one changes the
+// package's `malloynb-ignored` warnings, which a reload refreshes.
 const MODEL_EXTS = new Set([".malloy", ".malloynb", ".md"]);
 
 /**
