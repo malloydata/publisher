@@ -804,6 +804,22 @@ export interface LocationScope {
    anyScheme?: boolean;
    userinfoOnly?: boolean;
    keepGitHubRef?: boolean;
+   /** Name text the parser rejects by its host and path, for a message the author reads (see {@link unparsedHostAndPath}); the default is its scheme alone. */
+   showUnparsed?: boolean;
+}
+
+/**
+ * Text the URL parser rejects, by what follows `scheme://` past the LAST `@`
+ * anywhere in it, cut at the first `?` or `#` after that: a password can hold
+ * any of `/`, `\`, `?`, `#` and `@`, so nothing short of the last `@` is known
+ * not to be userinfo. Any other spelling (no `//`) shows its scheme alone.
+ */
+function unparsedHostAndPath(text: string, scheme: string): string {
+   const opener = text.slice(scheme.length).startsWith("://");
+   if (!opener) return `${scheme.toLowerCase()}://<unparsed>`;
+   const after = text.slice(scheme.length + 3);
+   const shown = after.slice(after.lastIndexOf("@") + 1).replace(/[?#].*$/, "");
+   return `${scheme.toLowerCase()}://${shown}`;
 }
 
 /** A location shown as the URL parser reads it (it skips extra `/` and `\` after a special scheme, and drops tabs and newlines), so a textual cut misses `https:///u:pw@h/`; unparsed text shows its scheme alone. */
@@ -813,6 +829,7 @@ export function redactLocation(
       anyScheme = false,
       userinfoOnly = false,
       keepGitHubRef = false,
+      showUnparsed = false,
    }: LocationScope = {},
 ): string {
    const unspaced = location.replace(/[\t\n\r]/g, "");
@@ -828,7 +845,9 @@ export function redactLocation(
    try {
       url = new URL(text);
    } catch {
-      return `${scheme.toLowerCase()}://<unparsed>`;
+      return showUnparsed
+         ? unparsedHostAndPath(text, scheme)
+         : `${scheme.toLowerCase()}://<unparsed>`;
    }
    const github = url.protocol === "https:" && url.hostname === "github.com";
    if (

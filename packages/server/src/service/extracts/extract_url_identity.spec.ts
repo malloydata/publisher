@@ -4,16 +4,42 @@
 import { describe, expect, it } from "bun:test";
 import { urlRefusal } from "./extract_url_identity";
 
+const shown = (url: string) =>
+   urlRefusal("unparsed", "view v", url, "lake").message;
+
 describe("urlRefusal", () => {
    it("names a URL that does not parse by its host and path, less its userinfo, query and fragment", () => {
-      const { message } = urlRefusal(
-         "unparsed",
-         "view v",
+      const message = shown(
          "https://tok:s3cr3t@[bad/data/file.parquet?sig=abc#frag",
-         "lake",
       );
       expect(message).toContain("https://[bad/data/file.parquet ");
       expect(message).not.toMatch(/s3cr3t|tok|sig=|frag/);
+   });
+
+   it.each([
+      ["several @", "https://user:p@ss@w0rd@[bad/data/f.parquet"],
+      ["a / in the password", "https://user:pa/ss@w0rd@[bad/f.parquet"],
+      ["a \\ in the password", "https://user:pa\\ss@w0rd@[bad/f.parquet"],
+      ["a ? in the password", "https://user:pa?ss@w0rd@[bad/f.parquet"],
+      ["a # in the password", "https://user:pa#ss@w0rd@[bad/f.parquet"],
+      ["extra slashes", "https:///user:pa/ss@w0rd@[bad/f.parquet"],
+   ])("shows no part of the password: %s", (_label, url) => {
+      const message = shown(url);
+      expect(message).toContain("[bad/");
+      expect(message).not.toMatch(/user|pa[/\\?#]?ss|p@ss|w0rd/);
+   });
+
+   it("shows the scheme alone for a spelling with no `//`, where the userinfo cannot be told from the host", () => {
+      for (const url of [
+         "https:user:pw0rd@[bad/f.parquet",
+         "https:\\\\user:pw0rd@[bad/f.parquet",
+      ]) {
+         const message = shown(url);
+         expect(message).not.toMatch(/user|pw0rd/);
+      }
+      expect(shown("https:user:pw0rd@[bad/f.parquet")).toContain(
+         "https://<unparsed>",
+      );
    });
 
    it("names a URL that parses without its userinfo, query and fragment", () => {
