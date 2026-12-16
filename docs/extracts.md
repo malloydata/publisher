@@ -1463,7 +1463,12 @@ builds a new one. A full rebuild of an incremental extract supersedes its whole 
 chain's table is dropped once its last generation is older than the previous one. A version a host owns, and a slot bound to a host manifest, is never reclaimed this way:
 its superseded generations are only logged, for the host to drop. Deleting a run is record-only, and
 waits for a reclaim of its serving line in progress, so a rollback deeper than one generation meets
-the generations that reclaim decided to keep. Every other generation,
+the generations that reclaim decided to keep. The reclaim does not see a manifest that another
+version registers (a placement, or a manifest bind) after the reclaim's last check of the registry
+and the loaded copies: if that manifest names a generation the reclaim then drops, that version's
+load fails, and no query is answered from the dropped table. A host that registers a manifest
+naming an older generation of a standalone package does so when no run of that package is
+committing. Every other generation,
 including one a host instructed and never bound, is the host's to drop, under the rule above. In
 v1, drop it with `drop-table`, which refuses `TABLE_IN_USE` while a run, a loaded copy, or a registered version's manifest (loaded or not) still names
 it. In v0, drop it with `drop-storage-materialized-table` (`DELETE
