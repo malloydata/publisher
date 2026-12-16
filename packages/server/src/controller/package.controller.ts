@@ -5,7 +5,10 @@ import {
    statusFinding,
    strictPublishDefault,
 } from "../service/inputs/binding_check";
-import { requestContractLocation } from "../service/inputs/contract_location";
+import {
+   contractLoadInputs,
+   requestContractLocation,
+} from "../service/inputs/contract_location";
 import {
    type BindingRecord,
    parseBindingRecord,
@@ -654,14 +657,10 @@ export class PackageController {
                   location,
                   stagingPath,
                ),
-            {
-               update: {
-                  location,
-                  ...(resident.manifestLocation
-                     ? { manifestLocation: resident.manifestLocation }
-                     : {}),
-               },
-            },
+            // The manifest is the served copy's when the swap takes the
+            // lock, not the one read above with none, which a PATCH since
+            // may have changed.
+            { update: { location }, reload: true },
          );
          return {
             metadata: reinstalled.getPackageMetadata(),
@@ -722,13 +721,22 @@ export class PackageController {
       );
       requireVersionRules(environmentName, environment.getVersionService());
       // The request's own fields, refused as a versioned publish refuses them.
-      const { contractLocation, bindingRecord } = versionedPublishFields(body);
+      const { manifestLocation, contractLocation, bindingRecord } =
+         versionedPublishFields(body);
       // A host's contract, loaded with as the publish would (docs/inputs.md,
-      // §2): one that holds no contract fails the dry run as it fails the
-      // publish.
-      const contract = contractLocation
-         ? await environment.readContractLocationFor(contractLocation)
-         : undefined;
+      // §2): a location with nothing usable there fails the dry run as it
+      // fails the publish, and one this release cannot decode, in part or
+      // whole, compiles that part live, with a warning.
+      // A host's placement naming its manifest and no contract captures
+      // none, as the publish does not (a worker never infers a host's
+      // contract).
+      const contractInputs = contractLocation
+         ? contractLoadInputs(
+              await environment.readContractLocationFor(contractLocation),
+           )
+         : manifestLocation
+           ? { capture: false as const }
+           : undefined;
       const started = performance.now();
       let outcome: PackageDryRunOutcome = "loaded";
       try {
@@ -750,7 +758,13 @@ export class PackageController {
                // a strict one. The staged copy is never served, and the
                // environment's applied generation is untouched.
                validate: (loaded) => {
-                  if (bindingRecord) {
+                  // A copy with no contract holds no handle a record can
+                  // name: the publish passes the record over, and so does
+                  // its dry run.
+                  if (
+                     bindingRecord &&
+                     loaded.getInputContract() !== undefined
+                  ) {
                      const at = new Date();
                      loaded.applyRecordedVerdicts(
                         recordVerdicts(
@@ -768,7 +782,7 @@ export class PackageController {
                },
                // A versioned publish refuses a tree with no valid version.
                readVersion: true,
-               ...(contract ? { inputs: { contract } } : {}),
+               ...(contractInputs ? { inputs: contractInputs } : {}),
                describe: async (pkg, versionId) => {
                   // What a publish would build and serve (#7090): the
                   // verdicts, views checked, and the plan they come from.

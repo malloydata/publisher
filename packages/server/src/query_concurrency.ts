@@ -18,7 +18,7 @@ import {
 
 import { getMaxConcurrentQueries, getQueryTimeoutMs } from "./config";
 import { DEFAULT_QUERY_TIMEOUT_MS } from "./constants";
-import { ServiceUnavailableError } from "./errors";
+import { AdmissionRefusedError } from "./errors";
 import { logger } from "./logger";
 import { assertTestSeam } from "./test_seam";
 
@@ -294,7 +294,7 @@ export class QuerySlots {
 
    /**
     * Synchronous slot acquisition shared by the HTTP middleware and MCP tools.
-    * Throws {@link ServiceUnavailableError} (503) at the cap. `routeLabel` only
+    * Throws {@link AdmissionRefusedError} (503) at the cap. `routeLabel` only
     * labels the rejection counter, so keep its cardinality bounded (route
     * patterns, fixed strings like `mcp:executeQuery`). Direct callers release
     * in their own try/finally.
@@ -338,7 +338,7 @@ export class QuerySlots {
             `Rejecting query: ${this.#active}/${limit} slots in use (PUBLISHER_QUERY_MAX_CONCURRENT).`,
             { route: routeLabel },
          );
-         throw new ServiceUnavailableError(
+         throw new AdmissionRefusedError(
             `Publisher pod is at its maximum concurrent query cap (${limit}). Retry after in-flight queries complete, or raise PUBLISHER_QUERY_MAX_CONCURRENT.`,
          );
       }

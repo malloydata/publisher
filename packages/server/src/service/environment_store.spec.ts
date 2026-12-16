@@ -930,10 +930,12 @@ describe("EnvironmentStore Service", () => {
       store.setVersionArchivedHook((...args) => void calls.push(args));
       store.setVersionDeletedHook((...args) => void calls.push(args));
       store.setOwedReclaimHook(async (...args) => void calls.push(args));
+      store.setVersionUnarchivedHook(async (...args) => void calls.push(args));
       store.setPackageRetiringHook(async (...args) => void calls.push(args));
       forwarded("versionArchivedHook")?.("pkg", "1.0.0");
       forwarded("versionDeletedHook")?.("pkg", "1.0.1");
       await forwarded("owedReclaimHook")?.("pkg", "1.0.2");
+      await forwarded("versionUnarchivedHook")?.("pkg", "1.0.3");
       await (
          forwarded("packageRetiringHook") as
             | ((packageName: string) => Promise<void>)
@@ -943,16 +945,19 @@ describe("EnvironmentStore Service", () => {
          [projectName, "pkg", "1.0.0"],
          [projectName, "pkg", "1.0.1"],
          [environment, "pkg", "1.0.2"],
+         [environment, "pkg", "1.0.3"],
          [projectName, "pkg"],
       ]);
 
       store.setVersionArchivedHook(null);
       store.setVersionDeletedHook(null);
       store.setOwedReclaimHook(null);
+      store.setVersionUnarchivedHook(null);
       store.setPackageRetiringHook(null);
       expect(forwarded("versionArchivedHook")).toBeNull();
       expect(forwarded("versionDeletedHook")).toBeNull();
       expect(forwarded("owedReclaimHook")).toBeNull();
+      expect(forwarded("versionUnarchivedHook")).toBeNull();
       expect(forwarded("packageRetiringHook")).toBeNull();
    });
 
@@ -2003,6 +2008,26 @@ describe("EnvironmentStore Service", () => {
             expect((await environmentStore.getStatus()).modelPage).toBe(
                "viewer",
             ),
+      );
+   });
+
+   it("reports whether REST accepts includeHiddenFilesAndSources, off by default", async () => {
+      await environmentStore.finishedInitialization;
+      await withSettings({ cwd: serverRootPath }, async () =>
+         expect(
+            (await environmentStore.getStatus()).includeHiddenFilesAndSources,
+         ).toBe(false),
+      );
+      await withSettings(
+         {
+            cwd: serverRootPath,
+            env: { PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true" },
+         },
+         async () =>
+            expect(
+               (await environmentStore.getStatus())
+                  .includeHiddenFilesAndSources,
+            ).toBe(true),
       );
    });
 

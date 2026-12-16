@@ -287,6 +287,12 @@ export interface Capabilities {
       | "schemata"
       | "duckdb_schemas"
       | undefined;
+   /**
+    * Its collation names are told apart by case (Postgres, where `"en_US"`
+    * and `"en_us"` are two collations), so a column contract compares them
+    * exactly; elsewhere but for case (`column_contract.ts`).
+    */
+   caseSensitiveCollationNames: boolean;
 }
 
 const NONE: Capabilities = Object.freeze({
@@ -321,6 +327,7 @@ const NONE: Capabilities = Object.freeze({
    unprovenKeyGrouping: undefined,
    binary64Types: undefined,
    containerCatalog: undefined,
+   caseSensitiveCollationNames: false,
 });
 
 /** Each dialect's capabilities. */
@@ -352,6 +359,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    }),
    postgres: Object.freeze({
       ...NONE,
+      caseSensitiveCollationNames: true,
       containerCatalog: "pg_namespace",
       naiveWatermarkExact: true,
       bytewiseStringCompare: true,

@@ -38,15 +38,16 @@
  *
  * Route, then govern: the source's row-level gates are written on the
  * variant's source, so `govern()` grafts and proves them on the variant as on
- * live. Only a view whose gate fields it groups by is ever built
- * (`persisted_view_compile.ts`), and a gated entry point is tried
- * only with gated sources on, which they are not until a security review.
+ * live. No view over a gated source is built
+ * (`materialization_eligibility.ts`), and the view leg is never tried past
+ * an entry-point gate.
  */
 
 import { compileFacts, type CompileFacts } from "../../compile_facts";
 import { parseSourceID } from "../../source_identity";
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
+import { surfaceOf } from "../../surface_view";
 import { runTargetName } from "./run_target";
 import type {
    ModelDef,
@@ -549,6 +550,21 @@ ${viewBody}
 }
 
 /**
+ * A variant's compile failure as a log may carry it: a code only. The
+ * compiler's text quotes the model's and the query's text, and the
+ * never-log rule (never_log_rule.spec.ts) keeps an error's text out of a
+ * log in any form. Exported for its spec.
+ */
+export function compileFailureLogFields(error: string | undefined): {
+   errorCode: string;
+} {
+   if (error === undefined) return { errorCode: "unknown" };
+   return /^line \d+: /m.test(error)
+      ? { errorCode: "compile_error" }
+      : { errorCode: "variant_unavailable" };
+}
+
+/**
  * Compile a persisted result's variant, the view leg's and the query leg's
  * alike: the source it reads redeclared over its table in an overlay of its
  * own declaring file, so it keeps the author's `sourceID` and every gate the
@@ -705,7 +721,13 @@ export async function readStoredVariant(args: {
    );
    if (!variant.materializer || !variant.modelDef) {
       // Warned once per compiled variant: the leg asks on every query.
-      const fields = { modelPath: args.modelPath, view: args.subject };
+      const fields = {
+         modelPath: args.modelPath,
+         view: args.subject,
+         // Why, as a code only: the compiler's text quotes model and query
+         // text (compileFailureLogFields).
+         ...compileFailureLogFields(variant.error),
+      };
       if (warnedFailures.has(variant)) {
          logger.debug("A persisted-view variant did not compile", fields);
       } else {
@@ -721,7 +743,9 @@ export async function readStoredVariant(args: {
       throw new Error("a compiled variant has no graft cache scope of its own");
    }
    const cacheScope = args.cacheScope;
-   const runnable = variant.materializer.loadRestrictedQuery(args.queryString);
+   const runnable = (await surfaceOf(variant.materializer)).loadRestrictedQuery(
+      args.queryString,
+   );
    let compiled: CompileFacts;
    try {
       compiled = await compileFacts(runnable, {

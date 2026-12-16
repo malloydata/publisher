@@ -247,6 +247,15 @@ export const RATCHET_DIALECT_LITERALS = {
       count: 3,
       step: "table",
    },
+   // The native type synonyms (SYNONYMS), keyed by dialect: one key per
+   // dialect's table. Kept here, not as a dialect-table row: each row's cells
+   // need engine evidence (dialect_evidence.ts), and a spelling table is
+   // checked by contract_release.spec.ts, not by a probe. Like the
+   // collation readers' table, it is data keyed by dialect, not a branch.
+   "service/materialization/domain/native_synonyms.ts": {
+      count: 9,
+      step: "table",
+   },
    // The SQL half of the dialect table: its comparisons of a narrowed
    // DialectName, CURRENT_SCHEMA_SQL's two keys and type, DuckDB's own
    // literal in duckdbNameMatch, and Snowflake's in its query-tag and cost
@@ -353,6 +362,13 @@ export const RATCHET_CONNECTION_TYPE_LITERALS = {
    // the collation readers' table, keyed by dialect.
    "service/materialization/serve/collation/index.ts": {
       count: 2,
+      step: "table",
+   },
+   // the native type synonyms' table (SYNONYMS): its keys are dialects, 7
+   // of whose names a connection type shares; no branch on a type. Frozen
+   // for the reason its dialect-literal entry gives.
+   "service/materialization/domain/native_synonyms.ts": {
+      count: 7,
       step: "table",
    },
    // Malloy's SQL Server dialect, looked up by name.

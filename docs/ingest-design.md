@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 # Ingest: dlt streams into one table each
 
 > **Status: proposed. Nothing here ships yet.** Routes, fields and codes are sketches until they are built, and a
-> name in [Names pending: Kyle](#names-pending-kyle) is unconfirmed. This page owns what an ingest adds: the `#(pipeline) dlt=` declaration,
+> name in [Names](#names) is unconfirmed. This page owns what an ingest adds: the `#(pipeline) dlt=` declaration,
 > a stream's table and its commit, progress, the stop signal, the `syncs` field, what is dlt's own in the child, and
 > the `dlt-sync` skill as dlt's external-run path. It cites, and does not restate,
 > [external pipelines](external-pipelines.md) for the child contract and the pipeline origin kind;
@@ -149,7 +149,7 @@ for it ([the binding record](inputs.md#the-binding-record)).
 **The sync names its owning package** (proposed, D17). A required `syncs[].package`, in config standalone or pushed
 with the environment behind a host, is the one fact every replica's load, the plan, the build runner and the builder
 read. A declaration by any other package is refused alone at load, `pipeline-owned-elsewhere`: the package loads, and
-its queries answer `409 SOURCE_REFUSED` with no `detail.legacyReason`, since a pipeline has no live origin. Moving a
+its queries answer `409 SOURCE_REFUSED` (its `finding.code` names why), since a pipeline has no live origin. Moving a
 sync is an edit to `syncs[].package`, which main's plan refresh re-judges in every loaded package; the take-over,
 another environment's mark and the in-flight run are in Appendix D. A plain `lake.table('<sync>.<stream>')::T` with no
 note reads the table by path: in the owning package it shares the declaration's handle, refused flag ([inputs
@@ -370,7 +370,7 @@ child contract's. So a missing sync is `pipeline-sync-invalid` at load and `inge
 
 ## Appendix D. Contract fields
 
-Every name below is in [Names pending: Kyle](#names-pending-kyle).
+Every name below is in [Names](#names).
 
 | Contract | Fields |
 |---|---|
@@ -636,7 +636,7 @@ Ingest-only behavior, each with its reason.
 | Cutoff paths spare pipeline snapshots | A pipeline snapshot may be the only copy of a bound generation; it leaves only through an explicit list |
 | Expiry by an explicit list, never a keep list or a cut-off | Either would expire a commit that lands after the list was computed |
 
-## Names pending: Kyle
+## Names
 
 `syncs` and `syncs[].package`; the `sync.*` settings; `role` and its values; `maxDroppedRows` and the run route's
 `sources` field; the `-dlt` image; `DLT_SECRET_<n>`; the load record's `pipeline` member; the manifest entry's

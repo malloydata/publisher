@@ -154,11 +154,27 @@ function parseBucketUri(
  * Read the raw bytes of a manifest URI (gs://, s3://, file://, or local
  * path), as the object stores them: what the digest covers. GCS's
  * `download()` decompresses an object stored with `Content-Encoding: gzip`,
- * so for one the digest covers the decompressed bytes.
+ * so for one the digest covers the decompressed bytes. With `signal`, the
+ * read stops when it aborts: the request and the download, not only the
+ * wait for them (a GCS read then goes through the client's own authorized
+ * request, which decompresses the same way).
  */
-export async function readManifestBytes(uri: string): Promise<Uint8Array> {
+export async function readManifestBytes(
+   uri: string,
+   signal?: AbortSignal,
+): Promise<Uint8Array> {
    if (uri.startsWith("gs://")) {
       const { bucket, key } = parseBucketUri(uri, "gs://");
+      if (signal) {
+         const stream = await gcsObjectStream(bucket, key, signal);
+         const chunks: Uint8Array[] = [];
+         for await (const chunk of stream as AsyncIterable<
+            Uint8Array | string
+         >) {
+            chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+         }
+         return Buffer.concat(chunks);
+      }
       gcsClient ??= new Storage();
       const [contents] = await gcsClient.bucket(bucket).file(key).download();
       return contents;
@@ -168,6 +184,7 @@ export async function readManifestBytes(uri: string): Promise<Uint8Array> {
       s3Client ??= new S3({ followRegionRedirects: true });
       const res = await s3Client.send(
          new GetObjectCommand({ Bucket: bucket, Key: key }),
+         signal ? { abortSignal: signal } : {},
       );
       if (!res.Body) {
          throw new Error(`Empty S3 response for manifest URI: ${uri}`);
@@ -175,12 +192,95 @@ export async function readManifestBytes(uri: string): Promise<Uint8Array> {
       return res.Body.transformToByteArray();
    }
    if (uri.startsWith("file://")) {
-      return fs.readFile(fileURLToPath(uri));
+      return fs.readFile(fileURLToPath(uri), signal ? { signal } : {});
    }
    // Bare local path. The URI is operator config, not end-user input, and only
    // physicalTableName strings are extracted from the file, so CodeQL's
    // js/path-injection alert here is a false positive.
-   return fs.readFile(uri);
+   return fs.readFile(uri, signal ? { signal } : {});
+}
+
+/** How long a manifest fetch may take before it is given up and aborted. */
+export const MANIFEST_FETCH_TIMEOUT_MS = 15_000;
+
+/** A manifest fetch that passed its deadline; its download was aborted. */
+export class ManifestFetchTimeoutError extends Error {
+   constructor(uri: string, timeoutMs: number) {
+      super(`Timed out after ${timeoutMs}ms fetching manifest ${uri}`);
+      this.name = "ManifestFetchTimeoutError";
+   }
+}
+
+/** HTTP statuses an object store answers for a condition that passes. */
+const isTransientHttpStatus = (status: unknown): boolean =>
+   typeof status === "number" &&
+   (status === 408 || status === 429 || (status >= 500 && status < 600));
+
+/** Network codes a read meets while a store or the route to it is down. */
+const TRANSIENT_NETWORK_CODES = new Set([
+   "ECONNRESET",
+   "ECONNREFUSED",
+   "ECONNABORTED",
+   "ETIMEDOUT",
+   "EPIPE",
+   "EAI_AGAIN",
+   "ENETUNREACH",
+   "EHOSTUNREACH",
+   "ENETDOWN",
+   "UND_ERR_SOCKET",
+   "UND_ERR_CONNECT_TIMEOUT",
+   "UND_ERR_HEADERS_TIMEOUT",
+   "UND_ERR_BODY_TIMEOUT",
+]);
+
+/** S3 error names for a condition that passes (throttling, a 5xx). */
+const TRANSIENT_S3_NAMES = new Set([
+   "ServiceUnavailable",
+   "SlowDown",
+   "InternalError",
+   "RequestTimeout",
+   "ThrottlingException",
+   "TimeoutError",
+]);
+
+/**
+ * Whether a manifest fetch failed for a reason that passes on its own, so
+ * fetching the same location again later can succeed: the fetch timed out,
+ * the object store answered 408, 429 or a 5xx, or the network failed on the
+ * way. Never a {@link ManifestUnusableError} (nothing at the location, or
+ * not a manifest), which the caller must fix, and never a refusal (401,
+ * 403), which a retry meets again. Reads the error's cause chain.
+ */
+export function isTransientManifestFetchError(error: unknown): boolean {
+   for (
+      let e: unknown = error, depth = 0;
+      typeof e === "object" && e !== null && depth < 5;
+      e = (e as { cause?: unknown }).cause, depth++
+   ) {
+      if (e instanceof ManifestUnusableError) return false;
+      if (e instanceof ManifestFetchTimeoutError) return true;
+      const err = e as {
+         code?: unknown;
+         name?: unknown;
+         status?: unknown;
+         response?: { status?: unknown };
+         $metadata?: { httpStatusCode?: unknown };
+         $retryable?: unknown;
+      };
+      // @google-cloud/storage's ApiError, and gaxios's (gcsObjectStream)
+      if (isTransientHttpStatus(err.code)) return true;
+      if (isTransientHttpStatus(err.response?.status)) return true;
+      if (isTransientHttpStatus(err.status)) return true;
+      // @aws-sdk/client-s3
+      if (isTransientHttpStatus(err.$metadata?.httpStatusCode)) return true;
+      if (err.$retryable) return true;
+      if (typeof err.name === "string" && TRANSIENT_S3_NAMES.has(err.name)) {
+         return true;
+      }
+      if (typeof err.code === "string" && TRANSIENT_NETWORK_CODES.has(err.code))
+         return true;
+   }
+   return false;
 }
 
 /** Thrown when a bounded read passes its byte cap. */
@@ -191,13 +291,26 @@ export class LocationTooLargeError extends Error {
    }
 }
 
+/** A local location that names something other than a regular file: a directory, a FIFO, a device. */
+export class LocationNotAFileError extends Error {
+   constructor(
+      uri: string,
+      readonly directory: boolean,
+   ) {
+      super(`${uri} is ${directory ? "a directory, " : ""}not a regular file`);
+      this.name = "LocationNotAFileError";
+   }
+}
+
 /**
  * Read `uri` (gs://, s3://, file://, or a local path) as `readManifestBytes`
  * does, streamed: refused once it passes `maxBytes`, and refused after
  * `timeoutMs` whatever the read is waiting on, the request aborted and any
  * stream or file opened then or later closed. A local location must be a
  * regular file: it is opened without blocking (a FIFO with no writer would
- * otherwise hold the open) and refused when it is anything else.
+ * otherwise hold the open) and without following a symlink at its last
+ * segment (a caller resolves symlinks before it checks a path, so one there
+ * now was put there after the check), and refused when it is anything else.
  */
 export async function readLocationBounded(
    uri: string,
@@ -232,13 +345,28 @@ export async function readLocationBounded(
          stream = res.Body as NodeJS.ReadableStream;
       } else {
          const local = uri.startsWith("file://") ? fileURLToPath(uri) : uri;
-         const handle = await fs.open(
-            local,
-            fsConstants.O_RDONLY | fsConstants.O_NONBLOCK,
-         );
+         const handle = await fs
+            .open(
+               local,
+               fsConstants.O_RDONLY |
+                  fsConstants.O_NONBLOCK |
+                  (fsConstants.O_NOFOLLOW ?? 0),
+            )
+            .catch(async (error: unknown) => {
+               // Some non-files refuse the open itself (a UNIX socket:
+               // ENXIO on Linux, EOPNOTSUPP on macOS; a directory on
+               // Windows; a symlink, ELOOP): told apart from a missing or
+               // unreadable file by what is there, the link itself unread.
+               const stat = await fs.lstat(local).catch(() => undefined);
+               if (stat && !stat.isFile()) {
+                  throw new LocationNotAFileError(uri, stat.isDirectory());
+               }
+               throw error;
+            });
          try {
-            if (!(await handle.stat()).isFile()) {
-               throw new Error(`${uri} is not a regular file`);
+            const stat = await handle.stat();
+            if (!stat.isFile()) {
+               throw new LocationNotAFileError(uri, stat.isDirectory());
             }
          } catch (error) {
             await handle.close();
@@ -284,6 +412,34 @@ export async function readLocationBounded(
 }
 
 /**
+ * {@link readManifestBytes}, given up after `timeoutMs` with a
+ * {@link ManifestFetchTimeoutError}: the download is aborted then, so a
+ * blackholed store does not keep it running after the caller has moved on.
+ */
+async function readBytesWithin(
+   uri: string,
+   timeoutMs: number | undefined,
+): Promise<Uint8Array> {
+   if (timeoutMs === undefined) return readManifestBytes(uri);
+   const abort = new AbortController();
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+         abort.abort();
+         reject(new ManifestFetchTimeoutError(uri, timeoutMs));
+      }, timeoutMs);
+   });
+   const reading = readManifestBytes(uri, abort.signal);
+   // Once the deadline has answered, the aborted read's own end is not awaited.
+   reading.catch(() => {});
+   try {
+      return await Promise.race([reading, deadline]);
+   } finally {
+      clearTimeout(timer);
+   }
+}
+
+/**
  * Fetch and parse the host-computed build manifest at `uri`, split by tier
  * (see {@link splitManifestEntries}). Does not filter on freshness; the serve
  * path does that per query. Throws if the URI can't be read or parsed: a
@@ -292,10 +448,17 @@ export async function readLocationBounded(
  */
 export async function fetchManifestEntries(
    uri: string,
+   options: {
+      /**
+       * Give the fetch up after this long, aborting its download, with a
+       * {@link ManifestFetchTimeoutError}. Unbounded when absent.
+       */
+      timeoutMs?: number;
+   } = {},
 ): Promise<FetchedManifest> {
    let bytes: Uint8Array;
    try {
-      bytes = await readManifestBytes(uri);
+      bytes = await readBytesWithin(uri, options.timeoutMs);
    } catch (err) {
       if (isManifestNotFound(err)) {
          throw new ManifestUnusableError(
@@ -444,6 +607,9 @@ export function splitManifestEntries(
          ...(entry.builtFrom?.length ? { builtFrom: entry.builtFrom } : {}),
          ...(entry.contract !== undefined ? { contract: entry.contract } : {}),
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
+         ...(entry.builtAddress !== undefined
+            ? { builtAddress: entry.builtAddress }
+            : {}),
       };
    }
    return { tableNameManifest, extractEntries };
