@@ -275,8 +275,10 @@ timeout-minutes: 30
 The organization variable `CREDIBLE_RUNNERS` is the kill switch: set it to `false` and every such job
 goes back to GitHub's runners with no PR. On them: `build.yml`'s jobs, every Linux job of
 `cross-platform-tests.yml` (seven test jobs and the gate per PR), `app-playwright.yml`, the Trivy jobs in `security-scan.yml` and
-`image-scan.yml` (amd64 build only), `skills-npm.yml`'s tarball check, and
-`hammer-nightly.yml`. `docker_smoke_test` reads a registry layer cache there and writes it only from
+`image-scan.yml` (amd64 build only), `skills-npm.yml`'s tarball check,
+`hammer-nightly.yml`, and every job of `connection-integration-tests.yml` except `connections`, which
+reads secrets.
+`docker_smoke_test` reads a registry layer cache there and writes it only from
 `main`, through the `layer-cache-writer` identity bound to `main`'s OIDC subject.
 
 **Keep off them:** any job that uses a repository or organization secret, holds `id-token: write`
