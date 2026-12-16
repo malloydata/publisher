@@ -89,12 +89,41 @@ export function withStoredUpstreams(
          const { storedUpstreams: _none, ...rest } = p;
          return rest;
       }
+      // An extract reading both another extract and a stored table is
+      // refused at plan time: no build reads both.
+      const refused =
+         found.refused ??
+         (found.upstreams.length > 0 && (p.upstreams ?? []).length > 0
+            ? mixedChainRefusal(p.target, p.upstreams, found.upstreams)
+            : undefined);
       return {
          ...p,
          storedUpstreams: found.upstreams,
-         ...(found.refused && !p.refusal ? { refusal: found.refused } : {}),
+         ...(refused && !p.refusal ? { refusal: refused } : {}),
       };
    });
+}
+
+/**
+ * The refusal of an extract that reads both the package's own
+ * extracts (`extracts`) and a stored table (`stored`): a chained build reads
+ * only the upstream extracts' generations, and a build over stored tables
+ * reads only those, so no build reads both. Refused alone, at plan time,
+ * rather than failing every build with a message about the managed database.
+ */
+function mixedChainRefusal(
+   target: string,
+   extracts: readonly string[],
+   stored: readonly StoredUpstreamPlan[],
+): NonNullable<PlannedExtract["refusal"]> {
+   const extract = [...extracts].sort()[0];
+   const table = [...stored.map((u) => u.label)].sort()[0];
+   return {
+      code: EXTRACT_UPSTREAM_REFUSED,
+      message: `${target} reads both the extract ${extract} and the stored table of ${table}: an extract is built either from the package's own extracts or over its stored tables, never both, so it is not built. Read ${table} through an extract of its own, or read it without ${extract}`,
+      why: `a chained extract reads only the package's own extracts, and ${table} is a stored table`,
+      fix: [],
+   };
 }
 
 /**

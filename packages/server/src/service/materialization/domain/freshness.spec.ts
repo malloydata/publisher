@@ -37,13 +37,42 @@ describe("freshnessOf", () => {
       expect(freshnessOf(entry, NOW)).toBe("fresh");
    });
 
-   it("serves the table when a window is declared but no dataAsOf anchor", () => {
-      const entry: FreshnessAwareManifestEntry = {
-         tableName: "t",
-         freshnessWindowSeconds: 3600,
-         freshnessFallback: "live",
-      };
-      expect(freshnessOf(entry, NOW)).toBe("fresh");
+   it("reads a window with a missing or unparseable dataAsOf as expired, whatever its fallback", () => {
+      for (const freshnessFallback of ["live", "refuse", undefined] as const) {
+         for (const dataAsOf of [undefined, "not a date"]) {
+            const entry: FreshnessAwareManifestEntry = {
+               tableName: "t",
+               freshnessWindowSeconds: 3600,
+               ...(dataAsOf !== undefined ? { dataAsOf } : {}),
+               ...(freshnessFallback ? { freshnessFallback } : {}),
+            };
+            expect(freshnessOf(entry, NOW)).toBe("expired");
+            // expiresAt agrees: it has always been expired.
+            expect(expiresAt(entry)).toBe(0);
+         }
+      }
+      // A max and no window: the same.
+      expect(freshnessOf({ freshnessMaxSeconds: 60 }, NOW)).toBe("expired");
+      expect(expiresAt({ freshnessMaxSeconds: 60 })).toBe(0);
+   });
+
+   it("reads a missing dataAsOf as expired under a bound longer than the time since the epoch", () => {
+      // 3000 weeks is about 57 years: aged from the epoch, such a table
+      // would still read fresh. With no anchor its age is unknown, so it is
+      // expired whatever the bound.
+      const longSeconds = 3000 * 7 * 24 * 3600;
+      for (const entry of [
+         { tableName: "t", freshnessWindowSeconds: longSeconds },
+         { tableName: "t", freshnessMaxSeconds: longSeconds },
+         {
+            tableName: "t",
+            freshnessWindowSeconds: longSeconds,
+            freshnessFallback: "refuse" as const,
+         },
+      ]) {
+         expect(freshnessOf(entry, NOW)).toBe("expired");
+         expect(expiresAt(entry)).toBe(0);
+      }
    });
 
    it("serves the table when fresh (age within window)", () => {
