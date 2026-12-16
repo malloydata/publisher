@@ -2275,7 +2275,7 @@ export class VersionService<P = unknown> {
       }
       // Loaded before the package's lock: a compile there would hold up
       // every other change to the package.
-      const loaded = await this.loadOrRefuse(packageName, versionId);
+      await this.loadOrRefuse(packageName, versionId);
       // The move holds the package's lock, as a versioned package's PATCH
       // does, so this move never lands while the PATCH runs. (A publish that
       // promotes its version to `latest` holds only that version's lock.)
@@ -2293,7 +2293,13 @@ export class VersionService<P = unknown> {
          if (moved) {
             this.latestSeen.set(packageName, versionId);
             this.noteLatestWritten(packageName, versionId);
-            this.requireHost().onVersionLoaded?.(packageName, loaded, true);
+            // The copy that serves now: one a re-check swapped in while this
+            // waited for the lock, not the one loaded before it; none when it
+            // was unloaded meanwhile (its next load reports it).
+            const serving = this.cache.peek(packageName, versionId);
+            if (serving !== undefined) {
+               this.requireHost().onVersionLoaded?.(packageName, serving, true);
+            }
          }
          return this.getVersion(packageName, versionId);
       });
