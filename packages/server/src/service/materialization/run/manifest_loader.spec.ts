@@ -175,6 +175,22 @@ describe("fetchManifestEntries", () => {
       expect(tableNameManifest).toEqual({ good: { tableName: "t1" } });
    });
 
+   it("refuses an entry whose table name is present and no string as an invalid manifest, never a TypeError", async () => {
+      for (const physicalTableName of [5, true, {}, ["t"]]) {
+         const file = await writeManifest({
+            entries: { bad: { sourceEntityId: "bad", physicalTableName } },
+         });
+         const error = await fetchManifestEntries(file).catch(
+            (e: unknown) => e,
+         );
+         expect(error, JSON.stringify(physicalTableName)).toBeInstanceOf(
+            ManifestUnusableError,
+         );
+         expect((error as ManifestUnusableError).problem).toBe("invalid");
+         expect((error as Error).message).toContain("bad");
+      }
+   });
+
    describe("digest: the sha256 of the bytes as stored", () => {
       const sha256 = (bytes: Uint8Array) =>
          createHash("sha256").update(bytes).digest("hex");
@@ -324,6 +340,8 @@ describe("splitManifestEntries", () => {
          split.extractEntries.nameless,
          "an entry with no table name must not reach a serve binding either",
       ).toBeUndefined();
+      // Counted as left out, as an unusable name is, so a re-read that drops it is not taken for the whole manifest.
+      expect(split.skippedEntries).toEqual(["nameless"]);
    });
 
    it("logs a skipped entry, unless the split is quiet", () => {

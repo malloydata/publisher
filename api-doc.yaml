@@ -2889,7 +2889,7 @@ paths:
         A manifest that cannot be fetched or bound is refused with `reason` `MANIFEST_UNAVAILABLE`
         and the cause in the message, its status saying whose it is: 400 when nothing is at the
         location (no such file, or an object store's no such object or bucket); 422 when what is
-        there does not parse, is not a JSON object, or has an `entries` that is not an object; 503
+        there does not parse, is not a JSON object, has an `entries` that is not an object, or has an entry whose `physicalTableName` is not a string; 503
         when it failed on a transient database error (the database had no session to read the
         tables it binds, say), which the same request may clear in a moment; and 500 otherwise (the
         fetch timed out, the network failed, the store refused the server's credentials, or the

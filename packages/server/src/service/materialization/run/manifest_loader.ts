@@ -551,6 +551,17 @@ export async function fetchManifestEntries(
          `The build manifest at ${uri} has an "entries" that is not an object`,
       );
    }
+   // A present name that is no string would reach the name check as a TypeError, a 500.
+   for (const [sourceEntityId, entry] of Object.entries(entries ?? {})) {
+      const name = (entry as { physicalTableName?: unknown } | null)
+         ?.physicalTableName;
+      if (name !== undefined && name !== null && typeof name !== "string") {
+         throw new ManifestUnusableError(
+            "invalid",
+            `The build manifest at ${uri} has an entry "${sourceEntityId}" whose "physicalTableName" is not a string`,
+         );
+      }
+   }
    // A window, fallback or max an entry carries is never read: the
    // declaration alone decides a table's freshness (domain/freshness.ts), so
    // a host that still sends one is neither refused nor obeyed.
@@ -593,6 +604,7 @@ export function splitManifestEntries(
    for (const [sourceEntityId, entry] of Object.entries(entries)) {
       const physicalTableName = entry?.physicalTableName;
       if (!physicalTableName) {
+         skippedEntries.push(sourceEntityId);
          if (!quiet) {
             logger.warn("Manifest entry has no physicalTableName; skipping", {
                sourceName: source,

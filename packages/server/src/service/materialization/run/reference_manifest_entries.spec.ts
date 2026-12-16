@@ -371,6 +371,32 @@ describe("seedFromBoundManifest", () => {
       }
    });
 
+   it("drops a re-read that leaves an entry out for want of a table name, and seeds from the snapshot instead", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "seed-bound-"));
+      try {
+         const file = path.join(dir, "manifest.json");
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               entries: {
+                  up: { physicalTableName: "up_now", connectionName: "w" },
+                  failed: { connectionName: "w" },
+               },
+            }),
+         );
+         const carried: Record<string, ManifestEntry> = {};
+         await new ManifestCommitter({} as never).seedFromBoundManifest(
+            carried,
+            packageAt(file),
+            bound,
+            [],
+         );
+         expect(carried).toEqual({ up: seededUp });
+      } finally {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
    it("reads the scheme of a signed https location in any case", async () => {
       const carried: Record<string, ManifestEntry> = {};
       await new ManifestCommitter({} as never).seedFromBoundManifest(
