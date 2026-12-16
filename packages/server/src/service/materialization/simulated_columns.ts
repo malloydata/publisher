@@ -21,6 +21,7 @@
  * Pure.
  */
 
+import { fieldNameOf } from "../governance/ir/fields";
 import { getDialect } from "@malloydata/malloy";
 import {
    BINARY_COLLATION,
@@ -62,8 +63,7 @@ type OutputField = {
 
 /** The name a field's column is stored under. */
 function fieldName(f: OutputField): string | undefined {
-   const name = f.as ?? f.name;
-   return typeof name === "string" && name !== "" ? name : undefined;
+   return fieldNameOf(f) || undefined;
 }
 
 /** The native types a prediction reads, by column. */

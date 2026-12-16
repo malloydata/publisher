@@ -14,7 +14,7 @@ import { installSettings } from "../../../test_helpers/settings_env";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { Environment } from "../../environment";
 import { parsePackageName } from "../../identity";
-import { packageTableSuffix } from "../../versions/materialization_scope";
+import { packageTableSuffix } from "../../../test_helpers/legacy_table_names";
 import { MaterializationService } from "./materialization_service";
 import {
    openTempStorage,

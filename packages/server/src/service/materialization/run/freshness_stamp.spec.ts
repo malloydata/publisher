@@ -447,7 +447,7 @@ describe("a standalone run's carry-forward", () => {
    });
 });
 
-describe("an extract's entry (divergence 5)", () => {
+describe("an extract's entry (its fallback always refuse)", () => {
    it("keeps its own dataAsOf, and carries none of its declared window, fallback or max", () => {
       const index = declaredFreshnessIndex(planOf({}), [
          {

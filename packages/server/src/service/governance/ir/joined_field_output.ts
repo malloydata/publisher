@@ -19,8 +19,8 @@
  * Every other query on the table is not affected.
  *
  * Shared by every served shape that replaces a join with a record of stored
- * columns: an inlined join_one (#1665), an inlined join_many's pair table
- * (#1658) and a rollup's path grain (#2048). Malloy exports no type for the
+ * columns: an inlined join_one, an inlined join_many's pair table and a
+ * rollup's path grain. Malloy exports no type for the
  * IR, so every node is duck-typed here, once.
  *
  * Only a column that IS the joined field carries its notes: `group_by:

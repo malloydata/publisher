@@ -176,7 +176,7 @@ describe("a stored table filed under an address it was not built at", () => {
       };
       return {
          handed: Object.keys(
-            pkg.materialization().getBuildManifestEntries() ?? {},
+            pkg.materialization().binding.getBuildManifestEntries() ?? {},
          ).sort(),
          summary: await run("run: summary -> { select: n }"),
          counted: await run("run: counted"),

@@ -96,6 +96,7 @@ import { log, sleep } from "./util";
 const PRIMARY_ENV = "default";
 import {
    Assert,
+   KNOWN_RED_TAG,
    type ConnectionDecl,
    type PackageSpec,
    type Scenario,
@@ -372,6 +373,8 @@ interface ParsedMd {
    note?: { since?: string; text: string };
    defaultPackage: string;
    steps: Step[];
+   /** Steps marked `(known-red)`, with the check-name filter (`true`: all). */
+   knownRedSteps: Map<Step, string | true>;
    dataSeeds: { conn: string; table: string; data: Table }[];
    connectionDecls: ConnectionDecl[];
 }
@@ -391,7 +394,10 @@ interface ParsedMd {
  * Adding a handler means adding its keys here — the parse error names the section
  * and lists what is legal, so the next author is told rather than left guessing.
  */
-const UNIVERSAL_ATTRS = ["pub", "env"] as const;
+// `known-red` (or `known-red=<substring>`) marks the checks a step records as
+// known-red: all of them, or those whose name contains the substring. Only a
+// scenario tagged `known-red` may mark steps, and it must mark at least one.
+const UNIVERSAL_ATTRS = ["pub", "env", "known-red"] as const;
 const SECTION_SPEC: Record<string, { attrs?: string[]; keys?: string[] }> = {
    note: { attrs: ["since"] },
    attention: { attrs: ["since"] },
@@ -605,8 +611,37 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
 
    let note: { since?: string; text: string } | undefined;
 
+   // A `(known-red)` section marks the step(s) it adds; resolved when the next
+   // section starts, so a section that adds no step is refused.
+   const knownRedSteps = new Map<Step, string | true>();
+   let pendingKnownRed: {
+      from: number;
+      filter: string | true;
+      header: string;
+   } | null = null;
+   const flushKnownRed = (): void => {
+      if (!pendingKnownRed) return;
+      const added = steps.slice(pendingKnownRed.from);
+      if (!added.length) {
+         throw new Error(
+            `## ${pendingKnownRed.header}: (known-red) on a section that runs no step`,
+         );
+      }
+      for (const st of added) knownRedSteps.set(st, pendingKnownRed.filter);
+      pendingKnownRed = null;
+   };
+
    for (const sec of sections) {
+      flushKnownRed();
       const { kind, arg, attrs } = parseHeader(sec.header);
+      const krAttr = attrs["known-red"];
+      if (krAttr !== undefined) {
+         pendingKnownRed = {
+            from: steps.length,
+            filter: krAttr === true ? true : String(krAttr),
+            header: sec.header,
+         };
+      }
       validateSection(kind, sec.header, attrs, sec.body);
       validateSubstitutions(sec.header, sec.body);
       if (kind === "note" || kind === "attention") {
@@ -1307,6 +1342,22 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
       }
    }
 
+   flushKnownRed();
+   // A known-red scenario names exactly which checks it expects to fail, so
+   // every other check in it still fails the run (hammer/README.md).
+   const taggedKnownRed = tags.includes(KNOWN_RED_TAG);
+   if (taggedKnownRed && knownRedSteps.size === 0) {
+      throw new Error(
+         `scenario "${id}" is tagged ${KNOWN_RED_TAG} but marks no step (known-red): ` +
+            `mark the steps whose checks are expected to fail`,
+      );
+   }
+   if (!taggedKnownRed && knownRedSteps.size > 0) {
+      throw new Error(
+         `scenario "${id}" marks a step (known-red) but is not tagged ${KNOWN_RED_TAG}`,
+      );
+   }
+
    // A package is either configured (`## Model`) or published (`## Version`),
    // never both: their files would compete for which model a query reads.
    const configured = new Set<string>();
@@ -1334,6 +1385,7 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
       note,
       defaultPackage,
       steps,
+      knownRedSteps,
       dataSeeds,
       connectionDecls,
    };
@@ -3447,6 +3499,9 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                   `a cites:/excludes: key, or (rows=N), or it is not verifying anything`,
             );
          }
+         const knownRedFilter = parsed.knownRedSteps.get(step);
+         if (knownRedFilter !== undefined)
+            assert.markKnownRed(checksBefore, knownRedFilter);
          if (stepTiming) {
             const took = performance.now() - stepStart;
             if (took >= 500) {

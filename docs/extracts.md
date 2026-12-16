@@ -1308,9 +1308,10 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
   refused, and the run logs `Extract reads an upstream, so it builds a full generation` with
   reason `chained`. A host always binds the returned entry, not the instruction's
   `physicalTableName`. It costs a full read of the upstream's copy each build. In `auto` mode each
-  build writes a new full table, and every generation of a loaded version is kept until the
-  version is archived, as for any full extract, so a scheduled chained extract keeps one full copy
-  per run: archive old versions to reclaim them. The upstream generation read is recorded in
+  build writes a new full table, and, as for any full extract, a run that commits and binds keeps
+  the generation it bound and the one before it and drops the older generations of its serving
+  line (the retention rule under [Manifest entries](#manifest-entries)), so a scheduled chained extract keeps
+  about two full copies, not one per run. The upstream generation read is recorded in
   `extract.upstreams` (`target`, `generation`).
 - **NULL watermarks.** A row whose watermark is NULL is in every delta. A non-finite value (NaN, `Infinity`, `-Infinity`) is treated like NULL: always in the delta, and never counted toward the high-water mark. A range replace deletes
   `<wm> IS NULL OR <wm> >= <start>` and inserts the rows matching the same predicate from the
@@ -1431,7 +1432,8 @@ own). It keeps, whatever their age, a generation that any of these names:
 - an active run, or a loaded copy of any package on this server;
 - a registered manifest, loaded or not: every unarchived version's manifest in the environment, a
   host-owned version's included, and every unversioned slot's `manifestLocation`, loaded or not. A
-  manifest that cannot be read drops nothing, and nothing is dropped when the registered manifests
+  manifest that cannot be read (a timeout, a server error) drops nothing, a location that holds no
+  usable manifest (none there, or not a manifest) names nothing, and nothing is dropped when the registered manifests
   change while they are read. A manifest is judged by its bytes as read before the run lock: one
   rewritten in place at the same location while the reclaim runs is not seen, as with a table drop.
   A host that rewrites a manifest in place, rather than writing a new location and rebinding, owns
@@ -1439,7 +1441,8 @@ own). It keeps, whatever their age, a generation that any of these names:
 
 A table holding a kept generation stays, so an incremental chain's base table stays while any
 generation on it is kept, and its superseded deltas keep their snapshots. A generation is dropped
-only once the run that first superseded it committed longer ago than the longest a query may run,
+only once the first run that superseded it and that its package bound (a run whose bind failed left
+the older generation serving, so it starts no wait) committed longer ago than the longest a query may run,
 and never sooner than an hour: the larger of `query.maxTimeoutMs`, `query.timeoutMs` and one hour,
 where a 0 (no limit) leaves the hour. With a finite `query.maxTimeoutMs`, a statement that began on
 it has ended by then. With `query.maxTimeoutMs` 0, a request may set a longer timeout of its own,
@@ -1449,16 +1452,24 @@ generation table dropped counts once in
 `publisher_materialization_drop_tables_total{tier="extract",occasion="reclaim"}`, so an incremental
 chain whose generations share one table logs each generation and counts one drop. Its snapshots are
 then expired, and the files go at the next storage file cleanup, whose cut-off protects a read of a
-just-expired snapshot. Expiry is attempted once, after the drop: if it fails, the server logs
+just-expired snapshot. If expiry fails after the drop, the server logs
 `Could not expire dropped extract generations' snapshots` (with the destination) and the snapshots
-stay, and no later reclaim retries them, since the table is gone. The file cleanup keeps tagged
-snapshots, so their files stay until those snapshots are expired in the catalog
-(`ducklake_expire_snapshots`). Rolling back further than one generation, by deleting more runs,
+stay until the next reclaim of that serving line, which expires again the snapshots of superseded
+generations whose tables the destination no longer holds (expiry skips any already gone). The file
+cleanup keeps tagged snapshots, so their files stay until those snapshots are expired. Rolling back further than one generation, by deleting more runs,
 names a generation that may be gone: a loaded copy then keeps serving the newer generation it served
 last, while that table exists, and logs that the named one is not in the destination; the next run
 builds a new one. A full rebuild of an incremental extract supersedes its whole chain, so the old
 chain's table is dropped once its last generation is older than the previous one. A version a host owns, and a slot bound to a host manifest, is never reclaimed this way:
-its superseded generations are only logged, for the host to drop. Deleting a run is record-only. Every other generation,
+its superseded generations are only logged, for the host to drop. Deleting a run is record-only, and
+waits for a reclaim of its serving line in progress, so a rollback deeper than one generation meets
+the generations that reclaim decided to keep. The reclaim does not see a manifest that another
+version registers (a placement, or a manifest bind) after the reclaim's last check of the registry
+and the loaded copies: if that manifest names a generation the reclaim then drops, that version
+still loads, its extract reports `awaiting_build`, and its queries answer 409 `SOURCE_REFUSED`
+(`load-table-unbuilt`) until a run builds a generation; no query is answered from the dropped table. A host that registers a manifest
+naming an older generation of a standalone package does so when no run of that package is
+committing. Every other generation,
 including one a host instructed and never bound, is the host's to drop, under the rule above. In
 v1, drop it with `drop-table`, which refuses `TABLE_IN_USE` while a run, a loaded copy, or a registered version's manifest (loaded or not) still names
 it. In v0, drop it with `drop-storage-materialized-table` (`DELETE

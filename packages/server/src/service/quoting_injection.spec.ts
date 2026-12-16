@@ -24,10 +24,8 @@
 
 import { describe, expect, it } from "bun:test";
 import { sqlLiteralForType } from "./introspection_sql";
-import {
-   escapeSqlString,
-   sqlString as warehouseSqlString,
-} from "./materialization/run/warehouse_sql";
+import { sqlOf } from "./dialects/sql";
+import { sqlString as warehouseSqlString } from "./materialization/run/warehouse_sql";
 import { persistNameProblems } from "./materialization/plan/persist_annotation_validation";
 import { sqlString } from "./quoting";
 
@@ -191,10 +189,7 @@ describe("MySQL string literals cannot break out of their quotes", () => {
    const writers: Array<[string, (v: string) => string]> = [
       ["quoting.sqlString", (v) => sqlString(v, "mysql")],
       ["warehouse_sql.sqlString", (v) => warehouseSqlString(v, "mysql")],
-      [
-         "warehouse_sql.escapeSqlString",
-         (v) => `'${escapeSqlString(v, "mysql")}'`,
-      ],
+      ["the MySQL row's escape", (v) => `'${sqlOf("mysql").escape(v)}'`],
       ["sqlLiteralForType", (v) => sqlLiteralForType(v, "mysql")],
    ];
    for (const [name, write] of writers) {

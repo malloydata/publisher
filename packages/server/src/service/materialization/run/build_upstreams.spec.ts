@@ -9,10 +9,38 @@ import {
    manifestExcludingStorage,
    manifestForCompiler,
    strictMissSourceId,
-   upstreamEntryIsCurrent,
    upstreamReuseFromManifest,
-   wrongTierDetail,
 } from "./build_upstreams";
+import {
+   resolveUpstream,
+   unusableEntryDetail,
+   type UpstreamFacts,
+} from "../domain/build_resolution";
+
+/** Whether a build's pin binds the entry (`resolveUpstream`). */
+function upstreamEntryIsCurrent(
+   address: string,
+   entry: Parameters<typeof resolveUpstream>[1],
+   facts: UpstreamFacts,
+): boolean {
+   return resolveUpstream(address, entry, facts).state === "bind";
+}
+
+/** Why a build does not use the entry, as its pin resolves it. */
+function wrongTierDetail(
+   name: string,
+   address: string,
+   entry: Parameters<typeof resolveUpstream>[1],
+   facts: UpstreamFacts,
+): string {
+   return unusableEntryDetail(
+      name,
+      address,
+      entry,
+      resolveUpstream(address, entry, facts),
+      facts,
+   );
+}
 import { redactConnectionSecrets } from "./connection_redaction";
 import { stagingSuffix } from "./build_table_names";
 import { tallySources } from "./run_telemetry";
@@ -163,17 +191,20 @@ describe("upstreamEntryIsCurrent", () => {
          upstreamEntryIsCurrent("co", { connectionName: "other" }, facts),
       ).toBe(false);
    });
-   it("keeps every entry the plan does not know", () => {
+   it("keeps every warehouse entry the plan does not know, never a destination's", () => {
+      expect(upstreamEntryIsCurrent("unknown", {}, facts)).toBe(true);
+      expect(
+         upstreamEntryIsCurrent("up", { connectionName: "other" }, {}),
+      ).toBe(true);
+      // A destination's table is no warehouse build's, known or not: the
+      // build manifest has always left it out.
       expect(
          upstreamEntryIsCurrent(
             "unknown",
             { storageDestinationName: "lake" },
             facts,
          ),
-      ).toBe(true);
-      expect(
-         upstreamEntryIsCurrent("up", { storageDestinationName: "lake" }, {}),
-      ).toBe(true);
+      ).toBe(false);
    });
    it("drops an entry on another connection from the warehouse manifest", () => {
       const manifest = new Manifest();

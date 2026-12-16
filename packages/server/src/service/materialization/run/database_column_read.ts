@@ -37,6 +37,7 @@ import {
 } from "../stored_column_types";
 import type { FreshnessManifest, ObservedColumns } from "../domain/types";
 import { dialectReadsCollations, spelledType } from "../domain/column_contract";
+import { diffColumns } from "../domain/column_diff";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { redactConnectionSecrets } from "./connection_redaction";
 import { inMetadataLane, withStatementDeadline } from "../../sessions/scope";
@@ -69,6 +70,8 @@ export async function observedDatabaseColumns(args: {
    /** The connection each entry's table lives on, by sourceEntityId. */
    connectionNameOf: (sourceEntityId: string) => string | undefined;
    connection: (connectionName: string) => Promise<ReadConnection>;
+   /** See {@link readTableColumns}'s. */
+   connectionConfig?: (connectionName: string) => object | undefined;
    /** Overrides {@link BIND_READ_TIMEOUT_MS} (a test's). */
    timeoutMs?: number;
 }): Promise<Map<string, ObservedColumns>> {
@@ -83,16 +86,21 @@ export async function observedDatabaseColumns(args: {
    const columns = await readTableColumns({
       tables,
       connection: args.connection,
+      ...(args.connectionConfig
+         ? { connectionConfig: args.connectionConfig }
+         : {}),
       ...timeout,
    });
    const refused = new Set<string>();
+   const transient = new Set<string>();
    const collations = await readTableCollations({
       tables,
       connection: args.connection,
       ...timeout,
       brokerRefused: refused,
+      transient,
    });
-   return withCollations(tables, columns, collations, refused);
+   return withCollations(tables, columns, collations, refused, transient);
 }
 
 /**
@@ -107,6 +115,8 @@ export function withCollations(
    collations: Map<string, TableCollations>,
    /** The keys whose collation read the session broker turned away. */
    brokerRefused: ReadonlySet<string> = new Set(),
+   /** The keys whose collation read timed out, was never sent, or failed transiently. */
+   transient: ReadonlySet<string> = new Set(),
 ): Map<string, ObservedColumns> {
    const out = new Map<string, ObservedColumns>();
    for (const t of tables) {
@@ -124,7 +134,9 @@ export function withCollations(
             detail: "its column collations did not read",
             ...(brokerRefused.has(t.key)
                ? { transient: true as const, brokerRefused: true as const }
-               : {}),
+               : transient.has(t.key)
+                 ? { transient: true as const }
+                 : {}),
          });
       } else {
          out.set(t.key, read);
@@ -184,6 +196,11 @@ export async function readTableColumns(args: {
    }[];
    connection: (connectionName: string) => Promise<ReadConnection>;
    /**
+    * The configuration of connection `connectionName`, when known: a
+    * connection that does not open is redacted against it.
+    */
+   connectionConfig?: (connectionName: string) => object | undefined;
+   /**
     * The names are a model's (`connection.table('...')`), which the
     * warehouse resolves as SQL: each unquoted part is folded as the dialect
     * folds it ({@link TablePath.foldedParts}; Postgres lower-cases, Snowflake
@@ -237,7 +254,11 @@ export async function readTableColumns(args: {
       try {
          connection = await args.connection(name);
       } catch (err) {
-         const detail = redactConnectionSecrets(errMessage(err));
+         // No connection opened: redacted against its configuration.
+         const detail = redactConnectionSecrets(
+            errMessage(err),
+            args.connectionConfig?.(name),
+         );
          const transient = isTransientDatabaseError(err)
             ? { transient: true as const }
             : {};
@@ -336,6 +357,12 @@ export async function readTableCollations(args: {
     * turned away until its retries ran out ({@link isBrokerRefusedRead}).
     */
    brokerRefused?: Set<string>;
+   /**
+    * Filled with the keys whose collation read timed out, was never sent
+    * for want of time, or failed on a transient database error: reading
+    * again may succeed, so the bind's retries keep reading them.
+    */
+   transient?: Set<string>;
 }): Promise<Map<string, TableCollations>> {
    const out = new Map<string, TableCollations>();
    const byConnection = new Map<string, typeof args.tables>();
@@ -366,7 +393,10 @@ export async function readTableCollations(args: {
                args.timeoutMs ?? BIND_READ_TIMEOUT_MS,
                args.deadline,
             );
-            if (timeoutMs === undefined) return;
+            if (timeoutMs === undefined) {
+               for (const t of batch.keys) args.transient?.add(t);
+               return;
+            }
             const boundMs = args.timeoutMs ?? BIND_READ_TIMEOUT_MS;
             const until = brokerRetryUntil(boundMs, args.deadline);
             for (let bound = timeoutMs; ; ) {
@@ -397,6 +427,13 @@ export async function readTableCollations(args: {
                      // A failure of its own after a refusal: no longer one
                      // the broker alone turned away.
                      for (const t of batch.keys) args.brokerRefused?.delete(t);
+                     if (
+                        err instanceof CatalogReadTimeout ||
+                        isStatementTimeout(err) ||
+                        isTransientDatabaseError(err)
+                     ) {
+                        for (const t of batch.keys) args.transient?.add(t);
+                     }
                      return;
                   }
                   for (const t of batch.keys) args.brokerRefused?.add(t);
@@ -500,45 +537,35 @@ function movedColumns(
          reason: `its columns could not be read (${read.unread})`,
       };
    }
-   for (const column of built.nativeSchema ?? []) {
-      const name = column.name ?? "";
-      const type = column.type ?? "";
-      const now = columnNamed(read.columns, name);
-      if (!now)
-         return { kind: "moved", reason: `its column '${name}' is gone` };
-      const nowType = now.nativeType ?? now.type ?? "";
-      if (
-         now.storedAsDouble ||
-         spelledType(nowType, read.dialect) !== spelledType(type, read.dialect)
-      ) {
-         return {
-            kind: "moved",
-            reason:
-               `its column '${name}' was built as ${type} and is now ` +
-               `${nowType || "of no readable type"}`,
-         };
-      }
+   const recorded = (built.nativeSchema ?? []).map((c) => ({
+      name: c.name ?? "",
+      type: c.type ?? "",
+   }));
+   const [first] = diffColumns(recorded, read.columns, (column, now) =>
+      now.storedAsDouble ||
+      spelledType(now.nativeType ?? now.type ?? "", read.dialect) !==
+         spelledType(column.type, read.dialect)
+         ? "retyped"
+         : undefined,
+   );
+   if (first === undefined) return undefined;
+   const { name, type } = first.captured;
+   if (first.kind === "gone") {
+      return { kind: "moved", reason: `its column '${name}' is gone` };
    }
-   return undefined;
+   const nowType = first.observed.nativeType ?? first.observed.type ?? "";
+   return {
+      kind: "moved",
+      reason:
+         `its column '${name}' was built as ${type} and is now ` +
+         `${nowType || "of no readable type"}`,
+   };
 }
 
 /** A table {@link movedSinceBuild} checks, as its manifest entry names it. */
 interface MovedTable {
    physicalTableName: string;
    nativeSchema?: readonly { name?: string; type?: string }[];
-}
-
-/** The column named `name`: exactly, else the one that matches it case-blind. */
-function columnNamed<C extends { name: string }>(
-   columns: readonly C[],
-   name: string,
-): C | undefined {
-   const exact = columns.find((c) => c.name === name);
-   if (exact) return exact;
-   const folded = columns.filter(
-      (c) => c.name.toLowerCase() === name.toLowerCase(),
-   );
-   return folded.length === 1 ? folded[0] : undefined;
 }
 
 /**
@@ -675,9 +702,15 @@ async function readBatch(
 ): Promise<void> {
    let rows: Record<string, unknown>[];
    try {
+      // Publisher's own catalog read, as the collation read is: a locked
+      // DuckDB instance's statement gate admits it.
       const result = await withTimeout(
          () =>
-            connection.runSQL(batch.sql, { rowLimit: NATIVE_SCHEMA_ROW_LIMIT }),
+            runAsInternalStatement(batch.sql, () =>
+               connection.runSQL(batch.sql, {
+                  rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+               }),
+            ),
          timeoutMs,
       );
       rows = result.rows as Record<string, unknown>[];

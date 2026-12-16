@@ -1,12 +1,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import type { z } from "zod/v3";
 import { EnvironmentNotFoundError, PackageNotFoundError } from "../errors";
 import type { ErrorDetails } from "./error_messages";
 import { buildMalloyUri, classifyToolError } from "./handler_utils";
 import type { RequestExtra } from "./request_extra";
+import { toolInputSchema } from "./tool_schema";
 import { jsonToolError, type ToolResult } from "./tool_response";
 
 /** A package URL's path under `/mcp`, in the REST grammar: a plural collection, then the id. */
@@ -167,11 +168,8 @@ const DESCRIPTION_NOTES: Record<string, string> = {
  * validates a call against the schema before the callback runs, so a field
  * left required would refuse the call before the hold could fill it in.
  */
-function loosened(
-   rule: ScopeRule,
-   inputSchema: z.ZodRawShape | undefined,
-): z.ZodRawShape | undefined {
-   if (inputSchema === undefined || !(rule in RULE_FIELDS)) return inputSchema;
+function loosened(rule: ScopeRule, inputSchema: z.ZodRawShape): z.ZodRawShape {
+   if (!(rule in RULE_FIELDS)) return inputSchema;
    const shape = { ...inputSchema };
    for (const field of RULE_FIELDS[rule as keyof typeof RULE_FIELDS]) {
       const type = shape[field];
@@ -238,7 +236,10 @@ export function holdToPackage(
    const register = server.registerTool.bind(server);
    server.registerTool = ((
       name: string,
-      config: { description?: string; inputSchema?: z.ZodRawShape },
+      config: {
+         description?: string;
+         inputSchema?: ReturnType<typeof toolInputSchema>;
+      },
       callback: Callback,
    ) => {
       const rule = TOOL_SCOPE_RULES[name];
@@ -257,7 +258,9 @@ export function holdToPackage(
          {
             ...config,
             description: noted(name, rule, config.description),
-            inputSchema: loosened(rule, config.inputSchema),
+            inputSchema:
+               config.inputSchema &&
+               toolInputSchema(loosened(rule, config.inputSchema.shape)),
          } as never,
          callback as never,
       );

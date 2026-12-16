@@ -543,6 +543,18 @@ export interface PinnedStore {
     * refuses a query that reaches one of their sources for.
     */
    readonly refused: readonly RefusedHandle[];
+   /**
+    * The tables read at the pin past their window and within their bound,
+    * by content address: a binding or a database entry at it.
+    */
+   readonly stale: ReadonlySet<string>;
+   /**
+    * The refusal a query reaching the table at `address` takes when that
+    * table does not serve it ({@link refusalAt}).
+    */
+   refusalAt(
+      address: string,
+   ): { sourceName?: string; code: RefusedCode } | undefined;
    /** The relation map ({@link RelationMap}). */
    readonly relations: RelationMap;
    /** The compiler keys in conflict ({@link KeyConflict}), by key. */
@@ -611,13 +623,24 @@ export function pin(snapshot: Snapshot, asOf: Date): Pinned {
       }
       return state;
    };
+   const entryStates = new Map<string, Freshness>();
+   const entryStateOf = (id: string): Freshness | undefined => {
+      const entry = snapshot.entries[id];
+      if (entry === undefined) return undefined;
+      let state = entryStates.get(id);
+      if (state === undefined) {
+         state = freshnessOf(entry, asOf);
+         entryStates.set(id, state);
+      }
+      return state;
+   };
    let fresh: readonly Binding[] | undefined;
    let compilerManifest: BuildManifest | undefined;
    const manifest = (): BuildManifest => {
       if (!compilerManifest) {
          const entries: BuildManifest["entries"] = {};
          for (const [id, entry] of Object.entries(snapshot.entries)) {
-            if (readable(freshnessOf(entry, asOf))) {
+            if (readable(entryStateOf(id)!)) {
                entries[id] = { tableName: entry.tableName };
             }
          }
@@ -642,7 +665,7 @@ export function pin(snapshot: Snapshot, asOf: Date): Pinned {
          return manifest();
       },
       get store() {
-         store ??= pinStore(snapshot, asOf, stateOf, manifest);
+         store ??= pinStore(snapshot, stateOf, entryStateOf, manifest);
          return store;
       },
       hasEntries: Object.keys(snapshot.entries).length > 0,
@@ -670,8 +693,8 @@ export function pin(snapshot: Snapshot, asOf: Date): Pinned {
  */
 function pinStore(
    snapshot: Snapshot,
-   asOf: Date,
    stateOf: (b: Binding) => Freshness,
+   entryStateOf: (id: string) => Freshness | undefined,
    manifest: () => BuildManifest,
 ): PinnedStore {
    const resolutions = new Map<string, Resolution>();
@@ -683,7 +706,7 @@ function pinStore(
       const entry = h?.kind === "stored" ? h.entry : undefined;
       const states = [
          ...bindings.map(stateOf),
-         ...(entry !== undefined ? [freshnessOf(entry, asOf)] : []),
+         ...(entry !== undefined ? [entryStateOf(address)!] : []),
       ];
       const served = states.filter(readable);
       if (served.length > 0) {
@@ -751,10 +774,26 @@ function pinStore(
       return conflicts;
    };
    let relations: RelationMap | undefined;
+   let stale: Set<string> | undefined;
    return Object.freeze({
       resolve,
       get refused() {
          return refusedHandles();
+      },
+      get stale() {
+         if (!stale) {
+            stale = new Set();
+            for (const b of snapshot.bindings) {
+               if (stateOf(b) === "stale") stale.add(b.virtualHandle);
+            }
+            for (const id of Object.keys(snapshot.entries)) {
+               if (entryStateOf(id) === "stale") stale.add(id);
+            }
+         }
+         return stale;
+      },
+      refusalAt(address: string) {
+         return refusalAt(snapshot, address);
       },
       get relations() {
          relations ??= relationMapOf(snapshot, resolve);
@@ -775,6 +814,30 @@ function pinStore(
          return readsUnderKeys(read, m, snapshot.compilerKeys, conflictsOf());
       },
    });
+}
+
+/**
+ * The refusal a query reaching the table at `address` takes when that table
+ * does not serve it (a covering table declined as stale or not built): a
+ * planned refusing table's code; else, when the fallback its entry (or its
+ * first binding) carries refuses live, `load-table-expired`; else none.
+ */
+function refusalAt(
+   snapshot: Snapshot,
+   address: string,
+): { sourceName?: string; code: RefusedCode } | undefined {
+   const entry = snapshot.entries[address];
+   const binding = snapshot.bindings.find((b) => b.virtualHandle === address);
+   const planned = refusingAt(snapshot, address);
+   const fallback = entry?.freshnessFallback ?? binding?.freshnessFallback;
+   if (!planned && !refusesPastBound(fallback)) return undefined;
+   const sourceName = planned?.sourceName ?? binding?.sourceName;
+   return {
+      ...(sourceName !== undefined ? { sourceName } : {}),
+      code: planned
+         ? refusedCode(planned, entry !== undefined || binding !== undefined)
+         : "load-table-expired",
+   };
 }
 
 /**

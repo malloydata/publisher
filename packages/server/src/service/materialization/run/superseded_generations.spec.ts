@@ -22,6 +22,7 @@ import type { ManifestEntry } from "../domain/types";
 import { autoExtractOrders } from "./extract_auto_orders";
 import type { ExtractBuildContext } from "./extract_build";
 import { installSettings } from "../../../test_helpers/settings_env";
+import { ManifestUnusableError } from "./manifest_loader";
 import { Reclaimer, supersededGraceFrom } from "./reclaimer";
 import { packageOwner } from "./table_mark_sql";
 
@@ -124,7 +125,12 @@ function run(
    id: string,
    hour: number,
    entries: ManifestEntry[],
-   options: { mode?: string; version?: string | null } = {},
+   options: {
+      mode?: string;
+      version?: string | null;
+      /** What its package's load of it recorded; a bound run's is "loaded". */
+      autoLoad?: string;
+   } = {},
 ): Materialization {
    const at = new Date(hour * HOUR);
    return {
@@ -136,7 +142,10 @@ function run(
       manifest: {
          entries: Object.fromEntries(entries.map((e) => [e.sourceEntityId, e])),
       },
-      metadata: { mode: options.mode ?? "auto" },
+      metadata: {
+         mode: options.mode ?? "auto",
+         autoLoad: options.autoLoad ?? "loaded",
+      },
       error: null,
       createdAt: at,
       completedAt: at,
@@ -175,6 +184,10 @@ function reclaimer(
       underLock?: () => void;
       /** The grace in ms; null reads it from the settings. */
       graceMs?: number | null;
+      /** Locations that hold no usable manifest (ManifestUnusableError). */
+      unusable?: string[];
+      /** Each manifest read, by location. */
+      reads?: string[];
    } = {},
 ): Reclaimer {
    const versions = options.versions ?? [];
@@ -214,6 +227,13 @@ function reclaimer(
          })),
       ],
       readRegisteredManifest: async (location: string) => {
+         options.reads?.push(location);
+         if (options.unusable?.includes(location)) {
+            throw new ManifestUnusableError(
+               "not_found",
+               `No build manifest at ${location}`,
+            );
+         }
          const entries = options.manifests?.[location];
          if (!entries) throw new Error(`no manifest at ${location}`);
          return {
@@ -351,6 +371,131 @@ describe("superseded extract generations", () => {
          ],
       }).reclaimSupersededGenerations(ENV, PKG, "4", {}, true);
       expect(await tablesInLake()).toEqual(gens.map(name).sort());
+   });
+
+   it("expires the snapshots of a superseded generation an earlier reclaim dropped, when that expiry failed", async () => {
+      const gens = await buildGenerations(4);
+      const runs = gens.map((g, i) => run(String(i + 1), i + 1, [g]));
+      // An earlier reclaim dropped generation 1's table, and its snapshot
+      // expiry failed after the drop: the snapshot is still there.
+      const [where] = await lake.query(
+         `SELECT schema_name AS s FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = '${name(gens[0])}'`,
+      );
+      await lake.query(
+         `DROP TABLE lake."${String(where.s)}"."${name(gens[0])}"`,
+      );
+      expect(await snapshotsInLake()).toContain(gens[0].extract!.snapshot!);
+
+      await reclaimer(runs).reclaimSupersededGenerations(
+         ENV,
+         PKG,
+         "4",
+         {},
+         true,
+      );
+      expect(await tablesInLake()).toEqual([gens[2], gens[3]].map(name).sort());
+      const snapshots = await snapshotsInLake();
+      for (const g of gens.slice(0, 2)) {
+         expect(snapshots).not.toContain(g.extract!.snapshot!);
+      }
+      for (const g of gens.slice(2)) {
+         expect(snapshots).toContain(g.extract!.snapshot!);
+      }
+   });
+
+   it("starts no generation's grace at a run whose bind failed, only at the next bound run", async () => {
+      const gens = await buildGenerations(4);
+      const now = Date.now() / HOUR;
+      // Generation 1 bound; generation 2's run committed two hours ago, but
+      // its bind failed, so generation 1 served on until generation 3's run
+      // bound just now.
+      const runs = [
+         run("1", now - 3, [gens[0]]),
+         run("2", now - 2, [gens[1]], { autoLoad: "failed" }),
+         run("3", now, [gens[2]]),
+      ];
+      await reclaimer(runs).reclaimSupersededGenerations(
+         ENV,
+         PKG,
+         "3",
+         {},
+         true,
+      );
+      // Not dropped the instant the bound run lands: its grace starts now.
+      expect(await tablesInLake()).toEqual(
+         [gens[0], gens[1], gens[2], gens[3]].map(name).sort(),
+      );
+      // Once that bound run is older than the grace, a later run drops it.
+      const later = [
+         run("1", now - 4, [gens[0]]),
+         run("2", now - 3, [gens[1]], { autoLoad: "failed" }),
+         run("3", now - 1, [gens[2]]),
+         run("4", now, [gens[3]]),
+      ];
+      await reclaimer(later).reclaimSupersededGenerations(
+         ENV,
+         PKG,
+         "4",
+         {},
+         true,
+      );
+      expect(await tablesInLake()).toEqual([gens[2], gens[3]].map(name).sort());
+   });
+
+   it("reclaims past a registered location that holds no usable manifest, which names nothing", async () => {
+      const gens = await buildGenerations(4);
+      const runs = gens.map((g, i) => run(String(i + 1), i + 1, [g]));
+      await reclaimer(runs, {
+         versions: [
+            {
+               packageName: "other",
+               versionId: "2.0.0",
+               manifestPath: "s3://m/gone.json",
+               hostOwned: true,
+            },
+            {
+               packageName: "other",
+               versionId: "3.0.0",
+               manifestPath: "s3://m/3.json",
+               hostOwned: true,
+            },
+         ],
+         unusable: ["s3://m/gone.json"],
+         // A readable manifest still keeps what it names.
+         manifests: { "s3://m/3.json": [gens[0]] },
+      }).reclaimSupersededGenerations(ENV, PKG, "4", {}, true);
+      expect(await tablesInLake()).toEqual(
+         [gens[0], gens[2], gens[3]].map(name).sort(),
+      );
+   });
+
+   it("reads each registered manifest once per reclaim, before its run lock", async () => {
+      const gens = await buildGenerations(4);
+      const runs = gens.map((g, i) => run(String(i + 1), i + 1, [g]));
+      const reads: string[] = [];
+      let readsBeforeLock = -1;
+      await reclaimer(runs, {
+         versions: [
+            {
+               packageName: "other",
+               versionId: "1.0.0",
+               manifestPath: "s3://m/1.json",
+               hostOwned: true,
+            },
+            {
+               packageName: "other",
+               versionId: "2.0.0",
+               manifestPath: "s3://m/2.json",
+               hostOwned: true,
+            },
+         ],
+         manifests: { "s3://m/1.json": [], "s3://m/2.json": [] },
+         reads,
+         underLock: () => (readsBeforeLock = reads.length),
+      }).reclaimSupersededGenerations(ENV, PKG, "4", {}, true);
+      expect(await tablesInLake()).toEqual([gens[2], gens[3]].map(name).sort());
+      expect(reads.sort()).toEqual(["s3://m/1.json", "s3://m/2.json"]);
+      expect(readsBeforeLock).toBe(2);
    });
 
    it("leaves a host-owned version's generations, and a line its package did not bind, untouched", async () => {

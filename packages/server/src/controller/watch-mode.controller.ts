@@ -140,8 +140,9 @@ export class WatchModeController {
    watchingPath: string | null;
    watchingEnvironmentName: string | null;
    watcher: FSWatcher | null = null;
-   // Serializes ensureWatching: concurrent callers that both close and
-   // recreate the watcher would orphan one and leak its OS file handles.
+   // Serializes ensureWatching and unwatch: concurrent callers that both
+   // close and recreate the watcher would orphan one and leak its OS file
+   // handles, and an unwatch beside a setup would be undone by it.
    private setupChain: Promise<void> | null = null;
    /**
     * Per-package change bus, event name `<environmentName>/<packageName>`,
@@ -441,11 +442,19 @@ export class WatchModeController {
    /** Stops watching. Idempotent. Refused under simulation, as {@link watch} is. */
    public async unwatch(): Promise<void> {
       refuseUnderSimulation("changing watch mode");
-      if (this.watcher) {
-         await this.watcher.close();
-         this.watcher = null;
-      }
-      this.watchingPath = null;
-      this.watchingEnvironmentName = null;
+      // On the setup chain, after any setup in flight: one still resolving
+      // its environment would otherwise start a watcher after this returned.
+      const run = (this.setupChain ?? Promise.resolve())
+         .catch(() => {})
+         .then(async () => {
+            if (this.watcher) {
+               await this.watcher.close();
+               this.watcher = null;
+            }
+            this.watchingPath = null;
+            this.watchingEnvironmentName = null;
+         });
+      this.setupChain = run;
+      await run;
    }
 }

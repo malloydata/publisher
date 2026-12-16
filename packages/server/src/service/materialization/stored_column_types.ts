@@ -26,6 +26,7 @@
  * Pure: the build and the served copy apply what it decides.
  */
 
+import { activeName } from "../governance/ir/fields";
 import { exploreOf } from "../governance/ir/compiled_model";
 import { getDialect } from "@malloydata/malloy";
 import { capabilitiesOf, STORAGE_DIALECT } from "./domain/dialect";
@@ -1149,7 +1150,7 @@ function fitStoredType(
          const parts: string[] = [];
          for (const f of t.fields) {
             const match = liveFields.find(
-               (l) => (l.as ?? l.name) === f.name && !matched.has(l),
+               (l) => activeName(l) === f.name && !matched.has(l),
             );
             if (match) matched.add(match);
             const inner =

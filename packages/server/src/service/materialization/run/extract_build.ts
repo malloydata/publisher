@@ -88,8 +88,8 @@ import {
    type GenerationWritten,
 } from "./extract_delta";
 import { reportSourceBuilt, reportSourceFailed } from "./run_telemetry";
+import { isPassthroughSourceType } from "../domain/source_connection_type";
 import {
-   ORIGIN_BUILDS,
    originReadFor,
    plainRead,
    DESCRIBED_PASSTHROUGHS,
@@ -583,7 +583,7 @@ async function buildFromOrigin(
    // another origin is looked up as a Malloy connection.
    const config = configuredConnection(context, planned.originConnection);
    const type = config?.type ?? "";
-   if (!ORIGIN_BUILDS.has(type)) {
+   if (!isPassthroughSourceType(type)) {
       const connection = await context.originConnection?.(
          planned.originConnection,
       );

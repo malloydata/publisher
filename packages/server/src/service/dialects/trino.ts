@@ -14,21 +14,20 @@ import {
    sqlInFilter,
    withIntrospectionFailure,
 } from "../introspection_helpers";
-import type {
-   ApiConnection,
-   ApiSchema,
-   ApiTable,
-   ConnectionDialect,
-   CoreConnectionEntry,
-   NamedConnection,
+import {
+   attributesOf,
+   type ApiConnection,
+   type ApiSchema,
+   type ApiTable,
+   type ConnectionDialect,
+   type CoreConnectionEntry,
+   type NamedConnection,
 } from "./types";
 
-export const TRINO: ConnectionDialect = Object.freeze({
+export const TRINO: ConnectionDialect<"trino"> = Object.freeze({
    type: "trino",
-   attributes: Object.freeze({
-      dialectName: "trino",
+   attributes: attributesOf("trino", {
       isPool: false,
-      canPersist: true,
       canStream: false,
    }),
    validateShape: validateTrinoShape,

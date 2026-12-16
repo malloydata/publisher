@@ -664,11 +664,7 @@ describe("the load failure for invalid materialization annotations", () => {
       const materialization = new PackageMaterialization(
          {} as unknown as PackageMaterializationOwner,
       );
-      (
-         materialization as unknown as {
-            plan: { annotationFindings: PackageAnnotationFinding[] };
-         }
-      ).plan.annotationFindings = findings;
+      materialization.plan.annotationFindings = findings;
       return materialization.formatInvalidAnnotations();
    }
 

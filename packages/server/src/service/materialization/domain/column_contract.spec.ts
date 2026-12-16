@@ -715,6 +715,43 @@ describe("compatible: a type spelled another way by another release", () => {
       ).toEqual({ ok: false, code: "column_retyped", columns: ["c"] });
    });
 
+   it("folds a type beside a multi-word quoted member name the same on both sides", () => {
+      // Each pair: the member types are synonyms, the quoted names are kept
+      // whole, so the stored table is not retyped in either direction.
+      const pairs: [string, string][] = [
+         ['STRUCT("first name" INTEGER)', 'STRUCT("first name" INT)'],
+         ['STRUCT("first name" INTEGER)', 'STRUCT("first name" INT4)'],
+         ['STRUCT("a b" STRUCT(x INTEGER))', 'STRUCT("a b" STRUCT(x INT4))'],
+         ['STRUCT(a INTEGER, "b c" INTEGER)', 'STRUCT("a" INT4, "b c" INT4)'],
+         [
+            'STRUCT(a INTEGER, "b c" INTEGER[])',
+            'STRUCT("a" INT4, "b c" INT4[])',
+         ],
+         ['STRUCT("b c" VARCHAR, d INTEGER)', 'STRUCT("b c" VARCHAR, d INT4)'],
+         ['STRUCT("x y" DOUBLE)', 'STRUCT("x y" FLOAT8)'],
+      ];
+      const holds = (recorded: string, now: string) =>
+         compatible(
+            parseContract({
+               v: 1,
+               dialect: "duckdb",
+               columns: [
+                  {
+                     name: "c",
+                     nativeType: recorded,
+                     collation: null,
+                     compare: "exact",
+                  },
+               ],
+            })!,
+            { columns: [{ name: "c", nativeType: now }] },
+         );
+      for (const [a, b] of pairs) {
+         expect(holds(a, b)).toEqual({ ok: true });
+         expect(holds(b, a)).toEqual({ ok: true });
+      }
+   });
+
    it("still reports a change of type family as retyped", () => {
       const contract = parseContract({
          v: 1,

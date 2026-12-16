@@ -3326,6 +3326,35 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value("d: "),
       },
    ],
+   "retrieval.embedding.timeoutMs": [
+      { name: "unset", expect: value(30000) },
+      {
+         name: "the file",
+         file: EMBEDDING({ timeoutMs: 120000 }),
+         expect: value(120000),
+      },
+      {
+         name: "PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS over the file",
+         env: { PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS: "90000" },
+         file: EMBEDDING({ timeoutMs: 120000 }),
+         expect: value(90000),
+      },
+      {
+         name: "--retrieval-embedding-timeout-ms",
+         argv: ["--retrieval-embedding-timeout-ms", "60000"],
+         expect: value(60000),
+      },
+      {
+         name: "zero",
+         env: { PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS: "0" },
+         expect: fails("PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS"),
+      },
+      {
+         name: "not a number in the file",
+         file: EMBEDDING({ timeoutMs: "soon" }),
+         expect: fails("retrieval.embedding.timeoutMs"),
+      },
+   ],
    "retrieval.dimensionValues.enabled": [
       { name: "unset", expect: value(true) },
       {
