@@ -221,6 +221,7 @@ warning.
 | `retrieval.embedding.location` | `PUBLISHER_RETRIEVAL_EMBEDDING_LOCATION` | `--retrieval-embedding-location <value>` |  | _unset_ | Google Cloud region of a vertex embedding model. |
 | `retrieval.embedding.queryPrefix` | `PUBLISHER_RETRIEVAL_EMBEDDING_QUERY_PREFIX` | `--retrieval-embedding-query-prefix <value>` |  | empty | Text put before a search query, as written (spaces included). |
 | `retrieval.embedding.documentPrefix` | `PUBLISHER_RETRIEVAL_EMBEDDING_DOCUMENT_PREFIX` | `--retrieval-embedding-document-prefix <value>` |  | empty | Text put before indexed text, as written; a change re-embeds every package. |
+| `retrieval.embedding.timeoutMs` | `PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS` | `--retrieval-embedding-timeout-ms <n>` |  | `30000` | Per-attempt deadline of one bulk embedding request of up to 256 rows, for the package index and the connection-schema index. Raise it for a slow or shared embedding server, such as a local model on CPU. The connection-schema index embeds inside the first `search_database_schema` call for a schema (and again after a schema change or a restart), without retries, so a higher value also lets that call wait longer before it ranks lexically. A search query's embedding keeps its 5 s limit. |
 | `retrieval.dimensionValues.enabled` | `PUBLISHER_RETRIEVAL_DIMENSION_VALUES_ENABLED` | `--retrieval-dimension-values-enabled`, `--no-retrieval-dimension-values-enabled` |  | `true` | Value search: off reads no #(index) value and answers a dimensional_value target with "No index". |
 | `retrieval.embedding.apiKey` | `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` |  | `EMBEDDING_API_KEY` | _unset_ | Turns on embedding closeness in `get_context`'s search, and embedding ranking in `search_database_schema` (see below). Sent as a bearer token to the embedding endpoint. Unset: `get_context` ranks by keyword and stored values only. Must be set explicitly; an ambient `OPENAI_API_KEY` is deliberately not read. See "How get_context searches" below. |
 | `retrieval.embedding.model` | `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL` | `--retrieval-embedding-model <value>` | `EMBEDDING_MODEL` | `text-embedding-3-small` for OpenAI | Embedding model name sent to the endpoint. Precedence is the same as for every setting: a flag, then a variable, then `retrieval.embedding.model` in `publisher.config.json`. |
@@ -479,7 +480,8 @@ credentials, what may leave the machine and the spend ceilings are all in the op
       "model": "text-embedding-3-small",
       "dimensions": 512,
       "queryPrefix": "",
-      "documentPrefix": ""
+      "documentPrefix": "",
+      "timeoutMs": 30000
     }
   }
 }
@@ -497,6 +499,7 @@ credentials, what may leave the machine and the spend ceilings are all in the op
 | `embedding.provider`                                                | One of `openai`, `openai-compatible`, `ollama`, `google`, `vertex` (Anthropic has no embeddings API). Omitted: the `EMBEDDING_*` variables decide, as before.                                                                          |
 | `embedding.model`, `dimensions`, `baseUrl`, `projectId`, `location` | As for `llm`. `model` defaults to `text-embedding-3-small` for `openai` and is required for the other providers. `dimensions` is omitted from requests when unset.                                                                     |
 | `embedding.queryPrefix` / `documentPrefix`                          | Text put before a search query / before indexed text (default empty). `nomic-embed-text` wants `search_query: ` and `search_document: `. Changing `documentPrefix` re-embeds; changing `queryPrefix` does not.                         |
+| `embedding.timeoutMs`                                               | Per-attempt timeout of one bulk embedding request, for the package and connection-schema indexes (default `30000`). Raise it for a slow embedding server, such as a local model on CPU; a higher value also lets the first `search_database_schema` call for a schema wait longer before it ranks lexically. A search query's embedding keeps its 5 s limit. Also `PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS` or `--retrieval-embedding-timeout-ms`. |
 | `dimensionValues.enabled`                                           | See "Dimension value search".                                                                                                                                                                                                          |
 | `dimensionValues.givens`                                            | Local development only: givens passed to value-index reads. See "Narrowing the value index for local development".                                                                                                                     |
 
@@ -1068,7 +1071,10 @@ What to know before turning it on:
   schemas are held at once, least-recently-used evicted. They are not written to
   `publisher.db`, so a restart re-embeds a schema the first time it is searched again.
 - Failure behavior: if the endpoint is down, times out, or rejects the key, ranking falls back to
-  lexical (with a warning in the server log) and retries after a cool-down. A schema with more than
+  lexical (with a warning in the server log) and retries after a cool-down. A schema's tables are
+  embedded inside the search call, in requests of up to 256 tables, each under
+  `retrieval.embedding.timeoutMs` and without retries, so a raised value also lets that call wait
+  longer before it ranks lexically. A schema with more than
   5,000 tables is not embedded and stays lexical; lexical is not the cheaper branch, it just
   needs no provider. Its index is built once per schema and cached, so the cost lands on the first
   search after a schema changes rather than on every search. A search response carries a `retrieval` field (`"semantic"` or `"lexical"`), the same key `get_context` uses, so you can tell which
