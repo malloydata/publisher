@@ -6,6 +6,7 @@ import * as fs from "fs";
 import * as fsp from "fs/promises";
 import * as os from "os";
 import * as path from "path";
+import { createMocks } from "../../../test_helpers/materialization_service_harness";
 import type { ManifestEntry } from "../domain/types";
 import { MANIFEST_HTTPS_FOR_TESTS } from "./manifest_loader";
 import {
@@ -551,5 +552,86 @@ describe("seedFromBoundManifest's fetch", () => {
       } finally {
          fetch.mockRestore();
       }
+   });
+});
+
+describe("an orchestrated run's seed from the bound manifest", () => {
+   const ADDRESS = "orders__x0123456789abcdef";
+
+   it("leaves out an extract the run rebuilds, as it does a source it builds, and keeps the upstream it does not build", async () => {
+      const mocks = createMocks();
+      const extract = {
+         sourceEntityId: ADDRESS,
+         sourceID: "orders_extract@a.malloy",
+         target: "credible.orders",
+         connection: "credible",
+         table: "orders",
+         address: ADDRESS,
+         queryName: "orders_extract",
+         modelPath: "a.malloy",
+         line: 0,
+         destination: { name: "lake", schema: "main" },
+         originConnection: "pg",
+         originDialect: "postgres",
+         sql: "SELECT 1",
+         columns: [],
+         upstreams: [],
+         upstreamAddresses: {},
+         exactCompare: [],
+      };
+      const snapshot = {
+         tableNameManifest: {
+            up: { tableName: "up_t", connectionName: "warehouse" },
+         },
+         extractEntries: {
+            [ADDRESS]: {
+               sourceEntityId: ADDRESS,
+               physicalTableName: `${ADDRESS}__g1`,
+               generation: 1,
+            },
+         },
+         digest: "d",
+      };
+      const derive = (
+         mocks.service as unknown as {
+            deriveRunInstructions(
+               run: unknown,
+               target: unknown,
+               incremental: undefined,
+            ): Promise<{ carried: Record<string, ManifestEntry> }>;
+         }
+      ).deriveRunInstructions.bind(mocks.service);
+      const derived = await derive(
+         {
+            id: "run-1",
+            environmentName: "my-env",
+            packageName: "pkg",
+            orchestrated: true,
+            opts: {
+               buildInstructions: [
+                  {
+                     sourceEntityId: ADDRESS,
+                     materializedTableId: "m-2",
+                     physicalTableName: `${ADDRESS}__g2`,
+                     destination: "lake",
+                     extract: { generation: 2 },
+                  },
+               ],
+            },
+         },
+         {
+            environmentId: "env-1",
+            environment: { boundManifestEntries: () => snapshot },
+            pkg: {
+               getExtractPlan: () => [extract],
+               getPackageMetadata: () => ({
+                  manifestLocation: "https://h.test/m.json",
+               }),
+            },
+            reader: undefined,
+         },
+         undefined,
+      );
+      expect(Object.keys(derived.carried)).toEqual(["up"]);
    });
 });

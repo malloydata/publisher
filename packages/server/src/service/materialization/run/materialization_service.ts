@@ -1966,7 +1966,8 @@ export class MaterializationService {
             opts.referenceManifest,
             pkg,
             environment.boundManifestEntries?.(pkg),
-            instructions,
+            // Every instruction, an extract's too: a bound extract this run rebuilds is not carried.
+            opts.buildInstructions ?? [],
             { environmentId, packageName, excludeId: id, reader },
          );
       } else {
