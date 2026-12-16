@@ -413,6 +413,14 @@ export class VersionService<P = unknown> {
    private readonly versionLocks = new Map<string, Mutex>();
    private readonly filesLocks = new Map<string, Mutex>();
    /**
+    * Each version a manifest bind is rebinding, by `package@version`, with
+    * its row as it was before the bind wrote the new `manifestPath`. Until
+    * the bind settles, the previous manifest is still registered
+    * ({@link registeredVersions}): a bind that fails puts it back, so no
+    * reclaim or drop in that window may take a table only it names.
+    */
+   private readonly pendingRebinds = new Map<string, Version>();
+   /**
     * The `latest` last read or set for each package, for the callers that
     * need it synchronously (which version answers a lookup by name). Never
     * consulted to decide a request: `latestOf` reads the package's records.
@@ -1454,7 +1462,15 @@ export class VersionService<P = unknown> {
 
    /** Every registered version, archived ones included, of every package here. */
    async registeredVersions(): Promise<Version[]> {
-      return this.registry.listVersionsByEnvironment(this.environmentId);
+      const rows = await this.registry.listVersionsByEnvironment(
+         this.environmentId,
+      );
+      // A rebind under way: its previous manifest is registered too, until
+      // the bind settles (pendingRebinds).
+      const previous = [...this.pendingRebinds.values()].filter(
+         (v) => v.manifestPath,
+      );
+      return previous.length === 0 ? rows : [...rows, ...previous];
    }
 
    /** Every version in service (not archived), of every package here. */
@@ -1884,15 +1900,27 @@ export class VersionService<P = unknown> {
       // it as it loads, and a failed bind there reports no bound manifest,
       // so the refusing bind would read it again.
       return this.withVersionWrite(packageName, versionId, () =>
-         this.sharingManifestFetches(() =>
-            this.setManifestLocked(
-               packageName,
-               versionId,
-               manifestLocation,
-               contractLocation,
-               bindingRecord,
-            ),
-         ),
+         this.sharingManifestFetches(async () => {
+            // Registered before the row is written and kept until the bind
+            // settles (and, on failure, the row is put back), so a reclaim
+            // in between always sees the previous manifest (pendingRebinds).
+            const key = `${packageName}@${versionId}`;
+            this.pendingRebinds.set(
+               key,
+               await this.getVersion(packageName, versionId),
+            );
+            try {
+               return await this.setManifestLocked(
+                  packageName,
+                  versionId,
+                  manifestLocation,
+                  contractLocation,
+                  bindingRecord,
+               );
+            } finally {
+               this.pendingRebinds.delete(key);
+            }
+         }),
       );
    }
 
