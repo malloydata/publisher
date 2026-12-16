@@ -413,23 +413,27 @@ export async function buildFcjIndex(args: {
       })),
    );
 
-   try {
-      await saveCatalog(
-         db,
-         environmentName,
-         packageName,
-         catalog,
-         (k) => derived.get(k) ?? "",
-      );
-   } catch (error) {
-      logger.warn(
-         "[get_context fcj] The catalog could not be written to its tables",
-         {
+   // A stopping build may hold the model a replacement already superseded:
+   // it leaves the stored catalog to the replacement.
+   if (!args.shouldStop?.()) {
+      try {
+         await saveCatalog(
+            db,
             environmentName,
             packageName,
-            error: error instanceof Error ? error.message : String(error),
-         },
-      );
+            catalog,
+            (k) => derived.get(k) ?? "",
+         );
+      } catch (error) {
+         logger.warn(
+            "[get_context fcj] The catalog could not be written to its tables",
+            {
+               environmentName,
+               packageName,
+               error: error instanceof Error ? error.message : String(error),
+            },
+         );
+      }
    }
 
    const report: FcjBuildReport = {

@@ -627,6 +627,26 @@ function versionBuildKey(packageName: string, versionId: string): string {
    return `${packageName}@${versionId}`;
 }
 
+/** What {@link Environment.deletePackage} is told about the package it deletes. */
+export interface DeletePackageOptions {
+   /**
+    * The package had published versions, and the caller has already
+    * removed their rows.
+    */
+   versioned?: boolean;
+   /**
+    * Remove the package's rows, holding the package's lock, so a first
+    * versioned publish cannot commit between the delete's decision and
+    * the rows going. For a package with versions, before anything else
+    * goes: once the rows are gone no request can resolve a version, so
+    * none can fetch a version's files again while they are removed. For
+    * one without, after it is unloaded, as before. Returns the ids of
+    * the versions it removed, whose reclaim then runs; without them,
+    * the versions read before it are reclaimed.
+    */
+   removeRecords?: () => Promise<string[] | void>;
+}
+
 export class Environment {
    private packages: Map<string, Package> = new Map();
    /**
@@ -9130,26 +9150,43 @@ export class Environment {
       this.lifecycle.apply(packageName, callerVisibleEvent(event));
    }
 
+   /**
+    * Names whose delete is under way, with how many deletes of each are
+    * running. See {@link isDeletingPackage}.
+    */
+   private readonly packagesBeingDeleted = new Map<string, number>();
+
+   /**
+    * A delete of this package name is under way. Retrieval reads it when an
+    * index build that a reload or a new version replaced finishes: a delete
+    * purges the name's rows before it unloads the package, so a build that
+    * writes in between must delete its own rows rather than keep them for a
+    * package that is about to go.
+    */
+   public isDeletingPackage(packageName: string): boolean {
+      return (this.packagesBeingDeleted.get(packageName) ?? 0) > 0;
+   }
+
    public async deletePackage(
       packageName: string,
-      options: {
-         /**
-          * The package had published versions, and the caller has already
-          * removed their rows.
-          */
-         versioned?: boolean;
-         /**
-          * Remove the package's rows, holding the package's lock, so a first
-          * versioned publish cannot commit between the delete's decision and
-          * the rows going. For a package with versions, before anything else
-          * goes: once the rows are gone no request can resolve a version, so
-          * none can fetch a version's files again while they are removed. For
-          * one without, after it is unloaded, as before. Returns the ids of
-          * the versions it removed, whose reclaim then runs; without them,
-          * the versions read before it are reclaimed.
-          */
-         removeRecords?: () => Promise<string[] | void>;
-      } = {},
+      options: DeletePackageOptions = {},
+   ): Promise<void> {
+      this.packagesBeingDeleted.set(
+         packageName,
+         (this.packagesBeingDeleted.get(packageName) ?? 0) + 1,
+      );
+      try {
+         await this.deletePackageMarked(packageName, options);
+      } finally {
+         const left = (this.packagesBeingDeleted.get(packageName) ?? 1) - 1;
+         if (left > 0) this.packagesBeingDeleted.set(packageName, left);
+         else this.packagesBeingDeleted.delete(packageName);
+      }
+   }
+
+   private async deletePackageMarked(
+      packageName: string,
+      options: DeletePackageOptions = {},
    ): Promise<void> {
       assertSafePackageName(packageName);
       // Under simulation, refused while it holds what only a reclaim or a

@@ -253,8 +253,12 @@ export function stillServed(args: {
  * Whether any package is served under `args`' environment and name: the
  * same one, or one that replaced it (a reload, a watch recompile, a new
  * version). A versioned package counts while it has a `latest`, loaded or
- * not yet loaded. When that cannot be read, the name counts as served: the
- * package delete purges the name's rows itself.
+ * not yet loaded. A name whose delete is under way does not count: the
+ * delete purges the name's rows before it unloads the package, so rows this
+ * build wrote after that purge would otherwise outlive the delete. When the
+ * versions cannot be read the name does not count either: purging a served
+ * package's rows costs a rebuild, keeping a deleted one's keeps its stored
+ * warehouse values.
  */
 async function nameStillServed(
    args: Parameters<typeof stillServed>[0],
@@ -263,13 +267,14 @@ async function nameStillServed(
    if (typeof store.peekEnvironment !== "function") return true;
    const environment = store.peekEnvironment(args.environmentName);
    if (!environment) return false;
+   if (environment.isDeletingPackage?.(args.packageName)) return false;
    if (environment.peekPackage?.(args.packageName) !== undefined) return true;
    const versions = environment.getVersionService?.();
    if (!versions) return false;
    try {
       return (await versions.latestOf(args.packageName)) !== null;
    } catch {
-      return true;
+      return false;
    }
 }
 
