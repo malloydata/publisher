@@ -101,6 +101,7 @@ import { onWritableConnection } from "./managed_build";
 import {
    atTableSite,
    databaseTableSite,
+   DESTINATION_PROBE_TIMEOUT_MS,
    destinationTableExists,
    type TableSiteContext,
 } from "./table_site";
@@ -966,7 +967,10 @@ export class Reclaimer {
           * ({@link SWEPT_DROP_DEADLINE_MS}).
           */
          sweptDropDeadlineMs?: number;
-         /** How long one probe of a destination table may take. */
+         /**
+          * How long one probe of a destination table may take
+          * ({@link DESTINATION_PROBE_TIMEOUT_MS}).
+          */
          destinationProbeTimeoutMs?: number;
       },
    ) {}
@@ -2882,6 +2886,185 @@ export class Reclaimer {
             });
          }
       });
+   }
+
+   /**
+    * Before an unarchive puts a version back in service, holding the
+    * version's lock while its row still says archived: probe each table its
+    * kept committed runs name in a storage destination, and mark each one
+    * found gone superseded (SUPERSEDED_TABLES_KEY) on the runs naming it, so
+    * the version treats it as not built here. An extract then answers 409
+    * `SOURCE_REFUSED` (`load-table-unbuilt`) until a build binds a
+    * generation, and a stored table follows its fallback. A destination drop
+    * does not count an archived version's runs as holders (docs/extracts.md),
+    * so a host may drop such a table after the archive and before its
+    * reclaim runs, which an unarchive then skips. A table whose existence
+    * cannot be read (an unreachable destination, a failed probe) stays as
+    * recorded. Best-effort: never throws.
+    */
+   async recheckUnarchivedVersion(
+      environment: MaterializationEnvironment,
+      packageName: string,
+      versionId: string,
+   ): Promise<void> {
+      // A simulating server makes no materialization write.
+      if (simulationActive()) return;
+      const environmentName = environment.getEnvironmentName();
+      try {
+         const environmentId = await this.resolveEnvironmentId(environmentName);
+         // A host-driven version (host-owned, or bound to a host manifest)
+         // serves its host's tables, never its runs': left alone.
+         const row = await this.repository.getVersion(
+            environmentId,
+            packageName,
+            versionId,
+         );
+         if (row && (row.hostOwned || row.manifestPath !== null)) return;
+         const kept = async () =>
+            (
+               (await readRunHistory(
+                  this.repository,
+                  environmentId,
+                  packageName,
+                  { version: versionId },
+               )) ?? []
+            ).filter(
+               (m) =>
+                  m.version === versionId && m.status === "MANIFEST_FILE_READY",
+            );
+         const placeOf = (e: ManifestEntry) =>
+            JSON.stringify([entryDestination(e), e.physicalTableName]);
+         const tables = new Map<string, ManifestEntry>();
+         for (const m of await kept()) {
+            const superseded = new Set(
+               tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY).map(leafKey),
+            );
+            for (const e of Object.values(m.manifest?.entries ?? {})) {
+               if (!entryDestination(e) || !e.physicalTableName) continue;
+               if (superseded.has(leafKey(e.physicalTableName))) continue;
+               tables.set(placeOf(e), e);
+            }
+         }
+         if (tables.size === 0) return;
+         // Destination tables only, each read on a read-only session, with a
+         // deadline: the version's lock is held meanwhile.
+         const siteContext = {
+            destinationFor: (name: string) => {
+               try {
+                  return environment.getStorageDestination(name);
+               } catch (error) {
+                  logger.warn(
+                     "An unarchived version's storage destination is not configured: its tables are left as recorded",
+                     {
+                        environmentName,
+                        packageName,
+                        versionId,
+                        storageDestinationName: name,
+                        code: errorCodeOf(error),
+                     },
+                  );
+                  return undefined;
+               }
+            },
+            get environmentPath() {
+               return environment.getEnvironmentPath();
+            },
+         };
+         // One deadline for every probe: past it, nothing is marked and the
+         // unarchive goes on, the records as they were.
+         const deadline =
+            Date.now() +
+            (this.deps.destinationProbeTimeoutMs ??
+               DESTINATION_PROBE_TIMEOUT_MS);
+         const gone = new Set<string>();
+         let unchecked = 0;
+         for (const [place, e] of tables) {
+            const exists = await destinationTableExists(
+               siteContext,
+               entryDestination(e)!,
+               e.physicalTableName,
+               async (site, name) => {
+                  if (capabilitiesOf(site.dialect).catalogHidesTables) {
+                     return undefined;
+                  }
+                  try {
+                     return await tableExistsAt(site, name);
+                  } catch (error) {
+                     logger.warn(
+                        "Could not probe an unarchived version's destination table: it is left as recorded",
+                        {
+                           environmentName,
+                           packageName,
+                           versionId,
+                           storageDestinationName: entryDestination(e),
+                           code: errorCodeOf(error),
+                        },
+                     );
+                     return undefined;
+                  }
+               },
+               Math.max(1, deadline - Date.now()),
+            );
+            if (Date.now() >= deadline) {
+               logger.warn(
+                  "Re-checking an unarchived version's destination tables timed out: none is marked",
+                  { environmentName, packageName, versionId },
+               );
+               return;
+            }
+            if (exists === undefined) unchecked++;
+            if (exists !== false) continue;
+            gone.add(place);
+            logger.warn(
+               "An unarchived version's run names a destination table that is gone: it is not built here until a build replaces it",
+               {
+                  environmentName,
+                  packageName,
+                  versionId,
+                  physicalTableName: e.physicalTableName,
+                  storageDestinationName: entryDestination(e),
+               },
+            );
+         }
+         if (unchecked > 0) {
+            logger.warn(
+               "Some of an unarchived version's destination tables could not be checked: they are left as recorded",
+               { environmentName, packageName, versionId, unchecked },
+            );
+         }
+         if (gone.size === 0) return;
+         const withTableLock =
+            this.deps.withTableLock ??
+            (<T>(_i: string, _p: string, fn: () => Promise<T>) => fn());
+         await withTableLock(environmentId, packageName, async () => {
+            for (const m of await kept()) {
+               const marked = tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY);
+               const missing = Object.values(m.manifest?.entries ?? {})
+                  .filter((e) => entryDestination(e) && gone.has(placeOf(e)))
+                  .map((e) => e.physicalTableName)
+                  .filter((t) => !marked.includes(t));
+               if (missing.length === 0) continue;
+               await this.repository.updateMaterialization(m.id, {
+                  metadata: {
+                     ...(m.metadata ?? {}),
+                     [SUPERSEDED_TABLES_KEY]: [
+                        ...new Set([...marked, ...missing]),
+                     ],
+                  },
+               });
+            }
+         });
+      } catch (err) {
+         logger.warn(
+            "Could not re-check the destination tables of an unarchived version",
+            {
+               environmentName,
+               packageName,
+               versionId,
+               code: errorCodeOf(err),
+            },
+         );
+      }
    }
 
    /**

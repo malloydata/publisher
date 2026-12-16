@@ -68,7 +68,8 @@ describe("settings in a running server", () => {
          const statuses: number[] = [];
          for (let i = 0; i < 3; i++) {
             statuses.push(
-               (await fetch(`${server.baseUrl}/api/v0/status`)).status,
+               // Not /api/v0/status, which the limiter never counts.
+               (await fetch(`${server.baseUrl}/api/v0/environments`)).status,
             );
          }
          expect(statuses).toEqual([200, 200, 429]);

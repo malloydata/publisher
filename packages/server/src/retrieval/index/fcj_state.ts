@@ -42,6 +42,12 @@ export type FcjState =
          */
         rebuildAt?: number;
         /**
+         * When the earliest read of a live-source `#(index)` dimension comes
+         * due (value_refresh.ts): a request after it rebuilds the index
+         * behind this one, re-reading only the dimensions due.
+         */
+        valuesDueAt?: number;
+        /**
          * Builds in a row that left values unread. Each doubles the wait
          * before the next ({@link valueRetryDelayMs}).
          */

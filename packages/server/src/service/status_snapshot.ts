@@ -158,6 +158,11 @@ export class StatusSnapshot {
       return [...this.dirty];
    }
 
+   /** The package's version rows as last read, or undefined when it has none. */
+   versionsOf(packageName: string): readonly Version[] | undefined {
+      return this.versionRecords.get(packageName)?.versions;
+   }
+
    /** Whether the package has any version row. */
    isVersioned(packageName: string): boolean {
       return this.versionRecords.has(packageName);
