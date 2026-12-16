@@ -18,11 +18,12 @@ import {
 
 function facade(
    surface?: { modelPath: string; names: string[] }[],
+   metadata: Record<string, unknown> = {},
 ): PackageMaterialization {
    return new PackageMaterialization({
       packageName: () => "pkg",
       versionId: () => undefined,
-      metadata: () => ({}) as never,
+      metadata: () => metadata as never,
       models: () => new Map(),
       modelPolicy: () => ({ setServingResolvers: () => {} }) as never,
       packagePath: () => "/pkg",
@@ -124,7 +125,7 @@ describe("a package whose only stored sources are extracts", () => {
             state: "awaiting_build",
             serves: "after_build",
             message:
-               "No generation of lake.orders serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt, legacy reason EXTRACT_AWAITING_BUILD; load-table-expired past its bound, legacy reason EXTRACT_EXPIRED) until a build binds one, and are never answered live.",
+               "No generation of lake.orders serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt; load-table-expired past its bound) until a build binds one, and are never answered live.",
          },
          {
             name: "geo_extract",
@@ -154,7 +155,7 @@ describe("a package whose only stored sources are extracts", () => {
             tier: "extract",
             verdict: "awaiting_build",
             message:
-               "No generation of lake.orders serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt, legacy reason EXTRACT_AWAITING_BUILD; load-table-expired past its bound, legacy reason EXTRACT_EXPIRED) until a build binds one, and are never answered live.",
+               "No generation of lake.orders serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt; load-table-expired past its bound) until a build binds one, and are never answered live.",
          },
       ]);
    });
@@ -326,6 +327,20 @@ describe("an extract's recorded build failure", () => {
    const row = (m: PackageMaterialization) =>
       m.materializationSummary()?.items.find((i) => i.kind === "extract");
 
+   it("an entry whose host sent only extract.generation adds no package warning: it is log-only", async () => {
+      const m = facade();
+      await m.refreshExtractPlan(async () => [
+         { ...extract("orders"), destination },
+      ]);
+      const { extract: ext, ...rest } = generation(1);
+      bind(m, { ...rest, extract: ext });
+      expect(
+         m
+            .warnings([])
+            .filter((w) => w.code === "deprecated-extract-generation-entry"),
+      ).toEqual([]);
+   });
+
    it("is forgotten once a bind accepts a newer generation, and stands over the one bound when it failed", async () => {
       const m = facade();
       await m.refreshExtractPlan(async () => [
@@ -480,5 +495,27 @@ describe("one plan, one status (materialization-architecture divergences 1 and 7
       expect(
          m.materializationSummary(undefined, live)?.items.map((i) => i.name),
       ).toEqual(["orders_extract", "geo_extract"]);
+   });
+});
+
+describe("an extract's freshness.max under the package schedule", () => {
+   it("warns freshness-max-below-schedule-gap as a stored table's does, once the extracts are planned", async () => {
+      const m = facade(undefined, {
+         materialization: { scope: "version", schedule: "0 0 * * 0" },
+      });
+      const gaps = () =>
+         m
+            .freshnessCheckFindings()
+            .filter((f) => f.code === "freshness-max-below-schedule-gap");
+      // Not planned yet: nothing to check.
+      expect(gaps()).toEqual([]);
+      await m.refreshExtractPlan(async () => [
+         { ...extract("orders"), freshnessMaxSeconds: 86_400 },
+      ]);
+      // A 1d max under a weekly schedule: the extract expires between runs.
+      const [finding] = gaps();
+      expect(finding?.subject).toBe("orders_extract");
+      expect(finding?.message).toContain('freshness.max="1d"');
+      expect(finding?.message).toContain("1w");
    });
 });

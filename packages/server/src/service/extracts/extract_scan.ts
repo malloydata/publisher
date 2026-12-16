@@ -375,6 +375,12 @@ export interface ExtractScan {
    storageRewritten?: StorageRewritten[];
    /** The rewrite's own warnings (a rollup's dropped `storage=`). */
    storageWarnings?: StorageWarning[];
+   /**
+    * The freshness checks' warnings on an extract: a `freshness.max`
+    * shorter than the package default window it takes
+    * (`freshness-max-below-window`), a warning before it fails the load.
+    */
+   freshnessWarnings?: StorageWarning[];
 }
 
 /** One edit of a file's text: `start` to `end` replaced by `text`. */
@@ -765,8 +771,6 @@ interface FileStatements {
    definitions: Definition[];
    /** The file's compiler flags (`##!` notes), which its definitions compile under. */
    flags: string[];
-   /** The model file's `## freshness.window=` (or `## materialization.freshness.window=`). */
-   modelWindow?: string;
    /** The access-gate routes its model-level (`##`) notes carry: every source it declares is gated. */
    modelGates: string[];
    /** The texts of its model-level (`##`) notes on an access-gate route. */
@@ -986,13 +990,11 @@ function statementsOf(file: ParsedFile): FileStatements {
          }
       }
    }
-   const modelWindow = windowOfNotes(file, modelNotes);
    return {
       file,
       definitions,
       imports,
       flags,
-      ...(modelWindow !== undefined ? { modelWindow } : {}),
       modelGates: gateRoutesOf(file, [], modelNotes),
       modelGateTexts: modelNotes
          .filter((n) => gateRoutesOf(file, [], [n]).length > 0)
@@ -1110,37 +1112,6 @@ function viewsOf(
    };
    walk(source, 0);
    return out;
-}
-
-/** The `freshness.window` a model file's `##` notes set, if any. */
-function windowOfNotes(
-   file: ParsedFile,
-   notes: { text: string; line: number }[],
-): string | undefined {
-   if (notes.length === 0) return undefined;
-   try {
-      const tag = readRoute(
-         new Annotations({
-            notes: notes.map((n) => ({
-               text: n.text,
-               at: {
-                  url: file.url,
-                  range: {
-                     start: { line: n.line, character: 0 },
-                     end: { line: n.line, character: 0 },
-                  },
-               },
-            })),
-         } as unknown as ConstructorParameters<typeof Annotations>[0]),
-         "",
-      ).tag;
-      return (
-         tag.text("materialization", "freshness", "window") ??
-         tag.text("freshness", "window")
-      );
-   } catch {
-      return undefined;
-   }
 }
 
 /**
@@ -2564,6 +2535,7 @@ function declarationsOf(
 ): ExtractScan {
    const byUrl = new Map(files.map((f) => [f.file.url, f]));
    const findings: ExtractFinding[] = [];
+   const freshnessWarnings: StorageWarning[] = [];
    const declarations: ExtractDeclaration[] = [];
    /** A view's source definition, from the definitions the view's file declares. */
    const sourceOf = (view: Definition): Definition | undefined => {
@@ -2748,21 +2720,32 @@ function declarationsOf(
             });
          });
          if (!declared || findings.length > before) continue;
-         // The window, most specific layer first: the tag's, the model
-         // file's, the package's. An inherited value that is not a window
-         // is the stored tables' to report; an extract reads it as unset.
+         // The window: the tag's, else the package default
+         // (docs/freshness.md, §3.1). A package value that is not a window
+         // fails the load in publisher.json; an extract reads it as unset.
          const window =
             declared.freshnessWindow ??
-            [file.modelWindow, packageWindow].find(
-               (w) =>
-                  w !== undefined && freshnessWindowSeconds(w) !== undefined,
-            );
-         if (
+            (packageWindow !== undefined &&
+            freshnessWindowSeconds(packageWindow) !== undefined
+               ? packageWindow
+               : undefined);
+         const maxBelowWindow =
             declared.freshnessMax !== undefined &&
             window !== undefined &&
             freshnessWindowSeconds(declared.freshnessMax)! <
-               freshnessWindowSeconds(window)!
-         ) {
+               freshnessWindowSeconds(window)!;
+         if (maxBelowWindow && declared.freshnessWindow === undefined) {
+            // Under the package default only, a warning for one release
+            // (`freshness-max-below-window`): before 0.26.0 a model file's
+            // `## freshness` window could stand between, and a package that
+            // loaded then must load now.
+            freshnessWarnings.push({
+               code: "freshness-max-below-window",
+               modelPath: file.file.modelPath,
+               subject: q,
+               message: `#(extract) on ${q} declares freshness.max="${declared.freshnessMax}", shorter than the package default window (freshness.window="${window}") in publisher.json it takes: the extract would fail before it is ever stale. Raise its freshness.max to at least ${window}; from the next release this fails the load.`,
+            });
+         } else if (maxBelowWindow) {
             declarationFinding(
                "extract-invalid",
                q,
@@ -3609,6 +3592,7 @@ function declarationsOf(
       findings,
       ...(readerStored.length > 0 ? { readerStored } : {}),
       ...(modelRefinements.length > 0 ? { modelRefinements } : {}),
+      ...(freshnessWarnings.length > 0 ? { freshnessWarnings } : {}),
    };
 }
 

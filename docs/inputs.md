@@ -541,7 +541,7 @@ destination (`orders` is read as `<destination>.main.orders`). The compiled read
 path, never the one the model wrote, so it matches no capture: the contract does not hold it, and
 it compiles live and unchecked, as on a release before contracts. An extract's target, which the
 same connection answers at its address, is held by the extract binder instead (`SOURCE_REFUSED`, with
-`detail.legacyReason` `EXTRACT_REFUSED` or `EXTRACT_AWAITING_BUILD`), and its readers' schema is kept in the contract for isolation (F-58).
+its own `extract-*` finding or `load-table-unbuilt`), and its readers' schema is kept in the contract for isolation (F-58).
 
 **A missing table is confirmed before it is refused** (0.25.1). A table whose read says it is not
 there is read again a few seconds later, on every load and re-check alike, and refused
@@ -1154,7 +1154,9 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
     manifest carries a table's `dataAsOf` and nothing else about its freshness: a window
     (`freshnessWindowSeconds`), fallback (`freshnessFallback`) or max a host still sends on an
     entry is ignored, neither obeyed nor refused, and no run writes one. An extract resolves to
-    `refuse`, fixed. A `refuse` table whose `dataAsOf` cannot be read is expired, never fresh. The
+    `refuse`, fixed. A table with a window or max whose `dataAsOf` is missing or cannot be read is
+    aged from the epoch, so it is expired, never fresh: `live` answers live and `refuse` refuses
+    (0.26.0; before, only a `refuse` table read so). The
     bound is the declared max, or twice the declared window when no max is declared, by one
     resolution rule for every kind. `neverLive` is derived from `fallback = refuse`, not from the
     kind. A table several sources share takes the strictest fallback: `refuse` when any one of
@@ -1221,9 +1223,8 @@ code upper-cased.
 
 Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, and a gate's own 403. Since 0.25.0 an
 extract's reader that the extract cannot answer gets `SOURCE_REFUSED` too (`load-table-unbuilt`,
-the extract's own `extract-*` code, or `load-table-expired`), with the 0.24.x
-`EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED` on `detail.legacyReason` for one
-minor. An extract or ingest source past its
+the extract's own `extract-*` code, or `load-table-expired`); 0.26.0 removed the
+`detail.legacyReason` that carried the 0.24.x reason. An extract or ingest source past its
 freshness bound answers `SOURCE_REFUSED` with `load-table-expired`; a warehouse-backed source answers live under `live` with a healthy upstream, and is refused under `refuse` or with a broken upstream ([§5](#5-serving-and-refusal),
 "Expiry is a contract break"); in 0.25.0 this replaces `409 EXTRACT_EXPIRED` and its retry on
 another replica. Load answers: [§4](#4-the-binding-check). "Binding" already names

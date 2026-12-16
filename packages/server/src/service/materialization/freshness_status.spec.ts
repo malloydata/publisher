@@ -50,6 +50,17 @@ describe("a stored table's freshness status", () => {
       ).toBe("expired");
    });
 
+   it("names the table as its window's origin when its own declaration writes the package default's window", () => {
+      expect(
+         tableFreshnessStatus({
+            window: "24h",
+            ownWindow: "24h",
+            packageWindow: "1d",
+            now: NOW,
+         }),
+      ).toEqual({ freshnessWindow: "24h", freshnessOrigin: "table" });
+   });
+
    it("names the package default as its window's origin", () => {
       expect(
          tableFreshnessStatus({
