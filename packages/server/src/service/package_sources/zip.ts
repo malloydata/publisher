@@ -1,9 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import extract from "extract-zip";
 import * as fs from "fs";
 import * as path from "path";
+import { Readable, Transform } from "stream";
+import yauzl from "yauzl";
 import {
    BadRequestError,
    PackageArchiveInvalidError,
@@ -137,72 +138,204 @@ export async function extractZipInto(
    });
    await fs.promises.mkdir(targetDir, { recursive: true });
 
-   // Stream-extract off the main thread (yauzl via extract-zip): a
-   // synchronous inflate of a large archive blocks the event loop long
-   // enough to fail Kubernetes liveness probes.
-   let entryCount = 0;
-   let totalUncompressedBytes = 0;
+   // Stream-extract off the main thread: a synchronous inflate of a large
+   // archive blocks the event loop long enough to fail Kubernetes liveness
+   // probes. The loop is this file's own over yauzl, whose size validation
+   // reports an entry that outgrows its declared size in a way that can leave
+   // the extract waiting for ever; the bytes written are counted here instead.
+   const written = { entries: 0, declared: 0, bytes: 0 };
+   let zipfile: yauzl.ZipFile | undefined;
    try {
-      await extract(archivePath, {
-         dir: path.resolve(targetDir),
-         onEntry: (entry) => {
-            // extract-zip 2.0.1 never validates a symlink entry's target, so a
-            // crafted archive can write outside `dir` (CVE-2026-19693,
-            // CVE-2026-56876, no upstream fix). Throwing here cancels the extract.
-            if (
-               ((entry.externalFileAttributes >>> 16) & 0o170000) ===
-               0o120000
-            ) {
-               throw new PackageArchiveInvalidError(
-                  `Refusing to unzip ${label}: entry "${entry.fileName}" is a symbolic link`,
-               );
-            }
-            entryCount += 1;
-            totalUncompressedBytes += entry.uncompressedSize ?? 0;
-            // yauzl holds each entry to its declared size, so the sum bounds what the extract writes.
-            if (entryCount > limits.maxEntries) {
-               throw new PayloadTooLargeError(
-                  `Refusing to unzip ${label}: it holds more than ${limits.maxEntries} entries, which is fixed.`,
-               );
-            }
-            if (totalUncompressedBytes > limits.maxBytes) {
-               throw new PayloadTooLargeError(
-                  `Refusing to unzip ${label}: it expands past ${limits.maxBytes} bytes, which is fixed.`,
-               );
-            }
-         },
-      });
+      zipfile = await new Promise<yauzl.ZipFile>((resolve, reject) =>
+         yauzl.open(
+            archivePath,
+            { lazyEntries: true, autoClose: false, validateEntrySizes: false },
+            (error, opened) => (error ? reject(error) : resolve(opened)),
+         ),
+      );
+      await extractEntries(
+         zipfile,
+         path.resolve(targetDir),
+         label,
+         limits,
+         written,
+      );
    } catch (error) {
       // Leave no partial extract behind for a later load to pick up.
       await fs.promises.rm(targetDir, {
          recursive: true,
          force: true,
       });
-      // Not a zip, or a corrupt one: yauzl's own errors, which carry no code
-      // and no syscall. This disk's failures and the refusals above pass as raised.
-      if (
-         error instanceof Error &&
-         !(error instanceof BadRequestError) &&
-         !(error instanceof PayloadTooLargeError) &&
-         (error as NodeJS.ErrnoException).syscall === undefined
-      ) {
-         // The library's text and this server's path stay in the log and the cause.
-         logger.warn(`Refused to unzip ${label}: not a readable zip archive`, {
-            archivePath,
-            error: error.message,
-         });
-         throw new PackageArchiveInvalidError(
-            `Refusing to unzip ${label}: it is not a readable zip archive`,
-            { cause: error },
-         );
-      }
-      throw error;
+      throw archiveFailure(error, archivePath, label);
+   } finally {
+      zipfile?.close();
    }
 
-   const mib = (totalUncompressedBytes / (1024 * 1024)).toFixed(1);
+   const mib = (written.bytes / (1024 * 1024)).toFixed(1);
    logger.info(
       `Unzipped "${archivePath}" -> "${targetDir}" ` +
-         `(${entryCount} entries, ${mib} MiB uncompressed) in ` +
+         `(${written.entries} entries, ${mib} MiB uncompressed) in ` +
          `${formatDuration(Date.now() - startedAt)}`,
    );
+}
+
+/**
+ * What a failed extract answers: a refusal of this file's own, or a failure of
+ * this disk (it carries a `syscall`), as raised; anything yauzl or the inflate
+ * raised is an archive that is no zip or is corrupt, a 400. A failure of this
+ * code itself (a TypeError, say) is none of those, and passes as a 500.
+ */
+function archiveFailure(
+   error: unknown,
+   archivePath: string,
+   label: string,
+): unknown {
+   if (
+      !(error instanceof Error) ||
+      error instanceof BadRequestError ||
+      error instanceof PayloadTooLargeError ||
+      error instanceof TypeError ||
+      (error as NodeJS.ErrnoException).syscall !== undefined
+   ) {
+      return error;
+   }
+   // The library's text and this server's path stay in the log and the cause.
+   logger.warn(`Refused to unzip ${label}: not a readable zip archive`, {
+      archivePath,
+      error: error.message,
+   });
+   return new PackageArchiveInvalidError(
+      `Refusing to unzip ${label}: it is not a readable zip archive`,
+      { cause: error },
+   );
+}
+
+/** Each entry of `zipfile` under `root`, one at a time, settling when the last is written or the first fails. */
+function extractEntries(
+   zipfile: yauzl.ZipFile,
+   root: string,
+   label: string,
+   limits: ExtractLimits,
+   written: { entries: number; declared: number; bytes: number },
+): Promise<void> {
+   return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const settle = (error?: unknown) => {
+         if (settled) return;
+         settled = true;
+         if (error === undefined) resolve();
+         else reject(error);
+      };
+      zipfile.on("error", settle);
+      zipfile.on("end", () => settle());
+      zipfile.on("entry", (entry: yauzl.Entry) => {
+         extractEntry(zipfile, entry, root, label, limits, written).then(() => {
+            if (!settled) zipfile.readEntry();
+         }, settle);
+      });
+      zipfile.readEntry();
+   });
+}
+
+async function extractEntry(
+   zipfile: yauzl.ZipFile,
+   entry: yauzl.Entry,
+   root: string,
+   label: string,
+   limits: ExtractLimits,
+   written: { entries: number; declared: number; bytes: number },
+): Promise<void> {
+   // The server never writes outside `root`: a name that resolves out of it, or is absolute, is refused.
+   const target = path.resolve(root, entry.fileName);
+   if (
+      path.isAbsolute(entry.fileName) ||
+      (target !== root && !target.startsWith(root + path.sep))
+   ) {
+      throw new PackageArchiveInvalidError(
+         `Refusing to unzip ${label}: entry "${entry.fileName}" is outside the package`,
+      );
+   }
+   // A symlink entry is never written: its target would be followed by a later entry
+   // (CVE-2026-19693, CVE-2026-56876, which extract-zip never fixed).
+   const mode = (entry.externalFileAttributes >>> 16) & 0o177777;
+   if ((mode & 0o170000) === 0o120000) {
+      throw new PackageArchiveInvalidError(
+         `Refusing to unzip ${label}: entry "${entry.fileName}" is a symbolic link`,
+      );
+   }
+   written.entries += 1;
+   written.declared += entry.uncompressedSize ?? 0;
+   if (written.entries > limits.maxEntries) {
+      throw new PayloadTooLargeError(
+         `Refusing to unzip ${label}: it holds more than ${limits.maxEntries} entries, which is fixed.`,
+      );
+   }
+   // The declared sizes bound an honest archive early; the bytes written bound a dishonest one, below.
+   if (written.declared > limits.maxBytes) {
+      throw new PayloadTooLargeError(
+         `Refusing to unzip ${label}: it expands past ${limits.maxBytes} bytes, which is fixed.`,
+      );
+   }
+   if (entry.fileName.endsWith("/")) {
+      await fs.promises.mkdir(target, { recursive: true, mode: 0o755 });
+      return;
+   }
+   await fs.promises.mkdir(path.dirname(target), { recursive: true });
+   const source = await new Promise<Readable>((resolve, reject) =>
+      zipfile.openReadStream(entry, (error, stream) =>
+         error ? reject(error) : resolve(stream),
+      ),
+   );
+   let entryBytes = 0;
+   const counted = new Transform({
+      transform(chunk: Buffer, _encoding, done) {
+         entryBytes += chunk.length;
+         written.bytes += chunk.length;
+         if (entryBytes > entry.uncompressedSize) {
+            return done(
+               new PackageArchiveInvalidError(
+                  `Refusing to unzip ${label}: entry "${entry.fileName}" holds more bytes than it declares`,
+               ),
+            );
+         }
+         if (written.bytes > limits.maxBytes) {
+            return done(
+               new PayloadTooLargeError(
+                  `Refusing to unzip ${label}: it expands past ${limits.maxBytes} bytes, which is fixed.`,
+               ),
+            );
+         }
+         done(null, chunk);
+      },
+      flush(done) {
+         done(
+            entryBytes === entry.uncompressedSize
+               ? null
+               : new PackageArchiveInvalidError(
+                    `Refusing to unzip ${label}: entry "${entry.fileName}" holds fewer bytes than it declares`,
+                 ),
+         );
+      },
+   });
+   // The entry's own permission bits, never less than owner read and write.
+   const out = fs.createWriteStream(target, {
+      mode: (mode & 0o777 || 0o644) | 0o600,
+   });
+   // Not `pipeline`: it waits for the inflate stream to close, which a stream
+   // destroyed mid-entry may never do, so an entry that fails would hang the extract.
+   await new Promise<void>((resolve, reject) => {
+      let finished = false;
+      const fail = (error: unknown) => {
+         source.destroy?.();
+         counted.destroy();
+         out.destroy();
+         reject(error);
+      };
+      source.on("error", fail);
+      counted.on("error", fail);
+      out.on("error", fail);
+      out.on("finish", () => (finished = true));
+      out.on("close", () => finished && resolve());
+      source.pipe(counted).pipe(out);
+   });
 }

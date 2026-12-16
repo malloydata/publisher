@@ -16,7 +16,7 @@ import {
    PackageArchiveInvalidError,
    PayloadTooLargeError,
 } from "../../errors";
-import { storedZip } from "../../test_helpers/stored_zip";
+import { misdeclaredZip, storedZip } from "../../test_helpers/stored_zip";
 import { downloadAndUnzip, extractZipInto } from "./zip";
 
 const FIXTURE_ZIP = path.join(
@@ -189,5 +189,64 @@ describe("extractZipInto answers an archive it will not extract as PACKAGE_ARCHI
             ]),
          ),
       );
+   });
+});
+
+describe("extractZipInto settles on an entry that lies about its size", () => {
+   let dir: string;
+   beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "zip-lie-"));
+   });
+   afterEach(() => {
+      fs.rmSync(dir, { recursive: true, force: true });
+   });
+
+   /** The failure of extracting `bytes`, which fails the test rather than hanging it. */
+   async function failure(bytes: Buffer): Promise<Error> {
+      const archive = path.join(dir, "a.zip");
+      const target = path.join(dir, "out");
+      fs.writeFileSync(archive, bytes);
+      const hung = Symbol("hung");
+      const outcome = await Promise.race([
+         extractZipInto(archive, target).then(
+            () => undefined,
+            (e: Error) => e,
+         ),
+         new Promise<symbol>((resolve) => setTimeout(resolve, 5000, hung)),
+      ]);
+      expect(outcome, "the extract never settled").not.toBe(hung);
+      expect(outcome).toBeInstanceOf(PackageArchiveInvalidError);
+      expect(fs.existsSync(target)).toBe(false);
+      expect(
+         internalErrorToHttpError(outcome as Error, { log: false }),
+      ).toMatchObject({
+         status: 400,
+         json: { reason: "PACKAGE_ARCHIVE_INVALID" },
+      });
+      return outcome as Error;
+   }
+
+   it("rejects an entry that holds more bytes than it declares, 100,000 real over 10 declared", async () => {
+      expect(
+         (await failure(misdeclaredZip(100_000, 10))).message,
+      ).not.toContain(dir);
+   });
+
+   it("rejects an entry that holds fewer bytes than it declares", async () => {
+      await failure(misdeclaredZip(10, 100_000));
+   });
+
+   it("counts the bytes written, so the cap holds for an archive whose declared sizes are small", async () => {
+      const archive = path.join(dir, "a.zip");
+      fs.writeFileSync(archive, misdeclaredZip(100_000, 10));
+      const error = await extractZipInto(archive, path.join(dir, "out"), {
+         limits: { maxBytes: 50, maxEntries: 10 },
+      }).then(
+         () => undefined,
+         (e: Error) => e,
+      );
+      // Over its declaration first; either refusal ends the extract.
+      expect(error).toBeInstanceOf(Error);
+      expect(fs.existsSync(path.join(dir, "out"))).toBe(false);
    });
 });

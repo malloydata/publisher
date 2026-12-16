@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { crc32 } from "zlib";
+import { crc32, deflateRawSync } from "zlib";
 
 export interface StoredZipEntry {
    name: string;
@@ -47,4 +47,40 @@ export function storedZip(entries: StoredZipEntry[]): Buffer {
    end.writeUInt32LE(directory.length, 12);
    end.writeUInt32LE(offset, 16);
    return Buffer.concat([...locals, directory, end]);
+}
+
+/**
+ * A zip of one deflated entry `a` holding `real` bytes that declares
+ * `declared`, in both its headers: an entry that lies about its size.
+ */
+export function misdeclaredZip(real: number, declared: number): Buffer {
+   const data = Buffer.alloc(real, 0x61);
+   const compressed = deflateRawSync(data);
+   const name = Buffer.from("a");
+   const local = Buffer.alloc(30);
+   local.writeUInt32LE(0x04034b50, 0);
+   local.writeUInt16LE(20, 4);
+   local.writeUInt16LE(8, 8);
+   local.writeUInt32LE(crc32(data), 14);
+   local.writeUInt32LE(compressed.length, 18);
+   local.writeUInt32LE(declared, 22);
+   local.writeUInt16LE(1, 26);
+   const central = Buffer.alloc(46);
+   central.writeUInt32LE(0x02014b50, 0);
+   central.writeUInt16LE(20, 4);
+   central.writeUInt16LE(20, 6);
+   central.writeUInt16LE(8, 10);
+   central.writeUInt32LE(crc32(data), 16);
+   central.writeUInt32LE(compressed.length, 20);
+   central.writeUInt32LE(declared, 24);
+   central.writeUInt16LE(1, 28);
+   central.writeUInt32LE((0o100644 << 16) >>> 0, 38);
+   const directory = Buffer.concat([central, name]);
+   const end = Buffer.alloc(22);
+   end.writeUInt32LE(0x06054b50, 0);
+   end.writeUInt16LE(1, 8);
+   end.writeUInt16LE(1, 10);
+   end.writeUInt32LE(directory.length, 12);
+   end.writeUInt32LE(31 + compressed.length, 16);
+   return Buffer.concat([local, name, compressed, directory, end]);
 }
