@@ -123,6 +123,13 @@ import { externalEnv, type Settings } from "./settings";
 import { initFailedLine } from "./redaction";
 import { acceptBundledExperimentalDialects } from "./service/experimental_dialects";
 
+/** What each `role` runs, in the words the startup log uses. */
+const PROCESS_ROLE_SUMMARY: Record<"serve" | "build" | "admin", string> = {
+   serve: "serve (the main API, MCP and the Console; the admin API too, on its own port, once PUBLISHER_ADMIN_PORT is set)",
+   build: "build (only the routes a build host drives; no MCP or Console)",
+   admin: "admin (only the admin API: catalogs, tables, loads; no serving, MCP or Console, and it grants nothing over serve)",
+};
+
 /** The settings the root reads directly; the config getters it calls read the installed ones. */
 export type AppSettings = Pick<Settings, "get">;
 
@@ -297,6 +304,8 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // Validated at boot so a typo fails startup rather than the first DuckDB
    // query, which matters most to an operator relying on `local-only` for a
    // no-network guarantee. The log records the posture the server booted with.
+   // `admin` reads like a privilege level; the line says it is the admin API alone.
+   logger.info(`Process role: ${PROCESS_ROLE_SUMMARY[settings.get("role")]}`);
    logger.info(`DuckDB extension-fetch policy: ${getExtensionFetchPolicy()}`);
    logger.info(
       `Package inline fields (PUBLISHER_PACKAGE_INLINE_FIELDS): ${isPackageInlineFieldsEnabled() ? "on" : "off"}`,
