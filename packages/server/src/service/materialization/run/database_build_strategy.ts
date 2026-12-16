@@ -248,6 +248,20 @@ export class DatabaseTier {
          });
          throw err;
       }
+      // Last check before the served table changes: an abort that arrived
+      // after the CTAS's own check (while the contract was read) stops the
+      // run here, with the previous table still serving. One that arrives
+      // during the swap can still land.
+      if (signal?.aborted) {
+         await dropStagingAfterFailure({
+            connection,
+            runOptions,
+            dialect,
+            stagingTableName,
+            connectionName: persistSource.connectionName,
+         });
+         throw new BuildCancelledError();
+      }
       await swapIntoPlace({
          connection,
          runOptions,
