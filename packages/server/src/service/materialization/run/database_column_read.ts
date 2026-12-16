@@ -675,9 +675,15 @@ async function readBatch(
 ): Promise<void> {
    let rows: Record<string, unknown>[];
    try {
+      // Publisher's own catalog read, as the collation read is: a locked
+      // DuckDB instance's statement gate admits it.
       const result = await withTimeout(
          () =>
-            connection.runSQL(batch.sql, { rowLimit: NATIVE_SCHEMA_ROW_LIMIT }),
+            runAsInternalStatement(batch.sql, () =>
+               connection.runSQL(batch.sql, {
+                  rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+               }),
+            ),
          timeoutMs,
       );
       rows = result.rows as Record<string, unknown>[];

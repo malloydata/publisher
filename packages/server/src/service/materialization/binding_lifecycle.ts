@@ -80,6 +80,7 @@ import {
    underCompilerKeys,
    withExtracts,
 } from "./domain/binding";
+import { catalogConnection } from "../connection_type";
 import { observedDatabaseColumns } from "./run/database_column_read";
 import {
    applyObservedColumns,
@@ -243,7 +244,7 @@ function readDatabaseTables(
       entries,
       connectionNameOf: (id) =>
          entries[id]?.connectionName ?? planConnections.get(id),
-      connection: (name) => deps.connection(name),
+      connection: (name) => catalogConnection(deps.connection(name)),
    });
 }
 

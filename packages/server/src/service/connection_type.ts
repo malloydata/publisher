@@ -374,6 +374,21 @@ export function identityOf(connection: object): object {
    return identities.get(connection) ?? connection;
 }
 
+/**
+ * The connection Publisher's own catalog reads of a bound table run on: the
+ * managed connection of a package's extract-bound one
+ * ({@link identityOf}), where a database-tier table on a managed connection
+ * is built and read, never the bound view, whose statements are the
+ * model's, held to the model's scope, which refuses Publisher's own
+ * `DESCRIBE` and collation reads (`catalog_query_failed`). Any other
+ * connection is itself.
+ */
+export async function catalogConnection<C extends object>(
+   connection: Promise<C>,
+): Promise<C> {
+   return identityOf(await connection) as C;
+}
+
 /** The type recorded for `connection`, or undefined when none was. */
 export function connectionTypeOf(
    connection: object | null | undefined,

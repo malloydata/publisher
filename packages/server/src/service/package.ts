@@ -77,6 +77,7 @@ import { quotedIdentifier, quotedPath, stringLiteral } from "./malloy_text";
 import { INCREMENTAL_NO_MERGE_KEY_CODE } from "./materialization/plan/incremental_policy";
 import { PACKAGE_SANDBOX_CONNECTION } from "./connection_config";
 import {
+   catalogConnection,
    managedSchemas,
    managedSchemasOf,
    publisherSchemasOf,
@@ -4893,7 +4894,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    ): Promise<TargetContainerReadings> {
       return readTargetContainers({
          containers,
-         connection: (name) => this.getMalloyConnection(name),
+         connection: (name) =>
+            catalogConnection(this.getMalloyConnection(name)),
       });
    }
 
@@ -4902,7 +4904,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       tables: UpstreamTable[],
       use: "load" | "run",
    ): Promise<UpstreamSchemaReadings> {
-      const connection = (name: string) => this.getMalloyConnection(name);
+      // Publisher's own catalog reads, on the connection the tables are
+      // built and read on (see catalogConnection).
+      const connection = (name: string) =>
+         catalogConnection(this.getMalloyConnection(name));
       if (use === "load") {
          return readUpstreamSchemas({
             tables,
