@@ -46,6 +46,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import config  # noqa: E402
 import rules  # noqa: E402
+from boxes import measure_rules  # noqa: E402
 
 KIND = "extract"
 
@@ -253,10 +254,9 @@ def base_columns(name: str, defs: dict[str, str], seen: frozenset[str] = frozens
 
 
 def query_fields(row: dict[str, Any]) -> set[str]:
-    """Every field a query reads, as the path report names them: grouped,
-    filtered and aggregated, dotted when read through a join."""
-    shape = row.get("shape") or {}
-    return set(shape.get("groupedBy") or []) | set(shape.get("filteredBy") or []) | set(shape.get("measures") or [])
+    """Every field a query reads (measure_rules.query_fields, the one reader),
+    from a measured row's shape."""
+    return set(measure_rules.query_fields(row.get("shape")))
 
 
 def needs(row: dict[str, Any], model: dict[str, Any]) -> dict[str, set[str]]:

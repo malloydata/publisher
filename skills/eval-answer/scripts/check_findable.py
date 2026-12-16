@@ -7,7 +7,7 @@
 
 WHY THIS EXISTS, AND WHAT IT CATCHES THAT NOTHING ELSE DOES
 
-`expectedEntities.required` is the answer key's claim about which entities an
+`expectedEntities.required` is the golden's claim about which entities an
 answer depends on, and two separate measurements are computed against it:
 
   did the agent ASK for it      -- was a target of a type that can return this
@@ -16,7 +16,7 @@ answer depends on, and two separate measurements are computed against it:
 
 Both are fiction if the list names an entity retrieval cannot deliver. The case
 then scores a retrieval miss on every run forever, and the miss reads as a
-defect in the model or the agent rather than in the key. Five such ids, copied
+defect in the model or the agent rather than in the golden. Five such ids, copied
 from a sibling package, cost one set two days.
 
 `verify_goldens.py` check 5 already reads the model TEXT and reports an id that
@@ -38,7 +38,7 @@ its exact id comes back, or the same kind and name on a sibling source; and a
 `requiredAnyOf` member that is not found is a note, not a failure, when another
 member of each of its groups is found.
 
-So: a failure here is a hard defect in the key or the index. A pass is a floor,
+So: a failure here is a hard defect in the golden or the index. A pass is a floor,
 not a verdict on the docs.
 
 It is also how an author learns what a question's entities are searchable AS,
@@ -48,14 +48,14 @@ GOLDEN SEARCH TARGETS
 
 A case's `searchTargets` add their own `expectedEntities` to the ids above, so
 each is checked the same two ways. Then each golden target is sent once AS
-WRITTEN, its own type and text, and its key must come back. That search is the
+WRITTEN, its own type and text, and its golden must come back. That search is the
 one the set says a good agent makes, so a miss there caps every agent's recall
 on that target, however well it decomposes the question.
 
 EXIT CODES
 
   0  every required entity is retrievable, and every golden search target
-     returns its own key
+     returns its own golden
   1  at least one is not
   2  usage error
   3  the check could not run (no server, no scope); says nothing either way
@@ -68,6 +68,7 @@ import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this pac
 import argparse
 import json
 import pathlib
+import re
 import sys
 import time
 import urllib.error
@@ -142,6 +143,34 @@ def add_fields(bucket: set[str], fields: list[Any], prefix: str = "") -> None:
                        f"{prefix}{f['name']}.")
 
 
+def model_docs(rest_url: str, environment: str, package: str) -> list[dict[str, Any]] | None:
+    """Each compiled model of the package as the models endpoint returns it
+    (`sourceInfos`, `queries`), one per model path. None when the listing
+    cannot be read; a model path whose document cannot be read is skipped."""
+    try:
+        base = rest_url.rstrip("/")
+        req = urllib.request.Request(
+            f"{base}/api/v0/environments/{environment}/packages/{package}/models")
+        models = json.load(urllib.request.urlopen(req, timeout=30))
+    except (urllib.error.URLError, OSError, json.JSONDecodeError):
+        return None
+    docs = []
+    for m in models if isinstance(models, list) else []:
+        path = m.get("path") if isinstance(m, dict) else None
+        if not path:
+            continue
+        try:
+            req = urllib.request.Request(
+                f"{base}/api/v0/environments/{environment}/packages/{package}"
+                f"/models/{urllib.parse.quote(path)}")
+            doc = json.load(urllib.request.urlopen(req, timeout=30))
+        except (urllib.error.URLError, OSError, json.JSONDecodeError):
+            continue
+        if isinstance(doc, dict):
+            docs.append({**doc, "path": doc.get("path") or path})
+    return docs
+
+
 def compiled_entities(rest_url: str, environment: str,
                       package: str) -> dict[str, set[str]] | None:
     """`{source: {"kind:name", ...}}` from the COMPILED model, or None.
@@ -170,25 +199,11 @@ def compiled_entities(rest_url: str, environment: str,
     None when the server cannot be reached or answers nothing usable, which is
     "not checked" and must not read as "nothing exists".
     """
-    try:
-        base = rest_url.rstrip("/")
-        req = urllib.request.Request(
-            f"{base}/api/v0/environments/{environment}/packages/{package}/models")
-        models = json.load(urllib.request.urlopen(req, timeout=30))
-    except (urllib.error.URLError, OSError, json.JSONDecodeError):
+    docs = model_docs(rest_url, environment, package)
+    if docs is None:
         return None
     out: dict[str, set[str]] = {}
-    for m in models if isinstance(models, list) else []:
-        path = m.get("path") if isinstance(m, dict) else None
-        if not path:
-            continue
-        try:
-            req = urllib.request.Request(
-                f"{base}/api/v0/environments/{environment}/packages/{package}"
-                f"/models/{urllib.parse.quote(path)}")
-            doc = json.load(urllib.request.urlopen(req, timeout=30))
-        except (urllib.error.URLError, OSError, json.JSONDecodeError):
-            continue
+    for doc in docs:
         for si in doc.get("sourceInfos") or []:
             info = json.loads(si) if isinstance(si, str) else si
             if not isinstance(info, dict):
@@ -213,6 +228,98 @@ def compiled_entities(rest_url: str, environment: str,
     return out or None
 
 
+# A field's own description, and the tag that puts a dimension's values in
+# value search. The server reads both from these annotation lines: INDEX_NOTE
+# is service/annotation_reader.ts's, and a `#(doc)` line is the doc
+# get_context ranks by (retrieval/model/package_entities.ts, entityDocs).
+DOC_NOTE = re.compile(r"^#\(doc\)(?=\s|$)")
+INDEX_NOTE = re.compile(r"^#\(index\)(?=\s|$)")
+
+
+# The words that make the server file a sentence of a doc as a RULE (retrieval/index/doc_parts.ts, RULE),
+# and how it splits a doc into sentences (sentencesOf). A copy: the server does not say what text it
+# indexed for a field, so this is how a reader outside it can tell which sentences its word list leaves
+# out. It holds only for a server with no chat model configured: with one, the model splits the doc.
+# A doc of one sentence is never split, and a doc whose every sentence is a rule keeps its first.
+RULE_WORDS = re.compile(r"\b(must|always|never|only|do not|don't|exclude[sd]?|excluding|should|avoid|unless|"
+                        r"instead of|required|not include[sd]?|careful|beware|caution|warning|note that|"
+                        r"filter (on|by|to|for))\b", re.I)
+EXAMPLE_WORDS = re.compile(r"\brun:|->\s*\{|\bgroup_by:|\baggregate:|\bwhere:")
+SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(`])")
+
+
+def rule_sentences(doc: str) -> list[tuple[str, str]]:
+    """The sentences of a doc the server's word list files as rules, each with the word that did it:
+    [(sentence, word)]. Such a sentence is kept for the picking model and is not embedded or
+    keyword-indexed. [] for a doc of one sentence, which is never split."""
+    sentences = [s.strip() for s in SENTENCE_BREAK.split(re.sub(r"\s+", " ", doc or "").strip()) if s.strip()]
+    if len(sentences) <= 1:
+        return []
+    rules = [(s, RULE_WORDS.search(s).group(1).lower()) for s in sentences
+             if not EXAMPLE_WORDS.search(s) and RULE_WORDS.search(s)]
+    kept = [s for s in sentences if not EXAMPLE_WORDS.search(s) and not RULE_WORDS.search(s)]
+    # Every sentence taken: the first is kept as what the field is.
+    return rules[1:] if not kept and rules and rules[0][0] == sentences[0] else rules
+
+
+def doc_of(field: dict[str, Any]) -> str:
+    """A field's own `#(doc)` as the model writes it: its doc lines, joined."""
+    return " ".join(DOC_NOTE.sub("", x).strip() for x in notes(field) if DOC_NOTE.match(x)).strip()
+
+
+def notes(field: dict[str, Any]) -> list[str]:
+    return [(a.get("value") if isinstance(a, dict) else a or "").lstrip()
+            for a in field.get("annotations") or []]
+
+
+def field_rows(source: str, fields: list[Any], model_path: str, prefix: str = "") -> list[dict[str, Any]]:
+    """One row per dimension and measure, and per field a join reaches by its
+    dotted path, as get_context names it (`customers.customer_id`)."""
+    out = []
+    for f in fields:
+        if not (isinstance(f, dict) and f.get("name") and f.get("kind")):
+            continue
+        if f["kind"] == "join":
+            out += field_rows(source, (f.get("schema") or {}).get("fields") or [], model_path,
+                              f"{prefix}{f['name']}.")
+            continue
+        n = notes(f)
+        doc = doc_of(f)
+        rules = rule_sentences(doc)
+        out.append({"model_path": model_path, "source": source, "name": f"{prefix}{f['name']}",
+                    "kind": f["kind"], "described": any(DOC_NOTE.match(x) for x in n),
+                    "indexed": f["kind"] == "dimension" and any(INDEX_NOTE.match(x) for x in n),
+                    "doc": doc, "rule_sentences": " | ".join(s for s, _ in rules),
+                    "rule_words": ", ".join(dict.fromkeys(w for _, w in rules))})
+    return out
+
+
+def field_facts(rest_url: str, environment: str, package: str,
+                model_path: str = "") -> list[dict[str, Any]] | None:
+    """Every field of every source in the COMPILED model: its source, name and
+    kind, whether it carries its own `#(doc)` line (`described`), and whether a
+    dimension is tagged `#(index)` (`indexed`). A source declared in several
+    model files is read once, from `model_path` when it declares it, else
+    from the first file the server lists. None when the server cannot be
+    reached.
+
+    What it does not see: a doc a dimension inherits from the field it
+    aliases, and a column description the database supplies. The server adds
+    both when it builds its index; the annotations do not carry them."""
+    docs = model_docs(rest_url, environment, package)
+    if docs is None:
+        return None
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for doc in sorted(docs, key=lambda d: d["path"] != model_path):
+        for si in doc.get("sourceInfos") or []:
+            info = json.loads(si) if isinstance(si, str) else si
+            if not (isinstance(info, dict) and info.get("name")):
+                continue
+            for r in field_rows(info["name"], (info.get("schema") or {}).get("fields") or [], doc["path"]):
+                out.setdefault((r["source"], r["name"]), r)
+    return list(out.values()) or None
+
+
 def embedding_index(rest_url: str, environment: str, package: str,
                     timeout: int = 15) -> dict[str, Any] | None:
     """The package's `embeddingIndex` object, or None if it cannot be read.
@@ -222,7 +329,7 @@ def embedding_index(rest_url: str, environment: str, package: str,
     `too-many-entities`, `provider-error`, `unavailable`) and `lastError`
     (`message`, `retryAt`). With a provider configured, get_context answers
     semantically only at `ready`; a checker that ignores the status reports a
-    server-side state as a broken answer key. None also covers a server too old
+    server-side state as a broken golden. None also covers a server too old
     to send the field.
     """
     package_url = (f"{rest_url.rstrip('/')}/api/v0/environments/"
@@ -271,7 +378,7 @@ def index_message(index: dict[str, Any] | None, wait: int) -> str | None:
     if index is None:
         return ("! the embedding index status could not be read (the server "
                 "may be too old to report it); a miss below may be the "
-                "lexical matcher rather than the key")
+                "lexical matcher rather than the golden")
     status = index.get("status")
     if status == "ready":
         return None
@@ -313,7 +420,7 @@ def index_message(index: dict[str, Any] | None, wait: int) -> str | None:
         return (f"! the embedding index is in error (reason: "
                 f"{reason or 'unknown'}): {detail or 'no message given'}")
     return (f"! the embedding index reported an unknown status {status!r}; "
-            f"a miss below may be the index, not the key")
+            f"a miss below may be the index, not the golden")
 
 
 def wait_for_index(rest_url: str, environment: str, package: str, wait: int,
@@ -353,9 +460,11 @@ def stale_packages(rest_url: str, timeout: int = 30) -> set[tuple[str, str]] | N
             if isinstance(e, dict) and e.get("stale")}
 
 
-def current_entities(rest_url: str, environment: str,
-                     package: str) -> tuple[dict[str, set[str]] | None, str | None]:
+def current_entities(rest_url: str, environment: str, package: str,
+                     read: Any = None) -> tuple[Any, str | None]:
     """`compiled_entities`, unless the package is stale, and a warning if any.
+    `read` reads something else from the compiled model in its place
+    (`field_facts`, for Pin), through the same stale check.
 
     Staleness first. A stale package answers the models endpoint normally
     while describing the compile BEFORE the last save, so an entity deleted
@@ -370,7 +479,7 @@ def current_entities(rest_url: str, environment: str,
                       f"is not the authority on what exists; existence and "
                       f"kind were NOT checked. Fix the model and reload, then "
                       f"re-run.")
-    declared = compiled_entities(rest_url, environment, package)
+    declared = (read or compiled_entities)(rest_url, environment, package)
     if declared is None:
         return None, ("the compiled model could not be read; existence and "
                       "kind were NOT checked")
@@ -461,7 +570,7 @@ def required_ids(cases: list[dict[str, Any]]) -> dict[str, list[str]]:
 
 def check_targets(cases: list[dict[str, Any]], mcp_url: str, environment: str,
                   package: str) -> tuple[list[str], list[dict[str, Any]]]:
-    """Replay each golden search target as written, and check its key comes back.
+    """Replay each golden search target as written, and check its golden comes back.
 
     `check` searches for each entity by its own name, the easiest query there
     is. This sends the golden target's own `target_type` and `search_text`,
@@ -483,12 +592,14 @@ def check_targets(cases: list[dict[str, Any]], mcp_url: str, environment: str,
             sent = {"target_type": t.get("target_type")}
             if t.get("search_text"):
                 sent["search_text"] = t["search_text"]
+            if t.get("target_type") == "dimension" and t.get("example_values"):
+                sent["example_values"] = list(t["example_values"])
             try:
                 payload = get_context(mcp_url, [sent], environment, package)
             except (urllib.error.URLError, RuntimeError, OSError) as e:
                 raise SystemExit(f"get_context failed for {c.get('qid')} "
                                  f"searchTargets[{i}]: {e}\nThe check did not "
-                                 f"run; this says nothing about the key.") from e
+                                 f"run; this says nothing about the golden.") from e
             state = unavailable_state(payload)
             if state:
                 raise Inconclusive(
@@ -498,7 +609,7 @@ def check_targets(cases: list[dict[str, Any]], mcp_url: str, environment: str,
             # Delivered as score_retrieval counts it: the exact id, or the
             # same kind and name on a sibling source.
             missing = [" | ".join(g) for g in req
-                       if not any(delivery(e, got, set()) != "missing" for e in g)]
+                       if not any(delivery(e, got) != "missing" for e in g)]
             rows.append({"qid": c.get("qid"), "index": i, **sent,
                          "groups": len(req), "missing": missing})
             if missing:
@@ -543,7 +654,7 @@ def uncovered(cases: list[dict[str, Any]], found: set[str]) -> dict[str, list[st
 
 
 class Inconclusive(Exception):
-    """The search could not run, so the check says nothing about the key."""
+    """The search could not run, so the check says nothing about the golden."""
 
 
 def check(cases: list[dict[str, Any]], mcp_url: str, environment: str,
@@ -571,7 +682,7 @@ def check(cases: list[dict[str, Any]], mcp_url: str, environment: str,
         except (urllib.error.URLError, RuntimeError, OSError) as e:
             raise SystemExit(f"get_context failed for {eid}: {e}\n"
                              f"The check did not run; this says nothing about "
-                             f"the key.") from e
+                             f"the golden.") from e
         state = unavailable_state(payload)
         if state:
             # An `indexing` or `error` answer carries no entities. Reading it
@@ -580,9 +691,9 @@ def check(cases: list[dict[str, Any]], mcp_url: str, environment: str,
             raise Inconclusive(
                 f"get_context answered `{state}` for {eid}, so the server did "
                 f"not search. The check is inconclusive: it says nothing "
-                f"about the key.")
+                f"about the golden.")
         hits = entity_hits(payload)
-        route = delivery(eid, {h["entity_id"] for h in hits}, set())
+        route = delivery(eid, {h["entity_id"] for h in hits})
         hit = next((h for h in hits if h["entity_id"] == eid), None)
         rows.append({"entity_id": eid, "target": target, "search_text": phrase,
                      "found": route != "missing", "delivery": route,
@@ -645,7 +756,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # With an embedding provider configured, get_context does not fall back to
     # the lexical matcher while the index builds: it answers "indexing" or an
-    # error, and this check would read that empty answer as "the key names
+    # error, and this check would read that empty answer as "the golden names
     # entities that cannot be retrieved". So wait for a terminal status first,
     # and say so when the wait ends on anything but `ready`.
     if a.publisher and a.index_wait:
@@ -735,7 +846,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n{len(findings)} NOT retrievable:")
         for x in findings:
             print(f"  {x}")
-        print("\nFix the key or the model before running an arm. Until then "
+        print("\nFix the golden or the model before running an arm. Until then "
               "those cases measure nothing: they report a retrieval miss on "
               "every run and it reads as the model's fault.")
     if target_findings:

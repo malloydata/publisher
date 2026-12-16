@@ -31,7 +31,7 @@ import json
 import pathlib
 from typing import Any
 
-import run_baseline
+from boxes import measure_answer
 
 CHUNK = 32_000
 KINDS = ("init", "text", "thinking", "tool_use", "tool_result", "result")
@@ -67,7 +67,7 @@ def blocks(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 elif k == "tool_result":
                     out.append({"role": t, "kind": "tool_result", "tool": names.get(c.get("tool_use_id")),
                                 "tool_use_id": c.get("tool_use_id"), "is_error": bool(c.get("is_error")),
-                                "text": run_baseline._raw_result_text(c)})
+                                "text": measure_answer._raw_result_text(c)})
     return out
 
 
