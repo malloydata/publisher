@@ -348,6 +348,16 @@ changing anything:
   key or environment variable is removed or renamed, or changes meaning.
 - A default changes, for a config key, a request parameter, an SDK component prop, or a tool argument.
 - A status code changes for a request that was succeeding.
+- A failure changes how it is reported: the HTTP status or the `reason` of an existing error changes,
+  or a reason stops being sent. Hosts and routers branch on both. In 0.25, folding
+  `EXTRACT_EXPIRED`, `EXTRACT_AWAITING_BUILD` and `EXTRACT_REFUSED` into `409 SOURCE_REFUSED` was
+  breaking, and so is answering a package-load timeout `504 PACKAGE_LOAD_TIMEOUT` where it answered
+  `503 ADMISSION_REFUSED` (#2473, shipped in the 0.25.1 patch; see below). A new `reason` for a new condition, or a `reason` added to an
+  error that had none, is not breaking. Nor is a status corrected to the one the docs already
+  promised (a `500` that the docs said answers `400`): that is a fix, below.
+- A response field is removed, even one documented as optional, and even from an error or a
+  `/status` problem entry: a client that read it gets nothing and no error. 0.25 removed
+  `loadErrors[].sources` from `/status` this way.
 - The minimum Node.js version rises.
 
 Not breaking: additions, new warnings, new optional fields, a fix that makes behavior match what
@@ -357,8 +367,13 @@ Experimental surfaces can change in any release; that is what the label is for.
 ### Landing a breaking change
 
 A breaking change is a PR into `main` with a `!` title and a changeset whose note is the migration
-step: what stops working, and what to do instead. The next release is a minor, with the break
-first in its notes. Split anything in the PR that is not breaking, such as a fix or an additive field,
+step: what stops working, and what to do instead. By default the next release is a minor, with the
+break first in its notes.
+
+A maintainer may ship a narrow breaking fix in a **patch** when hosts need it promptly. Its
+changeset is still marked `[breaking]`, and the change gets a row, marked `(x.y.z)` with the patch's
+version, in the upgrade guide of the minor it belongs to. 0.25.1 is the example: it shipped such
+fixes, each with a `(0.25.1)` section or row in `docs/upgrading-to-0.25.md`. Split anything in the PR that is not breaking, such as a fix or an additive field,
 into its own PR, so it ships as a patch and is not read as part of the break.
 
 ### Fixes for older versions

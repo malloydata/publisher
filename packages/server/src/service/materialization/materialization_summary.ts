@@ -261,6 +261,35 @@ function plannedItem(
       serves: servesOf(refusedAtBind, verdict, !!failure),
       ...whyOf(state, verdict, failure),
       ...(facts.length > 0 && { facts }),
+      ...freshnessOf(verdict),
+   };
+}
+
+/** A planned table's freshness status, as its verdict carries it. */
+function freshnessOf(
+   verdict: ServeVerdict | undefined,
+): Pick<
+   MaterializationItem,
+   | "freshnessWindow"
+   | "freshnessOrigin"
+   | "freshnessState"
+   | "nextDueAt"
+   | "lastSkipReason"
+> {
+   if (!verdict) return {};
+   const {
+      freshnessWindow,
+      freshnessOrigin,
+      freshnessState,
+      nextDueAt,
+      lastSkipReason,
+   } = verdict;
+   return {
+      ...(freshnessWindow !== undefined && { freshnessWindow }),
+      ...(freshnessOrigin !== undefined && { freshnessOrigin }),
+      ...(freshnessState !== undefined && { freshnessState }),
+      ...(nextDueAt !== undefined && { nextDueAt }),
+      ...(lastSkipReason !== undefined && { lastSkipReason }),
    };
 }
 
