@@ -274,8 +274,8 @@ const openedSecretDirectory = new WeakMap<object, string>();
  * exit leaves it, and nothing reads it again).
  */
 const secretDirectoryOf = new WeakMap<object, string>();
-/** Open instances of a file whose connection was deleted (retireDuckDBFile): never joined again; a later open of the path waits for each to close. */
-const retiredFiles = new WeakSet<OpenFile>();
+/** Instances holding a file whose connection was deleted (retireDuckDBFile): never joined again; a later open of the path waits for each to close. Keyed by the instance, which outlives a join that replaces its file entry. */
+const retiredInstances = new WeakSet<DuckDBActiveInstance>();
 /** A deleted connection's file not yet moved aside (it was open where an open file cannot be renamed, as on Windows): any open of the path moves it first, or is refused. */
 const pendingMoves = new Map<string, () => Promise<void>>();
 /** Dead instances by file, with the scope that held them: a file reopens only after its dead instance closes, never a second open of it. */
@@ -829,7 +829,7 @@ export function installDuckDBInstanceSharing(): void {
          openFiles.delete(file);
          open = undefined;
       }
-      if (open && retiredFiles.has(open)) {
+      if (open && retiredInstances.has(open.activeDB)) {
          // Its connection was deleted: never joined, and never a second
          // instance of the path while it is open. Wait for the deleted
          // generation to drain, then open the path afresh.
@@ -992,21 +992,32 @@ let bindingWarned = false;
  * (after any retired instance closes), and is refused when it fails. An open
  * of the file in flight is waited for first, so the instance it registers is
  * retired too. Returns what forgets the pending move once the caller has
- * moved the file itself.
+ * moved the file itself, and whether its move is still the pending one.
  */
 export async function retireDuckDBFile(
    databasePath: string,
    moveAside: () => Promise<void>,
-): Promise<() => void> {
+): Promise<RetiredDuckDBFile> {
    const file = canonicalDuckDBFile(databasePath);
-   if (!file) return () => {};
+   if (!file) return { forget: () => {}, isCurrent: () => true };
    await pendingOpens.get(file)?.catch(() => undefined);
    const open = openFiles.get(file);
-   if (open && isLive(open)) retiredFiles.add(open);
+   if (open && isLive(open)) retiredInstances.add(open.activeDB);
    pendingMoves.set(file, moveAside);
-   return () => {
-      if (pendingMoves.get(file) === moveAside) pendingMoves.delete(file);
+   return {
+      forget: () => {
+         if (pendingMoves.get(file) === moveAside) pendingMoves.delete(file);
+      },
+      isCurrent: () => pendingMoves.get(file) === moveAside,
    };
+}
+
+/** A retired file's pending move, as {@link retireDuckDBFile} registered it. */
+export interface RetiredDuckDBFile {
+   /** Drop the pending move: the caller moved the file itself. */
+   forget(): void;
+   /** Whether the move is still pending: not yet run by a reopen, and not superseded by a later retirement of the same path. */
+   isCurrent(): boolean;
 }
 
 /** Tie a connection's handle to `activeDB`, the instance its open joined (a dead one has left the share key), so a fatal error marks that instance only. */

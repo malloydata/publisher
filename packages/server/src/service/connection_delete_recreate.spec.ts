@@ -99,7 +99,9 @@ describe("deleting a DuckDB connection, then recreating it", () => {
 
       const service = new ConnectionService(store);
       await service.deleteConnection(ENV, "x");
-      expect(fs.existsSync(file)).toBe(false);
+      // Moved aside at once where an open file can be renamed; on Windows it
+      // moves once the deleted generation's instance has closed.
+      if (process.platform !== "win32") expect(fs.existsSync(file)).toBe(false);
       await service.addConnection(ENV, "x", duck("x"));
 
       // The recreated connection waits for the deleted generation's instance
@@ -194,5 +196,58 @@ describe("deleting a DuckDB connection, then recreating it", () => {
       expect(await tableCount(env, "x", "deleted_data")).toBe(0);
       await fireDrainTimer(env);
       expect(fs.existsSync(path.join(dir, "x.duckdb"))).toBe(true);
+   });
+
+   it("never lets a superseded delete's release move a database recreated after a second delete", async () => {
+      store = startedStore(new EnvironmentStore(path.join(root, "server")));
+      await store.finishedInitialization;
+      await store.addEnvironment({
+         name: ENV,
+         connections: [duck("x")],
+      } as never);
+      const env = await store.getEnvironment(parseEnvironmentName(ENV));
+      const dir = (env as unknown as { environmentPath: string })
+         .environmentPath;
+      const file = path.join(dir, "x.duckdb");
+      const seed = await DuckDBInstance.create(file);
+      const seeding = await seed.connect();
+      await seeding.run("CREATE TABLE deleted_data AS SELECT 42 AS v");
+      seeding.disconnectSync();
+      seed.closeSync();
+
+      // The first delete cannot move the file (as on Windows); the second,
+      // of the connection recreated meanwhile, moves it.
+      const rename = fs.promises.rename.bind(fs.promises);
+      let refused = 0;
+      const spy = spyOn(fs.promises, "rename").mockImplementation(
+         async (from, to) => {
+            if (from === file && refused === 0) {
+               refused++;
+               throw Object.assign(new Error("EBUSY: resource busy"), {
+                  code: "EBUSY",
+               });
+            }
+            return rename(from, to);
+         },
+      );
+      try {
+         const service = new ConnectionService(store);
+         await service.deleteConnection(ENV, "x");
+         await service.addConnection(ENV, "x", duck("x"));
+         await service.deleteConnection(ENV, "x");
+         await service.addConnection(ENV, "x", duck("x"));
+         const live = await env.getMalloyConnection("x");
+         await live.runSQL("CREATE TABLE kept AS SELECT 7 AS v");
+         await live.runSQL("CHECKPOINT");
+
+         // Both deleted generations' releases run now.
+         await fireDrainTimer(env);
+         expect(refused).toBe(1);
+         expect(fs.existsSync(file)).toBe(true);
+         expect(await tableCount(env, "x", "kept")).toBe(1);
+         expect(await tableCount(env, "x", "deleted_data")).toBe(0);
+      } finally {
+         spy.mockRestore();
+      }
    });
 });

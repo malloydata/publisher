@@ -10224,14 +10224,21 @@ export class Environment {
       };
       // Run by the reopen once the deleted generation's instance has closed,
       // so the moved files can go at once.
-      const forget = await retireDuckDBFile(duckdbPath, async () => {
+      let movedAside = false;
+      const retired = await retireDuckDBFile(duckdbPath, async () => {
          await moveAside();
+         movedAside = true;
          await removeMoved();
       });
       const tryMove = async (when: string): Promise<boolean> => {
+         if (movedAside) return true;
+         // Run by a reopen, or superseded by a later delete of a connection
+         // recreated under the name: the file at the path is not this one.
+         if (!retired.isCurrent()) return false;
          try {
             await moveAside();
-            forget();
+            movedAside = true;
+            retired.forget();
             return true;
          } catch (error) {
             logger.warn(
@@ -10243,7 +10250,9 @@ export class Environment {
       };
       await tryMove("at the delete");
       return async () => {
-         if (await tryMove("at its release")) await removeMoved();
+         // The moved files go; one that never moved here is left at the path.
+         await tryMove("at its release");
+         await removeMoved();
       };
    }
 }
