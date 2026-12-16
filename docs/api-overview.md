@@ -132,6 +132,10 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   instance could not be closed safely, so this server does not reopen that connection until it restarts or is
   redeployed (or, for a refusal held only while a dead instance drains, until the drain ends). Its other connections are unaffected. A router reruns the query on another replica; retrying here
   fails the same way. `/status` lists the connection under `unrecoverable`, and `/health/liveness?strict=true` answers `503` while it is listed; plain `/health/liveness` does not.
+  One case is the exception: a `duckdb` connection whose file still holds the database of a deleted connection of the same
+  name, which could not be moved aside after three tries (an open file on Windows, say), answers this 503 with a message
+  saying to remove the file and its `.wal` by hand or restart the server, which moves it at startup. That refusal is not
+  listed under `unrecoverable`, and `/health/liveness?strict=true` does not fail on it.
 - **424 with `reason: CONNECTION_SETUP_CRASHED`:** the connection's own setup (an attached database, its setup SQL,
   a DuckLake attach, a package sandbox's session setup) crashes its DuckDB engine, so the request never ran. The
   message names the connection and the error class (`INTERNAL` or `FATAL`) but not DuckDB's text. It is the connection's
