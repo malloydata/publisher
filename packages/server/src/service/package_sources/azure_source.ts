@@ -69,8 +69,16 @@ async function downloadBlob(
    if (!body) {
       throw new Error(`Azure returned no content for blob "${name}"`);
    }
+   // Held from the moment the body arrives: an error the body emits before the
+   // loop below starts reading (the network, or the destroy after a failed
+   // open) would otherwise be an unhandled stream error, which ends the
+   // process. The loop still rejects with it: a stream that errored before
+   // iteration rejects its iterator with that error.
+   body.on("error", () => undefined);
    const out = await fs.promises.open(filePath, "w").catch((error: unknown) => {
-      (body as { destroy?: (e: unknown) => void }).destroy?.(error);
+      // Destroyed without the open's error: the fetch rejects with it below,
+      // and the body has nothing to report.
+      (body as { destroy?: () => void }).destroy?.();
       throw error;
    });
    try {
@@ -167,7 +175,16 @@ export class AzureBlobPackageSource implements PackageSource {
          });
          // Not started once cancelled.
          group.throwIfAborted();
-         await downloadBlob(containerClient, name, absoluteFilePath, group);
+         // A blob removed after the listing is not found, as a missing
+         // archive or an empty folder is.
+         await downloadBlob(
+            containerClient,
+            name,
+            absoluteFilePath,
+            group,
+         ).catch((error: unknown) => {
+            throw notFound(error);
+         });
       });
       logger.info(
          `Downloaded Azure directory ${location} to ${absoluteDirPath}`,

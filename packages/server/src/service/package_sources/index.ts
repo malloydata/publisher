@@ -132,12 +132,16 @@ export class PackageSources {
       }
 
       if (isAzureBlobURL(location)) {
+         // Logged before the fetch parses (and refuses) a location with a
+         // query or fragment, which is where a SAS token or other secret
+         // would be: the log lines name the location without either.
+         const shown = location.replace(/[?#].*$/s, "");
          return {
             source: this.azure,
             location,
             action: "download Azure directory",
-            subject: location,
-            starting: `Downloading Azure directory from "${location}" to "${targetPath}"`,
+            subject: shown,
+            starting: `Downloading Azure directory from "${shown}" to "${targetPath}"`,
          };
       }
 

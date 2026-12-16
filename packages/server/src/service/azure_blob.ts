@@ -88,11 +88,22 @@ export function parseAzureBlobLocation(location: string): AzureBlobLocation {
    const [account, container, rest] = https
       ? [https[1], https[2], https[3]]
       : [abfss![2], abfss![1], abfss![3]];
+   // The path is URL text, as the portal and a browser copy it: `sales%20data`
+   // names the folder `sales data`. A blob whose name holds a literal `%` is
+   // written `%25`.
+   let path: string;
+   try {
+      path = decodeURIComponent(rest ?? "");
+   } catch {
+      throw new BadRequestError(
+         "An Azure location's path is URL text, and this one has a malformed percent-encoding: write a literal % as %25.",
+      );
+   }
    return {
       accountUrl: `https://${account}.blob.core.windows.net`,
       account,
       container,
-      path: (rest ?? "").replace(/^\/+/, ""),
+      path: path.replace(/^\/+/, ""),
    };
 }
 

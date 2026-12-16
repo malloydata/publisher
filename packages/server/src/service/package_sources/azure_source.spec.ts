@@ -136,6 +136,40 @@ describe("Azure package locations", () => {
       expect((refused as Error).message).not.toContain("SECRET");
    });
 
+   it("reads the path as URL text: percent-encoding is decoded, a malformed one refused", () => {
+      for (const location of [
+         "https://acct.blob.core.windows.net/packages/sales%20data/q%2B1",
+         "abfss://packages@acct.dfs.core.windows.net/sales%20data/q%2B1",
+      ]) {
+         expect(parseAzureBlobLocation(location).path).toBe("sales data/q+1");
+      }
+      expect(() =>
+         parseAzureBlobLocation(
+            "https://acct.blob.core.windows.net/packages/sales%zz",
+         ),
+      ).toThrow(BadRequestError);
+   });
+
+   it("logs a configured location without its query or fragment", () => {
+      const sources = new PackageSources(
+         { azureBlobService: fakeService({}) },
+         (location) => location,
+      );
+      const selected = sources.forConfiguredLocation(
+         "https://acct.blob.core.windows.net/packages/sales?sv=2024&sig=SECRET#more",
+         "/t",
+      );
+      expect(selected?.source).toBe(sources.azure);
+      for (const text of [selected!.starting, selected!.subject]) {
+         expect(text).toContain(
+            "https://acct.blob.core.windows.net/packages/sales",
+         );
+         expect(text).not.toContain("sv=");
+         expect(text).not.toContain("SECRET");
+         expect(text).not.toContain("more");
+      }
+   });
+
    it("refuses a malformed account or container with the forms it takes", () => {
       for (const location of [
          "https://ACCT.blob.core.windows.net/packages/sales",
@@ -221,6 +255,75 @@ describe("AzureBlobPackageSource", () => {
          }
          // The archive download leaves nothing beside the target.
          expect(fs.readdirSync(dir)).toEqual([]);
+      });
+   });
+
+   it("fetches a folder whose location is percent-encoded", async () => {
+      const source = new AzureBlobPackageSource(
+         fakeService({ "packages/sales data/model.malloy": { content: "x" } }),
+      );
+      await withDir(async (dir) => {
+         const target = path.join(dir, "pkg");
+         await source.fetch(
+            "https://acct.blob.core.windows.net/packages/sales%20data",
+            target,
+            OPTS,
+         );
+         expect(filesUnder(target)).toEqual(["model.malloy"]);
+      });
+   });
+
+   it("answers a blob removed between the listing and its download as not found", async () => {
+      const service = (() => ({
+         getContainerClient: () => ({
+            listBlobsFlat: () =>
+               (async function* () {
+                  yield { name: "sales/model.malloy" };
+               })(),
+            getBlobClient: () => ({
+               download: async () => {
+                  throw new RestError("The specified blob does not exist.", {
+                     statusCode: 404,
+                  });
+               },
+            }),
+         }),
+      })) as unknown as (accountUrl: string) => BlobServiceClient;
+      await withDir(async (dir) => {
+         await expect(
+            new AzureBlobPackageSource(service).fetch(
+               "https://acct.blob.core.windows.net/packages/sales",
+               path.join(dir, "pkg"),
+               OPTS,
+            ),
+         ).rejects.toBeInstanceOf(EnvironmentNotFoundError);
+      });
+   });
+
+   it("rejects, without an unhandled stream error, when the download's file cannot be opened", async () => {
+      const source = new AzureBlobPackageSource(
+         fakeService({ "packages/sales.zip": { content: "PK" } }),
+      );
+      await withDir(async (dir) => {
+         const target = path.join(dir, "pkg");
+         // A directory where the archive is written makes the open fail.
+         fs.mkdirSync(`${target}.zip`);
+         const unhandled: unknown[] = [];
+         const onUncaught = (error: unknown) => unhandled.push(error);
+         process.on("uncaughtException", onUncaught);
+         try {
+            await expect(
+               source.fetch(
+                  "https://acct.blob.core.windows.net/packages/sales.zip",
+                  target,
+                  OPTS,
+               ),
+            ).rejects.toMatchObject({ code: "EISDIR" });
+            await new Promise((resolve) => setTimeout(resolve, 20));
+         } finally {
+            process.off("uncaughtException", onUncaught);
+         }
+         expect(unhandled).toEqual([]);
       });
    });
 

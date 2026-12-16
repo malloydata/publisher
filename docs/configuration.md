@@ -89,7 +89,9 @@ A `location` in Azure Blob Storage is written
 `abfss://<container>@<account>.dfs.core.windows.net/<path>`. A `<path>` ending in `.zip` is one
 archive, extracted; any other `<path>` is a folder whose blobs are downloaded, matched by whole
 folder (`.../sales` does not take the blobs under `.../sales-old/`); no `<path>` is the whole
-container. Publisher reads it as its own Azure identity, through the Azure SDK's
+container. `<path>` is URL text, as the Azure portal and a browser copy it: `sales%20data` is the
+folder `sales data`, and a blob name holding a literal `%` is written `%25`. Publisher reads it as
+its own Azure identity, through the Azure SDK's
 `DefaultAzureCredential`: workload identity on AKS, a managed identity, a service principal in
 `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`, or an `az login` on a developer
 machine. That identity needs **Storage Blob Data Reader** on the container. A location with a query,
