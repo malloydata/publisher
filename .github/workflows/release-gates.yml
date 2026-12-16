@@ -74,6 +74,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+      # A cancelled job's annotations: whether it ever got a runner.
+      checks: read
     steps:
       - name: CI evidence App token
         id: app
@@ -92,10 +94,11 @@ jobs:
       # success only when its own jobs ran and passed: a called workflow whose
       # legs were skipped also reports success. A gate that was cancelled says
       # nothing about the commit, so it leaves no mark. Nor does a gate whose
-      # only failure is its roll-up over a cancelled job: that is a macOS job
-      # GitHub found no runner for ("The job was not acquired by Runner of
-      # type hosted"), which never ran a test. rerun-preempted.yml reruns it,
-      # and the rerun marks the commit.
+      # every job that did not pass was cancelled because GitHub found no
+      # runner for it ("The job was not acquired by Runner of type hosted"),
+      # beside the roll-up over them: none of them ran a test.
+      # rerun-preempted.yml reruns them, and the rerun marks the commit. A job
+      # cancelled any other way, or one that failed, marks the gate failed.
       - name: Mark the commit
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
@@ -107,19 +110,34 @@ jobs:
           set -euo pipefail
           jobs="$(GH_TOKEN="$RUN_TOKEN" gh api --paginate \
             "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
-            --jq '.jobs[] | "\(.conclusion)\t\(.name)"')"
-          passed="$(awk -F'\t' '$1 == "success" { print $2 }' <<<"$jobs")"
+            --jq '.jobs[] | "\(.id)\t\(.conclusion)\t\(.name)"')"
+          passed="$(awk -F'\t' '$2 == "success" { print $3 }' <<<"$jobs")"
           verdict() {  # the gate's result, its job-name prefix, then the jobs that must each have passed
             local result="$1" prefix="$2"; shift 2
             case "$result" in
               success) ;;
               failure)
-                local failed cancelled
-                failed="$(awk -F'\t' -v p="$prefix" '$1 == "failure" && index($2, p) == 1 { print $2 }' <<<"$jobs" \
-                  | grep -vxF -f <(printf '%s\n' "$@") || true)"
-                cancelled="$(awk -F'\t' -v p="$prefix" '$1 == "cancelled" && index($2, p) == 1 { print $2 }' <<<"$jobs")"
-                if [ -z "$failed" ] && [ -n "$cancelled" ]; then
-                  echo "Cancelled, not failed: $cancelled" >&2
+                # Every job of the gate that did not pass, but the roll-ups,
+                # must be a cancel for want of a runner.
+                local unrun="" id conclusion name msgs
+                while IFS=$'\t' read -r id conclusion name; do
+                  [ -n "$id" ] || continue
+                  case "$conclusion" in success | skipped) continue ;; esac
+                  [ "${name#"$prefix"}" != "$name" ] || continue
+                  printf '%s\n' "$@" | grep -qxF "$name" && continue
+                  msgs=""
+                  if [ "$conclusion" = cancelled ]; then
+                    msgs="$(GH_TOKEN="$RUN_TOKEN" gh api "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations?per_page=100" \
+                      --jq '.[].message')" || msgs=""
+                  fi
+                  if grep -q 'was not acquired by Runner' <<<"$msgs"; then
+                    unrun="$unrun $name"
+                  else
+                    echo failure; return
+                  fi
+                done <<<"$jobs"
+                if [ -n "$unrun" ]; then
+                  echo "Never got a runner:$unrun" >&2
                   echo none
                 else
                   echo failure
