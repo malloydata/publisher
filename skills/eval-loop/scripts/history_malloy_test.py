@@ -30,6 +30,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import history_model  # noqa: E402
 import history_model_test  # noqa: E402
 import history_server  # noqa: E402
+import read_pages  # noqa: E402
 import record  # noqa: E402
 import record_test  # noqa: E402
 
@@ -1682,33 +1683,7 @@ class PageMore(Served):
 # "Check passed". argv: the Playwright module, the browser to run ("" for Playwright's own), the app's address,
 # the app's words.js, and the entity pages as JSON. Each page is read once the app's own check has finished (the
 # page is drawn). It prints {page: {text, errors}} as JSON.
-READ_PAGES = r"""
-const [playwright, exe, base, words, entities] = process.argv.slice(2)
-const { chromium } = await import(playwright)
-const { DETAIL_PAGES } = await import(words)
-const pages = ['', 'overview', 'quality', 'quality-search', 'latency', 'runs', 'candidates', 'candidates-quality', 'candidates-latency', 'glossary',
-  'life-of-a-question', 'life-of-a-stored-table', ...DETAIL_PAGES.map((d) => d.id), ...JSON.parse(entities)]
-const browser = await chromium.launch(exe ? { executablePath: exe } : {})
-const out = {}
-async function read(hash) {
-  const page = await browser.newPage({ viewport: { width: 1400, height: 2000 } })
-  const errors = []
-  page.on('pageerror', (e) => errors.push(`page error: ${e.message}`))
-  try {
-    await page.goto(`${base}#/${hash}`, { waitUntil: 'load', timeout: 180000 })
-    await page.waitForFunction(() => document.body.dataset.check, null, { timeout: 120000 })
-    await page.evaluate(() => document.querySelectorAll('details').forEach((d) => { d.open = true }))
-    out[hash || '(how it works)'] = { text: await page.evaluate(() => document.querySelector('#main').innerText), errors }
-  } catch (e) {
-    out[hash || '(how it works)'] = { text: '', errors: [...errors, `not read: ${String(e.message).split('\n')[0]}`] }
-  }
-  await page.close()
-}
-const todo = [...pages]
-await Promise.all([0, 1, 2, 3].map(async () => { while (todo.length) await read(todo.shift()) }))
-await browser.close()
-console.log(JSON.stringify(out))
-"""
+READ_PAGES = read_pages.READ_PAGES
 
 
 class HeldOutOnThePagesTheLoopReads(Served):
@@ -1797,28 +1772,12 @@ def page_browser() -> tuple[str, str]:
         raise unittest.SkipTest("the page tests draw every page in a headless browser (about ten minutes): run "
                                 "them alone with HISTORY_PAGES=1")
 
-    def missing(what: str):
+    try:
+        return read_pages.find_browser()
+    except read_pages.Refused as e:
         if os.environ.get("HISTORY_BROWSER_REQUIRED") == "1":
-            raise AssertionError(f"{what}. Fix: bun install, then `bunx playwright install chromium-headless-shell`, "
-                                 f"or set HISTORY_PLAYWRIGHT and HISTORY_BROWSER.")
-        raise unittest.SkipTest(what)
-    if not shutil.which("node"):
-        missing("no node to drive a browser with")
-    module = pathlib.Path(os.environ.get("HISTORY_PLAYWRIGHT")
-                          or history_server.REPO / "node_modules" / "playwright" / "index.mjs")
-    if not module.is_file():
-        missing(f"Playwright is not at {module}")
-    exe = os.environ.get("HISTORY_BROWSER") or ""
-    if not exe:
-        homes = [os.environ.get("PLAYWRIGHT_BROWSERS_PATH"), pathlib.Path.home() / "Library/Caches/ms-playwright",
-                 pathlib.Path.home() / ".cache/ms-playwright"]
-        found = sorted((f for h in homes if h for name in ("chrome-headless-shell", "headless_shell")
-                        for f in pathlib.Path(h).glob(f"chromium_headless_shell-*/*/{name}")),
-                       key=lambda f: int(re.sub(r"\D", "", f.parent.parent.name) or 0))
-        if not found:
-            missing("no headless browser in Playwright's cache")
-        exe = str(found[-1])
-    return str(module), exe
+            raise AssertionError(f"{e}. Fix: {e.fix}.") from None
+        raise unittest.SkipTest(str(e)) from None
 
 
 class EveryPage(Served):
@@ -1829,18 +1788,15 @@ class EveryPage(Served):
         """Each page's text and errors as a headless browser drew it: every page with no id, and each of
         `entities` ("run/<id>", "question/<qid>"). HISTORY_PAGES_KEEP names a folder to keep them in, one
         JSON file a fixture, for a person or a script to read."""
-        js = TMP / "read_pages.mjs"
-        js.write_text(READ_PAGES)
         base = (f"http://127.0.0.1:{SERVER.port}/environments/default/packages/history/index.html"
                 f"?target={target}&check=1")
-        got = subprocess.run(["node", str(js), module, exe, base, str(history_model.TEMPLATE / "words.js"),
-                              json.dumps(entities)], capture_output=True, text=True, timeout=900)
-        self.assertEqual(got.returncode, 0, got.stderr[-2000:])
+        # The command's own reader (read_pages.draw), which a person or an agent runs on a served app.
+        pages = read_pages.draw(module, exe, base, [read_pages.EVERY_PAGE, *entities])
         if os.environ.get("HISTORY_PAGES_KEEP"):
             keep = pathlib.Path(os.environ["HISTORY_PAGES_KEEP"])
             keep.mkdir(parents=True, exist_ok=True)
-            (keep / f"{name}.json").write_text(got.stdout)
-        return json.loads(got.stdout)
+            (keep / f"{name}.json").write_text(json.dumps(pages))
+        return pages
 
     def test_a_run_that_checked_search_first_says_so_on_its_pages(self):
         """These six lines sat in the test below, on a record that holds no run row, no question row and no
