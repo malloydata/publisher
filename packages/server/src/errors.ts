@@ -118,8 +118,9 @@ export type ErrorReason =
    // it could not be reached (a 408, 429 or 5xx, a reset, a timeout, a TLS
    // error), which a retry may clear. The message says which.
    | "PACKAGE_FETCH_FAILED"
-   // 400: the package archive a location served is not one this server will
-   // extract (not a zip, corrupt, or holding a symbolic link). Never retried.
+   // 400: what a location served is not a package this server loads: an
+   // archive it will not extract (not a zip, corrupt, or holding a symbolic
+   // link), or a tree with no publisher.json. Never retried.
    | "PACKAGE_ARCHIVE_INVALID"
    // 502: the database could not be reached; the query and model are fine.
    | "CONNECTION_FAILED"

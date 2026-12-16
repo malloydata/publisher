@@ -167,7 +167,7 @@ import {
    ModelRefusedError,
    VersionLoadRefusedError,
    PackageManifestError,
-   PackageNotFoundError,
+   PackageArchiveInvalidError,
    ServiceUnavailableError,
    ConnectionSetupCrashedError,
    DuckDBInstanceReplacingError,
@@ -6909,7 +6909,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // file. So the manifest cannot tell what lies outside the package.
       const notThere = () => {
          logger.error(`Can't find ${packageConfigPath}`);
-         return new PackageNotFoundError(
+         // The tree is no package this server loads: a location that served files with no manifest.
+         return new PackageArchiveInvalidError(
             callerVisibleText(
                `Package manifest for ${packagePath} does not exist.`,
                packagePath,

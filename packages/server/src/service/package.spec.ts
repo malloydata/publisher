@@ -12,7 +12,7 @@ import { Stats } from "fs";
 import fs from "fs/promises";
 import { join, resolve } from "path";
 import sinon from "sinon";
-import { PackageNotFoundError } from "../errors";
+import { PackageArchiveInvalidError } from "../errors";
 import { installSettings } from "../test_helpers/settings_env";
 import { Model } from "./model";
 import { Package } from "./package";
@@ -231,7 +231,7 @@ describe("service/package", () => {
 
    describe("instance methods", () => {
       describe("create", () => {
-         it("should throw PackageNotFoundError if the package manifest does not exist", async () => {
+         it("should throw PackageArchiveInvalidError if the package manifest does not exist", async () => {
             await fs.rm(join(testPackageDirectory, "publisher.json"));
             sinon.stub(fs, "stat").rejects(new Error("File not found"));
 
@@ -242,7 +242,7 @@ describe("service/package", () => {
                   testPackageDirectory,
                   new Map(),
                ),
-            ).rejects.toBeInstanceOf(PackageNotFoundError);
+            ).rejects.toBeInstanceOf(PackageArchiveInvalidError);
          });
          it(
             "should return a Package object if the package exists",
