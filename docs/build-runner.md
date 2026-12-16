@@ -1,7 +1,7 @@
 # The build runner
 
-> **Status: Decision 1 is decided and ships; the rest is a proposed skeleton.** A build runner is a
-> Publisher started for exactly one build, as `role: build`. This page records what existing docs
+> **Status: Decision 1 is decided, and its `role: build` process ships; the rest is a proposed skeleton.**
+> A build runner is a Publisher started for exactly one build, as `role: build`. This page records what existing docs
 > already say about an instructed build, and lists everything else as an open decision for the
 > maintainers. Proposals from the [ingest](ingest-design.md) design sit under the decisions they
 > answer, each still open.
@@ -57,9 +57,9 @@ on a serving Publisher, and a runner would keep it:
 
 | Input | Today | Open |
 | --- | --- | --- |
-| The package location | a placement's `location` ([inputs §2](inputs.md#2-contracts)) | how a runner receives it: a flag, an environment variable, or a request body (Decision 1) |
+| The package location | a placement's `location` ([inputs §2](inputs.md#2-contracts)), sent in the body of the publish a host makes (Decision 1); a signed `https://` link for a runner with no cloud credentials is a separate change (#2641) | none |
 | `contractLocation` | none: it exists only in the proposed [inputs §2](inputs.md#2-contracts) ("Where a contract lives"), as the per-version input contract a host would store and send on every placement, bind and reload | whether a runner reads it as a placement would, so a build checks its origin against the same capture ([inputs §4](inputs.md#4-the-binding-check), "A build checks its origin first") |
-| `buildInstructions` | the run request body ([api-doc.yaml](../api-doc.yaml) `BuildInstructions`; v1 [api-doc.v1.yaml](../api-doc.v1.yaml) `BuildInstructions`) | the same shape, passed how (Decision 1) |
+| `buildInstructions` | the run request body ([api-doc.yaml](../api-doc.yaml) `BuildInstructions`; v1 [api-doc.v1.yaml](../api-doc.v1.yaml) `BuildInstructions`) | decided: the same shape, in the run request body (Decision 1) |
 | Credentials | a serving Publisher's connections carry the credentials it serves with | credentials scoped to the build: read on its origins, write on its destinations only (Decision 4) |
 
 ## 4. Outputs
@@ -135,7 +135,8 @@ with `role: build`. `role` is `serve` (the default, which serves queries and the
 `build` or `admin`; it replaces `servingApiEnabled`, which `false` still maps to `admin`, deprecated. A runner also runs with `adminApiEnabled: false`, and refuses to start with the admin API
 on, since the admin API's catalog credential reaches every catalog. The host drives it over today's
 API: it publishes the version from a location the host names and starts the run with
-`buildInstructions` in the run request body. With `role: build` a method-and-path allowlist,
+`buildInstructions` in the run request body. A location that is a signed `https://` link, for a runner with no cloud
+credentials, ships separately (#2641). With `role: build` a method-and-path allowlist,
 `BUILD_ROUTES` (`routes/role_guard.ts`), keeps open exactly the routes a host drives a build through,
 and every other route answers 403 `ROLE_NOT_SERVING`:
 

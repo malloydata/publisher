@@ -602,7 +602,7 @@ be served as the build's. A table DELETE there is refused the same way (from 0.2
 allowed it). While a run record of a package names the table (an extract's generation, or a stored table an
 earlier release built there), drop it with the serving API's `drop-storage-materialized-table`, which checks
 whether the package still serves it; that route answers `404 TABLE_NOT_FOUND` for a table no run record names,
-which the admin table DELETE drops on an admin-only listener (`servingApiEnabled: false`), where no environment
+which the admin table DELETE drops on an admin-only listener (`role: admin`), where no environment
 is loaded and nothing refuses it.
 A destination that builds into `main` therefore makes
 `main` read-only to a table PUT, so give a destination that shares a catalog with people's tables a
@@ -725,7 +725,7 @@ when it sets none) is dropped with `drop-storage-materialized-table` while a run
 (an extract's generation, or a stored table an earlier release built there); the admin API's
 `DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}` refuses it (`409 SCHEMA_IS_DESTINATION`, from
 0.26.0) while an environment on that server holds the destination, and drops one no run record names on an
-admin-only listener (`servingApiEnabled: false`). A table in any other schema of the catalog is dropped with
+admin-only listener (`role: admin`). A table in any other schema of the catalog is dropped with
 that admin `DELETE`.
 
 ## Catalog-format compatibility
