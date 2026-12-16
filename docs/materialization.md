@@ -737,8 +737,8 @@ unread. A rebind of the manifest already bound, holding the same entries, with n
 changed since (no other bind, reload or re-derived plan, no table unread or found incompatible, and no source kept serving over
 an upstream a refresh could not read),
 reads nothing and commits nothing. A table whose column has changed since
-the build (an `ALTER TABLE` outside Publisher: a column retyped, even by a widening that loses
-nothing, recollated, or gone) no longer matches its column contract, so it is left out whole as
+the build (an `ALTER TABLE` outside Publisher: a column retyped other than by a lossless widening,
+recollated, or gone) no longer matches its column contract, so it is left out whole as
 `incompatible` and every query on it answers live until it is rebuilt; it is never cast or narrowed
 into serving ([the column contract](#the-column-contract-and-what-a-bind-checks)). The package warns
 `materialization-table-incompatible` and the serve verdict names the columns. One exception is a fact of
