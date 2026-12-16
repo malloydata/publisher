@@ -123,6 +123,7 @@ compares those strings as the base does.
 | Admin API `DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}` of a table in the schema a storage destination of a loaded environment builds into (its `destinationSchema`, or `main` when it sets none) | `204`; the build's table dropped | **Breaking:** `409 SCHEMA_IS_DESTINATION`, as a schema `DELETE` of that schema already answered; nothing dropped | While a run record of the package names the table (an extract's generation, or a stored table an earlier release built there), drop it with `DELETE …/storageDestinations/{destinationName}/materializedTables/{tableName}` (`drop-storage-materialized-table`) on the serving API, which checks whether the package still serves it; it answers `404 TABLE_NOT_FOUND` for a table no run record names. Such a table is dropped with this admin route on an admin-only listener (`servingApiEnabled: false`), which loads no environments, so nothing refuses it there | #2620 |
 | Admin API `DELETE /catalogs/{catalog}/schemas/{schema}` while a table write of that schema (a `PUT`, a load or a compaction) runs, or a table write of the schema while that `DELETE` runs | Both went ahead: the `CASCADE` could drop a table the write was creating | **Breaking:** the one that comes second answers `503 LOAD_BUSY` (`detail.cause` `lock`), nothing written or dropped. A `DELETE` whose schema lock was lost before its `DROP` ran (its catalog-database connection died) answers `503 LOAD_BUSY` (`detail.cause` `lost`), nothing dropped | Retry it, as for any `LOAD_BUSY` | #2620 |
 | A create (`POST …/materializations`) of a version's run, or an auto-run's start, naming a table the reclaim of an archived or deleted version of the package is dropping at that moment | Started; the reclaim, deciding from runs it read before the claim, could drop the table the run was writing | **Breaking:** `409 MATERIALIZATION_CONFLICT`, saying the table is being dropped, until the drop settles; a reclaim also keeps any table a run claimed after its first read | Retry, as for any `MATERIALIZATION_CONFLICT` that clears on its own | #2620 |
+| An environment `PATCH` (a readme, a connection list or a storage-destination list) whose write to the store fails | `500 {"code", "message"}`, the message reading `Environment "…" was updated, but the server could not save connection(s) …`: the environment in memory had changed, and some of its connection, destination or package rows might have been written | `500 {"code", "message"}` with nothing changed, in the store or in memory; the message reads `Environment "…" was not updated: its change could not be saved, and nothing changed. Retry the request.` The `PATCH` writes only what its body carried, in one transaction. A connection create, update or delete likewise writes only that connection's row, before memory changes, so a failed write answers `500` and changes nothing | Retry the request; nothing to reconcile after the failure | #2544 |
 
 ### Manifest binds (#2557, #2600)
 
@@ -275,6 +276,35 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | --- | --- | --- | --- | --- |
 | A standalone (`auto` mode) package with an `#(extract)` that builds in full on each run (any extract without `refresh="incremental"`, and since 0.25.1 every chained one), such as one on `materialization.schedule` | Every generation table, with its snapshots, kept until the version is archived or deleted; an unversioned package's never | Once a run commits and binds, each extract keeps its bound generation and the one before it. Older generation tables of the same serving line are dropped and their snapshots expired, unless a committed run off that serving line (another version's own, or an orchestrated run), an active run, a loaded copy or a registered manifest names them; an older run on the same line does not keep its generation. An incremental extract's old table goes too, once a full rebuild has superseded its chain. A host-owned version, and a slot bound to a host manifest, are unchanged: their superseded generations are logged for the host to drop | Roll back by deleting only the newest run: deleting more names a generation that may be gone, and a loaded copy keeps serving the newer one it served last until the next run builds again. When a run reclaims a generation (one superseded longer ago than the longest query timeout, at least an hour), expect `publisher_materialization_drop_tables_total{tier="extract",occasion="reclaim"}` (one per table) and the `Reclaimed a superseded extract generation` log line (one per generation); a run with nothing past that delay emits neither. A `Could not expire dropped extract generations' snapshots` warning means those snapshots stay until expired in the catalog. Run the storage file cleanup to free the files ([docs/extracts.md](extracts.md#manifest-entries)) | #2604 |
 
+### Store migrations (#2544)
+
+| Migration | What it does | Back to 0.25.x | PR |
+| --- | --- | --- | --- |
+| `0023_revisions` | Adds a nullable `revision` column (default 1) to `environments`, `packages`, `connections`, `storage_destinations`, `versions` and `materializations`; each update of a row moves it by one, for the v1 API's `ETag` and `If-Match` | `compatibleWithPrior: true`: 0.25.x opens the store and never reads the column | #2544 |
+| `0024_rows_without_api_json` | Clears the `metadata` column of `environments` and `packages`, a copy of the API's JSON that nothing reads, 0.25.x included. The column stays. `connections.config` is kept, since 0.25.x reads it | `compatibleWithPrior: true`: 0.25.x opens the store | #2544 |
+
+Both apply on the first boot of 0.26.0 with no action. Nothing in the v0 API reads or returns a
+`revision`, so no v0 request can be refused for a stale one; the check is there for the v1 API.
+[migrations.md](migrations.md) explains the ledger and the downgrade window.
+
+### Rollback to 0.25.x
+
+A `publisher.db` migrated by 0.26.0 opens on 0.25.5. This was checked by running both releases on
+one server root, over a store 0.26.0 created and over one 0.25.5 created and 0.26.0 then migrated:
+0.25.5 logs `publisher.db was migrated by a newer release ... opened as is`, naming `0023_revisions`
+and `0024_rows_without_api_json`, then serves. It lists every environment, package and connection,
+whether from the config or created over the API on 0.26.0, answers Malloy and SQL queries, and
+takes writes (a connection create and delete, an environment `PATCH`, a package add). 0.26.0 then
+opens the store again. Caveats:
+
+- **0.25.x does not move `revision`.** A row it updates keeps the revision 0.26.0 last gave it, and
+  a row it inserts reads as revision 1. Nothing in 0.26.0's v0 API reads revisions.
+- **0.25.x writes `metadata` back** on the environment and package rows it writes. 0.26.0 ignores
+  it.
+- **A Postgres store does not roll back.** `store.backend=postgres` is new in 0.26.0, and 0.25.x has
+  no such setting: it opens `publisher.db` under the server root and does not see the records kept
+  in Postgres. Roll back a Postgres-backed server only to 0.26.0 or later.
+
 ### Configuration and startup
 
 - **`rest.includeHiddenFilesAndSources`** (`PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES`,
@@ -381,3 +411,7 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 22. **Make sure a host retries a run create answered `409 MATERIALIZATION_CONFLICT`** when it names
     another version's tables: while an archived or deleted version's reclaim drops one of them, the
     create is refused until the drop settles ([section 2](#http-statuses-and-request-shapes), #2620).
+23. **If a tool outside Publisher reads `metadata` from the `environments` or `packages` table of
+    `publisher.db`**, copy it before upgrading: migration 0024 clears it. A store 0.26.0 migrated
+    still opens on 0.25.x, but a server whose records moved to Postgres (`store.backend=postgres`)
+    rolls back only to 0.26.0 or later ([section 3](#rollback-to-025x), #2544).
