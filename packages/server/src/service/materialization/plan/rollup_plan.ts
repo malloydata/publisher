@@ -127,8 +127,7 @@ import {
    unboundParameterNamesOf,
    unboundParameterReason,
 } from "./persist_source_fields";
-import { emptyStorageOf, readNotes, readRouteIfAny } from "./declaration";
-import { Annotations } from "@malloydata/malloy";
+import { emptyStorageOf, readNotes } from "./declaration";
 import {
    maxShorterThanWindow,
    type DeclaredFreshness,
@@ -136,9 +135,7 @@ import {
 import {
    mergeRollupFreshness,
    readFreshnessGroup,
-   rollupSourceFreshness,
 } from "./freshness_declaration";
-import { tagFreshnessLayer } from "./plan_layers";
 import { malloyIdentifiers } from "../../query_text";
 import {
    classifyWhereTerms,
@@ -688,7 +685,6 @@ export function planSourceRollups(
    // declare different ones are malformed, and the rollup is not planned.
    // Every such conflict is reported here.
    const plans: RollupVariantPlan[] = [];
-   const baseFreshness = declaredBaseFreshness(def);
    for (const group of groups.values()) {
       const merged = mergeRollupFreshness(
          group.declarations.map((d) => d.freshness),
@@ -714,16 +710,18 @@ export function planSourceRollups(
          });
          continue;
       }
-      const freshness = rollupSourceFreshness(merged.freshness, baseFreshness);
-      // The pair the table is held to, once its measures' declarations and
-      // its base's are merged: a max one declares under a window another
-      // gives would expire the table before it is ever stale.
+      // The rollup's own declaration only: one over a stored base follows
+      // that table (build_plan.ts), and none inherits its base's keys
+      // (docs/freshness.md, §3.5). A max one measure declares under a
+      // window another gives would expire the table before it is ever
+      // stale.
+      const freshness = merged.freshness;
       const shorter = maxShorterThanWindow(freshness?.window, freshness?.max);
       if (shorter !== undefined) {
          refused.push({
             outcome: "malformed",
             code: ROLLUP_INVALID_CODE,
-            message: `rollups of source "${sourceName}" at the grain [${group.decl.grain.join(", ")}] ${shorter}; the window may come from another measure or the base`,
+            message: `rollups of source "${sourceName}" at the grain [${group.decl.grain.join(", ")}] ${shorter}; the window may come from another measure`,
             sourceName,
          });
          continue;
@@ -735,23 +733,6 @@ export function planSourceRollups(
    }
    plans.sort(byReadCost);
    return { plans, refused };
-}
-
-/**
- * The base's own source-level freshness: its `#@ persist` line's, else its
- * `#(materialize)` declaration's, field by field. A rollup inherits it under
- * its own (freshness_declaration.ts), so a rollup and its base go stale
- * together unless the rollup says otherwise.
- */
-function declaredBaseFreshness(def: SourceLike): DeclaredFreshness | undefined {
-   if (!def.annotations) return undefined;
-   const annotations = new Annotations(
-      def.annotations as ConstructorParameters<typeof Annotations>[0],
-   );
-   return rollupSourceFreshness(
-      tagFreshnessLayer(readRouteIfAny(annotations, "@")),
-      tagFreshnessLayer(readRouteIfAny(annotations, "materialize")),
-   );
 }
 
 /**

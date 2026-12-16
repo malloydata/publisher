@@ -23,7 +23,15 @@ import type {
    RefusalNotices,
    RefusedRollup,
 } from "./domain/package_plan";
-import { loadGateText, refusalCodeOf } from "./plan/load_gate_text";
+import {
+   freshnessGateFindings,
+   loadGateText,
+   refusalCodeOf,
+} from "./plan/load_gate_text";
+import type {
+   CheckedMaterialization,
+   FreshnessCheckFinding,
+} from "./plan/freshness_checks";
 import { DUCKLAKE_DATA_INLINING_ON } from "../dialects/ducklake_inlining";
 import { CronEvaluator } from "./run/cron_evaluator";
 import type { Binding } from "./domain/binding";
@@ -109,8 +117,13 @@ export function loadVerdictOfPlan(
       | "modelGateLines"
       | "persistedViews"
       | "persistedQueries"
+      | "freshnessFacts"
    >,
-   judgement: { versionScoped: boolean },
+   judgement: {
+      versionScoped: boolean;
+      /** The package's `materialization`, which the freshness checks read. */
+      materialization?: CheckedMaterialization | null;
+   },
 ): { refusals: string[]; warnings: ApiPackageWarning[] } {
    const refusals = loadGateText(outcome, judgement)
       .split("\n")
@@ -118,10 +131,55 @@ export function loadVerdictOfPlan(
    return {
       refusals,
       // A malformed finding is one of the refusals above.
-      warnings: annotationFindingWarnings(
-         outcome.annotationFindings.filter((f) => f.outcome !== "malformed"),
-      ),
+      warnings: [
+         ...annotationFindingWarnings(
+            outcome.annotationFindings.filter((f) => f.outcome !== "malformed"),
+         ),
+         ...freshnessCheckWarnings(
+            freshnessGateFindings(
+               outcome,
+               judgement.materialization,
+               [],
+               scheduleGapSeconds,
+            ),
+         ),
+      ],
    };
+}
+
+/**
+ * The longest gap between a cron's firings (check 9), read by the cron
+ * evaluator once per schedule and bound: the scan walks up to 50,000
+ * firings, and the checks run on every package read.
+ */
+export function scheduleGapSeconds(
+   schedule: string,
+   stopAbove?: number,
+): number | undefined {
+   const key = `${schedule}\u0000${stopAbove ?? ""}`;
+   if (scheduleGaps.has(key)) return scheduleGaps.get(key);
+   const gap = new CronEvaluator().longestGapSeconds(schedule, stopAbove);
+   // Bounded: a process sees few schedules, but nothing caps them.
+   if (scheduleGaps.size >= SCHEDULE_GAP_MEMO_SIZE) scheduleGaps.clear();
+   scheduleGaps.set(key, gap);
+   return gap;
+}
+
+/** The memo of {@link scheduleGapSeconds}, by schedule and bound. */
+const scheduleGaps = new Map<string, number | undefined>();
+const SCHEDULE_GAP_MEMO_SIZE = 256;
+
+/** The freshness checks' findings as package warnings, each `warn`. */
+export function freshnessCheckWarnings(
+   findings: readonly FreshnessCheckFinding[],
+): ApiPackageWarning[] {
+   return findings.map((f) => ({
+      ...(f.model ? { model: f.model } : {}),
+      ...(f.subject ? { subject: f.subject } : {}),
+      code: f.code,
+      message: f.message,
+      severity: "warn",
+   }));
 }
 
 /**
@@ -879,11 +937,13 @@ export function persistencePolicyWarnings(
    // docs/freshness.md §3.3): a fire rebuilds everything the package builds.
 
    // Schedule and a freshness WINDOW are mutually exclusive: a package uses
-   // one of the two modes (freshness design v1). Under a schedule,
-   // `freshness.fallback` and `freshness.max` are allowed: what answers once
-   // a table expires, and when, with no default bound. The message names
-   // where the window is declared: the package's manifest, or a source in a
-   // model file (a refused source's window counts too, R-06).
+   // one of the two modes (freshness design v1, docs/freshness.md §3.3).
+   // Under a schedule, `freshness.fallback` and `freshness.max` are allowed:
+   // what answers once a table expires, and when, with no default bound. The
+   // message names where the window is declared: the package's manifest, or
+   // a source in a model file (a refused source's window counts too, R-06).
+   // The coded load warning that names every one is
+   // `freshness-schedule-with-window` (plan/freshness_checks.ts).
    if (packageSchedule !== null) {
       const packageDeclares = !!packageFreshness?.window;
       const sourceDeclaring = [
@@ -892,21 +952,21 @@ export function persistencePolicyWarnings(
       ].find((s) => !!s.freshness?.window);
       if (packageDeclares) {
          warnings.push(
-            `materialization.schedule and freshness are mutually exclusive in ` +
-               `${PACKAGE_MANIFEST_NAME}: declare either a schedule (power tier) ` +
-               `or freshness (objective tier), never both.`,
+            `materialization.schedule and freshness.window are mutually ` +
+               `exclusive in ${PACKAGE_MANIFEST_NAME}: declare either a ` +
+               `schedule or a window, never both.`,
          );
       } else if (sourceDeclaring) {
          const where = sourceDeclaring.modelPath
             ? ` in ${sourceDeclaring.modelPath}`
             : "";
          warnings.push(
-            `materialization.schedule and freshness are mutually exclusive: ` +
-               `${PACKAGE_MANIFEST_NAME} sets materialization.schedule, and ` +
-               `source '${sourceDeclaring.name}'${where} declares freshness ` +
-               `(on the source or its model file). Declare either a schedule ` +
-               `(power tier) or freshness (objective tier), never both: remove ` +
-               `the schedule, or the source's freshness.`,
+            `materialization.schedule and freshness.window are mutually ` +
+               `exclusive: ${PACKAGE_MANIFEST_NAME} sets ` +
+               `materialization.schedule, and source ` +
+               `'${sourceDeclaring.name}'${where} declares ` +
+               `freshness.window. Declare either a schedule or a window, ` +
+               `never both: remove the schedule, or the source's window.`,
          );
       }
    }
