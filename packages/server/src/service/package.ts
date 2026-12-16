@@ -27,6 +27,7 @@ import {
    contractForms,
    inferredContractsOf,
    inputRowsOf,
+   skippedInputsText,
    type ContractForms,
    type PackageLoadInputs,
    type InferredContractWire,
@@ -817,6 +818,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private checkedInputs: ReadonlySet<string> | undefined;
    /** The binding check's findings at this load. */
    private inputFindings: LoadFinding[] = [];
+   /**
+    * The `load-contract-unreadable` finding for the inputs of a handed
+    * contract this release could not decode, which compile live: kept
+    * across a manifest bind, whose check covers only the rest
+    * (docs/inputs.md, §2).
+    */
+   private skippedInputsFinding: LoadFinding | undefined;
    /** The `contractLocation` this load read its contract from, if any. */
    private loadedContractLocation: string | undefined;
    /** What a query the warehouse rejects calls, to check this version's inputs again. */
@@ -2504,6 +2512,23 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                ),
             );
          }
+      } else if (inputs?.skippedInputs?.length) {
+         // Part of the contract could not be read: those inputs compile
+         // live, and the rest are held to it (docs/inputs.md, §2).
+         pkg.skippedInputsFinding = finishFinding(
+            contractUnreadable(
+               skippedInputsText(inputs.skippedInputs),
+               inputs.skippedInputs.length,
+            ),
+            {
+               environment: environmentName,
+               package: packageName,
+               versionId,
+            },
+            detectedAt,
+            pkg.findingPhase,
+         );
+         pkg.inputFindings.push(pkg.skippedInputsFinding);
       } else if (inputs?.unreadable !== undefined) {
          pkg.inputFindings.push(
             finishFinding(
@@ -3015,6 +3040,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
    public setLoadedContractLocation(location: string | undefined): void {
       this.loadedContractLocation = location;
+   }
+
+   /**
+    * Whether this copy was handed a contract with inputs it could not
+    * decode, which compile live: such a copy never stands for a contract
+    * read whole (docs/inputs.md, §2).
+    */
+   public leftContractInputsOut(): boolean {
+      return this.skippedInputsFinding !== undefined;
    }
 
    /** Whether this load captured its contract (a strict load), rather than being handed one. */
@@ -5205,6 +5239,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          });
          this.inputFindings = [
             ...stillRefused,
+            // The inputs the contract left out still compile live: the
+            // bind's check never covered them either.
+            ...(this.skippedInputsFinding ? [this.skippedInputsFinding] : []),
             ...outcome.inputs.findings.map((draft) =>
                finishFinding(
                   draft,
