@@ -1,6 +1,7 @@
 # The build runner
 
-> **Status: proposed skeleton; nothing here ships.** A build runner is a Publisher started for
+> **Status: the part of Decision 1 that installs a package and binds its build manifest from signed
+> `https://` links ships; the rest is a proposed skeleton.** A build runner is a Publisher started for
 > exactly one build. This page records what existing docs already say about an instructed build,
 > and lists everything else as an open decision for the maintainers. It invents no design. Proposals
 > from the [ingest](ingest-design.md) design sit under the decisions they answer, each still open.
@@ -56,7 +57,7 @@ on a serving Publisher, and a runner would keep it:
 
 | Input | Today | Open |
 | --- | --- | --- |
-| The package location | a placement's `location` ([inputs §2](inputs.md#2-contracts)) | how a runner receives it: a flag, an environment variable, or a request body (Decision 1) |
+| The package location | a placement's `location` ([inputs §2](inputs.md#2-contracts)), which may be a signed `https://` URL of a `.zip` (Decision 1) | how a runner receives it: a flag, an environment variable, or a request body (Decision 1) |
 | `contractLocation` | none: it exists only in the proposed [inputs §2](inputs.md#2-contracts) ("Where a contract lives"), as the per-version input contract a host would store and send on every placement, bind and reload | whether a runner reads it as a placement would, so a build checks its origin against the same capture ([inputs §4](inputs.md#4-the-binding-check), "A build checks its origin first") |
 | `buildInstructions` | the run request body ([api-doc.yaml](../api-doc.yaml) `BuildInstructions`; v1 [api-doc.v1.yaml](../api-doc.v1.yaml) `BuildInstructions`) | the same shape, passed how (Decision 1) |
 | Credentials | a serving Publisher's connections carry the credentials it serves with | credentials scoped to the build: read on its origins, write on its destinations only (Decision 4) |
@@ -149,6 +150,15 @@ Decision 2 on today's API. It departs from §1 in four places: it gets its versi
 over the API rather than at start, the runner binds the main API listener (behind the role guard,
 with no MCP and no Console), it does not exit when its run settles, and it binds a manifest if the
 host sends one, while still serving no query.
+
+**Shipped (#2641): installing from a signed link.** The `location` a host names on a publish may be a
+signed `https://` URL of a `.zip`, and the `manifestLocation` of a bind an `https://` URL, so a runner with no
+cloud credentials fetches both. A signed URL's query is a credential: it is stored, logged, traced and
+answered without its userinfo, query and fragment, and a package installed from one is published again
+rather than fetched again. The manifest a signed link read is kept in memory, one record for a version or
+an unversioned package: a reload or a memory unload binds from it, and a restart, an archive, an eviction
+from the in-memory cap or a first signed bind that failed transiently leaves none, so the host binds again
+with a fresh link.
 
 **What a host does with a failed install.** A failed install or manifest bind carries a status the
 host acts on:
