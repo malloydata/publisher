@@ -17,7 +17,7 @@ import type { PackageLookup } from "../service/environment_ports";
 import { Environment } from "../service/environment";
 import { fakeOf } from "../test_helpers/store_fakes";
 import { writePackageFiles } from "../test_helpers/temp_package";
-import { ModelController } from "./model.controller";
+import { ModelController, type ModelReadInclude } from "./model.controller";
 
 const BASE = `##! experimental.givens
 #(secure)
@@ -141,6 +141,37 @@ function expectNoLocked(answer: unknown, locked: readonly string[]): void {
 }
 
 describe("GET …/models/{path} for a caller a lock denies", () => {
+   it("hides exactly what a full read hides when the read names its parts, and keeps the run over an open source", async () => {
+      const analyst = { ROLES: ["analyst"] };
+      const full = await read("index.malloy", { givens: analyst });
+      const includes: ReadonlySet<ModelReadInclude>[] = [
+         new Set(["modelInfo", "sourceInfos"]),
+         new Set(["modelInfo"]),
+         new Set(["sourceInfos", "content"]),
+      ];
+      for (const include of includes) {
+         const answer = await read("index.malloy", {
+            givens: analyst,
+            include,
+         });
+         expect("modelDef" in answer).toBe(false);
+         expect(answer.sources).toEqual(full.sources);
+         expect(answer.queries).toEqual(full.queries);
+         if (include.has("sourceInfos"))
+            expect(answer.sourceInfos).toEqual(full.sourceInfos);
+         if (include.has("modelInfo")) {
+            // The same entries and the same run over open_src, read with no
+            // modelDef in the response.
+            expect(answer.modelInfo).toEqual(full.modelInfo);
+            const info = JSON.parse(answer.modelInfo!) as {
+               anonymous_queries: unknown[];
+            };
+            expect(info.anonymous_queries).toHaveLength(1);
+         }
+         expectNoLocked(answer, LOCKED);
+      }
+   });
+
    it("withholds the locked sources' schema, SQL and gate from modelDef and modelInfo", async () => {
       const answer = await read("index.malloy", {
          givens: { ROLES: ["analyst"] },

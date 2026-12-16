@@ -26,8 +26,8 @@ import { CronEvaluator } from "./cron_evaluator";
 import type { MaterializationEnvironment, MaterializationHost } from "../host";
 import type { MaterializationService } from "./materialization_service";
 import { VersionRef } from "../../identity";
-import { resolvePackageScope } from "../../package_manifest";
 import type { Version } from "../../../storage/DatabaseInterface";
+import { newestVersions, scopeOf } from "./schedule_eligibility";
 
 /**
  * Per-schedule arming state, keyed by `${environmentName}::${packageName}`,
@@ -181,6 +181,7 @@ export class MaterializationScheduler {
             });
             continue;
          }
+         const newest = newestVersions(active);
          for (const version of active) {
             if (this.stopped) return;
             await this.sweepOne(
@@ -189,7 +190,12 @@ export class MaterializationScheduler {
                   packageName: version.packageName,
                   versionId: version.versionId,
                },
-               () => this.versionCron(env, version),
+               () =>
+                  this.versionCron(
+                     env,
+                     version,
+                     newest.get(version.packageName) === version,
+                  ),
                seen,
                sweep,
                nowMs,
@@ -320,15 +326,26 @@ export class MaterializationScheduler {
     * manifest, or bound by one before (`hostOwned`), is the host's to build
     * (Guard 2). Publishing refuses an invalid
     * persistence policy, so an unloaded version needs only the schedule's own
-    * conditions: `scope: version`, and a cron that parses.
+    * condition: a cron that parses.
     */
    private async versionCron(
       env: MaterializationEnvironment,
       version: Version,
+      /** Whether it is its package's newest active version. */
+      newest: boolean,
    ): Promise<string | null> {
       if (version.manifestPath || version.hostOwned) return null;
       const loaded = env.peekVersion(version.packageName, version.versionId);
-      if (loaded) return this.schedulableCron(loaded);
+      if (loaded) {
+         const cron = this.schedulableCron(loaded);
+         const metadata = loaded.getPackageMetadata();
+         const scope = scopeOf(metadata.scope, metadata.materialization);
+         return cron !== null &&
+            scope !== null &&
+            (newest || scope === "version")
+            ? cron
+            : null;
+      }
       const manifest = await env
          .getVersionService()
          ?.publishedManifestOf(version);
@@ -358,21 +375,23 @@ export class MaterializationScheduler {
          | undefined;
       const schedule = materialization?.schedule;
       if (typeof schedule !== "string" || schedule === "") return null;
-      let scope: string;
-      try {
-         scope = resolvePackageScope(manifest?.scope, materialization).scope;
-      } catch {
-         return null;
-      }
-      if (scope !== "version" || !this.cron.isValid(schedule)) return null;
+      // A scope a publish would refuse arms nothing. Under scope
+      // `version` each version fires its own schedule over its own tables;
+      // under scope `package` the versions share their tables, so only the
+      // newest active version's schedule fires (a shared table takes the
+      // newest active version's declaration), never one per version.
+      const scope = scopeOf(manifest?.scope, materialization);
+      if (scope === null) return null;
+      if (scope !== "version" && !newest) return null;
+      if (!this.cron.isValid(schedule)) return null;
       return schedule;
    }
 
    /**
     * The package's schedulable cron, or null when it must be skipped: no
     * `materialization.schedule`; a `manifestLocation` (control-plane-driven —
-    * Guard 2); an invalid persistence policy (e.g. schedule without
-    * `scope: version`, or schedule + freshness — the publish-gate rules); or an
+    * Guard 2); an invalid persistence policy (e.g. a schedule beside a
+    * freshness window — the publish-gate rules); or an
     * unparseable cron. Skips are debug-logged (the policy issues are already
     * warned at package load), not warned each tick.
     */
@@ -380,6 +399,7 @@ export class MaterializationScheduler {
       getPackageMetadata(): {
          materialization?: { schedule?: string | null } | null;
          manifestLocation?: string | null;
+         scope?: string | null;
       };
       persistencePolicyWarnings(): string[];
       getPackageName(): string;

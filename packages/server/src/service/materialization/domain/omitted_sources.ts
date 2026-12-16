@@ -45,7 +45,19 @@ export const OMITTED_SOURCE_REASONS = [
    "address_shared_across_connections",
    // No content address: it reads a source left out for that.
    "upstream_address_shared_across_connections",
+   // No content address yet: this server's session broker turned away the
+   // catalog read of a table it reads (or its upstream's), which has no
+   // earlier reading. A check that could not finish, never a refusal: a
+   // re-check reads it again.
+   "upstream_check_incomplete",
 ] as const;
+
+/**
+ * The omission a source gets, in place of an `upstream_unread` refusal,
+ * when every table it could not read was turned away by this server's own
+ * session broker: the check did not finish, so nothing is refused.
+ */
+export const UPSTREAM_CHECK_INCOMPLETE = "upstream_check_incomplete";
 export type OmittedSourceReason = (typeof OMITTED_SOURCE_REASONS)[number];
 
 /**

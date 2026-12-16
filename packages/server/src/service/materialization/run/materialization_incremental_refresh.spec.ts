@@ -10,7 +10,7 @@ import {
    type MalformedLedgerEntry,
 } from "../domain/types";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
-import { indexCallerLedger } from "./incremental_build";
+import { indexCallerLedger, indexDroppedLedger } from "./incremental_build";
 import { logger } from "../../../logger";
 import { MaterializationController } from "../../../controller/materialization.controller";
 import type { MaterializationService } from "./materialization_service";
@@ -138,11 +138,8 @@ describe("buildOneSource: incremental refresh", () => {
             : {}),
          ...(overrides.malformedLedger
             ? {
-                 malformedCallerLedger: new Map(
-                    overrides.malformedLedger.map((m) => [
-                       m.physicalTableName,
-                       m.defect,
-                    ]),
+                 malformedCallerLedger: indexDroppedLedger(
+                    overrides.malformedLedger,
                  ),
               }
             : {}),

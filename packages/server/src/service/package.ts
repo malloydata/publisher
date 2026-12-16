@@ -61,10 +61,12 @@ import type {
 import {
    ExtractBinder,
    extractBinderOf,
-   plannedExtractGenerationBound,
    type ExtractEnvironment,
-   type ExtractManifestEntry,
 } from "./extracts/extract_binding";
+import {
+   plannedExtractGenerationBound,
+   type ExtractManifestEntry,
+} from "./materialization/domain/extract_resolution";
 import { describeExtractColumns } from "./extracts/describe_extract";
 import { extractRefinedLines } from "./extracts/extract_query_checks";
 import type { BoundTableContract } from "./materialization/domain/plan_input";
@@ -859,6 +861,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          plannedExtractGenerationBound(
             entries as readonly ExtractManifestEntry[],
             planned,
+            Date.now(),
          ),
    });
    /**
@@ -3104,8 +3107,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public noteRunOutcome(
       built: Iterable<string>,
       failures: Readonly<Record<string, { reason: string }>>,
+      skipped?: Readonly<Record<string, string>>,
    ): void {
-      this.mz.noteRunOutcome(built, failures);
+      this.mz.noteRunOutcome(built, failures, skipped);
    }
 
    /**
@@ -3826,6 +3830,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             : []),
          // Legal but probably unintended, e.g. a typo'd merge_key=.
          ...this.mz.incrementalPolicyAdvisories(),
+         // Freshness settings that contradict each other (freshness v1):
+         // each warns for one release, then fails the load.
+         ...this.mz.freshnessCheckWarnings(),
          ...materializationConfigWarnings({
             declarations: this.queryMetadataDeclarations(),
             effectiveMerges: this.queryMetadataEffectiveMerges(),
@@ -5879,6 +5886,39 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       } catch {
          return undefined;
       }
+   }
+
+   /**
+    * The version-relative paths of the files `modelPath` imports, directly,
+    * in the order it names them; empty when it imports none (or is not a
+    * model here). A model read's `imports`.
+    */
+   public importedModelPaths(modelPath: string): string[] {
+      const imports = this.models.get(modelPath)?.getModelDef()?.imports;
+      if (!imports?.length) return [];
+      const paths = new Set<string>();
+      for (const imported of imports) {
+         // Its path under the package, as a model of the package is keyed (a
+         // file that did not compile included), never a path outside it.
+         try {
+            const relative = path.relative(
+               this.packagePath,
+               fileURLToPath(imported.importURL),
+            );
+            // Outside the package: `..` itself or `..` and a separator (a
+            // file named `..notes.malloy` at the root is inside).
+            if (
+               relative &&
+               relative !== ".." &&
+               !relative.startsWith(`..${path.sep}`) &&
+               !path.isAbsolute(relative)
+            )
+               paths.add(relative.split(path.sep).join("/"));
+         } catch {
+            // Not a file URL: nothing under the package to name.
+         }
+      }
+      return [...paths];
    }
 
    /** Each `.malloy` / `.malloynb` in the package by the file URL an import names it with. */

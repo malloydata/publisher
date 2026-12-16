@@ -217,7 +217,10 @@ Behind a host, the host sends a one-time **capture load** for a version that has
 reload with `strict=true`. It captures for a version with no contract, or one whose contract cannot
 be read, at its recorded location or in the store (decided item 26; [§4](#4-the-binding-check)); it
 answers a readable stored capture of this content as it is; and it is refused while a recorded
-location reads, or when the stored contract was captured from other content. Its answer
+location reads, or when the stored contract was captured from other content (a load of the version
+captures this content's in its place; a copy already loaded that captured this content's but could
+not store it is not refused, since the capture load stores it then and answers it; one already
+loaded that captured none loads again only after a restart or an eviction). Its answer
 returns the contract, which the host stores and sends as `contractLocation` from then on; a worker
 given a `contractLocation` never infers its own. Standalone, the first load on a release that has
 contracts captures it into `publisher.db`. Either load counts it. A version that captured its own
@@ -230,6 +233,19 @@ one with none captures it. A capture the load's own findings refused (`load-inpu
 answers 424 `INPUTS_REFUSED` with them: the model is the author's to fix. A dry-run publish
 (`?dryRun=true`) with no `contractLocation` is another way to obtain a version's contract: it
 captures one from the same files and returns it, and publishes nothing.
+
+**Reading the contract a version holds.** `GET …/packages/{pkg}/versions/{versionId}/contract`
+answers the contract this server holds for a published version, in both forms, with its `origin`:
+`host` when a host recorded a `contractLocation` for this content (read now, so a changed location
+answers the new contract), `captured` when it is the version's own capture, stored here, for a
+version no host owns. A host's version (host-owned, or bound to a build manifest) answers `host` or
+404, never a stored capture: its contract is the host's. As for the capture load, a recorded
+location that holds no contract is none, so a version no host owns answers its stored capture of
+this content in its place; that answer, while a location is recorded, means the copy served
+compiles live, unchecked. A read of the location that fails otherwise (a timeout, the network)
+answers 500. A location or capture stored for other content is none. With none, it answers 404
+with no `reason`. It loads nothing, compiles nothing and writes nothing, so it never
+captures: the capture load stays the one explicit way to capture a version's contract.
 
 **The type binds every provider, in Malloy types alone.** A provider whose own types differ fails
 the check; it does not widen the type. An ingest goes further: it passes the type's columns and
@@ -1133,6 +1149,7 @@ code upper-cased.
 | `load-connection-unavailable` | error | not reported by the binding check in 0.25.0: a read that fails without saying the table is gone, an unreachable connection included, is `load-check-incomplete` | the same |
 | `load-table-unbuilt` | error | a stored table whose `freshness.fallback` is `refuse` has never been built here, so no stored table satisfies its source's contract | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check: never answered live ([§5](#5-serving-and-refusal)) |
 | `load-table-withdrawn` | error | a stored table whose `freshness.fallback` is `refuse` was built here but taken out of serving for drift or an incompatibility (its table no longer holds what its contract records, or could not be read) | the source, with dependents, and a query a `refuse` rollup, persisted view or named query covers, until a build lands and passes the check, or a read finds it unchanged: never answered live ([§5](#5-serving-and-refusal)) |
+| `load-table-key-conflict` | error | two stored sources with the same SQL share one Malloy build key, and the bound manifest gives them different tables (or binds one and refuses the other), so a query that reads the key would read one source's table for the other. New in 0.26.0. Both tables may be healthy, and a build alone does not clear it: the host must send one, binding a manifest in which a single entry claims the key | a query whose compile reads the key, other than through its own answer's table, until the host binds such a manifest; never answered live |
 | `load-table-expired` | error | the bound stored table or extract generation is past its freshness bound (`dataAsOf + freshness.max`), on the clock | an extract or ingest source, with dependents, until a new build lands and passes the check; a warehouse-backed source answers live under `live` with a healthy upstream, and is refused under `refuse` or with a broken upstream ([§5](#5-serving-and-refusal)) |
 | `load-gate-collation-unsafe` | error | a column a gate compares has a non-deterministic collation | the gated source, with dependents |
 | `load-virtual-source-bound-twice` | error | the package provides the handle and the environment binds it too | the load |

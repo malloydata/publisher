@@ -7,7 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { AccessDeniedError, NotQueryableError } from "../../../src/errors";
+import {
+   AccessDeniedError,
+   internalErrorToHttpError,
+   NotQueryableError,
+} from "../../../src/errors";
 import { hasCallerAuthorizeAnnotation } from "../../../src/service/authorize";
 import { Environment } from "../../../src/service/environment";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
@@ -1069,12 +1073,51 @@ export { customers }`,
 describe("compile exemption is not an existence oracle (compileSource)", () => {
    // The exemption must not let /compile distinguish "this gated source exists"
    // from "no such name". A source that is BOTH boundary-hidden and
-   // #(authorize)-gated has to answer with the boundary's generic 404, the same
-   // as the query surface — otherwise an unauthorized caller enumerates the
-   // hidden namespace one 403 at a time. A gated source the boundary does NOT
-   // hide keeps its informative 403.
+   // #(authorize)-gated, when its gate refuses, answers exactly as a name the
+   // model does not declare: the compiler's problems for a missing name. A
+   // gated source the boundary does NOT hide keeps its informative 403.
    let rootDir: string;
    let env: Environment;
+
+   /** The answer /compile sends for `source`: its problems and SQL, or its error's status and body. */
+   const compileAnswer = async (
+      model: string,
+      source: string,
+      includeSql: boolean,
+      givens?: Record<string, GivenValue>,
+   ): Promise<string> => {
+      try {
+         return JSON.stringify(
+            await env.compileSource("pkg", model, source, includeSql, givens),
+         );
+      } catch (err) {
+         const { status, json } = internalErrorToHttpError(err as Error, {
+            log: false,
+         });
+         return JSON.stringify({ status, json });
+      }
+   };
+
+   /** Byte for byte the answer for the same text naming a missing name of the same length. */
+   const expectAnswersAsMissing = async (
+      model: string,
+      source: string,
+      includeSql: boolean,
+      givens?: Record<string, GivenValue>,
+   ): Promise<void> => {
+      const missing = "nx_xxxxxxxxx"; // as long as "hidden_gated"
+      const asHidden = await compileAnswer(model, source, includeSql, givens);
+      const asMissing = await compileAnswer(
+         model,
+         source.split("hidden_gated").join(missing),
+         includeSql,
+         givens,
+      );
+      expect(asHidden).toBe(asMissing.split(missing).join("hidden_gated"));
+      expect(asHidden).toContain(
+         "Reference to undefined object 'hidden_gated'",
+      );
+   };
 
    beforeEach(async () => {
       rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "publisher-oracle-"));
@@ -1116,29 +1159,20 @@ export { customers, visible_gated }`,
       await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
    });
 
-   it("answers 404, not 403, for a source that is hidden AND gated", async () => {
-      // Pre-exemption this was a NotQueryableError because the boundary ran
-      // first; the exemption must preserve the OUTCOME for a hidden target even
-      // though the boundary no longer blocks compilation itself.
-      await expect(
-         env.compileSource(
-            "pkg",
-            "secret.malloy",
-            "run: hidden_gated -> { aggregate: c }",
-            false,
-         ),
-      ).rejects.toBeInstanceOf(NotQueryableError);
+   it("answers a source that is hidden AND gated as a missing name, not a 403", async () => {
+      await expectAnswersAsMissing(
+         "secret.malloy",
+         "run: hidden_gated -> { aggregate: c }",
+         false,
+      );
    });
 
    it("masks it with includeSql too (the door worth the most to an attacker)", async () => {
-      await expect(
-         env.compileSource(
-            "pkg",
-            "secret.malloy",
-            "run: hidden_gated -> { aggregate: c }",
-            true,
-         ),
-      ).rejects.toBeInstanceOf(NotQueryableError);
+      await expectAnswersAsMissing(
+         "secret.malloy",
+         "run: hidden_gated -> { aggregate: c }",
+         true,
+      );
    });
 
    it("keeps the informative 403 for a gated source the boundary does NOT hide", async () => {
@@ -1153,36 +1187,19 @@ export { customers, visible_gated }`,
    });
 
    it("a multi-statement decoy cannot keep the 403 that names the hidden source", async () => {
-      // The early text gate resolves only the FIRST run: statement (the
-      // curated decoy), so converting the denial on surface syntax alone let
-      // this probe through with `Access denied for source "hidden_gated"` —
-      // the verbatim existence proof the mask exists to withhold. The
-      // conversion settles the COMPILED run target instead.
-      await expect(
-         env.compileSource(
-            "pkg",
-            "index.malloy",
-            "run: customers -> { aggregate: c }\nrun: hidden_gated -> { aggregate: c }",
-            false,
-         ),
-      ).rejects.toBeInstanceOf(NotQueryableError);
+      await expectAnswersAsMissing(
+         "index.malloy",
+         "run: customers -> { aggregate: c }\nrun: hidden_gated -> { aggregate: c }",
+         false,
+      );
    });
 
    it("a derivation alias over the hidden source is masked too", async () => {
-      // `probe` is the caller's own alias, so the denial names it rather than
-      // hidden_gated — but a 403 here still separates exists-and-gated from
-      // nonexistent (which fails as a compile error), so it enumerates the
-      // hidden namespace all the same. The compiled-target conversion walks
-      // the same derivation rule as the query surface: probe derives from a
-      // non-curated source, so the query surface answers 404, and so must this.
-      await expect(
-         env.compileSource(
-            "pkg",
-            "index.malloy",
-            "source: probe is hidden_gated extend {}\nrun: probe -> { aggregate: c }",
-            false,
-         ),
-      ).rejects.toBeInstanceOf(NotQueryableError);
+      await expectAnswersAsMissing(
+         "index.malloy",
+         "source: probe is hidden_gated extend {}\nrun: probe -> { aggregate: c }",
+         false,
+      );
    });
 
    it("a derivation alias over the VISIBLE gated source keeps its 403", async () => {
@@ -1219,51 +1236,24 @@ export { customers, visible_gated }`,
       expect(String(err!.message)).not.toContain("no_such_field");
    });
 
-   it("ADMITS the hidden source once the gate's given is supplied — denyHiddenAsNotQueryable scrubs a denial, it is not an access check", async () => {
-      // `denyHiddenAsNotQueryable` (environment.ts) runs the gate first and
-      // only converts to `NotQueryableError` when the gate itself threw
-      // `AccessDeniedError`. That is intended: the query boundary
-      // (the surface, the *what* axis) deliberately does NOT apply to
-      // `/compile` — a boundary-enforcing `/compile` made a curated package
-      // un-authorable (QA HANDOFF CR-5 had every per-file compile 404 the
-      // moment the package was curated). Only
-      // `#(authorize)` (the *who* axis) gates `/compile`, and it still
-      // applies here in full. Once the fold-in (model.ts) lets the on-disk
-      // gate's `checkOnly` decidable escape admit on a supplied `$ROLE`, the
-      // gate succeeds, `convert()` never runs, and this resolves — the
-      // caller is authorized, so there is nothing left for the 404 mask to
-      // scrub.
-      const { problems, sql } = await env.compileSource(
-         "pkg",
+   it("answers the hidden source as a missing name for an admitted caller too: append compiles against the published surface", async () => {
+      // A caller the gate admits reads nothing more by name: append-scope
+      // text compiles where only the surface is named, so the hidden source
+      // is a missing name whoever asks.
+      await expectAnswersAsMissing(
          "secret.malloy",
          "run: hidden_gated -> { aggregate: c }",
          false,
          { ROLE: "analyst" },
       );
-      // The disclosure surface: the schema resolved with no diagnostics
-      // (compile succeeded — the caller now knows `hidden_gated` exists and
-      // is queryable), and `sql` stays absent because this call passed
-      // `includeSql: false`, not because the gate blocked it.
-      expect(problems).toEqual([]);
-      expect(sql).toBeUndefined();
    });
 
-   it("with includeSql AND a non-satisfying given, returns NOTHING — the lock closed the widest point of the accepted trade", async () => {
-      // This test used to record the residual exposure: `includeSql: true`
-      // plus `ROLE: "nobody"` returned the hidden source's plain compiled SQL,
-      // because `/compile` admitted on the PRESENCE of a given rather than
-      // its value. Truth-evaluating the lock closes it. The refusal is the
-      // boundary's 404 rather than a 403 because the source is also hidden —
-      // a lock thrown outside `denyHiddenAsNotQueryable` would be an
-      // existence oracle, which is this describe block's whole subject.
-      await expect(
-         env.compileSource(
-            "pkg",
-            "secret.malloy",
-            "run: hidden_gated -> { aggregate: c }",
-            true,
-            { ROLE: "nobody" },
-         ),
-      ).rejects.toBeInstanceOf(NotQueryableError);
+   it("with includeSql AND a non-satisfying given, returns no SQL, only a missing name's problems", async () => {
+      await expectAnswersAsMissing(
+         "secret.malloy",
+         "run: hidden_gated -> { aggregate: c }",
+         true,
+         { ROLE: "nobody" },
+      );
    });
 });
