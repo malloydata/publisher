@@ -607,6 +607,9 @@ export function splitManifestEntries(
          ...(entry.builtFrom?.length ? { builtFrom: entry.builtFrom } : {}),
          ...(entry.contract !== undefined ? { contract: entry.contract } : {}),
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
+         ...(entry.builtAddress !== undefined
+            ? { builtAddress: entry.builtAddress }
+            : {}),
       };
    }
    return { tableNameManifest, extractEntries };

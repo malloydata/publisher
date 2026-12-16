@@ -8,7 +8,8 @@
  * connection than its address's planned sources, naming no connection on a
  * connection whose digest another configured connection may share, or, with
  * no planned source at its address (no plan at all), naming a connection
- * whose digest another may share.
+ * whose digest another may share, or filed under another address than its
+ * table was built at (`builtAddress`).
  */
 import { describe, expect, it } from "bun:test";
 import type { Connection } from "@malloydata/malloy";
@@ -91,5 +92,34 @@ describe("the manifest a package compiles over", () => {
       );
       // `unnamed` names no connection and no plan names one: left out too.
       expect(Object.keys(kept).sort()).toEqual(["held", "own", "unplanned"]);
+   });
+
+   it("keeps no entry whose builtAddress is not its key, and keeps one with none or its own", async () => {
+      const kept = await quote(
+         "p",
+         lookup,
+         {
+            // The pre-edit table, filed under the source's new address.
+            moved: {
+               tableName: "t_old",
+               connectionName: "zeta",
+               builtAddress: "before",
+            },
+            legacy: { tableName: "t_legacy", connectionName: "zeta" },
+            own: {
+               tableName: "t_own",
+               connectionName: "zeta",
+               builtAddress: "own",
+            },
+         },
+         new Map([
+            ["moved", new Set(["zeta"])],
+            ["legacy", new Set(["zeta"])],
+            ["own", new Set(["zeta"])],
+         ]),
+         new Set(),
+         NO_PEERS,
+      );
+      expect(Object.keys(kept).sort()).toEqual(["legacy", "own"]);
    });
 });

@@ -198,6 +198,13 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | A placement or manifest bind with a `bindingRecord`, for a version with no contract | A placement used its own capture; a bind of a host-owned version with none answered 400 | Passed over, its generation not applied, with the warning `load-binding-record-passed-over` on `/status` `inputFindings`, reported again on each later load until a record applies; the placement or bind goes on | Send `contractLocation` beside the record |
 | A stored table whose column reads now as a synonym of its recorded type (`INT8` for `BIGINT`) or a lossless widening of it (not an integer read as a float), or, off Postgres, its collation in another case | `incompatible` (`column_retyped` or `collation_changed`): withdrawn, answered live or refused `load-table-withdrawn`, and rebuilt | Holds as built and keeps serving; a widening is reported as the warning `load-type-field-widened` on `/status` | Nothing |
 
+### Manifest entries: `builtAddress`
+
+| Field | 0.25.x | 0.26.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| `builtAddress` on a stored `ManifestEntry` (a stored source's, a persisted view's or query's, a rollup's) | Absent | Every build writes it: the content address the table was built at. A bind declines an entry whose `builtAddress` is not its `sourceEntityId` (`address_moved`), so the source is unbound and follows its declared fallback (live, or `409 SOURCE_REFUSED` under `freshness.fallback=refuse`); an entry without it binds as before. An extract's entry has none | A host that stores manifests keeps `builtAddress` as written and echoes it unchanged, and never files an entry under another `sourceEntityId` | #2605 |
+| `builtAddress` on a `ManifestReference` (`buildInstructions.referenceManifest`) | Not read | Optional: the upstream entry's `builtAddress`, echoed. A reference whose `builtAddress` is not its `sourceEntityId` seeds no build and is not carried (logged `address_moved`); a build that reads it fails as one whose upstream is missing. A non-string other than `null` is a 400. A reference without it behaves as before | Echo each upstream entry's `builtAddress` on its reference | #2605 |
+
 ## 3. Operators
 
 ### Logs
@@ -207,6 +214,12 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | "Query parsing error" (warn), "Query execution error" (error) | The caller's whole query as `query` | `queryLength`; no query text | A log query that read `query` reads `queryLength` | #2598 |
 | "Rejected client-supplied given" | The package under `environmentName` | `packageName` | A log query that read `environmentName` reads `packageName` | #2598 |
 | "Row-level authorize attach failed; denying" | `debug` | `warn` | Alert on it: every query of that gate is denied until it attaches | #2598 |
+
+### Extract storage and reclaim
+
+| Configured | 0.25.x | 0.26.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| A standalone (`auto` mode) package with an `#(extract)` that builds in full on each run (any extract without `refresh="incremental"`, and since 0.25.1 every chained one), such as one on `materialization.schedule` | Every generation table, with its snapshots, kept until the version is archived or deleted; an unversioned package's never | Once a run commits and binds, each extract keeps its bound generation and the one before it. Older generation tables of the same serving line are dropped and their snapshots expired, unless a committed run off that serving line (another version's own, or an orchestrated run), an active run, a loaded copy or a registered manifest names them; an older run on the same line does not keep its generation. An incremental extract's old table goes too, once a full rebuild has superseded its chain. A host-owned version, and a slot bound to a host manifest, are unchanged: their superseded generations are logged for the host to drop | Roll back by deleting only the newest run: deleting more names a generation that may be gone, and a loaded copy keeps serving the newer one it served last until the next run builds again. When a run reclaims a generation (one superseded longer ago than the longest query timeout, at least an hour), expect `publisher_materialization_drop_tables_total{tier="extract",occasion="reclaim"}` (one per table) and the `Reclaimed a superseded extract generation` log line (one per generation); a run with nothing past that delay emits neither. A `Could not expire dropped extract generations' snapshots` warning means those snapshots stay until expired in the catalog. Run the storage file cleanup to free the files ([docs/extracts.md](extracts.md#manifest-entries)) | #2604 |
 
 ## 4. Check before you upgrade
 
@@ -229,3 +242,6 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
    `feature` `build_instruction_destination`, `extract_generation` or `extract_generation_entry`
    above zero, and make the change each names
    ([section 2](#deprecated-in-0260-refusal-planned-for-0270)).
+9. **Find standalone packages that roll back extracts by deleting runs** (section 3): a rollback
+   now reaches back one generation; further back, the copy keeps serving the newer generation it
+   served last. Keep the run you would roll back to as the newest but one, or rebuild.

@@ -429,6 +429,24 @@ describe("reclaiming an archived version's tables", () => {
       expect(await answerOf("2.0.0")).toBe(2);
    });
 
+   it("asks for the superseded extract generations after an auto-run commits and binds, and never after a host's run", async () => {
+      await publish("1.0.0", 1, "version");
+      await publish("2.0.0", 2, "version");
+      const asked = spyOn(service.reclaimer, "reclaimSupersededGenerations");
+      try {
+         const auto = await build({ versionId: VersionRef.parse("1.0.0") });
+         expect(auto.status).toBe("MANIFEST_FILE_READY");
+         expect(asked.mock.calls).toEqual([
+            [ENV, PKG, auto.id, { versionId: "1.0.0", owned: "1.0.0" }, true],
+         ]);
+         const host = await buildInstructed("2.0.0", "summary", TABLE_V2);
+         expect(host.status).toBe("MANIFEST_FILE_READY");
+         expect(asked).toHaveBeenCalledTimes(1);
+      } finally {
+         asked.mockRestore();
+      }
+   });
+
    it("keeps an archived version's table a loaded copy is bound to in its database", async () => {
       await publish("1.0.0", 1, "version");
       await publish("2.0.0", 2, "version");

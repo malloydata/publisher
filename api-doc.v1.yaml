@@ -7810,7 +7810,8 @@ components:
         which reports `awaiting_build` with `problem`. A run's manifest also carries `dataAsOf` on every database entry it
         built or carried with one: the start of the run that built or last refreshed the table (or the oldest table that
         build read), which an extract over the table measures its age from; a host echoes it. The server sets the rest,
-        `tableId` when it binds the file; a run's manifest carries `tableId` on every entry."
+        `tableId` when it binds the file; a run's manifest carries `tableId` on every entry. A stored entry a run
+        built also carries `builtAddress`, which a host echoes unchanged."
       allOf:
         - $ref: "#/components/schemas/TableAddress"
         - type: object
@@ -7839,6 +7840,15 @@ components:
             sourceEntityId:
               type: string
               description: Content address of the source definition; the identity across plan, instructions, manifest and bindings.
+            builtAddress:
+              type: string
+              description: "From 0.26.0: the content address (`sourceEntityId`) the table was built at, written by every build of a
+                stored table, a persisted view or query, and a rollup. Not read-only: a host stores it and echoes it
+                unchanged, never computing or editing it, and never files an entry under another `sourceEntityId`. A
+                bind declines an entry whose `builtAddress` is not its `sourceEntityId`: its table was built for another
+                definition (a source's pre-edit table filed under the source's new address), so the source is unbound and
+                follows its declared fallback (live, or `409 SOURCE_REFUSED` under `freshness.fallback=refuse`), and the decline is logged and counted with reason `address_moved`. An entry without it binds as
+                before. Absent on an extract's entry, whose generation is matched to its address by `extract.address`."
             sourceName:
               type: string
             modelPath:
