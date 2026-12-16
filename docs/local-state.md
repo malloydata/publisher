@@ -141,6 +141,20 @@ A clean stop closes `publisher.db` last, which checkpoints it, so after one the 
 replays, logging `store_not_closed` and counting `publisher_store_opens_total{previous_close="unclean"}`.
 A copy taken from a running server, or after a crash, still needs the `.wal` with it. A boot cannot tell a copy that left the `.wal` behind from a store that was closed: both open with no log to replay and count as `previous_close="no_wal"`, so the copy restores whatever it held without the commits that lived only in the log.
 
+Such a boot is not silent when the package files say what the store lost (from 0.26.2). The files
+under `publisher_data/` are not in the log, so a package folder the store has no row for is the trace
+of the lost commits. When the boot finds folders that cannot be one crashed first publish (an
+environment folder with no row, more than one versioned package folder, a folder with more than one
+version, or any versioned one after an open with no `.wal`), it logs `store_rows_missing` at error level, lists each package in
+`/status` `loadErrors` with the code `store-rows-missing`, counts them in `PUBLISHER_READY`'s
+`load_errors=`, and keeps that environment's folders, which the crash cleanup would otherwise remove.
+A package folder in the layout before versions (a `publisher.json` at its top) is not counted unless
+its environment has no row either: deleting a package that failed to load keeps that folder, so it is
+no sign of a loss. It still boots
+and serves what the store holds; the strict readiness probe is not failed by it. To recover, restore
+`publisher.db` together with its `.wal` from a backup, or create the environment again and publish each
+package again; an entry clears once its package is registered again.
+
 ## Run leases and stops
 
 A run holds a lease in `publisher.db` (`materializations.lease_owner`, `<hostname>:<pid>:<bootId>`, and `lease_expires_at`). Its process renews it every 30 seconds, and it is valid for two minutes. A periodic sweep marks `FAILED` a run whose lease has expired and that no run in this process tracks, which frees its slot without a restart. A process killed mid-run is the case it covers on a store that outlives the process.

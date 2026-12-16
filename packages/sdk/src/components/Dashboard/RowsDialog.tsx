@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type * as Malloy from "@malloydata/malloy-interfaces";
 import CloseIcon from "@mui/icons-material/Close";
 import {
    Box,
@@ -23,7 +24,12 @@ import type { DrillRowsRequest } from "../drill/resolveDrill";
 import { type RowsTarget } from "../drill/rowsTarget";
 import { malloyLiteral } from "../../utils/malloyLiteral";
 import { escapeMalloyString } from "../../utils/malloyString";
-import { isBareName, isIdentifier, tileSteps } from "../../utils/malloyText";
+import {
+   isBareName,
+   isIdentifier,
+   malloyPath,
+   tileSteps,
+} from "../../utils/malloyText";
 import { usePublisherTheme } from "../../theme/ThemeContext";
 import { ResultPanel } from "../RenderedResult/ResultPanel";
 import { withPreamble } from "./textSource";
@@ -119,12 +125,14 @@ function sourceName(name: string): string | undefined {
 /**
  * A dimension's code as an operand: parenthesized unless it is a plain name
  * or dotted path, since `region = 'East' or region = 'West' = false` binds
- * the `=` to the last disjunct only.
+ * the `=` to the last disjunct only. A lone name that is a reserved word
+ * (`timestamp`) is back-quoted, or it does not compile (#2043).
  */
 function operand(code: string): string {
-   return /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(code)
-      ? code
-      : `(${code})`;
+   const segment = "(?:[A-Za-z_][A-Za-z0-9_]*|`[^`\\\\]+`)";
+   if (!new RegExp(`^${segment}(\\.${segment})*$`).test(code))
+      return `(${code})`;
+   return malloyPath(code);
 }
 
 /** Each dimension at its value; undefined if any one cannot be written. */
@@ -139,7 +147,12 @@ function dimensionFilters(request: RowsRequest): string[] | undefined {
          }
          const literal = literalText(value, request.timezone);
          if (literal === undefined) return undefined;
-         out.push(`${operand(code)} = ${literal}`);
+         const upper = nextMillisecond(value, request.timezone);
+         out.push(
+            upper === undefined
+               ? `${operand(code)} = ${literal}`
+               : `${operand(code)} ? ${literal} to ${upper}`,
+         );
       }
       return out;
    }
@@ -147,6 +160,34 @@ function dimensionFilters(request: RowsRequest): string[] | undefined {
    return request.code !== undefined && literal
       ? [`${operand(request.code)} = ${literal}`]
       : undefined;
+}
+
+/**
+ * The end of the millisecond a timestamp value starts, as a literal, when the
+ * value is carried no finer than a millisecond: the database may hold more
+ * digits (`22:01:22.100438`) than the result does (`.100`), so `=` would match
+ * nothing, and the rows are the half-open range `value to value + 1 ms`
+ * instead (#2043). Undefined for anything else, a truncation included, which
+ * `=` matches exactly.
+ */
+function nextMillisecond(
+   value: Malloy.LiteralValue,
+   timezone: string | undefined,
+): string | undefined {
+   // A truncation's value is exact: the database truncated it too.
+   if (value.kind !== "timestamp_literal" || value.granularity !== undefined)
+      return undefined;
+   const digits = /:\d{2}\.(\d+)/.exec(value.timestamp_value)?.[1] ?? "";
+   if (digits.length > 3) return undefined;
+   const instant = new Date(value.timestamp_value).getTime();
+   if (Number.isNaN(instant)) return undefined;
+   return literalText(
+      {
+         kind: "timestamp_literal",
+         timestamp_value: new Date(instant + 1).toISOString(),
+      },
+      timezone,
+   );
 }
 
 /** What the dialog says when a request has no query. */

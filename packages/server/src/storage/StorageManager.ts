@@ -251,6 +251,14 @@ export class StorageManager {
       }
    }
 
+   /** How the previous process left publisher.db, read at this open; null in memory or before it opens. */
+   private previousCloseAtOpen: PreviousClose | null = null;
+
+   /** How the previous process left publisher.db ({@link previousClose}), as this boot found it; null for a store in memory or not yet open. */
+   previousCloseState(): PreviousClose | null {
+      return this.previousCloseAtOpen;
+   }
+
    /** Whether store.backend=postgres (the URL arrives only then): the catalog's records live in Postgres. */
    usesRemoteCatalog(): boolean {
       return Boolean(this.config.postgresUrl);
@@ -363,6 +371,7 @@ export class StorageManager {
       this.connection = connection;
       this.catalog = catalog;
       if (previous) recordOpen(previous);
+      this.previousCloseAtOpen = previous;
       const lease = this.leases.policy ?? createRunLeasePolicy();
       this.repository = createDuckDBRepository(catalog, lease);
 

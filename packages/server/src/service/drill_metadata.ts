@@ -1,8 +1,9 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { API, type Result } from "@malloydata/malloy";
+import { API, type ModelDef, type Result } from "@malloydata/malloy";
 import type * as Malloy from "@malloydata/malloy-interfaces";
+import { quotedIdentifier } from "./malloy_text";
 
 /**
  * Correct the drill metadata Malloy writes into a result, where as written
@@ -30,20 +31,88 @@ import type * as Malloy from "@malloydata/malloy-interfaces";
  *   field and truncation it was, that is written; otherwise the dimension
  *   gets no code, so a client offers no rows for it rather than wrong ones.
  *
+ * And one that is not wrong rows but exposure (#2043): a computed dimension
+ * declared in the query's own source (`has_discount is discount_code is not
+ * null`) gets its declaration text as its code, so every reader of the
+ * result is sent how the field is computed, private columns included, and a
+ * client's rows query then fails to compile on them. Its back-quoted name is
+ * written instead, which the source resolves with its own access. A field a
+ * view defines itself has no name in the source, so its text stays, unless
+ * it reads a `private:` or `internal:` field of the source: that text is
+ * withheld and the dimension gets no code, as above.
+ *
  * Remove each rule once a Malloy release writes the metadata this way. Each
  * rule has a spec in drill_metadata.spec.ts that runs Malloy without it and
  * fails once Malloy is fixed.
  */
 export function correctDrillMetadata(result: Result): boolean {
-   const structs = result._queryResult?.structs as unknown as
-      | ResultField[]
-      | undefined;
+   const queryResult = result._queryResult;
+   const structs = queryResult?.structs as unknown as ResultField[] | undefined;
    const root = structs?.[structs.length - 1];
    if (root === undefined) return false;
    if (root.resultMetadata?.sourceField === LAST_STAGE)
       root.resultMetadata.drillable = false;
-   correctFields(root.fields ?? []);
+   correctFields(
+      root.fields ?? [],
+      // The result's own model: the one its query compiled against, so it
+      // declares a source the caller's query text declared too, and a
+      // served copy's. MALLOY-GAP(unfiled): no public read of a result's
+      // model or of its source's declared fields.
+      sourceFieldsOf(result._modelDef, queryResult?.sourceExplore),
+   );
    return true;
+}
+
+/** A field of the query's source, as much as {@link correctFields} reads. */
+interface SourceField {
+   name: string;
+   type?: string;
+   code?: string;
+   accessModifier?: string;
+}
+
+/** What the query's source declares, for telling its fields from a view's. */
+interface SourceFields {
+   /** Each declared field by its name in the source. */
+   byName: Map<string, SourceField>;
+   /** The names of its `private:` and `internal:` fields. */
+   hidden: string[];
+}
+
+/**
+ * The fields of the source the query ran on, read from the compiled model,
+ * or undefined when the model does not declare the source the result names
+ * (Malloy moved its internals), which withholds every computed code.
+ */
+function sourceFieldsOf(
+   modelDef: ModelDef | undefined,
+   name: string | undefined,
+): SourceFields | undefined {
+   if (modelDef === undefined || name === undefined) return undefined;
+   const source = modelDef.contents[name];
+   if (!source || !("fields" in source) || !Array.isArray(source.fields))
+      return undefined;
+   const byName = new Map<string, SourceField>();
+   const hidden: string[] = [];
+   for (const field of source.fields) {
+      // A declared field (a user type's member is not one of the source's).
+      if (!("type" in field)) continue;
+      const fieldName = field.as ?? field.name;
+      byName.set(fieldName, {
+         name: field.name,
+         type: field.type,
+         ...("code" in field && typeof field.code === "string"
+            ? { code: field.code }
+            : {}),
+         ...("accessModifier" in field &&
+         typeof field.accessModifier === "string"
+            ? { accessModifier: field.accessModifier }
+            : {}),
+      });
+      const access = byName.get(fieldName)?.accessModifier;
+      if (access === "private" || access === "internal") hidden.push(fieldName);
+   }
+   return { byName, hidden };
 }
 
 /**
@@ -93,12 +162,15 @@ interface ResultField {
    };
 }
 
-function correctFields(fields: ResultField[]): void {
+function correctFields(
+   fields: ResultField[],
+   source: SourceFields | undefined,
+): void {
    for (const field of fields) {
-      if (field.fields) correctFields(field.fields);
+      if (field.fields) correctFields(field.fields, source);
       const meta = field.resultMetadata;
       if (meta?.fieldKind !== "dimension") continue;
-      const code = drillCode(field, meta);
+      const code = drillCode(field, meta, source);
       // Malloy writes a code for every dimension, so to write none the
       // field is no longer reported as one. Malloy's other reader of
       // `fieldKind` (`sourceWasDimension`) only decides the code too; the
@@ -115,6 +187,7 @@ function correctFields(fields: ResultField[]): void {
 function drillCode(
    field: ResultField,
    meta: NonNullable<ResultField["resultMetadata"]>,
+   source: SourceFields | undefined,
 ): string | null | undefined {
    const { sourceField, sourceExpression, drillExpression } = meta;
    // A field the served copy redefines over its stored column (a stored
@@ -131,8 +204,24 @@ function drillCode(
       return sourceField;
    // A dotted source field is a field declared in a join. Its declaration
    // text names the join's fields, so its path is the code.
-   if (sourceExpression)
-      return sourceField?.includes(".") ? sourceField : undefined;
+   if (sourceExpression && sourceField?.includes(".")) return sourceField;
+   if (sourceExpression) {
+      // A computed dimension of the query's own source: its name, not its
+      // declaration, which may read a private column (#2043).
+      const declared = sourceField && source?.byName.get(sourceField);
+      if (
+         declared &&
+         declared.code === sourceExpression &&
+         declared.type !== "turtle"
+      )
+         return quotedIdentifier(sourceField);
+      // A view's own field whose text reads a field the source hides: the
+      // text is not the reader's to see, and could not be run anyway. With
+      // no declared fields to check against, no text is sent.
+      if (source === undefined || readsAny(sourceExpression, source.hidden))
+         return null;
+      return undefined;
+   }
    if (field.timeframe === undefined) return undefined;
    const reference = drillExpression?.field_reference;
    if (
@@ -146,6 +235,21 @@ function drillCode(
          drillExpression.truncation,
       ].join(".");
    return null;
+}
+
+/**
+ * Whether Malloy `code` names any of `names` as a field of the source: bare
+ * or back-quoted, and not as the tail of a dotted path (a join's own field
+ * of the same name). A string literal that spells one also counts, which
+ * only withholds a code that was harmless.
+ */
+function readsAny(code: string, names: string[]): boolean {
+   return names.some((name) => {
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp(
+         `(?<![\\w.\`])(?:${escaped}|\`${escaped}\`)(?![\\w\`])`,
+      ).test(code);
+   });
 }
 
 /**

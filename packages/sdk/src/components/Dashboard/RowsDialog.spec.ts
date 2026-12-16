@@ -27,6 +27,7 @@ describe("the rows query", () => {
                   value: {
                      kind: "timestamp_literal",
                      timestamp_value: "2026-02-03T23:00:00Z",
+                     granularity: "hour",
                   },
                },
             ],
@@ -34,6 +35,32 @@ describe("the rows query", () => {
          }),
       ).toBe(
          "run: overview -> { timezone: 'Asia/Tokyo'; where: region ~ $REGION, is_online = true, products.name = 'O\\'Brien', region is null, sold_at.hour = @2026-02-04 08:00:00; select: *; limit: 200 }",
+      );
+   });
+
+   it("back-quotes a reserved name and matches a raw timestamp to its millisecond (#2043)", () => {
+      const query = rowsQuery({
+         target: { source: "orders", filters: [] },
+         field: "timestamp",
+         rawValue: "x",
+         label: "x",
+         dimensions: [
+            {
+               code: "timestamp",
+               value: {
+                  kind: "timestamp_literal",
+                  timestamp_value: "2026-11-10T22:01:22.100Z",
+               },
+            },
+            {
+               code: "`has_discount`",
+               value: { kind: "boolean_literal", boolean_value: true },
+            },
+         ],
+      });
+      // The warehouse may hold `22:01:22.100438`, which `=` would miss.
+      expect(query).toBe(
+         "run: orders -> { where: `timestamp` ? @2026-11-10 22:01:22.1 to @2026-11-10 22:01:22.101, `has_discount` = true; select: *; limit: 200 }",
       );
    });
 

@@ -38,7 +38,7 @@ import { wrapWithCorrectDrillMetadata } from "../../../../server/src/service/dri
 setDefaultTimeout(60_000);
 
 const MODEL = `
-##! experimental.givens
+##! experimental { givens access_modifiers }
 source: quarterly_sales is duckdb.sql("""
   select * from (values
     (DATE '2026-01-15', TIMESTAMP '2026-01-15 10:30:15', 'West', 'Ben & Jerry''s', 10.0, true),
@@ -134,6 +134,10 @@ line two', '00000000-0000-0000-0000-000000000001'::UUID),
   view: by_id is { group_by: big_id; aggregate: sale_count }
   view: by_at is { group_by: seen_at; aggregate: sale_count }
   view: by_coastal is { group_by: coastal; aggregate: sale_count }
+  view: by_coastal_here is {
+    group_by: coastal_here is region = 'East' or region = 'West'
+    aggregate: sale_count
+  }
   view: by_note is { group_by: note; aggregate: sale_count }
   view: by_uid is { group_by: uid, region; aggregate: sale_count }
   view: mixed_zone is {
@@ -143,6 +147,22 @@ line two', '00000000-0000-0000-0000-000000000001'::UUID),
   }
 }
 source: \`edge sales\` is edge_cases
+source: private_orders is duckdb.sql("""
+  select * from (values
+    (1, TIMESTAMP '2026-11-10 22:01:22.100438', 'SAVE10'),
+    (2, TIMESTAMP '2026-11-10 22:01:22.100438', NULL),
+    (3, TIMESTAMP '2026-11-10 22:01:23.5', NULL)
+  ) t(order_id, "timestamp", discount_code)
+""") include {
+  public: order_id, \`timestamp\`
+  private: discount_code
+} extend {
+  dimension: has_discount is discount_code is not null
+  measure: sale_count is count()
+  view: by_discount is { group_by: has_discount; aggregate: sale_count }
+  view: by_time is { group_by: \`timestamp\`, has_discount; aggregate: sale_count }
+  view: by_code_here is { group_by: coded is discount_code is not null; aggregate: sale_count }
+}
 query: online_quarters is sales_tiles -> quarter_region_table + { where: is_online = true }
 query: given_regions is sales_tiles -> by_region + { where: region ~ $REGION }
 `;
@@ -294,7 +314,7 @@ describe("the rows behind a clicked table row, run on DuckDB", () => {
       // The view's own `where:` (a given) and each dimension's expression,
       // the quarter as its first day.
       expect(outcomes[0].query).toBe(
-         "run: sales_tiles -> { where: region ~ $REGION, sale_date.quarter = @2026-01-01, region = 'East'; select: *; limit: 200 }",
+         "run: sales_tiles -> { where: region ~ $REGION, `sales_quarter` = @2026-01-01, region = 'East'; select: *; limit: 200 }",
       );
       await expectRowsMatch(
          outcomes,
@@ -350,7 +370,7 @@ describe("the rows behind a clicked table row, run on DuckDB", () => {
       );
       const outcomes = perRow(requests);
       expect(outcomes.map((o) => o.query)).toContain(
-         "run: sales_tiles -> { where: sold_at.year = @2026-01-01 00:00:00, sold_at.quarter = @2026-01-01 00:00:00, sold_at.month = @2026-01-01 00:00:00, sold_at.week = @2026-01-11 00:00:00, sold_at.day = @2026-01-15 00:00:00, sold_at.hour = @2026-01-15 10:00:00, sold_at.minute = @2026-01-15 10:30:00, sold_at = @2026-01-15 10:30:15, sale_date = @2026-01-15, sale_date.month = @2026-01-01, sale_date.week = @2026-01-11; select: *; limit: 200 }",
+         "run: sales_tiles -> { where: sold_at.year = @2026-01-01 00:00:00, sold_at.quarter = @2026-01-01 00:00:00, sold_at.month = @2026-01-01 00:00:00, sold_at.week = @2026-01-11 00:00:00, sold_at.day = @2026-01-15 00:00:00, sold_at.hour = @2026-01-15 10:00:00, sold_at.minute = @2026-01-15 10:30:00, sold_at ? @2026-01-15 10:30:15 to @2026-01-15 10:30:15.001, sale_date = @2026-01-15, sale_date.month = @2026-01-01, sale_date.week = @2026-01-11; select: *; limit: 200 }",
       );
       await expectRowsMatch(
          outcomes,
@@ -443,7 +463,7 @@ describe("which tile shapes open the rows behind a value", () => {
       const { outcomes } = await expectEveryRowMatches("online_quarters");
       // The view's own filter (a given), then the query's refinement.
       expect(queriesOf(outcomes)).toContain(
-         "where: region ~ $REGION, is_online = true, sale_date.quarter = ",
+         "where: region ~ $REGION, is_online = true, `sales_quarter` = ",
       );
    });
 
@@ -614,20 +634,28 @@ describe("values and shapes a rows query must spell exactly", () => {
    it("writes a raw timestamp to its fraction of a second", async () => {
       const { outcomes } = await expectEveryRowMatches("edge_cases -> by_at");
       expect(queriesOf(outcomes)).toContain(
-         "seen_at = @2026-01-15 10:30:15.25;",
+         "seen_at ? @2026-01-15 10:30:15.25 to @2026-01-15 10:30:15.251;",
       );
       expect(queriesOf(outcomes)).toContain(
-         "seen_at = @2026-01-15 10:30:15.75;",
+         "seen_at ? @2026-01-15 10:30:15.75 to @2026-01-15 10:30:15.751;",
       );
    });
 
    it("parenthesizes a dimension whose code is an expression", async () => {
       const { outcomes } = await expectEveryRowMatches(
-         "edge_cases -> by_coastal",
+         "edge_cases -> by_coastal_here",
       );
       expect(queriesOf(outcomes)).toContain(
          "where: (region = 'East' or region = 'West') = false;",
       );
+   });
+
+   it("writes a source's computed dimension by its name, not its definition (#2043)", async () => {
+      const { outcomes } = await expectEveryRowMatches(
+         "edge_cases -> by_coastal",
+      );
+      expect(queriesOf(outcomes)).toContain("where: `coastal` = false;");
+      expect(queriesOf(outcomes)).not.toContain("region = 'East'");
    });
 
    it("escapes a line break inside a string value", async () => {
@@ -668,5 +696,39 @@ describe("values and shapes a rows query must spell exactly", () => {
          perRow(requests),
          rows.map((r) => r.sale_count),
       );
+   });
+});
+
+describe("a field computed from a private column (#2043)", () => {
+   it("drills it by its name, and sends no reader its definition", async () => {
+      const { outcomes, marked } = await expectEveryRowMatches(
+         "private_orders -> by_discount",
+      );
+      expect(marked).toEqual(["has_discount"]);
+      expect(queriesOf(outcomes)).toContain("where: `has_discount` = true;");
+      expect(queriesOf(outcomes)).not.toContain("discount_code");
+      // Nor does the result's metadata carry it, which every reader gets.
+      const result = served(await run("run: private_orders -> by_discount"));
+      expect(JSON.stringify(result.schema)).not.toContain("discount_code");
+   });
+
+   it("drills a reserved-word column and a timestamp finer than the result carries", async () => {
+      // Two rows at 22:01:22.100438; the result carries 22:01:22.100.
+      const { outcomes } = await expectEveryRowMatches(
+         "private_orders -> by_time",
+      );
+      expect(queriesOf(outcomes)).toContain(
+         "where: `timestamp` ? @2026-11-10 22:01:22.1 to @2026-11-10 22:01:22.101, `has_discount` = true;",
+      );
+   });
+
+   it("withholds a view's own text that reads a private column, and offers no rows for it", async () => {
+      const { requests, marked } = await clickEveryCell(
+         "private_orders -> by_code_here",
+      );
+      expect(marked).toEqual([]);
+      expect(requests).toEqual([]);
+      const result = served(await run("run: private_orders -> by_code_here"));
+      expect(JSON.stringify(result.schema)).not.toContain("discount_code");
    });
 });

@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT
 3. [Operators](#3-operators): configuration, startup and metrics.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 5. [0.26.1](#5-0261): the patch release's fixes, by who sees them.
+6. [0.26.2](#6-0262): the patch release's fixes, by who sees them.
 
 The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
 the full note for each change.
@@ -512,3 +513,22 @@ table-served queries live.
 | `retrieval.embedding.timeoutMs` (`PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS`, `--retrieval-embedding-timeout-ms`), new | Each bulk embedding request of the package and connection-schema indexes had a fixed 30 s deadline, so a slow embedding server (a local model on CPU) never built an index | Sets that deadline; the default stays `30000`. The connection-schema index sends its tables in requests of at most 256 rows (the provider's batch size before: 512 for an OpenAI-compatible server), as the package index does, and its timeout warning and the package index's error name the setting. A search query's embedding keeps its 5 s limit | Raise it for a slow or shared embedding server ([configuration.md](configuration.md)) (#1576) |
 | A `#(materialize)` build on a managed DuckLake catalog whose SQL reads a table at a past snapshot (`AT (VERSION => n)`, `AT (TIMESTAMP => t)`) | The build gate did not refuse it | Refused before anything is written, as model text has been since 0.25.1: `Cannot materialize source '…' on managed connection '…': its build names '…' at another version, …`. No model that loads produces such a build | Nothing (#2634) |
 | A `storage=` rewrite on a catalog where a managed connection matches the named destination only by reading an unset `metadataSchema` as `public`, and another destination exactly | Refused, `extract-destination-unconfigured`: the unset `metadataSchema` matched nothing | Still refused, as ambiguous, though the new `public` reading would pair it; every pairing 0.26.0 accepted still pairs | Nothing |
+
+## 6. 0.26.2
+
+0.26.2 is a patch. Nothing needs a change before upgrading; each row says what an author or host
+may now see.
+
+### Package authors in 0.26.2
+
+| Situation | 0.26.1 | 0.26.2 | What to do |
+| --- | --- | --- | --- |
+| A data app opened at `?versionId=` whose version lookup gets a `5xx`, `408`, `429` or network error | Every later query of the page went to `latest`, silently | The lookup is retried twice; if it still fails, the query rejects with an error naming the version, and the next query asks again | Let the app show a failed `Publisher.query` (#1413) |
+
+### API clients and hosts in 0.26.2
+
+| Situation | 0.26.1 | 0.26.2 | What to do |
+| --- | --- | --- | --- |
+| A result's drill metadata (`drill_expression.code`) for a computed dimension of the query's own source (`has_discount is discount_code is not null`) | The declaration text, `private:` column references included, sent to every reader; a report's rows dialog showed it and its rows query failed | The back-quoted name (`` `has_discount` ``). A view's own field that reads a `private:` or `internal:` field carries no code, and its values offer no rows. The result's `sql` is unchanged | A client that filters by the code needs no change. Drop a package's `x is x` view workaround if you like (#2043) |
+| A materialization or extract build source that fails on a DuckDB `INTERNAL` or `FATAL` error | DuckDB's text, which can quote values and server paths, in `manifest.failures[…].reason`, the run's `error` and the package's materialization status | `INTERNAL Error:` or `FATAL Error:` with fixed words; runs recorded before keep their text | Match on the `INTERNAL Error:` / `FATAL Error:` prefix, not DuckDB's wording (#2379) |
+| A boot on a `publisher.db` whose `.wal` was lost or torn after a crash (a copy or restore that left it behind) | Booted ready on the emptied store; the crash cleanup could remove a lost package's folder | Boots ready, logs `store_rows_missing` at error level, lists each package with no rows in `/status` `loadErrors` (code `store-rows-missing`), counts them in `PUBLISHER_READY`, and keeps that environment's folders. A folder in the layout before versions is not counted while its environment has a row (deleting a package that failed to load keeps it). The strict readiness probe is not failed by it | Alert on the log code or the `loadErrors` code; restore `publisher.db` with its `.wal`, or create the environment again and publish each package again ([local-state.md](local-state.md)). Refusing such a boot is planned for 0.27.0 (#2345) |

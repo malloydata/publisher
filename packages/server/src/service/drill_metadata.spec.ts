@@ -14,6 +14,7 @@ import {
 } from "./drill_metadata";
 
 const MODEL = `
+##! experimental.access_modifiers
 source: users is duckdb.sql("""
   select 'West' as region_key, TIMESTAMP '2024-03-01 00:00:00' as created_at, 60.0 as amount
 """) extend {
@@ -28,6 +29,17 @@ source: orders is duckdb.sql("""
   view: by_user is { group_by: users.signup_year, users.big, users.region_key; aggregate: order_count }
   view: by_month is { group_by: created_at.month; aggregate: order_count }
   view: staged is { group_by: region; aggregate: order_count } -> { select: region }
+}
+source: coupons is duckdb.sql("""
+  select 1 as id, TIMESTAMP '2026-01-15 10:00:00' as "timestamp", 'SAVE10' as discount_code
+""") include {
+  public: id, \`timestamp\`
+  private: discount_code
+} extend {
+  dimension: has_discount is discount_code is not null
+  dimension: id_big is id > 0
+  view: by_discount is { group_by: has_discount, id_big, \`timestamp\`, id_small is id < 5; aggregate: n is count() }
+  view: by_code_here is { group_by: coded is discount_code is not null; aggregate: n is count() }
 }
 `;
 
@@ -103,6 +115,60 @@ describe("correctDrillMetadata", () => {
       expect(
          (await tags("run: orders -> by_month")).root.has("drillable"),
       ).toBe(true);
+   });
+});
+
+describe("a computed dimension of the query's own source (#2043)", () => {
+   it("is written by its name, so no reader is sent its definition", async () => {
+      const { field, schema } = await tags("run: coupons -> by_discount");
+      expect(field("has_discount").text("drill_expression", "code")).toBe(
+         "`has_discount`",
+      );
+      expect(field("id_big").text("drill_expression", "code")).toBe("`id_big`");
+      // A view's own field keeps its text; a plain column is unchanged.
+      expect(field("id_small").text("drill_expression", "code")).toBe("id < 5");
+      expect(field("timestamp").text("drill_expression", "code")).toBe(
+         "timestamp",
+      );
+      expect(JSON.stringify(schema)).not.toContain("discount_code");
+   });
+
+   it("withholds a view's own text that reads a private field", async () => {
+      const { field, schema } = await tags("run: coupons -> by_code_here");
+      expect(field("coded").text("drill_expression", "code")).toBe(undefined);
+      expect(JSON.stringify(schema)).not.toContain("discount_code");
+   });
+
+   it("sends no computed text when the result's model has no fields for its source", async () => {
+      const result = await model.loadQuery("run: coupons -> by_discount").run();
+      // As if Malloy moved its internals: the result's model declares
+      // nothing, so no field can be told from a view's own.
+      const { _modelDef: modelDef } = result;
+      Object.defineProperty(result, "_modelDef", {
+         value: { ...modelDef, contents: {} },
+      });
+      const wrapped = wrapWithCorrectDrillMetadata(result);
+      const code = (name: string) =>
+         parseAnnotation(
+            (
+               wrapped.schema.fields.find((f) => f.name === name)
+                  ?.annotations ?? []
+            )
+               .map((a) => a.value)
+               .filter((v) => v.startsWith("#(malloy) ")),
+         ).tag.text("drill_expression", "code");
+      expect(code("has_discount")).toBe(undefined);
+      expect(code("id_small")).toBe(undefined);
+      // A plain column still names itself.
+      expect(code("timestamp")).toBe("timestamp");
+      expect(JSON.stringify(wrapped.schema)).not.toContain("discount_code");
+   });
+
+   it("is what Malloy writes as the declaration text", async () => {
+      const { field } = await tags("run: coupons -> by_discount", true);
+      expect(field("has_discount").text("drill_expression", "code")).toBe(
+         "discount_code is not null",
+      );
    });
 });
 

@@ -834,6 +834,168 @@ run: open_src -> { aggregate: c }`;
    });
 });
 
+// A source the MODEL derives through a named query (`source: s2 is q -> {…}`),
+// the `->` form of the caller-declared `q_gated extend {}` shapes above: the
+// gate on the query's base holds on every hop, in the declaring file and in a
+// file that imports it. `#(filter)`'s gap on this shape (#1160) is not a
+// givens gate's: `resolveQuerySourceBase` follows `query.structRef` back to
+// the gated source.
+describe("a model source derived through a named query keeps its base's givens gate", () => {
+   const ROWS = `duckdb.sql("""SELECT * FROM (VALUES (1,'AA'),(2,'AA'),(3,'WN'),(4,'WN'),(5,'WN'),(6,'UA')) t(id, carrier_code)""")`;
+   const DERIVED = `##! experimental.givens
+given:
+  CARRIER_SCOPE :: string
+  ROLE :: string
+
+#(access_filter) carrier_code = $CARRIER_SCOPE
+source: flights_af is ${ROWS}
+
+#(authorize) 'analyst' = $ROLE
+source: flights_gate is ${ROWS}
+
+query: q_af is flights_af -> { select: id, carrier_code }
+query: q_gate is flights_gate -> { select: id, carrier_code }
+query: q_af_agg is flights_af -> { group_by: carrier_code; aggregate: n is count() }
+
+source: s2_af is q_af -> { group_by: carrier_code; aggregate: n is count() }
+source: s2_gate is q_gate -> { group_by: carrier_code; aggregate: n is count() }
+source: s2_af_ext is q_af extend { measure: n is count() }
+source: s2_af_agg is q_af_agg extend { }
+source: s3_af is s2_af -> { select: carrier_code, n }
+`;
+   const IMPORTER = `##! experimental.givens
+import "model.malloy"
+source: i2_af is q_af -> { group_by: carrier_code; aggregate: n is count() }
+source: i2_gate is q_gate -> { group_by: carrier_code; aggregate: n is count() }
+`;
+   let rootDir: string;
+   let env: Environment;
+
+   beforeEach(async () => {
+      rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "publisher-derived-"));
+      const envPath = path.join(rootDir, "env");
+      await fs.mkdir(envPath, { recursive: true });
+      env = await Environment.create("testEnv", envPath, []);
+      await env.installPackage("pkg", async (stagingPath) =>
+         writePackageFiles(
+            stagingPath,
+            { "model.malloy": DERIVED, "importer.malloy": IMPORTER },
+            { manifest: MANIFEST },
+         ),
+      );
+   });
+
+   afterEach(async () => {
+      await fs.rm(rootDir, { recursive: true, force: true }).catch(() => {});
+   });
+
+   const rowsOfQuery = async (
+      file: string,
+      text: string,
+      givens?: Record<string, GivenValue>,
+   ) => {
+      const { model } = (
+         await env.getPackage(parsePackageName("pkg"))
+      ).getCompileAuthorizationModel(file);
+      const { compactResult } = await model!.runQuery(unrecordedAudit(), {
+         query: text,
+         ...(givens ? { givens } : {}),
+      });
+      return compactResult as unknown as Record<string, unknown>[];
+   };
+
+   const SELECT = "{ select: carrier_code, n; order_by: carrier_code }";
+   const rowFiltered: [string, string, string][] = [
+      [
+         "a `->` derivation in the same file",
+         "model.malloy",
+         `run: s2_af -> ${SELECT}`,
+      ],
+      ["two `->` hops", "model.malloy", `run: s3_af -> ${SELECT}`],
+      [
+         "an extend of the named query",
+         "model.malloy",
+         "run: s2_af_ext -> { group_by: carrier_code; aggregate: n; order_by: carrier_code }",
+      ],
+      [
+         "an extend of a named query that aggregates",
+         "model.malloy",
+         `run: s2_af_agg -> ${SELECT}`,
+      ],
+      [
+         "a `->` derivation in an importing file",
+         "importer.malloy",
+         `run: i2_af -> ${SELECT}`,
+      ],
+      [
+         "a derivation the caller's text declares",
+         "model.malloy",
+         `source: mine is q_af -> { group_by: carrier_code; aggregate: n is count() }\nrun: mine -> ${SELECT}`,
+      ],
+      [
+         "the named query run with a stage of its own",
+         "model.malloy",
+         "run: q_af -> { group_by: carrier_code; aggregate: n is count(); order_by: carrier_code }",
+      ],
+   ];
+   for (const [name, file, text] of rowFiltered) {
+      it(`#(access_filter) through ${name}: each caller gets only their own rows, a caller without the given is denied`, async () => {
+         expect(await rowsOfQuery(file, text, { CARRIER_SCOPE: "WN" })).toEqual(
+            [{ carrier_code: "WN", n: 3 }],
+         );
+         expect(await rowsOfQuery(file, text, { CARRIER_SCOPE: "AA" })).toEqual(
+            [{ carrier_code: "AA", n: 2 }],
+         );
+         await expect(rowsOfQuery(file, text)).rejects.toBeInstanceOf(
+            AccessDeniedError,
+         );
+      });
+   }
+
+   const gated: [string, string, string][] = [
+      [
+         "a `->` derivation in the same file",
+         "model.malloy",
+         `run: s2_gate -> ${SELECT}`,
+      ],
+      [
+         "a `->` derivation in an importing file",
+         "importer.malloy",
+         `run: i2_gate -> ${SELECT}`,
+      ],
+      [
+         "a derivation the caller's text declares",
+         "model.malloy",
+         `source: mine is q_gate -> { group_by: carrier_code; aggregate: n is count() }\nrun: mine -> ${SELECT}`,
+      ],
+   ];
+   for (const [name, file, text] of gated) {
+      it(`#(authorize) through ${name}: admits the analyst, denies a wrong or missing given`, async () => {
+         expect(await rowsOfQuery(file, text, { ROLE: "analyst" })).toEqual([
+            { carrier_code: "AA", n: 2 },
+            { carrier_code: "UA", n: 1 },
+            { carrier_code: "WN", n: 3 },
+         ]);
+         await expect(
+            rowsOfQuery(file, text, { ROLE: "intern" }),
+         ).rejects.toBeInstanceOf(AccessDeniedError);
+         await expect(rowsOfQuery(file, text)).rejects.toBeInstanceOf(
+            AccessDeniedError,
+         );
+      });
+   }
+
+   it("holds on one model across callers: an admitted query leaves nothing a later caller without givens reads", async () => {
+      const text = `run: s2_af -> ${SELECT}`;
+      expect(
+         await rowsOfQuery("model.malloy", text, { CARRIER_SCOPE: "WN" }),
+      ).toEqual([{ carrier_code: "WN", n: 3 }]);
+      await expect(rowsOfQuery("model.malloy", text)).rejects.toBeInstanceOf(
+         AccessDeniedError,
+      );
+   });
+});
+
 describe("caller-annotation guard on markdown prose (compileSource)", () => {
    let rootDir: string;
    let env: Environment;
