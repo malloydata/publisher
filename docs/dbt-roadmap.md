@@ -393,7 +393,7 @@ Public names for the dbt integration, fixed ahead of the code so nothing ships u
   to `contracts/<connection>.malloy`), `dbt.columns`, `dbt.docs`, `dbt.classification.metaKey`,
   `dbt.naming.prefix`, `dbt.naming.overrides`, `dbt.engine` (e.g. `"dbt-core@1.12"`, not `version`,
   which already means the package's semver), and `dbt.schemaMode` (S10). An unknown key warns
-  `dbt-unknown-key`. Proposed with S13: an engine key taking `child` or
+  `dbt-unknown-key`. Proposed with S13 (names pending sign-off): an engine key taking `child` or
   `external` ([dbt](dbt.md#1-two-ways-a-dbt-run-reaches-publisher)); the proposed `dbt.engine`
   collides with its meaning above, so one of the two meanings needs another name. A dbt source's
   cadence is set on its `#(pipeline) dbt=` source with the key freshness Decision 3 picks for a
@@ -404,7 +404,7 @@ Public names for the dbt integration, fixed ahead of the code so nothing ships u
   injection point's dbt node as a logical reference (`#(pipeline) dbt="model.shop.orders"`), or, for an
   ingest, `dlt="<sync>.<stream>"`. Keys every tool shares are defined once: the cadence key above
   and the `freshness.*` keys ([dbt §8](dbt.md#8-freshness-and-scheduling)), and the others the
-  docs name as they are designed. It replaces the reserved, unread dbt
+  docs name as they are designed (names pending sign-off). It replaces the reserved, unread dbt
   and ingest routes (a code change reserves `#(pipeline)` and retires them with a rewrite
   hint). A `dbt=` note always sits on the source that reads the node, the injection point in
   [inputs](inputs.md): a `conn.table()::T` source from P2 ([interop proposal 10](semantic-interop.md#12-decided-proposed-and-open)), and
@@ -416,7 +416,7 @@ Public names for the dbt integration, fixed ahead of the code so nothing ships u
   dbt.
 - **API:** `Package.dbt { manifestHash, dbtVersion }`, `/status`'s `dbt.manifestHash`,
   `POST …/packages/{pkg}/table-changes`, and the serve-verdict reason `upstream_rebuilding`.
-  Proposed with S13: a manifest entry's `dbt { relation, runId,
+  Proposed with S13 (names pending sign-off): a manifest entry's `dbt { relation, runId,
   manifestHash }`, plus `generation` in generations mode
   ([dbt §4](dbt.md#4-plan-run-and-manifest)). Also decided with S13:
   `runStartedAt` on the `table-changes` body, the run's start for a caller with no
@@ -435,7 +435,7 @@ Public names for the dbt integration, fixed ahead of the code so nothing ships u
     `dbt-refresh-source-unknown`, `dbt-unknown-key`, and, decided with S13,
     `table-changes-run-start-missing` when a `table-changes` call carries neither
     `invocation_started_at` nor `runStartedAt`.
-  - a run of the dbt child (S13): `dbt-manifest-stale`, when the run's parse
+  - a run of the dbt child (S13, name pending sign-off): `dbt-manifest-stale`, when the run's parse
     does not match the version's committed manifest.
   - The `dbt-*` codes compare against dbt's own declaration (the manifest, the catalog, a run's
     results). At load, a binding checked against the relation it actually reads reports the shared
