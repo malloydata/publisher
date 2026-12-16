@@ -286,6 +286,8 @@ jobs:
 
   connections:
     name: Connections and warehouses
+    # Stays on GitHub's runners: it reads repository secrets, which the donated
+    # runners are kept away from. The Postgres-only jobs below run on them.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Every connection spec that needs a real Postgres, MySQL, Trino or BigQuery,
@@ -301,9 +303,13 @@ jobs:
       github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository
 
+    # Images come from mirrors, not Docker Hub: this job runs on GitHub's
+    # runners, whose shared IPs Docker Hub rate-limits. postgres and mysql from
+    # AWS's public mirror of the official images; trino, which is not there,
+    # from Google's Docker Hub mirror.
     services:
       postgres:
-        image: postgres:15
+        image: public.ecr.aws/docker/library/postgres:15
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -316,7 +322,7 @@ jobs:
         ports:
           - 5432:5432
       mysql:
-        image: mysql:8.4
+        image: public.ecr.aws/docker/library/mysql:8.4
         env:
           MYSQL_ROOT_PASSWORD: mysql
         options: >-
@@ -330,7 +336,7 @@ jobs:
       # ships the health check. Bounded: about three minutes, then the job
       # fails rather than waits.
       trino:
-        image: trinodb/trino:476
+        image: mirror.gcr.io/trinodb/trino:476
         options: >-
           --health-cmd /usr/lib/trino/bin/health-check
           --health-interval 5s
@@ -612,7 +618,7 @@ jobs:
   # (sqlserver_sessions.spec.ts). Needs no secret, so it runs on fork PRs too.
   sqlserver-sessions:
     name: SQL Server sessions
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     services:
       sqlserver:
@@ -648,7 +654,7 @@ jobs:
 
   admin-catalogs:
     name: Admin catalogs
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     # The admin API catalog specs, on a Postgres of their own.
     # Gated like the connections job, so a fork PR skips the whole suite.
@@ -695,7 +701,7 @@ jobs:
 
   materialization:
     name: Postgres-gated materialization
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     # The materialization specs that skip unless a Postgres is reachable, on a
     # Postgres of their own.
@@ -754,7 +760,7 @@ jobs:
 
   postgres-gated-components:
     name: Postgres-gated components
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     # The other component and unit specs that skip unless a Postgres is
     # reachable, on a Postgres of their own: chained and incremental builds,
@@ -806,7 +812,7 @@ jobs:
 
   postgres-gated-extract-conformance:
     name: Postgres-gated extract conformance
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     # The conformance fixture's extract variant
     # (tests/component/r4/extract_conformance.component.spec.ts): every shape
@@ -853,7 +859,7 @@ jobs:
 
   postgres-gated-integration:
     name: Postgres-gated integration
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 25
     # The other integration specs that skip unless a Postgres is reachable, on
     # a Postgres of their own: extracts on a real server, DuckDB hard-close
@@ -919,7 +925,7 @@ jobs:
   # pass it, as the single job did.
   connection-integration-tests:
     name: Connection Integration Tests
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 5
     needs:
       - connections
