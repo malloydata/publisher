@@ -5,7 +5,7 @@
 > ([dbt](dbt.md)). It holds what both kinds share: how Publisher starts a pipeline child, how the
 > two talk, how a child receives secrets, how it is cancelled, and where it runs. Each kind's page
 > holds only what is its own. Every name introduced here is pending
-> ("name pending: Kyle") until it is signed off.
+> until it is signed off.
 
 ## 1. What a pipeline child is
 
@@ -21,7 +21,7 @@ starts builds: an on-demand run, the opt-in
 [standalone scheduler](materialization.md#the-standalone-scheduler), or a host's control plane
 through `buildInstructions`.
 
-**Relayed, to confirm with Kyle** (Kyle confirmed directly only that a hosted pipeline child needs
+**Relayed, to confirm** (confirmed directly only that a hosted pipeline child needs
 runner isolation; the rest of this page, the child contract of [§2](#2-the-child-contract)
 included, is new in this design or carried from the ingest design's sketch, and is to confirm;
 [§3](#3-one-origin-kind-for-pipelines)'s `#(pipeline)` annotation is decided):
@@ -43,7 +43,7 @@ events add fields, never a second channel.
 | Part | Rule |
 | --- | --- |
 | **Transport** | Publisher writes one JSON request to the child's stdin and closes it. The child writes its events to stdout. Nothing else is a channel: no socket, no file the two both poll, no callback URL |
-| **Framing** | stdout is NDJSON: one JSON object per line, each with a `type` (`started`, `progress`, `node`, `finished` and the kind's own, names pending: Kyle). A line that is not one JSON object with a known `type` fails the run, `pipeline-protocol-error` (name pending: Kyle). The kind's wrapper keeps the tool's own logs off stdout (dbt's, for example, go to stderr: [dbt §2](dbt.md#2-the-dbt-child)). stderr is diagnostic only: Publisher keeps a bounded tail of it for operators, never parses it, and redacts from it every secret value it set in the child's environment before keeping it |
+| **Framing** | stdout is NDJSON: one JSON object per line, each with a `type` (`started`, `progress`, `node`, `finished` and the kind's own). A line that is not one JSON object with a known `type` fails the run, `pipeline-protocol-error`. The kind's wrapper keeps the tool's own logs off stdout (dbt's, for example, go to stderr: [dbt §2](dbt.md#2-the-dbt-child)). stderr is diagnostic only: Publisher keeps a bounded tail of it for operators, never parses it, and redacts from it every secret value it set in the child's environment before keeping it |
 | **Secrets by environment-variable name** | The request names each secret by the environment variable that holds it, never by value. Publisher sets those variables in the child's environment from its own connection configuration. Publisher itself never puts a secret value on stdin, in a manifest or in a log it writes. It cannot stop the code a child runs from putting one in an event (below), so before it keeps or forwards an event, in every mode, it redacts from each field every secret value it set in the child's environment, as it does for stderr. That catches a secret printed as is, not one the package encodes first: the guarantee is exact-value redaction, not that no secret can leave the child. A file a tool needs (dbt's `profiles.yml`) is written from those variables inside the child's private temporary filesystem, and only there ([dbt](dbt.md#2-the-dbt-child)). That protects the secret at rest, not from the code the child runs: a dlt source (an operator's or a built-in one) or the package's dbt macro runs in the same process and can read its environment, and print it. Where a tool offers secret variables it scrubs from its logs (dbt's `DBT_ENV_SECRET_*`), the kind uses them, and Publisher's own redaction of stderr is the second line |
 | **Identity** | Where Publisher can switch users (a container, a build runner, or a Publisher started with the privilege to), the child runs under its own unprivileged user ID, not Publisher's. A standalone Publisher started with `npx` as an ordinary user cannot, and runs the child as itself; the other rules still hold. Either way the child has a working directory of its own and is given the package version to read. Only under its own user ID (or in a container or runner) is it kept to writing its own scratch space and the destinations its credential allows, and kept from reading Publisher's files, and only where this is true: `publisher.config.json` and every other file holding a connection credential are not readable by the child's user ID, through their file mode and owner or a container or runner mount that hides them. A mode that promises confinement checks this before it starts a child. Run as Publisher's own user, standalone, nothing enforces either: package code can read and write whatever that user can, `publisher.config.json` and any literal password in it included, which is Publisher's posture for package content generally ([security posture](security-posture.md)) |
 | **Cancel** | Cancelling a run signals the child; the child stops at its tool's next safe point, reports `cancelled`, and exits. A child that does not exit within a grace period is killed. What a killed child leaves is the kind's to clean up ([§7](#7-open-decisions)) |
@@ -66,12 +66,11 @@ exactly one tool key, checked at load: `dbt="…"` names a dbt node by its `uniq
 (`#(pipeline) dlt="shop_sync.orders"`). A note with no tool key, or with both, fails the load.
 Keys every tool shares (cadence, freshness, tests and the like) are defined once for the
 annotation, not per tool; any shared key's name beyond what [dbt](dbt.md) and
-[freshness](freshness.md) already describe is pending (name pending: Kyle). `#(pipeline)` replaces
+[freshness](freshness.md) already describe is pending. `#(pipeline)` replaces
 the reserved, unread dbt and ingest routes; reserving it and retiring those two with a
 rewrite hint is a separate code change to the annotation registry.
 
-**Relayed, to confirm with Kyle:** a pipeline is one origin kind, with a `runner` of `dbt` or `dlt`
-(final names pending: Kyle). A plan entry, an instruction, a run status and a manifest entry for a
+**Relayed, to confirm:** a pipeline is one origin kind, with a `runner` of `dbt` or `dlt`. A plan entry, an instruction, a run status and a manifest entry for a
 pipeline are the shapes every built table uses
 ([materialization architecture](materialization-architecture.md#the-principle)), with the
 runner-specific fields under the runner's own key (for dbt, `dbt { relation, runId, manifestHash }`,
@@ -83,8 +82,7 @@ A pipeline run emits "new data arrived" once, at its end, as the batch
 
 ## 4. Images
 
-**Relayed, to confirm with Kyle:** each kind has its own image variant, `-dlt` and `-dbt` (names
-pending: Kyle), built on one Python base and speaking this one child protocol. The serving image
+**Relayed, to confirm:** each kind has its own image variant, `-dlt` and `-dbt`, built on one Python base and speaking this one child protocol. The serving image
 carries no Python pipeline tool. Each variant pins its tool and its dependencies by hash. The dbt
 variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
 
@@ -92,7 +90,7 @@ variant's adapters are in [dbt §2](dbt.md#2-the-dbt-child).
 
 - **Standalone.** Publisher forks the child on the same machine, under its own user ID
   ([§2](#2-the-child-contract)), and with the kind's image variant installed.
-- **Hosted** (relayed, to confirm with Kyle). A dbt child runs only in a per-build
+- **Hosted** (relayed, to confirm). A dbt child runs only in a per-build
   [build runner](build-runner.md#6-isolation), never on a serving worker; for a dlt child that is
   open ([build runner, Decision 4](build-runner.md#9-open-decisions)). The child holds only the
   credential for its own target connection; its egress reaches its origins and destinations only,
@@ -143,7 +141,7 @@ package directory or Publisher's own files). For each mode that claims confineme
 a container, a privileged standalone Publisher), the control, and the check that it holds before a
 child starts, are open. An ordinary standalone run enforces neither, as §2 says.
 
-## Names pending: Kyle
+## Names
 
 Every name on this page: the event `type`s, `pipeline-protocol-error`, the origin kind and its
 `runner` values, and the image variants `-dlt` and `-dbt`.
