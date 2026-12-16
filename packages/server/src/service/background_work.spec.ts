@@ -61,7 +61,7 @@ describe("trackBackgroundWorkAfter", () => {
             ),
          );
          await new Promise((r) => setTimeout(r, 0));
-         const call = warn.mock.calls.find(
+         const call = (warn.mock.calls as unknown as unknown[][]).find(
             ([message]) => message === "Background work failed",
          );
          expect(call?.[1]).toEqual({ code: "ECONNREFUSED" });

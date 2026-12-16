@@ -8579,11 +8579,14 @@ export class Environment {
             "",
          );
       } catch (error) {
-         logger.warn("Could not mark a replaced package tree as committed past", {
-            environmentName: this.environmentName,
-            packageName,
-            error: errMessage(error),
-         });
+         logger.warn(
+            "Could not mark a replaced package tree as committed past",
+            {
+               environmentName: this.environmentName,
+               packageName,
+               error: errMessage(error),
+            },
+         );
       }
    }
 
@@ -11282,7 +11285,9 @@ export class Environment {
       // A replaced unversioned copy held for a build still running goes now
       // too: nothing serves from a closed environment, and the build's
       // settling then finds nothing to release.
-      const heldForBuilds = [...this.pendingUnversionedReleases.values()].flat();
+      const heldForBuilds = [
+         ...this.pendingUnversionedReleases.values(),
+      ].flat();
       this.pendingUnversionedReleases.clear();
       const packageReleases = await Promise.allSettled(
          [...this.packages.values(), ...heldForBuilds].map((pkg) =>

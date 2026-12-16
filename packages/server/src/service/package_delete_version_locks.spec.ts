@@ -80,12 +80,12 @@ describe("a package delete", () => {
       let attempted!: () => void;
       const deleteAttemptedLock = new Promise<void>((r) => (attempted = r));
       const realLock = versions.withVersionLock.bind(versions);
-      const lock = spyOn(versions, "withVersionLock").mockImplementation(
-         ((...args: Parameters<typeof realLock>) => {
-            if (args[1] === "1.0.0") attempted();
-            return realLock(...args);
-         }) as typeof realLock,
-      );
+      const lock = spyOn(versions, "withVersionLock").mockImplementation(((
+         ...args: Parameters<typeof realLock>
+      ) => {
+         if (args[1] === "1.0.0") attempted();
+         return realLock(...args);
+      }) as typeof realLock);
       let deleted = false;
       const deleting = env.deletePackage(PKG).then(() => {
          deleted = true;

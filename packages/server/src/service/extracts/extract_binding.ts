@@ -3846,7 +3846,9 @@ export class ExtractBinder {
             // (destinationFor), must be this one: an implicit match can
             // pair it with another destination that names its schema alike.
             const back =
-               over.length === 1 ? onSameCatalog(over[0], namedDestinations) : [];
+               over.length === 1
+                  ? onSameCatalog(over[0], namedDestinations)
+                  : [];
             if (
                over.length === 1 &&
                shared.length === 1 &&

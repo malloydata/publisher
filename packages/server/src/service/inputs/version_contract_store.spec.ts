@@ -3061,12 +3061,12 @@ describe("GET …/versions/{v}/contract: the contract this server holds", () => 
          let attempted!: () => void;
          const getAttemptedLock = new Promise<void>((r) => (attempted = r));
          const realLock = versions.withVersionLock.bind(versions);
-         const lock = spyOn(versions, "withVersionLock").mockImplementation(
-            ((...args: Parameters<typeof realLock>) => {
-               attempted();
-               return realLock(...args);
-            }) as typeof realLock,
-         );
+         const lock = spyOn(versions, "withVersionLock").mockImplementation(((
+            ...args: Parameters<typeof realLock>
+         ) => {
+            attempted();
+            return realLock(...args);
+         }) as typeof realLock);
          let readStored = false;
          const realStored = env.storedVersionContract.bind(env);
          const stored = spyOn(env, "storedVersionContract").mockImplementation(
@@ -3081,7 +3081,9 @@ describe("GET …/versions/{v}/contract: the contract this server holds", () => 
                getAttemptedLock,
                get.then(
                   () => {
-                     throw new Error("the GET answered without the version lock");
+                     throw new Error(
+                        "the GET answered without the version lock",
+                     );
                   },
                   () => {
                      throw new Error("the GET failed without the version lock");
