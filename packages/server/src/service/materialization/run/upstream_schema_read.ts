@@ -166,19 +166,38 @@ export async function readUpstreamSchemas(args: {
    failures?: Map<string, UpstreamReadFailure>;
    /** See {@link UpstreamSchemaReader}'s; absent, the current load's. */
    deadline?: number;
+   /**
+    * Whether connection `connectionName` is a package's extract-bound view of
+    * a managed connection, whose extracts' readers compile to an address no
+    * build writes. Absent: none is.
+    */
+   extractBound?: (connectionName: string) => Promise<boolean>;
 }): Promise<Record<string, UpstreamSchemaReading>> {
    const keepLast = args.keepLastOnFailure ?? true;
    const out: Record<string, UpstreamSchemaReading> = {};
    const { connections, connectionFailures, digests } =
       await openConnections(args);
+   const extractBound = new Set<string>();
+   if (args.extractBound) {
+      for (const name of new Set(args.tables.map((t) => t.connectionName))) {
+         if (await args.extractBound(name).catch(() => false)) {
+            extractBound.add(name);
+         }
+      }
+   }
    const toRead: { key: string; table: UpstreamTable; cached: string }[] = [];
    for (const table of args.tables) {
       const key = upstreamTableKey(table);
-      // An extract's address is never read: no build writes it (a reader
-      // reads the extract's bound generation), so whatever the catalog says
-      // of it, it has no columns to fold, and a source over it is refused
-      // (`upstream_unread`) and answered from the extract it reads.
-      if (namesExtractAddress(table.table)) {
+      // An extract's address on an extract-bound connection is never read:
+      // no build writes it (a reader reads the extract's bound generation),
+      // so whatever the catalog says of it, it has no columns to fold, and a
+      // source over it is refused (`upstream_unread`) and answered from the
+      // extract it reads. On any other connection a table so named is an
+      // ordinary table, and is read.
+      if (
+         extractBound.has(table.connectionName) &&
+         namesExtractAddress(table.table)
+      ) {
          out[key] = {
             unread: "not_read",
             detail: "an extract's address, which no build writes",

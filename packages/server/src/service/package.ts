@@ -78,6 +78,7 @@ import { INCREMENTAL_NO_MERGE_KEY_CODE } from "./materialization/plan/incrementa
 import { PACKAGE_SANDBOX_CONNECTION } from "./connection_config";
 import {
    catalogConnection,
+   isExtractBound,
    managedSchemas,
    managedSchemasOf,
    publisherSchemasOf,
@@ -4908,11 +4909,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // built and read on (see catalogConnection).
       const connection = (name: string) =>
          catalogConnection(this.getMalloyConnection(name));
+      const extractBound = async (name: string) =>
+         isExtractBound(await this.getMalloyConnection(name));
       if (use === "load") {
          return readUpstreamSchemas({
             tables,
             connection,
             refresh: this.refreshesUpstreamSchemas,
+            extractBound,
          });
       }
       // A run addresses each source as the plan in force does: its load's
@@ -4924,6 +4928,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
               tables: unknown,
               connection,
               refresh: false,
+              extractBound,
            })
          : {};
       return Object.fromEntries(
