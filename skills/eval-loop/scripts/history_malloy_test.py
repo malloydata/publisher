@@ -1769,12 +1769,14 @@ def page_browser() -> tuple[str, str]:
     browser, else the newest headless shell in Playwright's own cache is run. Skips with no node, no module or
     no browser, unless HISTORY_BROWSER_REQUIRED=1.
 
-    These tests are asked for: HISTORY_PAGES=1 (or HISTORY_BROWSER_REQUIRED=1). A browser draws every page,
-    which takes about ten minutes alone and times out when six test files run beside it. Unasked, they skip
-    and say how to run them: the loader finds them either way, so a skip is printed, never silent."""
+    These tests are asked for: HISTORY_PAGES=1 (or HISTORY_BROWSER_REQUIRED=1). A browser draws every page.
+    Timed on 2026-12-16 on a busy machine: 243 s for the three tests before the reader drew with reduced
+    motion (1,347 s of processor time), 153 s after (206 s). That is still too long to run beside every
+    other test file, so they stay asked for. Unasked, they skip and say how to run them: the loader finds
+    them either way, so a skip is printed, never silent."""
     if os.environ.get("HISTORY_PAGES") != "1" and os.environ.get("HISTORY_BROWSER_REQUIRED") != "1":
-        raise unittest.SkipTest("the page tests draw every page in a headless browser (about ten minutes): run "
-                                "them alone with HISTORY_PAGES=1")
+        raise unittest.SkipTest("the page tests draw every page in a headless browser (about three minutes): "
+                                "run them alone with HISTORY_PAGES=1")
 
     try:
         return read_pages.find_browser()
