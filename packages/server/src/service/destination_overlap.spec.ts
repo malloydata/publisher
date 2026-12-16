@@ -449,3 +449,72 @@ describe("withExtractSchemas", () => {
       expect([...managedReadSchemas(held)]).toEqual(["main"]);
    });
 });
+
+describe("an unset metadataSchema is public, where DuckLake keeps the catalog (0.26.0)", () => {
+   const managedImplicit = {
+      ...lake("models", { host: "pg", databaseName: "cat" }),
+      managed: true,
+   } as ApiConnection;
+   const destinationOn = (metadataSchema?: string, schema?: string) => {
+      const d = lake("dest", {
+         host: "pg",
+         databaseName: "cat",
+         metadataSchema,
+      });
+      return (
+         schema
+            ? {
+                 ...d,
+                 ducklakeConnection: {
+                    ...d.ducklakeConnection,
+                    destinationSchema: schema,
+                 },
+              }
+            : d
+      ) as ApiConnection;
+   };
+
+   it("refuses a destination naming public that builds into main on a managed connection with none, as one naming it on both sides is", () => {
+      expect(() =>
+         refuseListedDestinationSchema(
+            [managedImplicit],
+            [destinationOn("public")],
+         ),
+      ).toThrow(
+         /Storage destination "dest" builds into main, the schema managed connection "models" reads/,
+      );
+      expect(
+         destinationOverlaps([managedImplicit], [destinationOn("public")])[0]
+            ?.sameCatalog,
+      ).toBe(true);
+   });
+
+   it("refuses the other way round: a destination with none, on a managed connection naming public", () => {
+      const managedPublic = {
+         ...lake("models", {
+            host: "pg",
+            databaseName: "cat",
+            metadataSchema: "public",
+         }),
+         managed: true,
+      } as ApiConnection;
+      expect(() =>
+         refuseListedDestinationSchema([managedPublic], [destinationOn()]),
+      ).toThrow(BadRequestError);
+   });
+
+   it("passes a destination naming another schema, or building into a schema of its own", () => {
+      expect(() =>
+         refuseListedDestinationSchema(
+            [managedImplicit],
+            [destinationOn("lake")],
+         ),
+      ).not.toThrow();
+      expect(() =>
+         refuseListedDestinationSchema(
+            [managedImplicit],
+            [destinationOn("public", "materialized")],
+         ),
+      ).not.toThrow();
+   });
+});
