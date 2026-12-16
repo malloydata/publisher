@@ -27,7 +27,9 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/cfl/cfl.malloy": [],
-          "rollup@<hammer>/cfl/cfl.malloy": []
+          "rollup@<hammer>/cfl/cfl.malloy": [
+            "daily@<hammer>/cfl/cfl.malloy"
+          ]
         },
         "order": [
           "daily@<hammer>/cfl/cfl.malloy",
@@ -83,6 +85,39 @@
       },
       "rollup@<hammer>/cfl/cfl.malloy": {
         "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 9
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/cfl/cfl.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 15
+                },
+                "start": {
+                  "character": 8,
+                  "line": 11
+                }
+              },
+              "url": "<hammer>/cfl/cfl.malloy"
+            }
+          ],
+          "sourceID": "daily@<hammer>/cfl/cfl.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "grand_total",
@@ -133,7 +168,9 @@
               "sourceID": "daily@<hammer>/cfl/cfl.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "daily@<hammer>/cfl/cfl.malloy"
+              ],
               "sourceID": "rollup@<hammer>/cfl/cfl.malloy"
             }
           ]

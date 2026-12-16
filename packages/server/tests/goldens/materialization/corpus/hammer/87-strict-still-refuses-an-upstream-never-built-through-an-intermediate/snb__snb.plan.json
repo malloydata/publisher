@@ -27,7 +27,9 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/snb/snb.malloy": [],
-          "rollup@<hammer>/snb/snb.malloy": []
+          "rollup@<hammer>/snb/snb.malloy": [
+            "daily@<hammer>/snb/snb.malloy"
+          ]
         },
         "order": [
           "daily@<hammer>/snb/snb.malloy",
@@ -74,6 +76,39 @@
       },
       "rollup@<hammer>/snb/snb.malloy": {
         "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/snb/snb.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 12
+                },
+                "start": {
+                  "character": 8,
+                  "line": 10
+                }
+              },
+              "url": "<hammer>/snb/snb.malloy"
+            }
+          ],
+          "sourceID": "daily@<hammer>/snb/snb.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "grand_total",
@@ -124,7 +159,9 @@
               "sourceID": "daily@<hammer>/snb/snb.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "daily@<hammer>/snb/snb.malloy"
+              ],
               "sourceID": "rollup@<hammer>/snb/snb.malloy"
             }
           ]

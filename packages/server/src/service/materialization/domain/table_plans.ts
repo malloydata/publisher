@@ -625,7 +625,9 @@ interface MaterializeParent {
    /**
     * The declarations from just below the parent to the extension's own,
     * root first, each an `extend` or a rename of the one before, in the
-    * parent's file, a file between or the extension's.
+    * parent's file, a file between or the extension's. For a query over a
+    * `#@ persist` parent, the unstored sources its query reads the parent
+    * through (`mid is parent -> { select: * }`), in the parent's file.
     */
    path: TermUse[];
    /**

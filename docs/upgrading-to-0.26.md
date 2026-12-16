@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT
 3. [Operators](#3-operators): configuration, startup and metrics.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
 5. [0.26.1](#5-0261): the patch release's fixes, by who sees them.
+6. [0.26.2](#6-0262): the patch release's fixes, by who sees them.
 
 The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
 the full note for each change.
@@ -512,3 +513,23 @@ table-served queries live.
 | `retrieval.embedding.timeoutMs` (`PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS`, `--retrieval-embedding-timeout-ms`), new | Each bulk embedding request of the package and connection-schema indexes had a fixed 30 s deadline, so a slow embedding server (a local model on CPU) never built an index | Sets that deadline; the default stays `30000`. The connection-schema index sends its tables in requests of at most 256 rows (the provider's batch size before: 512 for an OpenAI-compatible server), as the package index does, and its timeout warning and the package index's error name the setting. A search query's embedding keeps its 5 s limit | Raise it for a slow or shared embedding server ([configuration.md](configuration.md)) (#1576) |
 | A `#(materialize)` build on a managed DuckLake catalog whose SQL reads a table at a past snapshot (`AT (VERSION => n)`, `AT (TIMESTAMP => t)`) | The build gate did not refuse it | Refused before anything is written, as model text has been since 0.25.1: `Cannot materialize source '…' on managed connection '…': its build names '…' at another version, …`. No model that loads produces such a build | Nothing (#2634) |
 | A `storage=` rewrite on a catalog where a managed connection matches the named destination only by reading an unset `metadataSchema` as `public`, and another destination exactly | Refused, `extract-destination-unconfigured`: the unset `metadataSchema` matched nothing | Still refused, as ambiguous, though the new `public` reading would pair it; every pairing 0.26.0 accepted still pairs | Nothing |
+
+## 6. 0.26.2
+
+0.26.2 is a patch. One change can refuse a build that 0.26.1 ran: a stored source that reads its
+stored parent through an intermediate now reads the parent's table, so it gets every refusal the
+direct form gets ([below](#api-clients-and-hosts-in-0262)). Check that such a parent is built, or
+supplied, before its downstream builds. Nothing else needs a change before upgrading; each row says
+what an author or host may now see.
+
+### Package authors in 0.26.2
+
+| Situation | 0.26.1 | 0.26.2 | What to do |
+| --- | --- | --- | --- |
+| A `#@ persist` source whose query reads a stored `#@ persist` source through sources that are not stored (`daily_wide is daily -> { select: * }`, then `rollup is daily_wide -> { … }`), declared in its file or in the parent's | Built by recomputing `daily` from the warehouse, since 0.25.0, though `rollup is daily -> { … }` read `daily`'s table | Built over `daily`'s table, as the direct form is and as 0.24.x did. The table's address does not move, so nothing rebuilds. A source between them that refines a stored source inline (`(daily extend { … }) -> { … }`) still recomputes it ([upgrading-to-0.25.md](upgrading-to-0.25.md)) | Nothing (#2635) |
+
+### API clients and hosts in 0.26.2
+
+| Situation | 0.26.1 | 0.26.2 | What to do |
+| --- | --- | --- | --- |
+| A build of a `#@ persist` source that reads its stored parent through an intermediate (`rollup is daily_wide -> { … }`, `daily_wide is daily -> { select: * }`), when the parent has no table that build can read: an orchestrated build of `rollup` alone with `daily` neither built nor referenced, or an auto run in which `daily`'s own build fails | Built: recomputed `daily` from the warehouse without saying so, since 0.25.0 | **Refused again**, with the existing message `its persisted upstream 'daily' (…) has no table this build can read` (or, when `daily` failed in the run, `… failed to build in this run: <why>`), as 0.24.x refused it and as [materialization.md](materialization.md) promises ("Every build is strict"). Every build renders strictly, so the intermediate form now gets every refusal the direct form (`rollup is daily -> { … }`) gets | Build the parent first, in the same run or an earlier one whose table you supply in `referenceManifest`, and fix a parent whose build fails; or use the direct form. The answer is unchanged: `rollup` serves live until it is built (#2635) |

@@ -1,0 +1,12 @@
+---
+"@malloy-publisher/server": patch
+---
+
+A stored source that reads its stored parent through sources between them is built over the parent's table again
+
+**Who is affected:** package authors with a `#@ persist` source whose query reads another `#@ persist` source through sources that are not stored, such as `source: daily_wide is daily -> { select: * }` and then `#@ persist` `source: rollup is daily_wide -> { … }`; and hosts that build such a source alone in an orchestrated (strict) run.
+
+- **[fix] The build reads the parent's table through the sources between them (#2635).** From 0.25.0, `rollup`'s build recomputed `daily` from the warehouse instead of reading `daily`'s table, though `rollup is daily -> { … }` read it. Answers were correct, but each build cost a recompute of `daily`, and its rows could differ from `daily`'s snapshot when the warehouse had changed since `daily` was built. It now builds over `daily`'s table, as 0.24.x did, whether the sources between them are `select: *` wrappers, filtered queries, extensions or several of them, in `rollup`'s file or in `daily`'s. The table's address does not move, so nothing rebuilds on upgrade. **What to do:** nothing.
+- **[fix] A build with no table for the parent is refused again (#2635).** Every build renders strictly, so a source read through an intermediate now gets every refusal the direct form gets. When the parent has no table that build can read, the build is refused with the existing message: `its persisted upstream 'daily' (…) has no table this build can read`. That happens when an orchestrated build of `rollup` alone neither builds `daily` nor supplies it by reference. It also happens in an auto run where `daily`'s own build fails; the message then says `daily` failed to build in this run, and why. 0.24.x refused these builds the same way, and [materialization.md](../docs/materialization.md) promises it ("Every build is strict"). From 0.25.0 through 0.26.1 such a build was not refused: it recomputed `daily` from the warehouse without saying so. **What to do:** build the parent first, in the same run or an earlier one whose table you supply in `referenceManifest`, and fix a parent whose build fails; or write the source in the direct form (`rollup is daily -> { … }`), which reads the same table.
+
+A query whose own statement refines a stored source inline (`(daily extend { … }) -> { … }`) still recomputes it, whether it is the stored source or a source between: name the refinement as a source, as [upgrading-to-0.25.md](../docs/upgrading-to-0.25.md) says.
