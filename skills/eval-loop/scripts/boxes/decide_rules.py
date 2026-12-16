@@ -957,3 +957,89 @@ def repaired_after(read: Iterable[str], goldens: Iterable[dict[str, Any]], decid
     read = set(read)
     return {g["qid"] for g in goldens if g.get("status") == "repaired" and g.get("qid") in read
             and (when(g.get("at")) or decided_at) > decided_at}
+
+
+# ---- The changes a record kept, numbered ----
+KEPT_CHANGES_VERSION = 1
+
+
+def kept_changes(events: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The changes of one target that stand kept (KEPT_STATES, by `standing`),
+    numbered across the record in the order they were tried: `change_n` 1 is
+    the first tried, whatever its kind. `events` are the target's stored
+    `candidate_event` rows. `tried_at` is a change's first event and
+    `kept_at` its first event that kept it or released it."""
+    by: dict[str, list[dict[str, Any]]] = {}
+    for e in sorted(events, key=lambda e: str(e.get("at") or "")):
+        by.setdefault(str(e["candidate_id"]), []).append(e)
+    kept = []
+    for cid, es in by.items():
+        state = standing(e["event"] for e in es)
+        at = [str(e["at"]) for e in es if e["event"] in KEPT_STATES]
+        if state in KEPT_STATES and at:
+            kept.append({"candidate_id": cid, "status": state, "tried_at": str(es[0]["at"]), "kept_at": at[0]})
+    kept.sort(key=lambda c: (c["tried_at"], c["candidate_id"]))
+    return [{**c, "change_n": n} for n, c in enumerate(kept, 1)]
+
+
+# ---- A change's effect ----
+# One number before and one after, read the same way as every other count of answers right: the questions
+# right on every try (compare_rules.series_reading). One try's passes are never shown as an effect.
+EFFECT_VERSION = 1
+
+
+def right_on_every_try(tries: list[dict[str, tuple[str, str] | list[str]]],
+                       questions: Iterable[str] | None = None) -> tuple[int, int]:
+    """(questions right on every try, questions with a try) over the tries of
+    one side. Each try maps a question to its stored (try outcome, answer
+    outcome); a question a try did not answer has no try there. `questions`
+    narrows the count (a change screened on its focus questions)."""
+    asked = sorted({q for t in tries for q in t} if questions is None else set(questions))
+    right = out_of = 0
+    for q in asked:
+        series = [compare_rules.series_try(*t[q]) if q in t else None for t in tries]
+        if any(o is not None for o in series):
+            out_of += 1
+            right += compare_rules.right_every_try(compare_rules.series_reading(series))
+    return right, out_of
+
+
+def quality_effect(base: list[dict[str, Any]], candidate: list[dict[str, Any]],
+                   questions: Iterable[str] | None = None) -> dict[str, Any] | None:
+    """A quality change's measured effect: the questions right on every try on
+    the base (`before`) and with the change (`after`), each out of the
+    questions that side answered. None until the change has a try of its own."""
+    if not candidate:
+        return None
+    qs = None if questions is None else list(questions)
+    before, before_of = right_on_every_try(base, qs)
+    after, after_of = right_on_every_try(candidate, qs)
+    return {"kind": "measured", "unit": "questions", "before": before if base else None,
+            "before_of": before_of if base else None, "after": after, "after_of": after_of}
+
+
+# ---- A latency change's confirm ----
+LATEST_CONFIRM_VERSION = 1
+SIDE_BASES = ("beside", "same_run")
+
+
+def latest_confirm(confirms: Iterable[dict[str, Any]]) -> str | None:
+    """The confirm replay a latency change's effect is read from: its newest
+    that is usable (measure_rules.usable_replay) and that a stored table
+    answered some of. One no table answered measured the model as it was.
+    Each confirm: `run_id`, `started_at`, `usable`, `from_storage`."""
+    ok = [c for c in confirms if c.get("usable") and (c.get("from_storage") or 0) > 0]
+    return max(ok, key=lambda c: str(c.get("started_at") or ""))["run_id"] if ok else None
+
+
+def side_baseline(comparisons: Iterable[dict[str, Any]], confirm_run_id: str | None) -> tuple[str | None, str | None]:
+    """(the base replay, how it was chosen) for a confirm, from its newest
+    stored replay Comparison: a base replayed beside it or earlier in its own
+    run (SIDE_BASES). (None, None) when it was compared with the change's own
+    baseline."""
+    mine = [c for c in comparisons if c.get("instrument") == "replay" and confirm_run_id
+            and c.get("candidate_run_id") == confirm_run_id]
+    if not mine:
+        return None, None
+    c = max(mine, key=lambda c: (str(c.get("at") or ""), str(c.get("comparison_id") or "")))
+    return (c.get("base_run_id"), c.get("base_kind")) if c.get("base_kind") in SIDE_BASES else (None, None)

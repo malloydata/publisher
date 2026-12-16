@@ -1,0 +1,401 @@
+{
+ "candidate_events": [
+  {
+   "at": "2026-12-13T06:57:50+00:00",
+   "candidate_id": "261213064021_6c386c_c1",
+   "event": "kept",
+   "reason": "latency_rule_held"
+  },
+  {
+   "at": "2026-12-13T06:54:24+00:00",
+   "candidate_id": "261213064021_6c386c_c1",
+   "event": "open",
+   "reason": ""
+  },
+  {
+   "at": "2026-12-13T06:55:01+00:00",
+   "candidate_id": "261213064021_6c386c_c1",
+   "event": "predicted",
+   "reason": ""
+  }
+ ],
+ "candidate_runs": [
+  {
+   "candidate_id": "261213064021_6c386c_c1",
+   "role": "baseline",
+   "run_id": "l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": "261213064021_6c386c_c1",
+   "role": "confirm",
+   "run_id": "l-261213064021_6c386c-3"
+  }
+ ],
+ "candidates": [
+  {
+   "candidate_id": "261213064021_6c386c_c1",
+   "kind": "latency",
+   "n": "1",
+   "workflow_run_id": "261213064021_6c386c"
+  }
+ ],
+ "comparisons": [
+  {
+   "at": "2026-12-13T06:57:50+00:00",
+   "base_kind": "same_run",
+   "base_run_id": "l-261213064021_6c386c-2",
+   "base_scorecard_id": "sc-ed63c5c5813ac6f3",
+   "candidate_id": "261213064021_6c386c_c1",
+   "candidate_run_id": "l-261213064021_6c386c-3",
+   "candidate_scorecard_id": "sc-e5ad9854f75ed9f9",
+   "comparison_id": "cp-61482a411277680c",
+   "instrument": "replay"
+  }
+ ],
+ "decisions": [
+  {
+   "at": "2026-12-13T06:57:50+00:00",
+   "candidate_id": "261213064021_6c386c_c1",
+   "comparison_id": "cp-61482a411277680c",
+   "decision_id": "dc-642fd2d66a0e7835",
+   "instrument": "replay",
+   "reason": "latency_rule_held",
+   "result": "kept",
+   "round": "1"
+  }
+ ],
+ "from": "the stored rows of the record and the answers of the history model to the app's queries, frozen 2026-12-16 (history_freeze.py). Ids, codes, times and counts only.",
+ "measurements": [
+  {
+   "candidate_id": "",
+   "check_n": "",
+   "instrument": "replay",
+   "kind": "latency",
+   "measurement_id": "ms-6709b55965424fd7",
+   "rerun": "",
+   "role": "baseline",
+   "run_id": "l-261213064021_6c386c-1",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-13T06:40:26+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213064021_6c386c"
+  },
+  {
+   "candidate_id": "",
+   "check_n": "",
+   "instrument": "replay",
+   "kind": "latency",
+   "measurement_id": "ms-5c83cbd45c700df2",
+   "rerun": "",
+   "role": "baseline",
+   "run_id": "l-261213064021_6c386c-2",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-13T06:46:47+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213064021_6c386c"
+  },
+  {
+   "candidate_id": "261213064021_6c386c_c1",
+   "check_n": "",
+   "instrument": "replay",
+   "kind": "latency",
+   "measurement_id": "ms-7da5e35414c53026",
+   "rerun": "",
+   "role": "confirm",
+   "run_id": "l-261213064021_6c386c-3",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-13T06:55:35+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213064021_6c386c"
+  }
+ ],
+ "model_candidates": {
+  "261213064021_6c386c_c1": {
+   "base_right_every": null,
+   "baseline_basis": "same_run",
+   "cand_right_every": null,
+   "confirm_run_id": "l-261213064021_6c386c-3",
+   "effect_after": 31268,
+   "effect_before": 77291,
+   "effect_from": "confirm",
+   "effect_kind": "measured",
+   "kind": "latency",
+   "out_of": null,
+   "side_baseline_run_id": "l-261213064021_6c386c-2"
+  }
+ },
+ "model_checks": [],
+ "model_edits": [
+  {
+   "candidate_id": "261213064021_6c386c_c1",
+   "target": "feederwatch-slow",
+   "undoes": ""
+  }
+ ],
+ "model_kept_changes": [
+  {
+   "candidate_id": "261213064021_6c386c_c1",
+   "change_n": 1,
+   "kept_at": "2026-12-13T06:57:50.000Z",
+   "kind": "latency",
+   "tried_at": "2026-12-13T06:54:24.000Z"
+  }
+ ],
+ "model_latency": [
+  {
+   "p50_ms": 431,
+   "p95_ms": 7302,
+   "run_id": "l-261213064021_6c386c-1",
+   "total_ms": 75447
+  },
+  {
+   "p50_ms": 429,
+   "p95_ms": 7253,
+   "run_id": "l-261213064021_6c386c-2",
+   "total_ms": 77291
+  },
+  {
+   "p50_ms": 7,
+   "p95_ms": 1013,
+   "run_id": "l-261213064021_6c386c-3",
+   "total_ms": 31268
+  }
+ ],
+ "model_named_measurements": [
+  "l-261213064021_6c386c-1",
+  "l-261213064021_6c386c-2",
+  "l-261213064021_6c386c-3"
+ ],
+ "model_search_checks": [],
+ "model_status": {
+  "261213064021_6c386c_c1": "kept"
+ },
+ "model_step_status": {
+  "261213064021_6c386c|1": "done",
+  "261213064021_6c386c|2": "done",
+  "261213064021_6c386c|3": "done",
+  "261213064021_6c386c|4": "done",
+  "261213064021_6c386c|5": "done",
+  "261213064021_6c386c|6": "done",
+  "261213064021_6c386c|7": "done",
+  "261213064021_6c386c|8": "done"
+ },
+ "model_undone_by": {
+  "261213064021_6c386c_c1": null
+ },
+ "record": "latency-run-3",
+ "replays": {
+  "l-261213064021_6c386c-1": {
+   "from_storage": 0,
+   "p50_ms": 431
+  },
+  "l-261213064021_6c386c-2": {
+   "from_storage": 0,
+   "p50_ms": 429
+  },
+  "l-261213064021_6c386c-3": {
+   "from_storage": 10,
+   "p50_ms": 7
+  }
+ },
+ "search_scorecards": {},
+ "steps": [
+  {
+   "at": "2026-12-13T06:40:21+00:00",
+   "command": "false",
+   "event": "started",
+   "label": "Improve latency",
+   "reason": "",
+   "run_id": "",
+   "seq": "1",
+   "status": "",
+   "task": "improve-latency",
+   "workflow_run_id": "261213064021_6c386c"
+  },
+  {
+   "at": "2026-12-13T06:59:45+00:00",
+   "command": "false",
+   "event": "ended",
+   "label": "Improve latency",
+   "reason": "",
+   "run_id": "",
+   "seq": "1",
+   "status": "done",
+   "task": "improve-latency",
+   "workflow_run_id": "261213064021_6c386c"
+  },
+  {
+   "at": "2026-12-13T06:40:25+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Baseline replay",
+   "reason": "",
+   "run_id": "l-261213064021_6c386c-1",
+   "seq": "2",
+   "status": "",
+   "task": "improve-latency",
+   "workflow_run_id": "261213064021_6c386c"
+  },
+  {
+   "at": "2026-12-13T06:45:43+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Baseline replay",
+   "reason": "",
+   "run_id": "l-261213064021_6c386c-1",
+   "seq": "2",
+   "status": "done",
+   "task": "improve-latency",
+   "workflow_run_id": "261213064021_6c386c"
+  },
+  {
+   "at": "2026-12-13T06:46:47+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Baseline replay",
+   "reason": "",
+   "run_id": "l-261213064021_6c386c-2",
+   "seq": "3",
+   "status": "",
+   "task": "improve-latency",
+   "workflow_run_id": "261213064021_6c386c"
+  },
+  {
+   "at": "2026-12-13T06:52:08+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Baseline replay",
+   "reason": "",
+   "run_id": "l-261213064021_6c386c-2",
+   "seq": "3",
+   "status": "done",
+   "task": "improve-latency",
+   "workflow_run_id": "261213064021_6c386c"
+  },
+  {
+   "at": "2026-12-13T06:53:02+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Simulate materialization options",
+   "reason": "",
+   "run_id": "",
+   "seq": "4",
+   "status": "",
+   "task": "improve-latency",
+   "workflow_run_id": "261213064021_6c386c"
+  },
+  {
+   "at": "2026-12-13T06:54:14+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Simulate materialization options",
+   "reason": "",
+   "run_id": "",
+   "seq": "4",
+   "status": "done",
+   "task": "improve-latency",
+   "workflow_run_id": "261213064021_6c386c"
+  },
+  {
+   "at": "2026-12-13T06:54:53+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Simulate materialization options",
+   "reason": "",
+   "run_id": "",
+   "seq": "5",
+   "status": "",
+   "task": "improve-latency",
+   "workflow_run_id": "261213064021_6c386c"
+  },
+  {
+   "at": "2026-12-13T06:54:55+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Simulate materialization options",
+   "reason": "",
+   "run_id": "",
+   "seq": "5",
+   "status": "done",
+   "task": "improve-latency",
+   "workflow_run_id": "261213064021_6c386c"
+  },
+  {
+   "at": "2026-12-13T06:55:35+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "After: candidate 1 built and replayed",
+   "reason": "",
+   "run_id": "l-261213064021_6c386c-3",
+   "seq": "6",
+   "status": "",
+   "task": "improve-latency",
+   "workflow_run_id": "261213064021_6c386c"
+  },
+  {
+   "at": "2026-12-13T06:57:50+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "After: candidate 1 built and replayed",
+   "reason": "",
+   "run_id": "l-261213064021_6c386c-3",
+   "seq": "6",
+   "status": "done",
+   "task": "improve-latency",
+   "workflow_run_id": "261213064021_6c386c"
+  },
+  {
+   "at": "2026-12-13T06:58:57+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Simulate materialization options",
+   "reason": "",
+   "run_id": "",
+   "seq": "7",
+   "status": "",
+   "task": "improve-latency",
+   "workflow_run_id": "261213064021_6c386c"
+  },
+  {
+   "at": "2026-12-13T06:58:57+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Simulate materialization options",
+   "reason": "",
+   "run_id": "",
+   "seq": "7",
+   "status": "done",
+   "task": "improve-latency",
+   "workflow_run_id": "261213064021_6c386c"
+  },
+  {
+   "at": "2026-12-13T06:59:07+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Simulate materialization options",
+   "reason": "",
+   "run_id": "",
+   "seq": "8",
+   "status": "",
+   "task": "improve-latency",
+   "workflow_run_id": "261213064021_6c386c"
+  },
+  {
+   "at": "2026-12-13T06:59:16+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Simulate materialization options",
+   "reason": "",
+   "run_id": "",
+   "seq": "8",
+   "status": "done",
+   "task": "improve-latency",
+   "workflow_run_id": "261213064021_6c386c"
+  }
+ ],
+ "target": "feederwatch-slow",
+ "tries": {}
+}

@@ -30,7 +30,7 @@ missed, and which candidates were aimed at it.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterable
 
 from boxes import loop_rules, score_rules, values
 
@@ -72,16 +72,84 @@ def pct(x: float | None) -> str:
 ACCOUNT_VERSION = 1
 
 
+def walk(base_id: str, steps: Iterable[tuple[str, str, str, bool]]) -> tuple[str, list[bool]]:
+    """Where a loop on the Scorecard `base_id` stands after its decisions, in
+    the order decided: (the Scorecard it stands on now, which steps were the
+    loop's). A step is (result, the Scorecard it compared against, the
+    candidate's Scorecard, made by the loop's instrument). A step is the
+    loop's when it compared against the base or a candidate kept on it; a
+    kept one moves the loop onto the candidate's Scorecard."""
+    chain, current, on = {base_id}, base_id, []
+    for result, compared_with, candidate, same_instrument in steps:
+        mine = same_instrument and compared_with in chain
+        on.append(mine)
+        if mine and result == "kept":
+            current = candidate
+            chain.add(candidate)
+    return current, on
+
+
+# ---- Each search check of a run, as the loop's account reads it ----
+# The loop's account says which check the run stands on. A check box.py added to the record later is not
+# the run's (measure_rules.made_by): it has no state here and is never the current one.
+CHECK_STATE_VERSION = 1
+CHECK_STATES = ("base", "before_answers", "dropped", "answer_dropped", "answer_checked", "waiting", "undecided")
+
+
+def check_state(is_base: bool, decided: str | None, last_event: str | None, answer_checked: bool) -> str:
+    """Where one search check of a run stands (CHECK_STATES). `decided` is the
+    search rule's result for it, None when the rule never compared it (a
+    check made before a change's answer check); `last_event` is its change's
+    newest event; `answer_checked` says an answer check measured the change."""
+    if is_base:
+        return "base"
+    if decided is None:
+        return "before_answers"
+    if decided == "dropped":
+        return "dropped"
+    if decided == "kept":
+        return "answer_dropped" if last_event == "dropped" else "answer_checked" if answer_checked else "waiting"
+    return "undecided"
+
+
+def check_states(checks: Iterable[dict[str, Any]], steps: Iterable[dict[str, Any]],
+                 base_scorecard_id: str | None = None) -> dict[str, dict[str, Any]]:
+    """Each search check of one workflow run by its Scorecard: its `state`,
+    and whether it is the one the run stands on (`current`). `checks` are the
+    run's search checks in the order measured: `scorecard_id`, `candidate_id`
+    ('' for the base's), `made_by`, `last_event`, `answer_checked`. `steps`
+    are the search rule's decisions in the order decided: `result`,
+    `base_scorecard_id`, `candidate_scorecard_id`.
+
+    The base is `base_scorecard_id` (the account's), else the run's first
+    check of no change. The current check is the
+    one `walk` ends on: the base, or the newest change the search rule kept
+    on it. A check made before a change's answer check is never current: no
+    rule decided it."""
+    own = [c for c in checks if c.get("made_by", "run") == "run"]
+    base = base_scorecard_id or next((c["scorecard_id"] for c in own if not c.get("candidate_id")), None)
+    steps = list(steps)
+    current, on = walk(base, [(s["result"], s["base_scorecard_id"], s["candidate_scorecard_id"], True)
+                              for s in steps]) if base else (None, [])
+    decided = {s["candidate_scorecard_id"]: s["result"] for s, mine in zip(steps, on) if mine}
+    return {c["scorecard_id"]: {
+        "state": check_state(not c.get("candidate_id"), decided.get(c["scorecard_id"]), c.get("last_event"),
+                             bool(c.get("answer_checked"))),
+        "current": c["scorecard_id"] == current} for c in own}
+
+
 def account(base: values.Scorecard, steps: list[tuple[values.Decision, values.Comparison]],
             scorecards: dict[str, values.Scorecard], work: set[str],
             settings: dict[str, Any] | None = None) -> dict[str, Any]:
     """Where the loop on `base` stands. `steps` are (Decision, Comparison) in the order decided; one
     whose comparison's base is not this base or a candidate kept on it is left out."""
     cfg = {**SETTINGS, **(settings or {})}
-    chain, current = {base.id}, base
+    current_id, on = walk(base.id, [(d.result, c.base_scorecard_id, c.candidate_scorecard_id,
+                                     c.instrument == base.instrument) for d, c in steps])
+    current = base if current_id == base.id else scorecards[current_id]
     tried, run = [], {"kept": 0, "dropped": 0, "undecided": 0}
-    for d, c in steps:
-        if c.base_scorecard_id not in chain or c.instrument != base.instrument:
+    for (d, c), counted in zip(steps, on):
+        if not counted:
             continue
         tried.append({"candidate_id": d.candidate_id, "decision_id": d.id, "result": d.result, "reason": d.reason,
                       "aims": list(d.aims), "candidate_scorecard_id": c.candidate_scorecard_id,
@@ -89,9 +157,6 @@ def account(base: values.Scorecard, steps: list[tuple[values.Decision, values.Co
                       # left undecided (loop_rules.no_gain_in_a_row).
                       "better": None if d.result == "undecided" else sum(1 for i in c.items if i.get("moved") == "gained")})
         run[d.result] += 1
-        if d.result == "kept":
-            current = scorecards[c.candidate_scorecard_id]
-            chain.add(current.id)
     streak = loop_rules.no_gain_in_a_row(s["better"] for s in tried)
     before, after = share(base, work), share(current, work)
     was, now = set(found(base, work)), set(found(current, work))

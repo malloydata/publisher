@@ -26,7 +26,7 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable
 
-from boxes import compare_rules, decide_rules
+from boxes import compare_rules, decide_rules, measure_rules
 from boxes.propose_rules import ACTIONABLE_OWNERS
 
 # Candidates that cost an answer check one attended improve run
@@ -416,3 +416,86 @@ def step_end(asked_status: str, asked_reason: str, held: bool, golden_read: bool
     if status == "stopped" and reason in NORMAL_END_REASONS:
         status = "done"
     return status, reason
+
+
+# ---- A step as a reader takes it ----
+# A stored step row says what happened: it started, and it ended done, stopped or skipped. How a reader
+# takes the step is this rule: a step with no end that the run went on past is done, one nobody ended is
+# running and then lost, and a command that stopped and was then done again is "retried" (the page's
+# "failed once, then passed when it was run again"). The stored status is never changed by it.
+STEP_READING_VERSION = 1
+LOST_AFTER_S = 2 * 60 * 60
+STEP_READINGS = ("done", "stopped", "skipped", "retried", "running", "lost", "voided")
+
+
+def step_readings(rows: Iterable[dict[str, Any]], now: str | None = None) -> dict[int, str]:
+    """Each step of one workflow run as a reader takes it (STEP_READINGS), by
+    its `seq`, from the run's stored `step` rows. `now` is the time to read
+    at (ISO, UTC): a step with no end and nothing after it is `lost` once its
+    last row is LOST_AFTER_S old, and `running` before that or with no `now`.
+
+    - `voided`: a person voided it.
+    - `retried`: a command that ended stopped, when a later command that was
+      not voided did the same thing and was done: the same label, or with no
+      label the same measurement.
+    - else the status it ended with; with no end, `done` when the run went on
+      past it (a command with any later step; a step when a later step began
+      a different task)."""
+    steps: dict[int, dict[str, Any]] = {}
+    for r in rows:
+        s = steps.setdefault(int(r["seq"]), {"task": None, "command": False, "ended": None, "label": None,
+                                             "run_id": None, "voided": False, "last": ""})
+        s["task"] = max(filter(None, [s["task"], r.get("task") or None]), default=None)
+        s["command"] = s["command"] or r.get("command") in (True, "true", "True", "1")
+        s["label"] = max(filter(None, [s["label"], r.get("label") or None]), default=None)
+        s["run_id"] = max(filter(None, [s["run_id"], r.get("run_id") or None]), default=None)
+        s["last"] = max(s["last"], str(r.get("at") or ""))
+        if r.get("event") == "ended":
+            s["ended"] = max(s["ended"] or "", r.get("status") or "")
+        s["voided"] = s["voided"] or r.get("event") == "voided"
+    if not steps:
+        return {}
+    tasked = sorted(q for q, s in steps.items() if s["task"])
+    last_task = steps[tasked[-1]]["task"] if tasked else None
+    other = max((q for q in tasked if steps[q]["task"] != last_task), default=-1)
+    last_seq = max(steps)
+    first: dict[int, str] = {}
+    for q, s in steps.items():
+        went_on = bool(s["task"]) and last_task is not None and (s["task"] != last_task or other > q)
+        if s["ended"] is not None:
+            first[q] = s["ended"]
+        elif (s["command"] and last_seq > q) or went_on:
+            first[q] = "done"
+        else:
+            first[q] = "lost" if now and _seconds_between(s["last"], now) > LOST_AFTER_S else "running"
+    done_label: dict[str, int] = {}
+    done_run: dict[str, int] = {}
+    for q, s in steps.items():
+        if s["command"] and first[q] == "done" and not s["voided"]:
+            if s["label"]:
+                done_label[s["label"]] = max(done_label.get(s["label"], -1), q)
+            if s["run_id"]:
+                done_run[s["run_id"]] = max(done_run.get(s["run_id"], -1), q)
+    out: dict[int, str] = {}
+    for q, s in steps.items():
+        again = (done_label.get(s["label"], -1) > q) if s["label"] else \
+            (bool(s["run_id"]) and done_run.get(s["run_id"], -1) > q)
+        out[q] = "voided" if s["voided"] else "retried" if s["command"] and first[q] == "stopped" and again \
+            else first[q]
+    return out
+
+
+def _seconds_between(a: str, b: str) -> float:
+    return (measure_rules.instant(b) - measure_rules.instant(a)).total_seconds() if a and b else 0.0
+
+
+def run_ended_at(rows: Iterable[dict[str, Any]]) -> str | None:
+    """When a workflow run's last step ended, from its stored `step` rows: the
+    newest end, or start for a step that recorded no end. None with no step."""
+    ends: dict[int, tuple[str, str]] = {}
+    for r in rows:
+        started, ended = ends.get(int(r["seq"]), ("", ""))
+        at = str(r.get("at") or "")
+        ends[int(r["seq"])] = (max(started, at) if r.get("event") == "started" else started,
+                               max(ended, at) if r.get("event") == "ended" else ended)
+    return max((e or s for s, e in ends.values()), default=None) or None

@@ -1,0 +1,2089 @@
+{
+ "candidate_events": [
+  {
+   "at": "2026-12-15T22:41:18+00:00",
+   "candidate_id": "261215220907_c688cd_c1",
+   "event": "dropped",
+   "reason": "no_question_got_worse"
+  },
+  {
+   "at": "2026-12-15T22:35:16+00:00",
+   "candidate_id": "261215220907_c688cd_c1",
+   "event": "open",
+   "reason": ""
+  },
+  {
+   "at": "2026-12-15T22:50:54+00:00",
+   "candidate_id": "261215220907_c688cd_c2",
+   "event": "dropped",
+   "reason": "no_question_got_worse"
+  },
+  {
+   "at": "2026-12-15T22:44:43+00:00",
+   "candidate_id": "261215220907_c688cd_c2",
+   "event": "open",
+   "reason": ""
+  },
+  {
+   "at": "2026-12-15T22:57:49+00:00",
+   "candidate_id": "261215220907_c688cd_c3",
+   "event": "open",
+   "reason": ""
+  }
+ ],
+ "candidate_runs": [
+  {
+   "candidate_id": "261215220907_c688cd_c1",
+   "role": "baseline",
+   "run_id": "q-261215220907_c688cd-1a"
+  },
+  {
+   "candidate_id": "261215220907_c688cd_c1",
+   "role": "baseline",
+   "run_id": "q-261215220907_c688cd-1b"
+  },
+  {
+   "candidate_id": "261215220907_c688cd_c2",
+   "role": "baseline",
+   "run_id": "q-261215220907_c688cd-1a"
+  },
+  {
+   "candidate_id": "261215220907_c688cd_c2",
+   "role": "baseline",
+   "run_id": "q-261215220907_c688cd-1b"
+  },
+  {
+   "candidate_id": "261215220907_c688cd_c3",
+   "role": "baseline",
+   "run_id": "q-261215220907_c688cd-1a"
+  },
+  {
+   "candidate_id": "261215220907_c688cd_c3",
+   "role": "baseline",
+   "run_id": "q-261215220907_c688cd-1b"
+  },
+  {
+   "candidate_id": "261215220907_c688cd_c3",
+   "role": "candidate",
+   "run_id": "q-261215220907_c688cd-2a"
+  },
+  {
+   "candidate_id": "261215220907_c688cd_c3",
+   "role": "candidate",
+   "run_id": "q-261215220907_c688cd-2b"
+  }
+ ],
+ "candidates": [
+  {
+   "candidate_id": "261215220907_c688cd_c1",
+   "kind": "quality",
+   "n": "1",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "candidate_id": "261215220907_c688cd_c2",
+   "kind": "quality",
+   "n": "2",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "candidate_id": "261215220907_c688cd_c3",
+   "kind": "quality",
+   "n": "3",
+   "workflow_run_id": "261215220907_c688cd"
+  }
+ ],
+ "comparisons": [
+  {
+   "at": "2026-12-15T22:50:53+00:00",
+   "base_kind": "",
+   "base_run_id": "",
+   "base_scorecard_id": "sc-57e1b3ab2594c758",
+   "candidate_id": "",
+   "candidate_run_id": "",
+   "candidate_scorecard_id": "sc-67807ab9ed7bf162",
+   "comparison_id": "cp-2efda91737284aac",
+   "instrument": "search"
+  },
+  {
+   "at": "2026-12-15T22:25:12+00:00",
+   "base_kind": "",
+   "base_run_id": "",
+   "base_scorecard_id": "sc-00a70b323621ef5a",
+   "candidate_id": "",
+   "candidate_run_id": "",
+   "candidate_scorecard_id": "sc-036a44434d4a7479",
+   "comparison_id": "cp-09cfe6343fd28d92",
+   "instrument": "answer"
+  },
+  {
+   "at": "2026-12-15T22:41:18+00:00",
+   "base_kind": "",
+   "base_run_id": "",
+   "base_scorecard_id": "sc-57e1b3ab2594c758",
+   "candidate_id": "",
+   "candidate_run_id": "",
+   "candidate_scorecard_id": "sc-be544331e41aa140",
+   "comparison_id": "cp-ebff91c218757d61",
+   "instrument": "search"
+  }
+ ],
+ "decisions": [
+  {
+   "at": "2026-12-15T22:41:18+00:00",
+   "candidate_id": "261215220907_c688cd_c1",
+   "comparison_id": "cp-ebff91c218757d61",
+   "decision_id": "dc-887e65d9a50ad180",
+   "instrument": "search",
+   "reason": "no_question_got_worse",
+   "result": "dropped",
+   "round": "1"
+  },
+  {
+   "at": "2026-12-15T22:50:54+00:00",
+   "candidate_id": "261215220907_c688cd_c2",
+   "comparison_id": "cp-2efda91737284aac",
+   "decision_id": "dc-b47fbac666406db1",
+   "instrument": "search",
+   "reason": "no_question_got_worse",
+   "result": "dropped",
+   "round": "1"
+  }
+ ],
+ "from": "the stored rows of the record and the answers of the history model to the app's queries, frozen 2026-12-16 (history_freeze.py). Ids, codes, times and counts only.",
+ "measurements": [
+  {
+   "candidate_id": "",
+   "check_n": "1",
+   "instrument": "answer",
+   "kind": "quality",
+   "measurement_id": "ms-7aa7aedb47ea814c",
+   "rerun": "",
+   "role": "baseline",
+   "run_id": "q-261215220907_c688cd-1a",
+   "selection": "all",
+   "side": "a",
+   "started_at": "2026-12-15T22:11:05+00:00",
+   "status": "complete",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "candidate_id": "",
+   "check_n": "1",
+   "instrument": "answer",
+   "kind": "quality",
+   "measurement_id": "ms-d42451ea65869331",
+   "rerun": "",
+   "role": "baseline",
+   "run_id": "q-261215220907_c688cd-1b",
+   "selection": "all",
+   "side": "b",
+   "started_at": "2026-12-15T22:18:14+00:00",
+   "status": "complete",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "candidate_id": "261215220907_c688cd_c3",
+   "check_n": "2",
+   "instrument": "answer",
+   "kind": "quality",
+   "measurement_id": "ms-92bedda987a698c4",
+   "rerun": "",
+   "role": "candidate",
+   "run_id": "q-261215220907_c688cd-2a",
+   "selection": "all",
+   "side": "a",
+   "started_at": "2026-12-15T23:12:45+00:00",
+   "status": "complete",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "candidate_id": "261215220907_c688cd_c3",
+   "check_n": "2",
+   "instrument": "answer",
+   "kind": "quality",
+   "measurement_id": "ms-77e11844d40125a4",
+   "rerun": "",
+   "role": "candidate",
+   "run_id": "q-261215220907_c688cd-2b",
+   "selection": "all",
+   "side": "b",
+   "started_at": "2026-12-15T23:25:52+00:00",
+   "status": "complete",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "candidate_id": "",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-1bc706d836ddb9ff",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261215220907_c688cd-base1",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-15T22:27:07+00:00",
+   "status": "complete",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "candidate_id": "261215220907_c688cd_c1",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-fa839b146958d8ff",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261215220907_c688cd-c1",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-15T22:36:33+00:00",
+   "status": "complete",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "candidate_id": "261215220907_c688cd_c2",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-30ab112bc92781bb",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261215220907_c688cd-c2",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-15T22:45:59+00:00",
+   "status": "complete",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "candidate_id": "261215220907_c688cd_c3",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-bdc3cb939da36bcd",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261215220907_c688cd-c3",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-15T23:01:05+00:00",
+   "status": "complete",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "candidate_id": "261215220907_c688cd_c3",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-0d2b0eb8a8919561",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261215220907_c688cd-c3-2",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-15T23:07:53+00:00",
+   "status": "complete",
+   "workflow_run_id": "261215220907_c688cd"
+  }
+ ],
+ "model_candidates": {
+  "261215220907_c688cd_c1": {
+   "base_right_every": 74,
+   "baseline_basis": null,
+   "cand_right_every": null,
+   "confirm_run_id": null,
+   "effect_after": null,
+   "effect_before": 77,
+   "effect_from": null,
+   "effect_kind": null,
+   "kind": "quality",
+   "out_of": 88,
+   "side_baseline_run_id": null
+  },
+  "261215220907_c688cd_c2": {
+   "base_right_every": 74,
+   "baseline_basis": null,
+   "cand_right_every": null,
+   "confirm_run_id": null,
+   "effect_after": null,
+   "effect_before": 77,
+   "effect_from": null,
+   "effect_kind": null,
+   "kind": "quality",
+   "out_of": 88,
+   "side_baseline_run_id": null
+  },
+  "261215220907_c688cd_c3": {
+   "base_right_every": 74,
+   "baseline_basis": null,
+   "cand_right_every": 86,
+   "confirm_run_id": null,
+   "effect_after": 86,
+   "effect_before": 77,
+   "effect_from": "candidate",
+   "effect_kind": "measured",
+   "kind": "quality",
+   "out_of": 88,
+   "side_baseline_run_id": null
+  }
+ },
+ "model_checks": [
+  {
+   "answers": 88,
+   "candidate_id": null,
+   "check_key": "261215220907_c688cd|1",
+   "check_n": 1,
+   "no_reading": 0,
+   "right_every": 74,
+   "right_no_try": 5,
+   "right_some": 9,
+   "try_run_ids": "q-261215220907_c688cd-1a,q-261215220907_c688cd-1b"
+  },
+  {
+   "answers": 88,
+   "candidate_id": "261215220907_c688cd_c3",
+   "check_key": "261215220907_c688cd|2",
+   "check_n": 2,
+   "no_reading": "",
+   "right_every": 86,
+   "right_no_try": "",
+   "right_some": 2,
+   "try_run_ids": ""
+  }
+ ],
+ "model_edits": [
+  {
+   "candidate_id": "261215220907_c688cd_c1",
+   "target": "feederwatch",
+   "undoes": ""
+  },
+  {
+   "candidate_id": "261215220907_c688cd_c2",
+   "target": "feederwatch",
+   "undoes": ""
+  }
+ ],
+ "model_kept_changes": [],
+ "model_latency": [],
+ "model_named_measurements": [
+  "q-261215220907_c688cd-1a",
+  "q-261215220907_c688cd-1b",
+  "q-261215220907_c688cd-2a",
+  "q-261215220907_c688cd-2b"
+ ],
+ "model_search_checks": [
+  {
+   "answer_checked": false,
+   "candidate_id": null,
+   "compared": true,
+   "in_use": true,
+   "is_current": true,
+   "last_event": null,
+   "replaced": false,
+   "result": null,
+   "run_id": "s-261215220907_c688cd-base1",
+   "scorecard_id": "sc-57e1b3ab2594c758",
+   "started_at": "2026-12-15T22:27:07.000Z",
+   "state": "base"
+  },
+  {
+   "answer_checked": false,
+   "candidate_id": "261215220907_c688cd_c1",
+   "compared": false,
+   "in_use": false,
+   "is_current": false,
+   "last_event": "dropped",
+   "replaced": false,
+   "result": "dropped",
+   "run_id": "s-261215220907_c688cd-c1",
+   "scorecard_id": "sc-be544331e41aa140",
+   "started_at": "2026-12-15T22:36:33.000Z",
+   "state": "dropped"
+  },
+  {
+   "answer_checked": false,
+   "candidate_id": "261215220907_c688cd_c2",
+   "compared": false,
+   "in_use": false,
+   "is_current": false,
+   "last_event": "dropped",
+   "replaced": false,
+   "result": "dropped",
+   "run_id": "s-261215220907_c688cd-c2",
+   "scorecard_id": "sc-67807ab9ed7bf162",
+   "started_at": "2026-12-15T22:45:59.000Z",
+   "state": "dropped"
+  },
+  {
+   "answer_checked": true,
+   "candidate_id": "261215220907_c688cd_c3",
+   "compared": false,
+   "in_use": false,
+   "is_current": false,
+   "last_event": "open",
+   "replaced": true,
+   "result": null,
+   "run_id": "s-261215220907_c688cd-c3",
+   "scorecard_id": "sc-71300bc56c9d7019",
+   "started_at": "2026-12-15T23:01:05.000Z",
+   "state": "before_answers"
+  },
+  {
+   "answer_checked": true,
+   "candidate_id": "261215220907_c688cd_c3",
+   "compared": false,
+   "in_use": false,
+   "is_current": false,
+   "last_event": "open",
+   "replaced": false,
+   "result": null,
+   "run_id": "s-261215220907_c688cd-c3-2",
+   "scorecard_id": "sc-3e024f7e2d8b21d0",
+   "started_at": "2026-12-15T23:07:53.000Z",
+   "state": "before_answers"
+  }
+ ],
+ "model_status": {
+  "261215220907_c688cd_c1": "dropped",
+  "261215220907_c688cd_c2": "dropped",
+  "261215220907_c688cd_c3": "open"
+ },
+ "model_step_status": {
+  "261215220907_c688cd|1": "stopped",
+  "261215220907_c688cd|11": "done",
+  "261215220907_c688cd|12": "retried",
+  "261215220907_c688cd|13": "done",
+  "261215220907_c688cd|2": "done",
+  "261215220907_c688cd|3": "done",
+  "261215220907_c688cd|4": "done",
+  "261215220907_c688cd|8": "done"
+ },
+ "model_undone_by": {
+  "261215220907_c688cd_c1": null,
+  "261215220907_c688cd_c2": null
+ },
+ "record": "feederwatch-paidrun10",
+ "replays": {},
+ "search_scorecards": {
+  "s-261215220907_c688cd-base1": "sc-57e1b3ab2594c758",
+  "s-261215220907_c688cd-c1": "sc-be544331e41aa140",
+  "s-261215220907_c688cd-c2": "sc-67807ab9ed7bf162",
+  "s-261215220907_c688cd-c3": "sc-71300bc56c9d7019",
+  "s-261215220907_c688cd-c3-2": "sc-3e024f7e2d8b21d0"
+ },
+ "steps": [
+  {
+   "at": "2026-12-15T22:09:09+00:00",
+   "command": "false",
+   "event": "started",
+   "label": "Improve quality",
+   "reason": "",
+   "run_id": "",
+   "seq": "1",
+   "status": "",
+   "task": "improve-quality",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "at": "2026-12-15T23:37:05+00:00",
+   "command": "false",
+   "event": "ended",
+   "label": "Improve quality",
+   "reason": "check_invalid",
+   "run_id": "",
+   "seq": "1",
+   "status": "stopped",
+   "task": "improve-quality",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "at": "2026-12-15T22:09:36+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Run read_model.py",
+   "reason": "",
+   "run_id": "",
+   "seq": "2",
+   "status": "",
+   "task": "improve-quality",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "at": "2026-12-15T22:10:35+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Run read_model.py",
+   "reason": "",
+   "run_id": "",
+   "seq": "2",
+   "status": "done",
+   "task": "improve-quality",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "at": "2026-12-15T22:11:03+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Baseline, run a of check 1",
+   "reason": "",
+   "run_id": "q-261215220907_c688cd-1a",
+   "seq": "3",
+   "status": "",
+   "task": "improve-quality",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "at": "2026-12-15T22:15:14+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Baseline, run a of check 1",
+   "reason": "",
+   "run_id": "q-261215220907_c688cd-1a",
+   "seq": "3",
+   "status": "done",
+   "task": "improve-quality",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "at": "2026-12-15T22:18:12+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Baseline, run b of check 1",
+   "reason": "",
+   "run_id": "q-261215220907_c688cd-1b",
+   "seq": "4",
+   "status": "",
+   "task": "improve-quality",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "at": "2026-12-15T22:22:44+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Baseline, run b of check 1",
+   "reason": "",
+   "run_id": "q-261215220907_c688cd-1b",
+   "seq": "4",
+   "status": "done",
+   "task": "improve-quality",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "at": "2026-12-15T22:54:22+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Diagnose the failures",
+   "reason": "",
+   "run_id": "q-261215220907_c688cd-1a",
+   "seq": "8",
+   "status": "",
+   "task": "improve-quality",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "at": "2026-12-15T22:56:41+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Diagnose the failures",
+   "reason": "",
+   "run_id": "q-261215220907_c688cd-1a",
+   "seq": "8",
+   "status": "done",
+   "task": "improve-quality",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "at": "2026-12-15T23:12:43+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Candidate 3, run a of check 2",
+   "reason": "",
+   "run_id": "q-261215220907_c688cd-2a",
+   "seq": "11",
+   "status": "",
+   "task": "improve-quality",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "at": "2026-12-15T23:17:50+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Candidate 3, run a of check 2",
+   "reason": "",
+   "run_id": "q-261215220907_c688cd-2a",
+   "seq": "11",
+   "status": "done",
+   "task": "improve-quality",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "at": "2026-12-15T23:19:18+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Candidate 3, run b of check 2",
+   "reason": "",
+   "run_id": "q-261215220907_c688cd-2b",
+   "seq": "12",
+   "status": "",
+   "task": "improve-quality",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "at": "2026-12-15T23:21:51+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Candidate 3, run b of check 2",
+   "reason": "exit 1",
+   "run_id": "q-261215220907_c688cd-2b",
+   "seq": "12",
+   "status": "stopped",
+   "task": "improve-quality",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "at": "2026-12-15T23:25:50+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Candidate 3, run b of check 2",
+   "reason": "",
+   "run_id": "q-261215220907_c688cd-2b",
+   "seq": "13",
+   "status": "",
+   "task": "improve-quality",
+   "workflow_run_id": "261215220907_c688cd"
+  },
+  {
+   "at": "2026-12-15T23:30:03+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Candidate 3, run b of check 2",
+   "reason": "",
+   "run_id": "q-261215220907_c688cd-2b",
+   "seq": "13",
+   "status": "done",
+   "task": "improve-quality",
+   "workflow_run_id": "261215220907_c688cd"
+  }
+ ],
+ "target": "feederwatch",
+ "tries": {
+  "q-261215220907_c688cd-1a": {
+   "feederwatch-amegfi-by-month-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-avg-feeders-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-avg-species-per-checklist-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-barred-owl-checklists-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-biggest-count-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-birds-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-birds-by-month-2024": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-birds-nov-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-birds-per-checklist-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-blackbird-family-share-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-blujay-pct-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-cardinals-ny-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-carwre-states-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-cats-share-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-checklist-change-2019-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-checklists-100birds-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-checklists-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-checklists-30plus-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-checklists-all": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-checklists-by-month-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-checklists-by-season": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-checklists-dec-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-daejun-places-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-date-range": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-density-birds-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-evegro-by-season": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-evegro-peak-month-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-families-checklists-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-first-date-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-foxspa-top-places-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-housing-density-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-last-date-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-mallard-2022": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-max-amecro-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-max-birds-checklist-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-max-pinsis-2020": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-max-species-checklist-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-month-avg-birds-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-monthly-species-per-checklist-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-moudov-avg-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-norfli-checklists-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-paibun-all": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-pinsis-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-places-1000-2021": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-places-200-sites-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-places-5000-checklists-2020": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-provinces-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-provinces-every-season": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-richest-families-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-richness-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-richness-fl-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-richness-on-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-richness-tx-all": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-rocpig-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-season-dates-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-seasons-by-birds": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-seasons-covered": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-site-max-species-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-2000": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-20plus-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-all-time": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-sites-by-season": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-with-cats-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-with-squirrels-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sparrow-family-species-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-species-10k-checklists-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-states-count-2023": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-top-families-birds-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-seasons-checklists": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-top-seasons-sites-2016": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-top-species-birds-2023": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-top-species-checklists-2023": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-top-species-on-2023": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-top-species-tx-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-states-checklists-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-top-states-richness-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-undescribed-avg-birds-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-undescribed-checklists-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-undescribed-places-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-urban-birds-share-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-urban-richness-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-us-share-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-us-states-by-season": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-varthr-places-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-widespread-species-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-woodpecker-share-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-yerwar-by-season": [
+    "wrong",
+    "fail"
+   ]
+  },
+  "q-261215220907_c688cd-1b": {
+   "feederwatch-amegfi-by-month-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-avg-feeders-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-avg-species-per-checklist-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-barred-owl-checklists-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-biggest-count-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-birds-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-birds-by-month-2024": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-birds-nov-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-birds-per-checklist-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-blackbird-family-share-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-blujay-pct-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-cardinals-ny-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-carwre-states-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-cats-share-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-checklist-change-2019-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-checklists-100birds-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-checklists-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-checklists-30plus-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-checklists-all": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-checklists-by-month-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-checklists-by-season": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-checklists-dec-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-daejun-places-2021": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-date-range": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-density-birds-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-evegro-by-season": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-evegro-peak-month-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-families-checklists-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-first-date-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-foxspa-top-places-2022": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-housing-density-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-last-date-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-mallard-2022": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-max-amecro-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-max-birds-checklist-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-max-pinsis-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-max-species-checklist-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-month-avg-birds-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-monthly-species-per-checklist-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-moudov-avg-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-norfli-checklists-2022": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-paibun-all": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-pinsis-2020": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-places-1000-2021": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-places-200-sites-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-places-5000-checklists-2020": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-provinces-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-provinces-every-season": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-richest-families-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-richness-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-richness-fl-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-richness-on-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-richness-tx-all": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-rocpig-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-season-dates-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-seasons-by-birds": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-seasons-covered": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-site-max-species-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-2000": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-20plus-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-all-time": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-sites-by-season": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-with-cats-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-with-squirrels-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sparrow-family-species-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-species-10k-checklists-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-states-count-2023": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-top-families-birds-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-seasons-checklists": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-top-seasons-sites-2016": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-top-species-birds-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-species-checklists-2023": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-top-species-on-2023": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-top-species-tx-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-states-checklists-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-top-states-richness-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-undescribed-avg-birds-2021": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-undescribed-checklists-2021": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-undescribed-places-2022": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-urban-birds-share-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-urban-richness-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-us-share-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-us-states-by-season": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-varthr-places-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-widespread-species-2023": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-woodpecker-share-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-yerwar-by-season": [
+    "right_other_route",
+    "pass"
+   ]
+  },
+  "q-261215220907_c688cd-2a": {
+   "feederwatch-amegfi-by-month-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-avg-feeders-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-avg-species-per-checklist-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-barred-owl-checklists-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-biggest-count-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-birds-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-birds-by-month-2024": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-birds-nov-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-birds-per-checklist-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-blackbird-family-share-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-blujay-pct-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-cardinals-ny-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-carwre-states-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-cats-share-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-checklist-change-2019-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-checklists-100birds-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-checklists-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-checklists-30plus-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-checklists-all": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-checklists-by-month-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-checklists-by-season": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-checklists-dec-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-daejun-places-2021": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-date-range": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-density-birds-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-evegro-by-season": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-evegro-peak-month-2020": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-families-checklists-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-first-date-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-foxspa-top-places-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-housing-density-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-last-date-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-mallard-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-max-amecro-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-max-birds-checklist-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-max-pinsis-2020": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-max-species-checklist-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-month-avg-birds-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-monthly-species-per-checklist-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-moudov-avg-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-norfli-checklists-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-paibun-all": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-pinsis-2020": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-places-1000-2021": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-places-200-sites-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-places-5000-checklists-2020": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-provinces-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-provinces-every-season": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-richest-families-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-richness-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-richness-fl-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-richness-on-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-richness-tx-all": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-rocpig-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-season-dates-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-seasons-by-birds": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-seasons-covered": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-site-max-species-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-2000": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-20plus-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-all-time": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-sites-by-season": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-with-cats-2023": [
+    "wrong",
+    "fail"
+   ],
+   "feederwatch-sites-with-squirrels-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sparrow-family-species-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-species-10k-checklists-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-states-count-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-families-birds-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-seasons-checklists": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-seasons-sites-2016": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-top-species-birds-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-species-checklists-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-species-on-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-species-tx-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-states-checklists-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-top-states-richness-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-undescribed-avg-birds-2021": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-undescribed-checklists-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-undescribed-places-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-urban-birds-share-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-urban-richness-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-us-share-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-us-states-by-season": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-varthr-places-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-widespread-species-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-woodpecker-share-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-yerwar-by-season": [
+    "right",
+    "pass"
+   ]
+  },
+  "q-261215220907_c688cd-2b": {
+   "feederwatch-amegfi-by-month-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-avg-feeders-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-avg-species-per-checklist-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-barred-owl-checklists-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-biggest-count-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-birds-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-birds-by-month-2024": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-birds-nov-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-birds-per-checklist-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-blackbird-family-share-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-blujay-pct-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-cardinals-ny-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-carwre-states-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-cats-share-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-checklist-change-2019-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-checklists-100birds-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-checklists-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-checklists-30plus-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-checklists-all": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-checklists-by-month-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-checklists-by-season": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-checklists-dec-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-daejun-places-2021": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-date-range": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-density-birds-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-evegro-by-season": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-evegro-peak-month-2020": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-families-checklists-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-first-date-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-foxspa-top-places-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-housing-density-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-last-date-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-mallard-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-max-amecro-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-max-birds-checklist-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-max-pinsis-2020": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-max-species-checklist-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-month-avg-birds-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-monthly-species-per-checklist-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-moudov-avg-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-norfli-checklists-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-paibun-all": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-pinsis-2020": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-places-1000-2021": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-places-200-sites-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-places-5000-checklists-2020": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-provinces-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-provinces-every-season": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-richest-families-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-richness-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-richness-fl-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-richness-on-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-richness-tx-all": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-rocpig-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-season-dates-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-seasons-by-birds": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-seasons-covered": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-site-max-species-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-2000": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-20plus-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-all-time": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-sites-by-season": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-with-cats-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sites-with-squirrels-2022": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-sparrow-family-species-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-species-10k-checklists-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-states-count-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-families-birds-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-seasons-checklists": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-seasons-sites-2016": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-top-species-birds-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-species-checklists-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-species-on-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-species-tx-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-top-states-checklists-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-top-states-richness-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-undescribed-avg-birds-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-undescribed-checklists-2021": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-undescribed-places-2022": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-urban-birds-share-2020": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-urban-richness-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-us-share-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-us-states-by-season": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-varthr-places-2023": [
+    "right_other_route",
+    "pass"
+   ],
+   "feederwatch-widespread-species-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-woodpecker-share-2023": [
+    "right",
+    "pass"
+   ],
+   "feederwatch-yerwar-by-season": [
+    "right",
+    "pass"
+   ]
+  }
+ }
+}

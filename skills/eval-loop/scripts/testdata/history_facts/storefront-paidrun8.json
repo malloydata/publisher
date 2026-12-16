@@ -1,0 +1,1455 @@
+{
+ "candidate_events": [
+  {
+   "at": "2026-12-13T14:51:26+00:00",
+   "candidate_id": "261213142557_9efa75_c1",
+   "event": "kept",
+   "reason": "search_gain_held"
+  },
+  {
+   "at": "2026-12-13T14:32:36+00:00",
+   "candidate_id": "261213142557_9efa75_c1",
+   "event": "open",
+   "reason": ""
+  },
+  {
+   "at": "2026-12-13T14:51:26+00:00",
+   "candidate_id": "261213142557_9efa75_c2",
+   "event": "kept",
+   "reason": "search_gain_held"
+  },
+  {
+   "at": "2026-12-13T14:38:38+00:00",
+   "candidate_id": "261213142557_9efa75_c2",
+   "event": "open",
+   "reason": ""
+  },
+  {
+   "at": "2026-12-13T14:51:26+00:00",
+   "candidate_id": "261213142557_9efa75_c3",
+   "event": "kept",
+   "reason": "keep_rule_held"
+  },
+  {
+   "at": "2026-12-13T14:42:31+00:00",
+   "candidate_id": "261213142557_9efa75_c3",
+   "event": "open",
+   "reason": ""
+  }
+ ],
+ "candidate_runs": [
+  {
+   "candidate_id": "261213142557_9efa75_c1",
+   "role": "baseline",
+   "run_id": "q-261213142557_9efa75-1a"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c1",
+   "role": "baseline",
+   "run_id": "q-261213142557_9efa75-1b"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c2",
+   "role": "baseline",
+   "run_id": "q-261213142557_9efa75-1a"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c2",
+   "role": "baseline",
+   "run_id": "q-261213142557_9efa75-1b"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "role": "baseline",
+   "run_id": "q-261213142557_9efa75-1a"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "role": "baseline",
+   "run_id": "q-261213142557_9efa75-1b"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "role": "candidate",
+   "run_id": "q-261213142557_9efa75-2a"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "role": "candidate",
+   "run_id": "q-261213142557_9efa75-2b"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "role": "baseline",
+   "run_id": "q-261213142557_9efa75-c3r1b1"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "role": "candidate",
+   "run_id": "q-261213142557_9efa75-c3r1c1"
+  }
+ ],
+ "candidates": [
+  {
+   "candidate_id": "261213142557_9efa75_c1",
+   "kind": "quality",
+   "n": "1",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c2",
+   "kind": "quality",
+   "n": "2",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "kind": "quality",
+   "n": "3",
+   "workflow_run_id": "261213142557_9efa75"
+  }
+ ],
+ "comparisons": [
+  {
+   "at": "2026-12-13T14:49:57+00:00",
+   "base_kind": "",
+   "base_run_id": "",
+   "base_scorecard_id": "sc-12a400763918ce66",
+   "candidate_id": "",
+   "candidate_run_id": "",
+   "candidate_scorecard_id": "sc-a6e4c11184504eb9",
+   "comparison_id": "cp-2f60ccbf2187a832",
+   "instrument": "answer"
+  },
+  {
+   "at": "2026-12-13T14:51:26+00:00",
+   "base_kind": "",
+   "base_run_id": "",
+   "base_scorecard_id": "sc-b058c52f3f1de0d7",
+   "candidate_id": "",
+   "candidate_run_id": "",
+   "candidate_scorecard_id": "sc-ae41aa7bfe83f25a",
+   "comparison_id": "cp-5a99398473be3007",
+   "instrument": "answer"
+  },
+  {
+   "at": "2026-12-13T14:29:29+00:00",
+   "base_kind": "",
+   "base_run_id": "",
+   "base_scorecard_id": "sc-08741a6c655835f5",
+   "candidate_id": "",
+   "candidate_run_id": "",
+   "candidate_scorecard_id": "sc-b23c533d3921edc4",
+   "comparison_id": "cp-602ba24c9d63c9f6",
+   "instrument": "answer"
+  },
+  {
+   "at": "2026-12-13T14:38:05+00:00",
+   "base_kind": "",
+   "base_run_id": "",
+   "base_scorecard_id": "sc-eeb6210d01eb076c",
+   "candidate_id": "",
+   "candidate_run_id": "",
+   "candidate_scorecard_id": "sc-19238bc9023f4109",
+   "comparison_id": "cp-86656a5b8e70e6b3",
+   "instrument": "search"
+  },
+  {
+   "at": "2026-12-13T14:39:00+00:00",
+   "base_kind": "",
+   "base_run_id": "",
+   "base_scorecard_id": "sc-19238bc9023f4109",
+   "candidate_id": "",
+   "candidate_run_id": "",
+   "candidate_scorecard_id": "sc-20b0ca308dc9c9dc",
+   "comparison_id": "cp-ecd25da209eb93c7",
+   "instrument": "search"
+  },
+  {
+   "at": "2026-12-13T14:49:23+00:00",
+   "base_kind": "",
+   "base_run_id": "",
+   "base_scorecard_id": "sc-9ae9796ec852c862",
+   "candidate_id": "",
+   "candidate_run_id": "",
+   "candidate_scorecard_id": "sc-3970e8924a0ad591",
+   "comparison_id": "cp-f80d33e6f369e105",
+   "instrument": "answer"
+  }
+ ],
+ "decisions": [
+  {
+   "at": "2026-12-13T14:49:57+00:00",
+   "candidate_id": "261213142557_9efa75_c3",
+   "comparison_id": "cp-2f60ccbf2187a832",
+   "decision_id": "dc-c265b4dfa9ea3627",
+   "instrument": "answer",
+   "reason": "more_runs",
+   "result": "undecided",
+   "round": "0"
+  },
+  {
+   "at": "2026-12-13T14:51:26+00:00",
+   "candidate_id": "261213142557_9efa75_c3",
+   "comparison_id": "cp-5a99398473be3007",
+   "decision_id": "dc-b2e42ecd4fc1cdd4",
+   "instrument": "answer",
+   "reason": "keep_rule_held",
+   "result": "kept",
+   "round": "1"
+  },
+  {
+   "at": "2026-12-13T14:39:00+00:00",
+   "candidate_id": "261213142557_9efa75_c2",
+   "comparison_id": "cp-ecd25da209eb93c7",
+   "decision_id": "dc-064e7074c0bac5f0",
+   "instrument": "search",
+   "reason": "search_rule_held",
+   "result": "kept",
+   "round": "1"
+  },
+  {
+   "at": "2026-12-13T14:38:05+00:00",
+   "candidate_id": "261213142557_9efa75_c1",
+   "comparison_id": "cp-86656a5b8e70e6b3",
+   "decision_id": "dc-30e3c534fba6d57e",
+   "instrument": "search",
+   "reason": "search_rule_held",
+   "result": "kept",
+   "round": "1"
+  }
+ ],
+ "from": "the stored rows of the record and the answers of the history model to the app's queries, frozen 2026-12-16 (history_freeze.py). Ids, codes, times and counts only.",
+ "measurements": [
+  {
+   "candidate_id": "",
+   "check_n": "1",
+   "instrument": "answer",
+   "kind": "quality",
+   "measurement_id": "ms-92dfd93cc00572fa",
+   "rerun": "",
+   "role": "baseline",
+   "run_id": "q-261213142557_9efa75-1a",
+   "selection": "all",
+   "side": "a",
+   "started_at": "2026-12-13T14:27:22+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "",
+   "check_n": "1",
+   "instrument": "answer",
+   "kind": "quality",
+   "measurement_id": "ms-782f2567c1d486d3",
+   "rerun": "",
+   "role": "baseline",
+   "run_id": "q-261213142557_9efa75-1b",
+   "selection": "all",
+   "side": "b",
+   "started_at": "2026-12-13T14:28:32+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "check_n": "2",
+   "instrument": "answer",
+   "kind": "quality",
+   "measurement_id": "ms-a1c6586234f7baea",
+   "rerun": "",
+   "role": "candidate",
+   "run_id": "q-261213142557_9efa75-2a",
+   "selection": "all",
+   "side": "a",
+   "started_at": "2026-12-13T14:47:07+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "check_n": "2",
+   "instrument": "answer",
+   "kind": "quality",
+   "measurement_id": "ms-afdb90d5a7639c26",
+   "rerun": "",
+   "role": "candidate",
+   "run_id": "q-261213142557_9efa75-2b",
+   "selection": "all",
+   "side": "b",
+   "started_at": "2026-12-13T14:48:27+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "check_n": "",
+   "instrument": "answer",
+   "kind": "quality",
+   "measurement_id": "ms-6a7bfed1eaecc62d",
+   "rerun": "1",
+   "role": "baseline",
+   "run_id": "q-261213142557_9efa75-c3r1b1",
+   "selection": "rerun",
+   "side": "",
+   "started_at": "2026-12-13T14:50:51+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "check_n": "",
+   "instrument": "answer",
+   "kind": "quality",
+   "measurement_id": "ms-71e10663df245e0a",
+   "rerun": "1",
+   "role": "candidate",
+   "run_id": "q-261213142557_9efa75-c3r1c1",
+   "selection": "rerun",
+   "side": "",
+   "started_at": "2026-12-13T14:49:58+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-f8f157514bdafc5b",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261213142557_9efa75-base1",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-13T14:30:22+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c1",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-f703b825473b5ba5",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261213142557_9efa75-c1",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-13T14:38:05+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c2",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-7b83b08c258d4776",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261213142557_9efa75-c2",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-13T14:39:00+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-6ccaae228a779614",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261213142557_9efa75-c3",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-13T14:44:08+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-45495333ddec7754",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261213142557_9efa75-c3-2",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-13T14:46:22+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-b43ba5a0e9e78544",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261213142557_9efa75-c3-3",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-13T14:46:40+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-bd1443736c3298f3",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261213142557_9efa75-c3-4",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-13T14:47:07+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-bf644b38d94bd7eb",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261213142557_9efa75-emb-base-lexical",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-15T05:13:57+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-567908e01b204583",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261213142557_9efa75-emb-base-semantic",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-15T05:13:57+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-5b69353375266cd1",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261213142557_9efa75-emb-end-lexical",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-15T05:14:06+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-16e49d779645b9a7",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261213142557_9efa75-emb-end-semantic",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-15T05:14:09+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-b87b655d7dc5f5bd",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261213142557_9efa75-tr-base-lx",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-15T16:07:10+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-1f321d5b9840acb0",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261213142557_9efa75-tr-base-sm",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-15T16:07:14+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-fcc822833055e467",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261213142557_9efa75-tr-base-smm",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-15T16:07:22+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-579e5da716967de7",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261213142557_9efa75-tr-end-lx",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-15T16:07:23+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-ff379f7a0ec4bc70",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261213142557_9efa75-tr-end-sm",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-15T16:07:27+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "",
+   "check_n": "",
+   "instrument": "search",
+   "kind": "quality",
+   "measurement_id": "ms-9aab210aac1ad249",
+   "rerun": "",
+   "role": "",
+   "run_id": "s-261213142557_9efa75-tr-end-smm",
+   "selection": "",
+   "side": "",
+   "started_at": "2026-12-15T16:07:36+00:00",
+   "status": "complete",
+   "workflow_run_id": "261213142557_9efa75"
+  }
+ ],
+ "model_candidates": {
+  "261213142557_9efa75_c1": {
+   "base_right_every": 13,
+   "baseline_basis": null,
+   "cand_right_every": null,
+   "confirm_run_id": null,
+   "effect_after": null,
+   "effect_before": 13,
+   "effect_from": null,
+   "effect_kind": null,
+   "kind": "quality",
+   "out_of": 15,
+   "side_baseline_run_id": null
+  },
+  "261213142557_9efa75_c2": {
+   "base_right_every": 13,
+   "baseline_basis": null,
+   "cand_right_every": null,
+   "confirm_run_id": null,
+   "effect_after": null,
+   "effect_before": 13,
+   "effect_from": null,
+   "effect_kind": null,
+   "kind": "quality",
+   "out_of": 15,
+   "side_baseline_run_id": null
+  },
+  "261213142557_9efa75_c3": {
+   "base_right_every": 13,
+   "baseline_basis": null,
+   "cand_right_every": 15,
+   "confirm_run_id": null,
+   "effect_after": 15,
+   "effect_before": 13,
+   "effect_from": "candidate",
+   "effect_kind": "measured",
+   "kind": "quality",
+   "out_of": 15,
+   "side_baseline_run_id": null
+  }
+ },
+ "model_checks": [
+  {
+   "answers": 15,
+   "candidate_id": null,
+   "check_key": "261213142557_9efa75|1",
+   "check_n": 1,
+   "no_reading": 0,
+   "right_every": 13,
+   "right_no_try": 2,
+   "right_some": 0,
+   "try_run_ids": "q-261213142557_9efa75-1a,q-261213142557_9efa75-1b"
+  },
+  {
+   "answers": 15,
+   "candidate_id": "261213142557_9efa75_c3",
+   "check_key": "261213142557_9efa75|2",
+   "check_n": 2,
+   "no_reading": 0,
+   "right_every": 15,
+   "right_no_try": 0,
+   "right_some": 0,
+   "try_run_ids": "q-261213142557_9efa75-2a,q-261213142557_9efa75-2b"
+  }
+ ],
+ "model_edits": [
+  {
+   "candidate_id": "261213142557_9efa75_c1",
+   "target": "storefront",
+   "undoes": ""
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c2",
+   "target": "storefront",
+   "undoes": ""
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "target": "storefront",
+   "undoes": ""
+  }
+ ],
+ "model_kept_changes": [
+  {
+   "candidate_id": "261213142557_9efa75_c1",
+   "change_n": 1,
+   "kept_at": "2026-12-13T14:51:26.000Z",
+   "kind": "quality",
+   "tried_at": "2026-12-13T14:32:36.000Z"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c2",
+   "change_n": 2,
+   "kept_at": "2026-12-13T14:51:26.000Z",
+   "kind": "quality",
+   "tried_at": "2026-12-13T14:38:38.000Z"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "change_n": 3,
+   "kept_at": "2026-12-13T14:51:26.000Z",
+   "kind": "quality",
+   "tried_at": "2026-12-13T14:42:31.000Z"
+  }
+ ],
+ "model_latency": [],
+ "model_named_measurements": [
+  "q-261213142557_9efa75-1a",
+  "q-261213142557_9efa75-1b",
+  "q-261213142557_9efa75-2a",
+  "q-261213142557_9efa75-2b",
+  "q-261213142557_9efa75-c3r1b1",
+  "q-261213142557_9efa75-c3r1c1"
+ ],
+ "model_search_checks": [
+  {
+   "answer_checked": false,
+   "candidate_id": null,
+   "compared": false,
+   "in_use": true,
+   "is_current": false,
+   "last_event": null,
+   "replaced": true,
+   "result": null,
+   "run_id": "s-261213142557_9efa75-base1",
+   "scorecard_id": "sc-eeb6210d01eb076c",
+   "started_at": "2026-12-13T14:30:22.000Z",
+   "state": "base"
+  },
+  {
+   "answer_checked": true,
+   "candidate_id": "261213142557_9efa75_c1",
+   "compared": true,
+   "in_use": true,
+   "is_current": false,
+   "last_event": "kept",
+   "replaced": false,
+   "result": "kept",
+   "run_id": "s-261213142557_9efa75-c1",
+   "scorecard_id": "sc-19238bc9023f4109",
+   "started_at": "2026-12-13T14:38:05.000Z",
+   "state": "answer_checked"
+  },
+  {
+   "answer_checked": true,
+   "candidate_id": "261213142557_9efa75_c2",
+   "compared": true,
+   "in_use": true,
+   "is_current": false,
+   "last_event": "kept",
+   "replaced": false,
+   "result": "kept",
+   "run_id": "s-261213142557_9efa75-c2",
+   "scorecard_id": "sc-20b0ca308dc9c9dc",
+   "started_at": "2026-12-13T14:39:00.000Z",
+   "state": "answer_checked"
+  },
+  {
+   "answer_checked": true,
+   "candidate_id": "261213142557_9efa75_c3",
+   "compared": false,
+   "in_use": true,
+   "is_current": false,
+   "last_event": "kept",
+   "replaced": true,
+   "result": null,
+   "run_id": "s-261213142557_9efa75-c3",
+   "scorecard_id": "sc-98c13e933aae87d9",
+   "started_at": "2026-12-13T14:44:08.000Z",
+   "state": "before_answers"
+  },
+  {
+   "answer_checked": true,
+   "candidate_id": "261213142557_9efa75_c3",
+   "compared": false,
+   "in_use": true,
+   "is_current": false,
+   "last_event": "kept",
+   "replaced": true,
+   "result": null,
+   "run_id": "s-261213142557_9efa75-c3-2",
+   "scorecard_id": "sc-1bed8ab513d6ea5c",
+   "started_at": "2026-12-13T14:46:22.000Z",
+   "state": "before_answers"
+  },
+  {
+   "answer_checked": true,
+   "candidate_id": "261213142557_9efa75_c3",
+   "compared": false,
+   "in_use": true,
+   "is_current": false,
+   "last_event": "kept",
+   "replaced": true,
+   "result": null,
+   "run_id": "s-261213142557_9efa75-c3-3",
+   "scorecard_id": "sc-9c9fe8e9ce40bd5d",
+   "started_at": "2026-12-13T14:46:40.000Z",
+   "state": "before_answers"
+  },
+  {
+   "answer_checked": true,
+   "candidate_id": "261213142557_9efa75_c3",
+   "compared": false,
+   "in_use": true,
+   "is_current": false,
+   "last_event": "kept",
+   "replaced": false,
+   "result": null,
+   "run_id": "s-261213142557_9efa75-c3-4",
+   "scorecard_id": "sc-b84396d21081c106",
+   "started_at": "2026-12-13T14:47:07.000Z",
+   "state": "before_answers"
+  },
+  {
+   "answer_checked": false,
+   "candidate_id": null,
+   "compared": false,
+   "in_use": true,
+   "is_current": false,
+   "last_event": null,
+   "replaced": true,
+   "result": null,
+   "run_id": "s-261213142557_9efa75-emb-base-lexical",
+   "scorecard_id": "sc-1629b3d9748579ef",
+   "started_at": "2026-12-15T05:13:57.000Z",
+   "state": "base"
+  },
+  {
+   "answer_checked": false,
+   "candidate_id": null,
+   "compared": false,
+   "in_use": true,
+   "is_current": false,
+   "last_event": null,
+   "replaced": true,
+   "result": null,
+   "run_id": "s-261213142557_9efa75-emb-base-semantic",
+   "scorecard_id": "sc-addb225c67f057dd",
+   "started_at": "2026-12-15T05:13:57.000Z",
+   "state": "base"
+  },
+  {
+   "answer_checked": false,
+   "candidate_id": null,
+   "compared": false,
+   "in_use": true,
+   "is_current": false,
+   "last_event": null,
+   "replaced": true,
+   "result": null,
+   "run_id": "s-261213142557_9efa75-emb-end-lexical",
+   "scorecard_id": "sc-b1583418cebe78b0",
+   "started_at": "2026-12-15T05:14:06.000Z",
+   "state": "base"
+  },
+  {
+   "answer_checked": false,
+   "candidate_id": null,
+   "compared": false,
+   "in_use": true,
+   "is_current": false,
+   "last_event": null,
+   "replaced": true,
+   "result": null,
+   "run_id": "s-261213142557_9efa75-emb-end-semantic",
+   "scorecard_id": "sc-d8e5e0cc962d13ca",
+   "started_at": "2026-12-15T05:14:09.000Z",
+   "state": "base"
+  },
+  {
+   "answer_checked": false,
+   "candidate_id": null,
+   "compared": false,
+   "in_use": true,
+   "is_current": false,
+   "last_event": null,
+   "replaced": true,
+   "result": null,
+   "run_id": "s-261213142557_9efa75-tr-base-lx",
+   "scorecard_id": "sc-a674539fadff584d",
+   "started_at": "2026-12-15T16:07:10.000Z",
+   "state": "base"
+  },
+  {
+   "answer_checked": false,
+   "candidate_id": null,
+   "compared": false,
+   "in_use": true,
+   "is_current": false,
+   "last_event": null,
+   "replaced": true,
+   "result": null,
+   "run_id": "s-261213142557_9efa75-tr-base-sm",
+   "scorecard_id": "sc-977cf3124b5dea4d",
+   "started_at": "2026-12-15T16:07:14.000Z",
+   "state": "base"
+  },
+  {
+   "answer_checked": false,
+   "candidate_id": null,
+   "compared": false,
+   "in_use": true,
+   "is_current": false,
+   "last_event": null,
+   "replaced": true,
+   "result": null,
+   "run_id": "s-261213142557_9efa75-tr-base-smm",
+   "scorecard_id": "sc-f50f127f6ac2a818",
+   "started_at": "2026-12-15T16:07:22.000Z",
+   "state": "base"
+  },
+  {
+   "answer_checked": false,
+   "candidate_id": null,
+   "compared": false,
+   "in_use": true,
+   "is_current": false,
+   "last_event": null,
+   "replaced": true,
+   "result": null,
+   "run_id": "s-261213142557_9efa75-tr-end-lx",
+   "scorecard_id": "sc-7714ff529246395b",
+   "started_at": "2026-12-15T16:07:23.000Z",
+   "state": "base"
+  },
+  {
+   "answer_checked": false,
+   "candidate_id": null,
+   "compared": false,
+   "in_use": true,
+   "is_current": false,
+   "last_event": null,
+   "replaced": true,
+   "result": null,
+   "run_id": "s-261213142557_9efa75-tr-end-sm",
+   "scorecard_id": "sc-9c3db4748e0e333b",
+   "started_at": "2026-12-15T16:07:27.000Z",
+   "state": "base"
+  },
+  {
+   "answer_checked": false,
+   "candidate_id": null,
+   "compared": true,
+   "in_use": true,
+   "is_current": true,
+   "last_event": null,
+   "replaced": false,
+   "result": null,
+   "run_id": "s-261213142557_9efa75-tr-end-smm",
+   "scorecard_id": "sc-84988e78bb3811d2",
+   "started_at": "2026-12-15T16:07:36.000Z",
+   "state": "base"
+  }
+ ],
+ "model_status": {
+  "261213142557_9efa75_c1": "kept",
+  "261213142557_9efa75_c2": "kept",
+  "261213142557_9efa75_c3": "kept"
+ },
+ "model_step_status": {
+  "261213142557_9efa75|1": "done",
+  "261213142557_9efa75|13": "done",
+  "261213142557_9efa75|14": "done",
+  "261213142557_9efa75|15": "done",
+  "261213142557_9efa75|16": "done",
+  "261213142557_9efa75|2": "done",
+  "261213142557_9efa75|3": "done",
+  "261213142557_9efa75|4": "done",
+  "261213142557_9efa75|8": "done"
+ },
+ "model_undone_by": {
+  "261213142557_9efa75_c1": null,
+  "261213142557_9efa75_c2": null,
+  "261213142557_9efa75_c3": null
+ },
+ "record": "storefront-paidrun8",
+ "replays": {},
+ "search_scorecards": {
+  "s-261213142557_9efa75-base1": "sc-eeb6210d01eb076c",
+  "s-261213142557_9efa75-c1": "sc-19238bc9023f4109",
+  "s-261213142557_9efa75-c2": "sc-20b0ca308dc9c9dc",
+  "s-261213142557_9efa75-c3": "sc-98c13e933aae87d9",
+  "s-261213142557_9efa75-c3-2": "sc-1bed8ab513d6ea5c",
+  "s-261213142557_9efa75-c3-3": "sc-9c9fe8e9ce40bd5d",
+  "s-261213142557_9efa75-c3-4": "sc-b84396d21081c106",
+  "s-261213142557_9efa75-emb-base-lexical": "sc-1629b3d9748579ef",
+  "s-261213142557_9efa75-emb-base-semantic": "sc-addb225c67f057dd",
+  "s-261213142557_9efa75-emb-end-lexical": "sc-b1583418cebe78b0",
+  "s-261213142557_9efa75-emb-end-semantic": "sc-d8e5e0cc962d13ca",
+  "s-261213142557_9efa75-tr-base-lx": "sc-a674539fadff584d",
+  "s-261213142557_9efa75-tr-base-sm": "sc-977cf3124b5dea4d",
+  "s-261213142557_9efa75-tr-base-smm": "sc-f50f127f6ac2a818",
+  "s-261213142557_9efa75-tr-end-lx": "sc-7714ff529246395b",
+  "s-261213142557_9efa75-tr-end-sm": "sc-9c3db4748e0e333b",
+  "s-261213142557_9efa75-tr-end-smm": "sc-84988e78bb3811d2"
+ },
+ "steps": [
+  {
+   "at": "2026-12-13T14:47:07+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Candidate 3, run a of check 2",
+   "reason": "",
+   "run_id": "q-261213142557_9efa75-2a",
+   "seq": "13",
+   "status": "",
+   "task": "improve-quality",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:48:16+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Candidate 3, run a of check 2",
+   "reason": "",
+   "run_id": "q-261213142557_9efa75-2a",
+   "seq": "13",
+   "status": "done",
+   "task": "improve-quality",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:48:26+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Candidate 3, run b of check 2",
+   "reason": "",
+   "run_id": "q-261213142557_9efa75-2b",
+   "seq": "14",
+   "status": "",
+   "task": "improve-quality",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:49:15+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Candidate 3, run b of check 2",
+   "reason": "",
+   "run_id": "q-261213142557_9efa75-2b",
+   "seq": "14",
+   "status": "done",
+   "task": "improve-quality",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:49:58+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Rerun 1 of 1 for candidate 3, round 1, on the candidate",
+   "reason": "",
+   "run_id": "q-261213142557_9efa75-c3r1c1",
+   "seq": "15",
+   "status": "",
+   "task": "improve-quality",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:50:40+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Rerun 1 of 1 for candidate 3, round 1, on the candidate",
+   "reason": "",
+   "run_id": "q-261213142557_9efa75-c3r1c1",
+   "seq": "15",
+   "status": "done",
+   "task": "improve-quality",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:50:41+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Rerun 1 of 1 for candidate 3, round 1, on its base",
+   "reason": "",
+   "run_id": "q-261213142557_9efa75-c3r1b1",
+   "seq": "16",
+   "status": "",
+   "task": "improve-quality",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:51:12+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Rerun 1 of 1 for candidate 3, round 1, on its base",
+   "reason": "",
+   "run_id": "q-261213142557_9efa75-c3r1b1",
+   "seq": "16",
+   "status": "done",
+   "task": "improve-quality",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:25:57+00:00",
+   "command": "false",
+   "event": "started",
+   "label": "Improve quality",
+   "reason": "",
+   "run_id": "",
+   "seq": "1",
+   "status": "",
+   "task": "improve-quality",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:52:49+00:00",
+   "command": "false",
+   "event": "ended",
+   "label": "Improve quality",
+   "reason": "",
+   "run_id": "",
+   "seq": "1",
+   "status": "done",
+   "task": "improve-quality",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:26:06+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Run read_model.py",
+   "reason": "",
+   "run_id": "",
+   "seq": "2",
+   "status": "",
+   "task": "improve-quality",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:26:45+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Run read_model.py",
+   "reason": "",
+   "run_id": "",
+   "seq": "2",
+   "status": "done",
+   "task": "improve-quality",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:27:22+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Baseline, run a of check 1",
+   "reason": "",
+   "run_id": "q-261213142557_9efa75-1a",
+   "seq": "3",
+   "status": "",
+   "task": "improve-quality",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Baseline, run a of check 1",
+   "reason": "",
+   "run_id": "q-261213142557_9efa75-1a",
+   "seq": "3",
+   "status": "done",
+   "task": "improve-quality",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:31+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Baseline, run b of check 1",
+   "reason": "",
+   "run_id": "q-261213142557_9efa75-1b",
+   "seq": "4",
+   "status": "",
+   "task": "improve-quality",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:29:23+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Baseline, run b of check 1",
+   "reason": "",
+   "run_id": "q-261213142557_9efa75-1b",
+   "seq": "4",
+   "status": "done",
+   "task": "improve-quality",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:39:44+00:00",
+   "command": "true",
+   "event": "started",
+   "label": "Diagnose the failures",
+   "reason": "",
+   "run_id": "q-261213142557_9efa75-1a",
+   "seq": "8",
+   "status": "",
+   "task": "improve-quality",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:40:37+00:00",
+   "command": "true",
+   "event": "ended",
+   "label": "Diagnose the failures",
+   "reason": "",
+   "run_id": "q-261213142557_9efa75-1a",
+   "seq": "8",
+   "status": "done",
+   "task": "improve-quality",
+   "workflow_run_id": "261213142557_9efa75"
+  }
+ ],
+ "target": "storefront",
+ "tries": {
+  "q-261213142557_9efa75-1a": {
+   "storefront-tour-avg-discount": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-avg-price-paid": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-best-customers": [
+    "followed_policy",
+    "pass"
+   ],
+   "storefront-tour-customer-count-basis": [
+    "wrong",
+    "fail"
+   ],
+   "storefront-tour-net-sales-2025": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-orders-per-customer": [
+    "right_other_route",
+    "pass"
+   ],
+   "storefront-tour-peak-month-2025": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-signup-cohort-2025": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-summer-sales-2025": [
+    "wrong",
+    "fail"
+   ],
+   "storefront-tour-top-category": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-top-customer-spend": [
+    "right_other_route",
+    "pass"
+   ],
+   "storefront-tour-top-label-items": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-top-margin-brand": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-top-region": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-transactions-2025": [
+    "right",
+    "pass"
+   ]
+  },
+  "q-261213142557_9efa75-1b": {
+   "storefront-tour-avg-discount": [
+    "right_other_route",
+    "pass"
+   ],
+   "storefront-tour-avg-price-paid": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-best-customers": [
+    "followed_policy",
+    "pass"
+   ],
+   "storefront-tour-customer-count-basis": [
+    "wrong",
+    "fail"
+   ],
+   "storefront-tour-net-sales-2025": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-orders-per-customer": [
+    "right_other_route",
+    "pass"
+   ],
+   "storefront-tour-peak-month-2025": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-signup-cohort-2025": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-summer-sales-2025": [
+    "wrong",
+    "fail"
+   ],
+   "storefront-tour-top-category": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-top-customer-spend": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-top-label-items": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-top-margin-brand": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-top-region": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-transactions-2025": [
+    "right",
+    "pass"
+   ]
+  },
+  "q-261213142557_9efa75-2a": {
+   "storefront-tour-avg-discount": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-avg-price-paid": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-best-customers": [
+    "followed_policy",
+    "pass"
+   ],
+   "storefront-tour-customer-count-basis": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-net-sales-2025": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-orders-per-customer": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-peak-month-2025": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-signup-cohort-2025": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-summer-sales-2025": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-top-category": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-top-customer-spend": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-top-label-items": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-top-margin-brand": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-top-region": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-transactions-2025": [
+    "right",
+    "pass"
+   ]
+  },
+  "q-261213142557_9efa75-2b": {
+   "storefront-tour-avg-discount": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-avg-price-paid": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-best-customers": [
+    "followed_policy",
+    "pass"
+   ],
+   "storefront-tour-customer-count-basis": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-net-sales-2025": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-orders-per-customer": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-peak-month-2025": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-signup-cohort-2025": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-summer-sales-2025": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-top-category": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-top-customer-spend": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-top-label-items": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-top-margin-brand": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-top-region": [
+    "right",
+    "pass"
+   ],
+   "storefront-tour-transactions-2025": [
+    "right",
+    "pass"
+   ]
+  },
+  "q-261213142557_9efa75-c3r1b1": {
+   "storefront-tour-customer-count-basis": [
+    "wrong",
+    "fail"
+   ],
+   "storefront-tour-summer-sales-2025": [
+    "wrong",
+    "fail"
+   ]
+  },
+  "q-261213142557_9efa75-c3r1c1": {
+   "storefront-tour-customer-count-basis": [
+    "right_other_route",
+    "pass"
+   ],
+   "storefront-tour-summer-sales-2025": [
+    "",
+    "unsure"
+   ]
+  }
+ }
+}

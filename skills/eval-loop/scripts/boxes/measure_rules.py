@@ -25,6 +25,7 @@ It never reads a golden and never says right or wrong.
 """
 from __future__ import annotations
 
+import datetime
 import math
 import re
 
@@ -938,3 +939,50 @@ def voided_measurements(void_rows: Iterable[dict[str, Any]]) -> set[str]:
     """The run ids of the measurements a person voided (`R void --run`, one stored row each). A voided
     measurement is no run of its check or round, and no number counts it."""
     return {r["run_id"] for r in void_rows if r.get("run_id")}
+
+
+# ---- Whose measurement it is ----
+# A measurement the workflow named (R's run label) while the run was going is the run's. One box.py made
+# alone is named by its Measurement's id. One stored under a run's name after the run's last step ended
+# was added to the record by a person or a script. Neither of those is a try of a run's check, the
+# check the run stands on, or a number of the run.
+MADE_BY_VERSION = 1
+MADE_BY = ("run", "box", "after_run")
+# The instrument each loop's own number is read from; '' is a row written before the column existed.
+LOOP_INSTRUMENT = {"quality": ("answer", ""), "latency": ("replay", "")}
+
+
+def made_by(run_id: str, measurement_id: str | None, started_at: str | None = None,
+            run_ended_at: str | None = None) -> str:
+    """Who made a stored measurement row (MADE_BY): `box` when its name is
+    its Measurement's id; `after_run` when it started after its workflow
+    run's last step ended (`run_ended_at`, loop_rules.run_ended_at); else
+    `run`. The two times are compared as instants."""
+    if (measurement_id or "") == run_id:
+        return "box"
+    if started_at and run_ended_at and instant(started_at) > instant(run_ended_at):
+        return "after_run"
+    return "run"
+
+
+def instant(at: str) -> datetime.datetime:
+    """A stored time as an instant; one with no zone is UTC."""
+    d = datetime.datetime.fromisoformat(str(at).replace("Z", "+00:00"))
+    return d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)
+
+
+def loop_measurement(kind: str | None, instrument: str | None, run_id: str, measurement_id: str | None) -> bool:
+    """Is this row one of a loop's own numbers: not a box's, and of its loop's
+    full instrument (an answer run for quality, a replay for latency)? A
+    search check and a simulation are measurements of another kind."""
+    return made_by(run_id, measurement_id) != "box" and (instrument or "") in LOOP_INSTRUMENT.get(kind or "", ())
+
+
+USABLE_REPLAY_VERSION = 1
+
+
+def usable_replay(kind: str | None, status: str | None, p50_ms: float | None, voided: bool) -> bool:
+    """A replay that measured something: it ran to its end (`complete`, with
+    too many failed queries included), it has a typical time, and nobody
+    voided it."""
+    return kind == "latency" and status == "complete" and p50_ms is not None and not voided
