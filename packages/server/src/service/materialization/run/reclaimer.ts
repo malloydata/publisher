@@ -3071,7 +3071,8 @@ export class Reclaimer {
          // once nothing binds them. They are marked superseded on it, so
          // the run is a cleanup record only: an unarchived version neither
          // serves nor extends them (newestServingEntries,
-         // newestIncrementalEntries) and serves live until a build.
+         // newestIncrementalEntries): until a build, its stored sources
+         // follow their fallback and its extracts are refused unbuilt.
          const vetoed = keepVetoed
             ? skipped.filter((e) =>
                  kept.boundOnly.has(leafReferenceKey(e.physicalTableName)),

@@ -176,7 +176,7 @@ describe("a version reclaim a binding vetoes", () => {
       expect(runs.has("r1")).toBe(false);
    });
 
-   it("marks a kept table superseded, so an unarchived version serves live instead of binding it", async () => {
+   it("marks a kept table superseded, so an unarchived version does not bind it", async () => {
       const runs = await twoGenerations();
       const state = { bound: [`${BOUND}__g1`], locks: [] as string[] };
       const reclaimer = harness(runs, state);
