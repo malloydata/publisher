@@ -965,21 +965,30 @@ describe("DuckDB instance death", () => {
          const handle = handleOf(sibling);
          let end!: (error: Error) => void;
          const running = new Promise<never>((_, reject) => (end = reject));
+         // Resolved once the reader has taken the first row and pulled again.
+         let midRead!: () => void;
+         const pastFirstRow = new Promise<void>(
+            (resolve) => (midRead = resolve),
+         );
          handle.stream = async () => ({
             async *yieldRowObjectJson() {
                yield [{ a: 1 }];
+               midRead();
                await running;
             },
          });
          handle.interrupt = () =>
             end(new Error("INTERRUPT Error: Interrupted!"));
          const rows: unknown[] = [];
+         let took!: () => void;
+         const tookFirstRow = new Promise<void>((resolve) => (took = resolve));
          const reading = (async () => {
             for await (const row of sibling.runSQLStream("SELECT 1")) {
                rows.push(row);
+               took();
             }
          })().catch((error: unknown) => error);
-         await settle();
+         await Promise.all([pastFirstRow, tookFirstRow]);
          // Mid-read: the first row is out and the stream is still open.
          expect(rows).toEqual([{ a: 1 }]);
 
@@ -1006,13 +1015,18 @@ describe("DuckDB instance death", () => {
          // A stream in flight until the test settles it.
          let fail!: (error: Error) => void;
          const gate = new Promise<never>((_, reject) => (fail = reject));
-         handleOf(streaming).stream = () => gate;
+         let reached!: () => void;
+         const inFlight = new Promise<void>((resolve) => (reached = resolve));
+         handleOf(streaming).stream = () => {
+            reached();
+            return gate;
+         };
          const reading = (async () => {
             for await (const row of streaming.runSQLStream("SELECT 1")) {
                void row;
             }
          })().catch((error: unknown) => error);
-         await settle();
+         await inFlight;
 
          // The death closes the streaming wrapper, which nulls its handle while the stream is in flight.
          await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
@@ -1197,14 +1211,19 @@ describe("DuckDB instance death", () => {
          const activeDB = activeDBOf(streaming);
          let fail!: (error: Error) => void;
          const gate = new Promise<never>((_, reject) => (fail = reject));
-         handleOf(streaming).stream = () => gate;
+         let reached!: () => void;
+         const inFlight = new Promise<void>((resolve) => (reached = resolve));
+         handleOf(streaming).stream = () => {
+            reached();
+            return gate;
+         };
          const handle = handleOf(streaming);
          const reading = (async () => {
             for await (const row of streaming.runSQLStream("SELECT 1")) {
                void row;
             }
          })().catch((error: unknown) => error);
-         await settle();
+         await inFlight;
          // A generation release closes the wrapper under the stream.
          await streaming.close();
          expect(isDeadDuckDBInstance(activeDB)).toBe(false);
@@ -2989,9 +3008,13 @@ describe("a death returns the streams its holders left paused", () => {
          const activeDB = activeDBOf(holder);
          let release!: () => void;
          const gate = new Promise<void>((resolve) => (release = resolve));
+         // Resolved once the second pull is in the native read.
+         let reading!: () => void;
+         const pulling = new Promise<void>((resolve) => (reading = resolve));
          handleOf(holder).stream = async () => ({
             async *yieldRowObjectJson() {
                yield [{ a: 1 }];
+               reading();
                await gate;
                yield [{ a: 2 }];
             },
@@ -2999,7 +3022,7 @@ describe("a death returns the streams its holders left paused", () => {
          const stream = holder.runSQLStream("SELECT 1")[Symbol.asyncIterator]();
          await stream.next();
          const pull = stream.next();
-         await settle();
+         await pulling;
 
          await killFrom(dir);
          release();
