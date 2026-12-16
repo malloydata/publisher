@@ -709,6 +709,10 @@ describe("compatible: a type spelled another way by another release", () => {
       expect(
          holds('STRUCT("DOUBLE" INTEGER)', "STRUCT(DOUBLE INTEGER)"),
       ).toEqual({ ok: true });
+      // A word inside a multi-word quoted name is never folded either.
+      expect(
+         holds('STRUCT("a INT" INTEGER)', 'STRUCT("a INTEGER" INTEGER)'),
+      ).toEqual({ ok: false, code: "column_retyped", columns: ["c"] });
    });
 
    it("still reports a change of type family as retyped", () => {
