@@ -13610,7 +13610,7 @@ components:
             fatal error. `/health/liveness` answers 503, so the server
             restarts; retry after that.
 
-            ADMISSION_REFUSED, on a 503 with `Retry-After: 5`, means this
+            ADMISSION_REFUSED, on a 503 with a `Retry-After` from 5 to 10, means this
             server has no room for the request now: its memory limit, its
             query concurrency or dry-run slots, its live-reload connections,
             or the package-load memory governor. The request is fine; retry
@@ -16119,17 +16119,19 @@ components:
         (a release before this one dropped such keys), and a key a host drops
         is lost to the next run.
 
-        A returned entry is validated at create time: one naming a table the
-        run does not instruct, or whose `sourceEntityId` is no longer the
-        source's, is a 400, as are duplicate entries for one table. An entry
-        whose own shape is malformed (not an object, a required field missing,
-        empty or not a string, an unknown `strategy`, `mergeKeys` not an array
-        of strings, an unusable `physicalTableName`) is not a 400: it is
-        dropped with a logged warning before those checks, and its source
-        seeds (rebuilds in full) under the
-        reason `ledger_entry_malformed`, so one corrupted entry cannot wedge
-        every build of the package. After a publish or rollback that changes
-        the source, delete the entry (the source seeds) or set `reseed`.
+        A returned entry is checked at create time. Duplicate entries for one
+        table are a 400. An entry whose own shape is malformed (not an
+        object, a required field missing, empty or not a string, an unknown
+        `strategy`, `mergeKeys` not an array of strings, an unusable
+        `physicalTableName`) is dropped with a logged warning, and its source
+        seeds (rebuilds in full) under the reason `ledger_entry_malformed`. A
+        stale entry is dropped with a logged warning too, never a 400: one
+        naming a table the run does not instruct, or a source that does not
+        declare `refresh="incremental"`, is ignored, and one whose
+        `sourceEntityId` is no longer the source's (routine after a publish
+        or rollback that changes the source) makes that source seed under
+        `lineage_changed`. So one corrupted or stale entry cannot wedge every
+        build of the package.
       additionalProperties: true
       required:
         [

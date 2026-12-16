@@ -141,9 +141,9 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
 - **503 with `reason: STORE_UNRECOVERABLE` and `Retry-After: 30`:** the server's own database (`publisher.db`)
   could not be reopened after a fatal error. `/health/liveness` answers `503`, so a supervised server restarts;
   retry after that.
-- **503 with `reason: ADMISSION_REFUSED` and `Retry-After: 5`:** this server has no room for the request now:
+- **503 with `reason: ADMISSION_REFUSED` and a `Retry-After` from 5 to 10 seconds:** this server has no room for the request now:
   its memory limit or its query concurrency or dry-run slots. The request is fine; retry it later, here or on
-  another server. Every 503 carries a `reason`,
+  another server. Every 503 carries a `reason`, the drain's below included,
   except `/health/readiness`, a Kubernetes probe: it answers `503 {"status":"DOWN"}` (with `loadErrors` under
   `?strict=true`) and no `reason`, and keeps that shape. `/health/liveness` names its `reason`.
 - **503 with `reason: CONNECTION_POOL_EXHAUSTED` and `Retry-After: 5`:** every session this server may open to
@@ -154,6 +154,13 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   database itself out of room (too many connections, out of memory, starting up or shutting down, a statement
   timeout) or lost its session. The message names the connection. Another server meets the same database, so
   wait and retry.
+- **503 with `reason: SERVER_DRAINING` and no `Retry-After`:** this server received SIGTERM and its drain
+  window has passed, so it answers only `/health*` and `/metrics` until it exits. The request is fine; send it to
+  another replica. Before 0.26.0 this body carried no `reason`.
+- **429 with `reason: RATE_LIMITED`:** this client passed the opt-in per-client rate limit (the `rateLimit`
+  setting). The `RateLimit` header's `reset` parameter is the seconds until this client's one-minute window
+  ends; `RateLimit-Policy` is the limit and the window. `/health*`, `/metrics` and `/api/v0/status` are never
+  limited. Before 0.26.0 this body carried no `reason`.
 - **504 with `reason: PACKAGE_LOAD_TIMEOUT`:** a package load (a publish, a dry run, a reload) did not finish
   within `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS`, or its compile ran past twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS`.
   It was cancelled (its git clone or S3 request, its worker job, its Postgres statements; a GCS download is
@@ -236,7 +243,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `DUCKDB_STREAM_STALLED`           | 503                | A DuckDB stream returned no rows for `duckdb.streamStallTimeoutMs`, so its statement was interrupted; the connection serves the next one. `Retry-After: 5`; retry, and if it repeats ask the operator to raise the bound. |
 | `CONNECTION_UNRECOVERABLE`        | 503                | This server does not reopen the connection until it restarts. No `Retry-After`; another replica can answer. |
 | `STORE_UNRECOVERABLE`             | 503                | This server's own database (`publisher.db`) cannot be reopened. `Retry-After: 30`. |
-| `ADMISSION_REFUSED`               | 503                | This server has no room for the request now. `Retry-After: 5`; retry here or elsewhere. |
+| `ADMISSION_REFUSED`               | 503                | This server has no room for the request now. `Retry-After` from 5 to 10 (jittered from 0.26.0); retry here or elsewhere. |
 | `CONNECTION_POOL_EXHAUSTED`       | 503                | Every session this server may open to one connection's database was busy for the whole wait; the message names the connection. `Retry-After: 5`. |
 | `DATABASE_BUSY`                   | 503                | A package load's schema read found one connection's database out of room, or lost its session; the message names the connection. `Retry-After: 5`. |
 | `PACKAGE_LOAD_TIMEOUT`            | 504                | A package load ran past `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS` (or its compile past twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS`) and was cancelled, nothing committed; the message names the phase and the setting. No `Retry-After`. |

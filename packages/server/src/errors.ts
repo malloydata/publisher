@@ -144,6 +144,13 @@ export type ErrorReason =
    // (its memory limit, its concurrency or dry-run slots); the request itself
    // is fine, so retry it later or elsewhere.
    | "ADMISSION_REFUSED"
+   // 503, no Retry-After: this server finished draining for shutdown and
+   // answers nothing but its probes and metrics; send the request to another
+   // replica. Written by the drain guard (health.ts), not ERROR_TABLE.
+   | "SERVER_DRAINING"
+   // 429: this client passed the opt-in per-client rate limit
+   // (`rateLimit`). Written by the limiter (rate_limit.ts), not ERROR_TABLE.
+   | "RATE_LIMITED"
    // 503 (with Retry-After): every database session one connection may open
    // from this server was busy for the whole wait. Scoped to that connection,
    // which the message names: the server's other connections have room.
@@ -4036,13 +4043,22 @@ export const BACK_PRESSURE_SUGGESTIONS: readonly string[] = [
    "If this persists, raise the limit or scale up the pod.",
 ];
 
-/** Seconds an `ADMISSION_REFUSED` 503 asks a caller to wait, sent as Retry-After. */
+/** Seconds a busy database's 503 asks a caller to wait, sent as Retry-After. */
 const ADMISSION_RETRY_AFTER = { "Retry-After": "5" } as const;
+
+/**
+ * The Retry-After an `ADMISSION_REFUSED` 503 sends, in whole seconds: from
+ * 5 to 10, uniformly. One back-pressure episode refuses every caller at
+ * once, so a fixed wait would bring them all back in the same second.
+ */
+export function admissionRetryAfterSeconds(): number {
+   return 5 + Math.floor(Math.random() * 6);
+}
 
 const BACK_PRESSURE = {
    status: 503,
    reason: "ADMISSION_REFUSED",
-   headers: () => ADMISSION_RETRY_AFTER,
+   headers: () => ({ "Retry-After": String(admissionRetryAfterSeconds()) }),
    mcp: { advice: "fixed", suggestions: BACK_PRESSURE_SUGGESTIONS },
    mcpSetup: "resource",
 } as const satisfies ErrorMapping<ServiceUnavailableError>;
