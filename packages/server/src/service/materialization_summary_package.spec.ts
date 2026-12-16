@@ -301,7 +301,7 @@ source: orders is ${ROWS} -> { select: * }
       const nextDue = async (
          scope: "package" | "version",
          versionId: string,
-         versions: Version[],
+         versions: Version[] | undefined,
       ) => {
          const { restore } = installSettings({
             env: { PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED: "true" },
@@ -339,6 +339,11 @@ source: orders is ${ROWS} -> { select: * }
       ).toBeDefined();
       // A version-scoped schedule fires for each version.
       expect(await nextDue("version", "1.0.0", two)).toBeDefined();
+      // Before the version rows are read, which version is newest is not
+      // known: no package-scoped due time is claimed, on any version.
+      expect(await nextDue("package", "1.0.0", undefined)).toBeUndefined();
+      expect(await nextDue("package", "2.0.0", undefined)).toBeUndefined();
+      expect(await nextDue("version", "1.0.0", undefined)).toBeDefined();
    });
 
    it("names no server path in a recorded failure", async () => {
