@@ -17,18 +17,11 @@ An on-demand build of a package is `trigger` `on_demand`, `mode` `auto`,
 
 ## Publisher
 
-## Data orders_pg.v1r_orders
-
-| order_id:int | amount:num |
-| ------------ | ---------- |
-| 1            | 10         |
-| 2            | 20         |
-
 ## Model v1r/v1r.malloy
 
 ```malloy
 #(materialize)
-source: totals is orders_pg.sql("SELECT sum(amount) AS total FROM v1r_orders")
+source: totals is orders_pg.sql("SELECT 30 AS total")
 ```
 
 ## Publish v1r
