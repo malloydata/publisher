@@ -21,7 +21,7 @@ import {
 import { logger } from "../../logger";
 import type { TransactionQueries } from "../../storage/duckdb/DuckDBConnection";
 import { isConnectionFailure } from "../../storage/postgres/catalog_health";
-import { assertSafePackageName } from "../../path_safety";
+import { assertSafePackageName, lockKeyOf } from "../../path_safety";
 import {
    CapturedVersionContract,
    PromoteRule,
@@ -2292,8 +2292,8 @@ export class VersionService<P = unknown> {
    }
 
    /**
-    * Run `fn` holding one version's lock. Keyed by the version's spelling
-    * key, so two versions that are one version written two ways (`1.0.0-RC1`
+    * Run `fn` holding one version's lock. Keyed by the folded package name
+    * (lockKeyOf) and the version's spelling key, so two versions that are one version written two ways (`1.0.0-RC1`
     * and `1.0.0-rc1`, which would share a folder on a case-insensitive
     * filesystem; `01.0.0` and `1.0.0`) never run side by side.
     */
@@ -2306,7 +2306,7 @@ export class VersionService<P = unknown> {
       return runExclusiveUnlessAborted(
          lockFor(
             this.versionLocks,
-            `${packageName}@${versionSpellingKey(versionId)}`,
+            `${lockKeyOf(packageName)}@${versionSpellingKey(versionId)}`,
          ),
          "waiting for the version's lock",
          fn,
@@ -2345,7 +2345,10 @@ export class VersionService<P = unknown> {
       fn: () => Promise<T>,
    ): Promise<T> {
       return runExclusiveUnlessAborted(
-         lockFor(this.filesLocks, `${packageName}@${dirName.toLowerCase()}`),
+         lockFor(
+            this.filesLocks,
+            `${lockKeyOf(packageName)}@${dirName.toLowerCase()}`,
+         ),
          "waiting for the version's files",
          fn,
       );

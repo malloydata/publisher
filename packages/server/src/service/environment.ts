@@ -118,6 +118,7 @@ import {
    assertSafeEnvironmentPath,
    assertSafePackageName,
    assertSafeRelativeModelPath,
+   lockKeyOf,
    safeJoinUnderRoot,
 } from "../path_safety";
 import {
@@ -2417,17 +2418,21 @@ export class Environment {
    }
 
    /**
-    * One mutex per package name, never replaced: replacing would let two
+    * One mutex per package name (folded, see lockKeyOf), never replaced: replacing would let two
     * loads race on the canonical directory. `deletePackage` keeps the entry
     * so a re-install serializes against straggling readers, so the map grows
     * with distinct names ever served; there is no sweep for unbounded
     * create/delete of unique names.
     */
    private getOrCreatePackageMutex(packageName: string): Mutex {
-      let packageMutex = this.packageMutexes.get(packageName);
+      // Keyed by the folded name: `Sales` and `sales` are one folder on a
+      // case-insensitive file system, so an install of one and a delete of
+      // the other must not run side by side.
+      const key = lockKeyOf(packageName);
+      let packageMutex = this.packageMutexes.get(key);
       if (packageMutex === undefined) {
          packageMutex = new Mutex();
-         this.packageMutexes.set(packageName, packageMutex);
+         this.packageMutexes.set(key, packageMutex);
       }
       return packageMutex;
    }
