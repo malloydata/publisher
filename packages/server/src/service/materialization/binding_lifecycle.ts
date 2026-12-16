@@ -80,7 +80,12 @@ import {
    underCompilerKeys,
    withExtracts,
 } from "./domain/binding";
-import { catalogConnection } from "../connection_type";
+import {
+   type BoundCatalogScope,
+   catalogConnection,
+   extractScopeOf,
+} from "../connection_type";
+import { destinationTablePath } from "./domain/destination_table_path";
 import { observedDatabaseColumns } from "./run/database_column_read";
 import {
    applyObservedColumns,
@@ -95,7 +100,7 @@ import {
    persistStoredColumnsOf,
 } from "./serve/bind";
 import type { ContractVerdict } from "./serve/serve_verdict";
-import { TablePath } from "../quoting";
+import { TablePath, UnquotableIdentifierError } from "../quoting";
 import * as warnings from "./package_warnings";
 import type { PlanLifecycle } from "./plan_lifecycle";
 import type { BoundTables } from "./host";
@@ -237,7 +242,7 @@ export function simulatedColumns(build: SimulatedBuild): ObservedColumnsSource {
    };
 }
 
-function readDatabaseTables(
+async function readDatabaseTables(
    deps: WarehouseColumnsDeps,
    entries: FreshnessManifest,
 ): Promise<ReadonlyMap<string, ObservedColumns>> {
@@ -247,12 +252,82 @@ function readDatabaseTables(
          planConnections.set(source.sourceEntityId, source.connectionName);
       }
    }
-   return observedDatabaseColumns({
+   const connectionNameOf = (id: string) =>
+      entries[id]?.connectionName ?? planConnections.get(id);
+   const observed = await observedDatabaseColumns({
       entries,
-      connectionNameOf: (id) =>
-         entries[id]?.connectionName ?? planConnections.get(id),
+      connectionNameOf,
       connection: (name) => catalogConnection(deps.connection(name)),
    });
+   return servedThroughBoundViews(observed, entries, connectionNameOf, deps);
+}
+
+/**
+ * `observed`, each table on a package's extract-bound view of a managed
+ * connection that has a storage destination placed where that view's
+ * statements read it: the view runs them on the destination's session, held
+ * to names in full (`boundCatalogReads`), so a table the managed connection
+ * names bare, or by its own catalog name, is read at the destination's name
+ * for it ({@link destinationTablePath}, the move the view makes of a
+ * `.table()` path). The path comes from the bound table's manifest entry and
+ * the view's own scope, never from model text. A table the move cannot
+ * place is unread (`unparseable`), so it answers live, as one the view
+ * could not read. Any other table is as observed.
+ */
+async function servedThroughBoundViews(
+   observed: Map<string, ObservedColumns>,
+   entries: FreshnessManifest,
+   connectionNameOf: (sourceEntityId: string) => string | undefined,
+   deps: WarehouseColumnsDeps,
+): Promise<Map<string, ObservedColumns>> {
+   const scopes = new Map<
+      string,
+      Promise<{ scope: BoundCatalogScope; dialect: string } | undefined>
+   >();
+   const scopeOf = (name: string) => {
+      let scope = scopes.get(name);
+      if (!scope) {
+         scope = deps.connection(name).then(
+            (c) => {
+               const s = extractScopeOf(c);
+               return s ? { scope: s, dialect: c.dialectName } : undefined;
+            },
+            () => undefined,
+         );
+         scopes.set(name, scope);
+      }
+      return scope;
+   };
+   for (const [id, read] of observed) {
+      const name = connectionNameOf(id);
+      const tableName = entries[id]?.tableName;
+      if (!name || !tableName) continue;
+      const bound = await scopeOf(name);
+      if (!bound) continue;
+      let servedAt: string | undefined;
+      try {
+         // The name as written, which a manifest may quote, as its parts.
+         const parts = TablePath.manifestParts(tableName, bound.dialect);
+         const placed = destinationTablePath(parts.join("."), {
+            connection: name,
+            destination: bound.scope.catalog,
+            schemas: bound.scope.schemas,
+         });
+         servedAt = placed && TablePath.renderManifest(placed, bound.dialect);
+      } catch (err) {
+         if (!(err instanceof UnquotableIdentifierError)) throw err;
+      }
+      observed.set(
+         id,
+         servedAt !== undefined
+            ? { ...read, servedAt }
+            : {
+                 unread: "unparseable",
+                 detail: `${tableName} has no name on ${name}'s storage destination`,
+              },
+      );
+   }
+   return observed;
 }
 
 /** The unread tables the "Gave up reading bound tables again" warning names, at most. */

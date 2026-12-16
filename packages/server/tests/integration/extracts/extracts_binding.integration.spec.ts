@@ -1119,13 +1119,19 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
             );
          }, 120_000);
          expect(status).toBe("MANIFEST_FILE_READY");
-         // The stored table serves.
+         // The stored table serves, from storage: the package's
+         // extract-bound view reads it at the destination's name for it,
+         // never live, and never refused as a bare name.
          const kept = await run(
             "served",
             "served.malloy",
             "run: kept -> { aggregate: c is count() }",
          );
-         expect([kept.status, rows(kept)]).toEqual([200, [{ c: 2 }]]);
+         expect([kept.status, kept.body.message ?? null]).toEqual([200, null]);
+         expect(rows(kept)).toEqual([{ c: 2 }]);
+         expect(
+            (kept.body.path as { servedBy?: unknown } | undefined)?.servedBy,
+         ).toMatchObject({ kind: "materialized", origin: "materialize" });
          // The standalone run built the extract's first generation too
          // (phase 3), so the join through the reader answers from it: never
          // from the decoy in main, nor from a row the origin gained since.
