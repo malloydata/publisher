@@ -206,7 +206,8 @@ export type ErrorReason =
    // this package's.
    | "TABLE_OWNERSHIP_UNVERIFIED"
    // 409: a caller's drop of a materialized table refused because a
-   // committed run of the package, or a loaded package's binding, names it.
+   // committed run of the package, a loaded package's binding, or a
+   // registered version's manifest names it (the body's `heldBy` says which).
    | "TABLE_IN_USE"
    // 400: a materialization create's body or build instructions are not a
    // run this package can take (a field of the wrong shape, an unknown
@@ -757,6 +758,8 @@ export interface ErrorDetailFields {
    pool?: SessionPoolExhaustion;
    /** With `QUERY_RESOURCES_EXHAUSTED`: why the query did not fit. */
    cause?: QueryResourcesExhaustedCause;
+   /** With `TABLE_IN_USE`: what on this server holds the table. */
+   heldBy?: TableHeldBy;
 }
 
 /** What {@link internalErrorToHttpError} answers with. */
@@ -932,6 +935,8 @@ export function errorDetailFields(
    }
    const cause = row.cause?.(e);
    if (cause !== undefined) fields.cause = cause;
+   const heldBy = row.heldBy?.(e);
+   if (heldBy !== undefined) fields.heldBy = { ...heldBy };
    return Object.keys(fields).length > 0 ? fields : undefined;
 }
 
@@ -2933,9 +2938,26 @@ export class MaterializedTableDropRefusedError extends Error {
          | "TABLE_OWNED_ELSEWHERE"
          | "TABLE_OWNERSHIP_UNVERIFIED",
       message: string,
+      /** With `TABLE_IN_USE`: what on this server holds the table, when one thing does. */
+      readonly heldBy?: TableHeldBy,
    ) {
       super(message);
    }
+}
+
+/**
+ * What on this server holds a table a caller's drop refused `TABLE_IN_USE`
+ * (the body's `heldBy`): a package's unversioned slot (no `versionId`) or one
+ * of its versions, whether a copy of it is loaded here, and how it holds the
+ * table: a committed `run` of it names it, a loaded copy is bound to it
+ * (`binding`), or the manifest it binds names it, or could not be read
+ * (`manifest`).
+ */
+export interface TableHeldBy {
+   packageName: string;
+   versionId?: string;
+   loaded: boolean;
+   via: "run" | "binding" | "manifest";
 }
 
 /**
@@ -4014,6 +4036,8 @@ export interface ErrorMapping<E> {
    appliedGeneration?: (error: E) => number | undefined;
    /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
+   /** The HTTP body's `heldBy`, beside `reason: TABLE_IN_USE`. */
+   heldBy?: (error: E) => TableHeldBy | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
    log?: LogLine | ((error: E) => LogLine | undefined);
    /** The HTTP body also carries the compile problems. */
@@ -4668,6 +4692,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    materialized_table_drop_refused: {
       status: 409,
       reason: (error) => error.reason,
+      heldBy: (error) => error.heldBy,
       mcp: { advice: "internal" },
    },
    index_source_unbuilt: {

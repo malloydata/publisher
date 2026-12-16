@@ -5082,9 +5082,22 @@ paths:
             table with this name in any place; the run `materializationId`
             names is the one a version or the package serves; or a loaded
             copy of any package in the environment is bound to a table with
-            this name, in a database or a storage destination; or the warehouse refused the drop because other
-            objects depend on the table (Postgres 2BP01). Delete or replace
-            that run, or those objects, first.
+            this name, in a database or a storage destination; or a registered
+            version on this server, loaded or not (an archived one included),
+            or an unversioned package's `manifestLocation`, binds a build
+            manifest that names it, as its bytes read at the drop (bytes
+            rewritten at the same location during the drop are judged as read
+            before its locks), or whose manifest cannot be read, or changed
+            while the drop was checked; or the
+            warehouse refused the drop because other objects depend on the
+            table (Postgres 2BP01). Delete or replace that run, delete or
+            rebind that version (archiving does not release a connection's
+            table: an archived version's manifest still holds it), or remove
+            those objects, first. A manifest that could not be read (a
+            timeout or a server error) is retried on the same server. The
+            body's `heldBy` names the holder when one package or version
+            holds it; without it, the message says what to do. Never retry
+            it on another replica: the holder is on this one.
           * 409 `TABLE_OWNED_ELSEWHERE`: the table carries another package's
             ownership mark, or the name is held by a view Publisher did not
             create or another package's view; or the warehouse refused the
@@ -5199,8 +5212,20 @@ paths:
           * 409 `TABLE_IN_USE`: a committed run of a loaded (not archived or deleted) version of the package, other than the one `materializationId` names, names the table, so the runs of archived versions in an incremental chain do not block the drop; the run `materializationId` names is the one a version or the package serves; or a loaded copy on this server of any package in the environment is bound to it, through its storage binding or
             through a bound manifest that names an extract generation on it
             (any generation on that table counts: an incremental generation
-            shares its base's table). Delete or replace that run, or rebind
-            that copy, first.
+            shares its base's table); or a registered, unarchived version on
+            this server, loaded or not, would serve as its newest run a run
+            that names it (a `scope: package` version reads an archived
+            version's runs); or a registered, unarchived version on
+            this server, loaded or not, or an unversioned package's
+            `manifestLocation`, binds a build manifest that names it, as its
+            bytes read at the drop (bytes rewritten at the same location
+            during the drop are judged as read before its locks), or whose
+            manifest cannot be read, or changed while the drop was checked. Delete or replace that run, or
+            archive, delete or rebind that version, first; a manifest that
+            could not be read (a timeout or a server error) is retried on the
+            same server. The body's `heldBy` names the holder when one package
+            or version holds it; without it, the message says what to do.
+            Never retry it on another replica: the holder is on this one.
 
         A table that is already gone answers 204 when a run record of this
         package still records it in this destination, so a retried drop
@@ -13575,6 +13600,30 @@ components:
                 its ceiling, or the other lanes' floors are held. `statements`:
                 the database's statement cap. `login_rate`: the login token
                 bucket. `total`: this server's sessions across every database.
+        heldBy:
+          type: object
+          description: >-
+            With `reason: TABLE_IN_USE` from a table drop: what on this server
+            holds the table, when one package or version does. `packageName`,
+            and `versionId` for a version (absent for the package's
+            unversioned slot); `loaded`, whether a copy of it is in memory
+            here; `via`, how it holds the table: `run` (a committed run of it
+            names the table), `binding` (a loaded copy is bound to it) or
+            `manifest` (the build manifest it binds when it loads names it,
+            could not be read, or changed while the drop was checked). Absent
+            when nothing on this server is named, such as a refusal for
+            dependent objects.
+          required: [packageName, loaded, via]
+          properties:
+            packageName:
+              type: string
+            versionId:
+              type: string
+            loaded:
+              type: boolean
+            via:
+              type: string
+              enum: [run, binding, manifest]
         unbuiltReason:
           type: string
           description: >-
@@ -13934,10 +13983,18 @@ components:
             any version, names a table with that name (other than the run the
             caller named, unless that run is the one a version or the package
             serves); a loaded copy of any package in the environment, or any
-            loaded version of one, is bound to a table with that name; or the
-            warehouse refused the drop because other objects depend on the
-            table. Delete or replace that run, rebind that copy, or drop
-            those objects first.
+            loaded version of one, is bound to a table with that name; a
+            registered version, loaded or not, or an unversioned package
+            binds a build manifest that names it (or that cannot be read); or
+            the warehouse refused the drop because other objects depend on
+            the table. Delete or replace that run, delete or rebind that
+            version or copy (archiving releases only a storage destination's
+            table), or drop those objects first; a manifest read that timed
+            out or met a server error is retried on the same server, while one
+            that is not there or not a manifest needs a readable binding or
+            the version removed. `heldBy` names the holder
+            when one package or version holds it; without it, the message
+            says what to do.
 
             CONTRACT_UNREADABLE, on a 400 from a placement (publish), a
             manifest bind or a reload that names a `contractLocation`, means
@@ -14742,7 +14799,14 @@ components:
             the cancel raced, which `error` reports only as "Cancelled".
             `keptTables` (array) is set on an auto-run that lists the tables
             a rename or move left and Publisher keeps rather than drops (see
-            the `table-kept` warning).
+            the `table-kept` warning). `deprecations` (array) is set on a run
+            whose instructions used a deprecated input it still honours, one
+            `{code, sourceEntityId, message}` per use: `code`
+            `deprecated-build-instruction-destination` (a destination on a
+            managed connection's stored table, ignored) or
+            `deprecated-extract-generation-alias` (an extract's generation
+            sent only as `extract.generation`). Refusing both is planned for
+            0.27.0.
           additionalProperties: true
           properties:
             keptTables:
@@ -16182,8 +16246,11 @@ components:
             sequence for an incremental one. Required on an extract's
             instruction, here or as the deprecated `extract.generation`, and
             refused (400) on any other. When both are sent they must be equal,
-            or the request answers 400. `extract.generation` is read as an
-            alias of this field for one release.
+            or the request answers 400. `extract.generation` is read as a
+            deprecated alias of this field: deprecated in 0.26.0, refusal
+            (400) planned for 0.27.0. A run that read it records a
+            `deprecated-extract-generation-alias` entry in its
+            `metadata.deprecations`.
         extract:
           $ref: "#/components/schemas/ExtractInstruction"
           description: >-
@@ -16864,7 +16931,10 @@ components:
             here and, for one release, also as the deprecated
             `extract.generation`; it reads this field first, and an entry
             whose two values differ is refused. A host stores and echoes
-            whichever it was given.
+            whichever it was given. An entry whose host sends only
+            `extract.generation` is read in 0.26.0, counted and logged
+            (`deprecated-extract-generation-entry`); refusing it is planned
+            for 0.27.0, so a host sends `generation`.
         extract:
           $ref: "#/components/schemas/ExtractManifestFields"
           description: >-
@@ -17126,7 +17196,11 @@ components:
             entry names none is anchored at the epoch (`1970-01-01T00:00:00Z`),
             never newer than its data: it reads as past any window, and a
             `refuse` table refuses until it is built again. A standalone run
-            rebuilds such a table rather than carry it.
+            rebuilds such a table rather than carry it. A bound entry with no
+            `dataAsOf`, or one that is not a timestamp, is read the same way:
+            under a window or max it is expired, so a `live` source answers
+            live and a `refuse` source refuses. A host sends it on every
+            entry it binds.
         freshnessWindowSeconds:
           type: integer
           format: int64
@@ -17489,7 +17563,7 @@ components:
           deprecated: true
           description: >-
             DEPRECATED: send `BuildInstruction.generation`. Read as its alias
-            for one release; when both are sent they must be equal.
+            (refusal, 400, planned for 0.27.0); when both are sent they must be equal.
         mode:
           type: string
           enum: [full, incremental]
@@ -17601,11 +17675,17 @@ components:
         Deleting a run is record-only. Every other generation, including one
         a host instructed and never bound, is the host's to drop, under the
         rule above. In v1, drop it with `drop-table`, which refuses
-        `TABLE_IN_USE` while a run or a loaded copy still names it. In v0,
+        `TABLE_IN_USE` while a run, a loaded copy, or a registered version's
+        manifest (loaded or not) still names it. In v0,
         drop it with `drop-storage-materialized-table`, which checks this
-        package's run records and this server's loaded copies, and refuses
-        `TABLE_IN_USE` while a run of a loaded (not archived or deleted)
-        version names the table or a loaded copy here binds it; the host
+        package's run records, this server's loaded copies and the manifests
+        registered here, and refuses `TABLE_IN_USE` while a run of an
+        unarchived version names the table, a registered version (loaded or
+        not) would serve as its newest run one that names it, a loaded copy
+        here binds it, or the manifest a registered, unarchived version or an
+        unversioned package's `manifestLocation` binds names it (or cannot be
+        read); so archive, delete or rebind a version before dropping its
+        generations. The host
         still checks the other replicas' `/status` itself, and drops before
         deleting the last run record that names the table (with none, the
         route answers 404). Until a release serves that
@@ -17630,8 +17710,11 @@ components:
           deprecated: true
           description: >-
             DEPRECATED: read `ManifestEntry.generation`, which Publisher
-            writes beside it and reads first. Written for one release, and
-            read when the entry has no top-level `generation`. Publisher
+            writes beside it and reads first. Read when the entry has no
+            top-level `generation` (a host that sends only
+            `extract.generation`), counted and logged
+            (`deprecated-extract-generation-entry`); refusing such an entry is
+            planned for 0.27.0. Publisher
             orders nothing by the generation: a host may bind an older
             generation again (a rollback to the last good table) by echoing
             its entry.

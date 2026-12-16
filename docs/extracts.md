@@ -191,10 +191,9 @@ it, or a `setupSQL` that attaches it) is not held to it: it reads the destinatio
 reader of the database may, so keeping such a connection away from packages is the operator's job.
 A destination that shares its catalog with a managed connection must build into a
 `destinationSchema` of its own, never `main` ([ducklake.md](ducklake.md)). One that builds into
-`main` leaves its tables in `main` (extracts and stored tables) unprotected from other packages' model text, since `main`
-is the database's own schema, which model text reads: 0.25.1 warns `destination-builds-into-main` at the
-environment's load and on each connection or destination update, and from 0.26.0 the load
-fails.
+`main` would leave its tables in `main` (extracts and stored tables) unprotected from other packages'
+model text, since `main` is the database's own schema, which model text reads, so the environment's
+load fails (0.25.1 warned `destination-builds-into-main` instead).
 
 Everything else in a destination's schema is refused, with the code `extract-read-out-of-scope`:
 
@@ -343,6 +342,9 @@ on a query-shaped target) or
 through its table (`<connection>.table('<name>')`): either way it is built from the upstream's copy,
 never from the upstream's origin, with `extract.upstreams` and the upstream generation's
 `dataAsOf`, and is not a stored table over a reader, so the stored-source refusal (`extract_reader_stored`) does not apply to it.
+An extract that reads both another extract and a stored table (below) is refused alone at plan
+time, `extract-upstream-refused`, naming both: a build reads either the package's own extracts or
+its stored tables, never both. Read the stored table through an extract of its own.
 
 **An extract over a stored source.** An extract whose query reads a `#(materialize)` or `#@ persist`
 source, the base of a `#(rollup)`, a persisted named query, or a persisted view it calls is
@@ -1210,9 +1212,11 @@ resolves to `refuse`, and so does every stored entry, planned or refused, whose 
 
 The host chooses each build's generation. An extract's `BuildInstruction` carries
 `generation` (an integer of 1 or more): required on an extract's instruction, refused (400) on any
-other. In v0, `extract.generation` (`ExtractInstruction`) is its deprecated alias, read for one release
-when `generation` is absent (counted as `publisher_deprecated_usage_total{feature="extract_generation"}`);
-when both are sent they must be equal, or the request answers 400. The instruction's table name must be, for the plan's `address`, `<address>__g<generation>` for a full generation and `base.entry`'s table (`<address>__g<k>`) for an incremental one, **bare** (written in the destination's
+other. In v0, `extract.generation` (`ExtractInstruction`) is its deprecated alias, read when
+`generation` is absent: each use counts as `publisher_deprecated_usage_total{feature="extract_generation"}`,
+the server logs a warning once per extract (code `deprecated-extract-generation-alias`), and the run
+records it in its `metadata.deprecations`. When both are sent they must be equal, or the request
+answers 400. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send `generation`. The instruction's table name must be, for the plan's `address`, `<address>__g<generation>` for a full generation and `base.entry`'s table (`<address>__g<k>`) for an incremental one, **bare** (written in the destination's
 `destinationSchema`, as every storage build's table is), and its destination the storage
 destination over the target connection's catalog; otherwise the request answers 400.
 
@@ -1366,7 +1370,7 @@ version's included, as it does `ledger`.
 | `extract.target` | required | as `ExtractPlan.target` |
 | `extract.address` | required | as `ExtractPlan.address` |
 | `generation` | required | as the instruction chose it. Publisher orders nothing by it, so echoing an older generation's entry rolls back to it |
-| `extract.generation` | v0 only, deprecated | the same generation, written beside `generation` for one release; read only when the entry has no `generation`, and an entry whose two differ is refused |
+| `extract.generation` | v0 only, deprecated | the same generation, written beside `generation`; read only when the entry has no `generation` (a host that sends only `extract.generation`), counted as `publisher_deprecated_usage_total{feature="extract_generation_entry"}` and logged once per extract (code `deprecated-extract-generation-entry`). An entry whose two differ is refused. Refusing an entry with it alone is planned for 0.27.0: a host sends the entry's generation as top-level `generation` |
 | `extract.snapshot` | required | the DuckLake snapshot readers read the generation at: for a full generation the snapshot that created its table, for an incremental one the snapshot holding its delta, either way the commit the build tagged with its address and generation ([Incremental extracts](#incremental-extracts)) |
 | `extract.base.generation` | exactly on an incremental generation | the generation it extends, whose table it shares |
 | `extract.watermark` | | the high-water mark an incremental extract reached, informational (the next delta starts from the boundary its generation recorded in its snapshot's tag): Publisher's own rendering, echoed unchanged and never parsed by a host |
@@ -1412,10 +1416,10 @@ stored or bound manifest names them; it then expires the snapshots of the genera
 In `auto` mode every generation of a loaded (not archived) version is kept, without bound, deltas
 superseded within its table included. Deleting a run is record-only. Every other generation,
 including one a host instructed and never bound, is the host's to drop, under the rule above. In
-v1, drop it with `drop-table`, which refuses `TABLE_IN_USE` while a run or a loaded copy still names
+v1, drop it with `drop-table`, which refuses `TABLE_IN_USE` while a run, a loaded copy, or a registered version's manifest (loaded or not) still names
 it. In v0, drop it with `drop-storage-materialized-table` (`DELETE
 /environments/{environmentName}/packages/{packageName}/storageDestinations/{destinationName}/materializedTables/{tableName}`),
-which checks this package's run records and this server's loaded copies: it refuses `TABLE_IN_USE` while a run of a loaded (not archived or deleted) version names the table, so the runs of archived versions in an incremental chain do not block a drop, or while a loaded copy here binds it, a bound extract generation on that table included. A version unarchived before its archive's reclaim has run keeps its runs, so the unarchive first checks each generation they name: one the check finds the host dropped meanwhile is not built here, and the extract answers 409 `SOURCE_REFUSED` (`load-table-unbuilt`) until a build binds a new one. The check is best effort: a generation it cannot read (the destination unreachable, a catalog that may hide tables, or a check that times out) is left as recorded, and the unarchive still succeeds. The host still checks the other replicas' `/status` itself, and drops the table before deleting the last run record that names it: with none, the route answers 404 `TABLE_NOT_FOUND`. Until a release serves that route, a v0 host applies the rule above itself (no
+which checks this package's run records and this server's loaded copies: it refuses `TABLE_IN_USE` while a run of a loaded (not archived or deleted) version names the table, so the runs of archived versions in an incremental chain do not block a drop, while a loaded copy here binds it, a bound extract generation on that table included, while a registered, unarchived version here (loaded or not) would serve as its newest run a run that names it (a `scope: package` version reads an archived version's runs), or (from 0.26.0) while the build manifest a registered, unarchived version here, or an unversioned package's `publisher.json` `manifestLocation`, binds names a generation on it, loaded or not, as the manifest's bytes read at the drop (a manifest it cannot read refuses too; bytes rewritten at the same location during the drop are judged as read before its locks). So archive, delete or rebind a version before dropping its generations. A version unarchived before its archive's reclaim has run keeps its runs, so the unarchive first checks each generation they name: one the check finds the host dropped meanwhile is not built here, and the extract answers 409 `SOURCE_REFUSED` (`load-table-unbuilt`) until a build binds a new one. The check is best effort: a generation it cannot read (the destination unreachable, a catalog that may hide tables, or a check that times out) is left as recorded, and the unarchive still succeeds. The host still checks the other replicas' `/status` itself, and drops the table before deleting the last run record that names it: with none, the route answers 404 `TABLE_NOT_FOUND`. Until a release serves that route, a v0 host applies the rule above itself (no
 stored manifest bound to a loaded version names the generation, and no serving replica reports it),
 then drops it through the admin API's catalog route (`DELETE
 /catalogs/{catalog}/schemas/{schema}/tables/{table}`), which checks nothing.
