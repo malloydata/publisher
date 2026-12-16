@@ -297,6 +297,17 @@ export type RunDeprecationCode =
    | "deprecated-extract-generation-alias";
 
 /**
+ * Each deprecation's log line: fixed text, its subject in the fields. The
+ * run's metadata carries the full message, which names caller input.
+ */
+const RUN_DEPRECATION_LOG: Readonly<Record<RunDeprecationCode, string>> = {
+   "deprecated-build-instruction-destination":
+      "A build instruction names a destination for a stored table of a managed connection, which is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table",
+   "deprecated-extract-generation-alias":
+      "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation",
+};
+
+/**
  * Log `deprecations` once per lineage (environment, package, source and
  * code) and count every use (`publisher_deprecated_usage_total`).
  */
@@ -321,7 +332,7 @@ function noteRunDeprecations(
       ) {
          continue;
       }
-      logger.warn(d.message, {
+      logger.warn(RUN_DEPRECATION_LOG[d.code], {
          code: d.code,
          packageName,
          sourceEntityId: d.sourceEntityId,
@@ -2691,8 +2702,9 @@ export class MaterializationService {
 
    /**
     * After the commit: rebind the loaded copies of the package, reclaim the
-    * tables readable names replaced, count what was carried forward, and
-    * record how the run ended.
+    * tables readable names replaced and the extract generations this run
+    * superseded, count what was carried forward, and record how the run
+    * ended.
     */
    private async finishCommittedRun(
       run: RunScope,
@@ -2760,6 +2772,17 @@ export class MaterializationService {
                : async () => false,
          );
          if (kept !== undefined) pkg.setKeptTables?.(kept);
+         // The extract generations this run superseded on its serving line:
+         // all but the one bound now and the one before it, once nothing
+         // else names them (Reclaimer.reclaimSupersededGenerations). A line
+         // the package did not bind is only reported.
+         await this.reclaimer.reclaimSupersededGenerations(
+            environmentName,
+            packageName,
+            id,
+            reader,
+            bound,
+         );
          // A version reclaim that kept tables a loaded copy was bound to is
          // tried again, now that the package's copies have rebound. Off the
          // run's path.
