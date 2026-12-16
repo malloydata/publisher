@@ -186,9 +186,19 @@ describe("a package compiles once per thing a compile reads", () => {
       );
       expect(await total(before)).toBe(42);
       expect(await total(once)).toBe(42);
-      expect(once.getPackageMetadata().warnings).toEqual(
-         before.getPackageMetadata().warnings,
-      );
+      // The same warnings, but that a version bound to a manifest is a
+      // host's, and with no contractLocation from its host its inputs are
+      // not checked (load-contract-absent); the standalone load captured.
+      expect(
+         (once.getPackageMetadata().warnings ?? []).filter(
+            (w) => w.code !== "load-contract-absent",
+         ),
+      ).toEqual([...(before.getPackageMetadata().warnings ?? [])]);
+      expect(
+         once
+            .getPackageMetadata()
+            .warnings?.filter((w) => w.code === "load-contract-absent"),
+      ).toHaveLength(1);
       // Binding the same manifest again compiles nothing either.
       await (
          env as unknown as {

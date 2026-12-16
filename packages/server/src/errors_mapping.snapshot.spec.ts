@@ -63,6 +63,7 @@ import {
    SourceRefusedError,
    InputsRefusedError,
    InputsGenerationStaleError,
+   CompileSupersededError,
    ModelRefusedError,
    VersionLoadRefusedError,
    MaterializationEligibilityError,
@@ -70,6 +71,7 @@ import {
    TableOwnershipError,
    BuildInstructionsInvalidError,
    ContractLocationUnreadableError,
+   ContractLocationNotAllowedError,
    ExtractCatalogUnreadableError,
    ExtractDeclarationsUnreadableError,
    ExtractDeclarationsRefusedError,
@@ -95,6 +97,7 @@ import {
    ResponseUnserializableError,
    ServerConfigurationError,
    ServiceUnavailableError,
+   AdmissionRefusedError,
    SkillNotFoundError,
    StorageCatalogNotFoundError,
    StorageAccessDeniedError,
@@ -561,6 +564,13 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "ContractLocationNotAllowedError",
+      () =>
+         new ContractLocationNotAllowedError(
+            "`contractLocation` is in no configured object-store root: it must be under this server's package storage or a configured contractLocationRoots root.",
+         ),
+   ],
+   [
       "ExtractDescribeOriginRefusedError",
       () =>
          new ExtractDescribeOriginRefusedError(
@@ -744,6 +754,13 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    ["InputsGenerationStaleError", () => new InputsGenerationStaleError(7, 6)],
    [
+      "CompileSupersededError",
+      () =>
+         new CompileSupersededError(
+            "Version 1.0.0 of package p was sent newer binding records while it compiled, 3 times; send the request again.",
+         ),
+   ],
+   [
       "SourceRefusedError",
       () =>
          new SourceRefusedError("orders", {
@@ -846,11 +863,13 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
-      // An extract past its freshness bound: EXTRACT_EXPIRED is retired.
+      // An extract past its freshness bound: EXTRACT_EXPIRED is retired, and
+      // its `extract` object (since 0.26.0) tells it from a stored table's.
       "SourceRefusedError load-table-expired",
       () =>
-         new SourceRefusedError(
+         errors.extractExpired(
             "credible.orders",
+            { queryName: "orders_extract", modelPath: "sales.malloy" },
             tableExpiredFinding(
                "credible.orders",
                { environment: "prod", package: "sales" },
@@ -859,17 +878,16 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
-      // The same, with its 0.24.x reason kept on detail.legacyReason.
-      "SourceRefusedError load-table-expired, an extract's",
+      // A stored table past its bound, with a refusing fallback: no extract.
+      "SourceRefusedError load-table-expired stored table",
       () =>
          new SourceRefusedError(
-            "credible.orders",
+            "orders",
             tableExpiredFinding(
-               "credible.orders",
+               "orders",
                { environment: "prod", package: "sales" },
                new Date("2026-12-12T00:00:00.000Z"),
             ),
-            "EXTRACT_EXPIRED",
          ),
    ],
    [
@@ -974,7 +992,14 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    [
       "ServiceUnavailableError",
-      () => new ServiceUnavailableError("memory limit reached"),
+      () =>
+         new ServiceUnavailableError(
+            "Theme storage is still initializing. Retry shortly.",
+         ),
+   ],
+   [
+      "AdmissionRefusedError",
+      () => new AdmissionRefusedError("memory limit reached"),
    ],
    [
       "PackageAdmissionRefusedError",

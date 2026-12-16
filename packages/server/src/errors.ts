@@ -144,6 +144,10 @@ export type ErrorReason =
    // (its memory limit, its concurrency or dry-run slots); the request itself
    // is fine, so retry it later or elsewhere.
    | "ADMISSION_REFUSED"
+   // 503 (no Retry-After): a part of this server is unavailable for now (the
+   // package-load worker pool failed, the theme store is initializing); not
+   // a limit, so nothing to raise. The message says which part.
+   | "UNAVAILABLE"
    // 503, no Retry-After: this server finished draining for shutdown and
    // answers nothing but its probes and metrics; send the request to another
    // replica. Written by the drain guard (health.ts), not ERROR_TABLE.
@@ -202,7 +206,8 @@ export type ErrorReason =
    // this package's.
    | "TABLE_OWNERSHIP_UNVERIFIED"
    // 409: a caller's drop of a materialized table refused because a
-   // committed run of the package, or a loaded package's binding, names it.
+   // committed run of the package, a loaded package's binding, or a
+   // registered version's manifest names it (the body's `heldBy` says which).
    | "TABLE_IN_USE"
    // 400: a materialization create's body or build instructions are not a
    // run this package can take (a field of the wrong shape, an unknown
@@ -215,6 +220,11 @@ export type ErrorReason =
    // limit, or it is not a contract. A host starts recovery on it: clear
    // its record, capture again, send again.
    | "CONTRACT_UNREADABLE"
+   // 400: a `contractLocation` a request named is not where this server may
+   // read one: outside its package storage and every contractLocationRoots
+   // root, or with a `.`/`..` segment, percent-encoding or a control
+   // character. Not retried: name a location under an allowed root.
+   | "CONTRACT_LOCATION_NOT_ALLOWED"
    // 400: a package-scoped read of a connection's table that the package
    // declares an extract target (`extract-target-introspection`): the
    // database's own table of that name is not the extract. Not retried.
@@ -263,8 +273,13 @@ export type ErrorReason =
    // inputs.md, §4), with every finding.
    | "INPUTS_REFUSED"
    // 409: a host's binding-record push no newer than the generation the
-   // version has applied (docs/inputs.md, §3, I13); nothing was applied.
+   // version has applied (docs/inputs.md, §3, I13); nothing was applied. The
+   // same record again, at the generation applied, is answered 200.
    | "INPUTS_GENERATION_STALE"
+   // 409: a version's load was superseded by newer binding records while it
+   // compiled, MAX_SUPERSEDED_COMPILES times in a row; nothing changed.
+   // Transient: send the request again.
+   | "COMPILE_SUPERSEDED"
    // 409: a query read a model file of a published version refused at load
    // because it, or a file it imports, did not compile (docs/inputs.md, §5).
    | "MODEL_REFUSED"
@@ -733,12 +748,6 @@ export interface ErrorDetailFields {
    extract?: ExtractUnavailableDetails;
    /** With `SOURCE_REFUSED` or `MODEL_REFUSED`: the finding that refused it. */
    finding?: LoadFinding;
-   /**
-    * With `SOURCE_REFUSED` for an extract's reader: the reason 0.24.x
-    * answered (`EXTRACT_REFUSED`, `EXTRACT_AWAITING_BUILD`, `EXTRACT_EXPIRED`),
-    * kept for one minor so clients can migrate.
-    */
-   detail?: { legacyReason: LegacyExtractReason };
    /** With `INPUTS_REFUSED` or `VERSION_LOAD_REFUSED`: the load's findings. */
    inputFindings?: LoadFinding[];
    /** With `INPUTS_GENERATION_STALE`: the generation the version has applied. */
@@ -753,6 +762,8 @@ export interface ErrorDetailFields {
    pool?: SessionPoolExhaustion;
    /** With `QUERY_RESOURCES_EXHAUSTED`: why the query did not fit. */
    cause?: QueryResourcesExhaustedCause;
+   /** With `TABLE_IN_USE`: what on this server holds the table. */
+   heldBy?: TableHeldBy;
 }
 
 /** What {@link internalErrorToHttpError} answers with. */
@@ -908,8 +919,6 @@ export function errorDetailFields(
    if (extract !== undefined) fields.extract = extract;
    const finding = row.finding?.(e);
    if (finding !== undefined) fields.finding = finding;
-   const detail = row.detail?.(e);
-   if (detail !== undefined) fields.detail = detail;
    const inputFindings = row.inputFindings?.(e);
    if (inputFindings !== undefined) fields.inputFindings = inputFindings;
    const appliedGeneration = row.appliedGeneration?.(e);
@@ -928,6 +937,8 @@ export function errorDetailFields(
    }
    const cause = row.cause?.(e);
    if (cause !== undefined) fields.cause = cause;
+   const heldBy = row.heldBy?.(e);
+   if (heldBy !== undefined) fields.heldBy = { ...heldBy };
    return Object.keys(fields).length > 0 ? fields : undefined;
 }
 
@@ -1059,6 +1070,19 @@ export class BuildInstructionsInvalidError extends BadRequestError {
 export class ContractLocationUnreadableError extends BadRequestError {
    override get kind(): "contract_unreadable" {
       return "contract_unreadable";
+   }
+}
+
+/**
+ * A `contractLocation` outside where this server may read one (docs/
+ * inputs.md, §2): not under its package storage or a `contractLocationRoots`
+ * root, or holding a `.` or `..` segment, percent-encoding or a control
+ * character. 400 with `reason: CONTRACT_LOCATION_NOT_ALLOWED`; the message
+ * says why. Nothing is read.
+ */
+export class ContractLocationNotAllowedError extends BadRequestError {
+   override get kind(): "contract_location_not_allowed" {
+      return "contract_location_not_allowed";
    }
 }
 
@@ -2625,19 +2649,13 @@ export class IndexSourceUnbuiltError extends Error {
  * bound on this replica); `EXTRACT_REFUSED`, the extract was refused when
  * the package loaded, the message saying why. Each answers 409
  * `SOURCE_REFUSED` ({@link SourceRefusedError}), as one past its freshness
- * bound does (`load-table-expired`); the reason is the message's prefix and
- * `detail.legacyReason`.
+ * bound does (`load-table-expired`); the reason is the message's prefix, and
+ * the body's `finding` code tells them apart.
  */
 export type ExtractUnavailableReason =
    | "EXTRACT_AWAITING_BUILD"
-   | "EXTRACT_REFUSED";
-
-/**
- * The reasons 0.24.x answered an extract's reader with, kept for one minor
- * on a `SOURCE_REFUSED` body's `detail.legacyReason`: since 0.25.0 every
- * one of them answers `SOURCE_REFUSED`, and none is sent as `reason`.
- */
-export type LegacyExtractReason = ExtractUnavailableReason | "EXTRACT_EXPIRED";
+   | "EXTRACT_REFUSED"
+   | "EXTRACT_EXPIRED";
 
 /**
  * The target an extract refusal names, in its declaration's form: exactly
@@ -2682,6 +2700,7 @@ type ExtractRefusalReason =
 const EXTRACT_REFUSAL_PHRASES: Record<ExtractRefusalReason, string> = {
    EXTRACT_AWAITING_BUILD: "it has no built table here yet",
    EXTRACT_REFUSED: "it was refused when the package loaded",
+   EXTRACT_EXPIRED: "its bound generation is past its freshness bound",
    EXTRACT_REFINEMENT_REFUSED:
       "a refinement of it cannot be answered from its stored copy",
    EXTRACT_TIMEZONE_REFUSED:
@@ -2754,9 +2773,29 @@ export function extractUnavailable(
    facts: Pick<ExtractUnavailableDetails, "findingCode"> = {},
 ): SourceRefusedError {
    const declared = { ...declaredBy, target };
-   return new SourceRefusedError(target, finding, reason, {
+   return new SourceRefusedError(target, finding, {
       details: { ...detailsOf(declared), ...facts },
       message: extractRefusalMessage(reason, declared, detail),
+   });
+}
+
+/**
+ * A reader of an extract whose bound generation is past its freshness bound:
+ * `SOURCE_REFUSED` with `finding` (`load-table-expired`), and the body's
+ * `extract` naming the extract, as every other extract refusal does, so a
+ * client tells it from an expired stored table. Never retried elsewhere.
+ */
+export function extractExpired(
+   /** `<connection>.<name>`, as `into=` names it. */
+   target: string,
+   /** The target's declaration, in its form, and the file that declares it. */
+   declaredBy: ExtractTargetForm,
+   /** The `SOURCE_REFUSED` body's `finding` (`load-table-expired`). */
+   finding: LoadFinding,
+): SourceRefusedError {
+   return new SourceRefusedError(target, finding, {
+      details: detailsOf({ ...declaredBy, target }),
+      message: `Source ${target} is refused: ${finding.message} ${finding.why}`,
    });
 }
 
@@ -2778,12 +2817,6 @@ export class SourceRefusedError extends Error {
       readonly sourceName: string,
       /** The finding that refused it, in the caller's form (no `detail`). */
       readonly finding: LoadFinding,
-      /**
-       * The reason 0.24.x answered for it, kept on the body's
-       * `detail.legacyReason` for one minor so clients can migrate: an
-       * extract past its bound's `EXTRACT_EXPIRED`.
-       */
-      readonly legacyReason?: LegacyExtractReason,
       /**
        * An extract that cannot answer ({@link extractUnavailable}): the
        * body's `extract`, and the extract contract's message.
@@ -2849,6 +2882,22 @@ export class InputsGenerationStaleError extends Error {
          `The binding record's generation ${pushedGeneration} is not newer than the generation this version has applied, ${appliedGeneration}; nothing was applied. Send the record as it now stands, with a newer generation.`,
       );
       this.name = "InputsGenerationStaleError";
+   }
+}
+
+/**
+ * A version's load that newer binding records superseded while it compiled,
+ * as many times as a load compiles again (docs/inputs.md, §9, item 30): 409
+ * `COMPILE_SUPERSEDED`. Nothing was loaded; the request may be sent again.
+ */
+export class CompileSupersededError extends Error {
+   get kind(): "compile_superseded" {
+      return "compile_superseded";
+   }
+
+   constructor(message: string) {
+      super(message);
+      this.name = "CompileSupersededError";
    }
 }
 
@@ -2927,9 +2976,26 @@ export class MaterializedTableDropRefusedError extends Error {
          | "TABLE_OWNED_ELSEWHERE"
          | "TABLE_OWNERSHIP_UNVERIFIED",
       message: string,
+      /** With `TABLE_IN_USE`: what on this server holds the table, when one thing does. */
+      readonly heldBy?: TableHeldBy,
    ) {
       super(message);
    }
+}
+
+/**
+ * What on this server holds a table a caller's drop refused `TABLE_IN_USE`
+ * (the body's `heldBy`): a package's unversioned slot (no `versionId`) or one
+ * of its versions, whether a copy of it is loaded here, and how it holds the
+ * table: a committed `run` of it names it, a loaded copy is bound to it
+ * (`binding`), or the manifest it binds names it, or could not be read
+ * (`manifest`).
+ */
+export interface TableHeldBy {
+   packageName: string;
+   versionId?: string;
+   loaded: boolean;
+   via: "run" | "binding" | "manifest";
 }
 
 /**
@@ -3092,6 +3158,17 @@ export class ServiceUnavailableError extends Error {
 
    constructor(message: string, options?: ErrorOptions) {
       super(message, options);
+   }
+}
+
+/**
+ * This server has no room for the request now: its memory limit, its query
+ * concurrency cap, or its live-reload connections. The request is fine: a
+ * 503 `ADMISSION_REFUSED` to retry later, here or elsewhere.
+ */
+export class AdmissionRefusedError extends ServiceUnavailableError {
+   override get kind(): "admission_refused" {
+      return "admission_refused";
    }
 }
 
@@ -3626,6 +3703,7 @@ type BadRequestKind =
    | "table_ownership"
    | "build_instructions_invalid"
    | "contract_unreadable"
+   | "contract_location_not_allowed"
    | "extract_target_refused"
    | "extract_refinement_refused"
    | "extract_timezone_refused"
@@ -3651,6 +3729,7 @@ type NotQueryableKind = "not_queryable" | "off_surface";
 type PackageAdmissionKind = "package_admission_refused" | "dry_run_capacity";
 type ServiceUnavailableKind =
    | "service_unavailable"
+   | "admission_refused"
    | "database_busy"
    | "duckdb_instance_replacing"
    | "duckdb_stream_stalled"
@@ -3671,6 +3750,7 @@ interface ErrorByKind {
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
    contract_unreadable: ContractLocationUnreadableError;
+   contract_location_not_allowed: ContractLocationNotAllowedError;
    extract_target_refused: ExtractTargetRefusedError;
    extract_refinement_refused: ExtractRefinementRefusedError;
    extract_timezone_refused: ExtractTimezoneRefusedError;
@@ -3737,6 +3817,7 @@ interface ErrorByKind {
    source_refused: SourceRefusedError;
    inputs_refused: InputsRefusedError;
    inputs_generation_stale: InputsGenerationStaleError;
+   compile_superseded: CompileSupersededError;
    model_refused: ModelRefusedError;
    version_load_refused: VersionLoadRefusedError;
    materialized_table_drop_refused: MaterializedTableDropRefusedError;
@@ -3749,6 +3830,7 @@ interface ErrorByKind {
    write_verify: WriteVerifyError;
    invalid_state_transition: InvalidStateTransitionError;
    service_unavailable: ServiceUnavailableError;
+   admission_refused: AdmissionRefusedError;
    database_busy: DatabaseBusyError;
    duckdb_instance_replacing: DuckDBInstanceReplacingError;
    duckdb_stream_stalled: DuckDBStreamStalledError;
@@ -3803,6 +3885,7 @@ const ERROR_CLASSES: {
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
    contract_unreadable: ContractLocationUnreadableError,
+   contract_location_not_allowed: ContractLocationNotAllowedError,
    extract_target_refused: ExtractTargetRefusedError,
    extract_refinement_refused: ExtractRefinementRefusedError,
    extract_timezone_refused: ExtractTimezoneRefusedError,
@@ -3869,6 +3952,7 @@ const ERROR_CLASSES: {
    source_refused: SourceRefusedError,
    inputs_refused: InputsRefusedError,
    inputs_generation_stale: InputsGenerationStaleError,
+   compile_superseded: CompileSupersededError,
    model_refused: ModelRefusedError,
    version_load_refused: VersionLoadRefusedError,
    materialized_table_drop_refused: MaterializedTableDropRefusedError,
@@ -3881,6 +3965,7 @@ const ERROR_CLASSES: {
    write_verify: WriteVerifyError,
    invalid_state_transition: InvalidStateTransitionError,
    service_unavailable: ServiceUnavailableError,
+   admission_refused: AdmissionRefusedError,
    database_busy: DatabaseBusyError,
    duckdb_instance_replacing: DuckDBInstanceReplacingError,
    duckdb_stream_stalled: DuckDBStreamStalledError,
@@ -3988,12 +4073,12 @@ export interface ErrorMapping<E> {
    inputFindings?: (error: E) => LoadFinding[] | undefined;
    /** The HTTP body's `finding`, beside `reason: SOURCE_REFUSED` or `MODEL_REFUSED`. */
    finding?: (error: E) => LoadFinding | undefined;
-   /** The HTTP body's `detail`: the reason 0.24.x answered, for one minor. */
-   detail?: (error: E) => { legacyReason: LegacyExtractReason } | undefined;
    /** The HTTP body's `appliedGeneration`, beside `reason: INPUTS_GENERATION_STALE`. */
    appliedGeneration?: (error: E) => number | undefined;
    /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
+   /** The HTTP body's `heldBy`, beside `reason: TABLE_IN_USE`. */
+   heldBy?: (error: E) => TableHeldBy | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
    log?: LogLine | ((error: E) => LogLine | undefined);
    /** The HTTP body also carries the compile problems. */
@@ -4035,7 +4120,7 @@ const NOT_TRANSIENT_CHANGE_QUERY =
    "This is not transient. The same query will fail the same way, so change the query rather than retrying it.";
 
 /**
- * Remediation for a ServiceUnavailableError. It covers both the memory governor
+ * Remediation for an admission refusal. It covers both the memory governor
  * and the concurrency slots, so the wording names both.
  */
 export const BACK_PRESSURE_SUGGESTIONS: readonly string[] = [
@@ -4159,6 +4244,19 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          suggestions: [
             "This is a host's write, not a query: the contractLocation it names holds no contract this server can read. The message says why.",
             "Nothing the request named was recorded: fix the location so it holds a contract a publish or capture load returned, and send again. When the version's recorded location can no longer be read either, run the capture load (reload=true&strict=true) and name the location of the contract it returns.",
+         ],
+      },
+   },
+   contract_location_not_allowed: {
+      status: 400,
+      reason: "CONTRACT_LOCATION_NOT_ALLOWED",
+      // Raised by a host's route, never while a model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is a host's write, not a query: the contractLocation it names is outside where this server may read a contract. The message says why.",
+            "Name a location under this server's package storage or a contractLocationRoots root, with no . or .. segment, percent-encoding or control character. Nothing the request named was recorded.",
          ],
       },
    },
@@ -4648,6 +4746,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    materialized_table_drop_refused: {
       status: 409,
       reason: (error) => error.reason,
+      heldBy: (error) => error.heldBy,
       mcp: { advice: "internal" },
    },
    index_source_unbuilt: {
@@ -4671,8 +4770,6 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       status: 409,
       reason: "SOURCE_REFUSED",
       finding: (error) => error.finding,
-      detail: (error) =>
-         error.legacyReason ? { legacyReason: error.legacyReason } : undefined,
       extract: (error) => error.extract,
       // Raised as a query runs, never while its model is set up.
       mcpSetup: "resource",
@@ -4687,7 +4784,9 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
                   "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
                   error.finding.code === "load-table-unbuilt"
                      ? "Retry once the extract is built."
-                     : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
+                     : error.finding.code === "load-table-expired"
+                       ? "The extract's bound build is past its freshness bound. It answers again once a newer build of the extract is bound; a retry before that fails the same way."
+                       : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
                ];
             }
             const hostManifest = HOST_MANIFEST_SUGGESTIONS[error.finding.code];
@@ -4733,6 +4832,18 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "This is a host's write, not a query: the version has applied a newer binding record. Send the record as it now stands, with a newer generation.",
+         ],
+      },
+   },
+   compile_superseded: {
+      status: 409,
+      reason: "COMPILE_SUPERSEDED",
+      // A query's lazy load of a version can meet it.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The version's host sent newer binding records while it compiled, several times in a row. Nothing is wrong with the request: send it again.",
          ],
       },
    },
@@ -4807,7 +4918,21 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       // Never raised on an MCP path; internal, so a path in it is redacted.
       mcp: { advice: "internal" },
    },
-   service_unavailable: BACK_PRESSURE,
+   // A part of the server is unavailable, not out of room: no limit to
+   // raise, and no Retry-After, since how long it lasts is not known.
+   service_unavailable: {
+      status: 503,
+      reason: "UNAVAILABLE",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The request is fine: a part of this server is unavailable for now, and the message says which.",
+            "Retry shortly. If it persists, the operator should check the server's log.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
+   admission_refused: BACK_PRESSURE,
    // A 503 like the others, but the room that ran out is the connection's:
    // this server's session cap for it (CONNECTION_POOL_EXHAUSTED), or the
    // database's own (DATABASE_BUSY). Its message names the connection and the

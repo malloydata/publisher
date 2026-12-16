@@ -55,6 +55,10 @@ import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
 import { logger } from "../../logger";
 import {
+   firstDeprecationLog,
+   recordDeprecatedUsage,
+} from "../../deprecated_usage_metrics";
+import {
    recordIncompatibleDetected,
    recordReadRetry,
    recordRebind,
@@ -85,6 +89,7 @@ import {
    type ConnectionGuard,
    deriveDatabaseServeBindings,
    type IncompatibleTable,
+   type WidenedTable,
    type UnreadTable,
    persistStoredColumnsOf,
 } from "./serve/bind";
@@ -316,10 +321,13 @@ export class BindingLifecycle implements BoundTables {
       contractMissing: string[];
       /** Bound tables that no longer match their contract. */
       incompatible: IncompatibleTable[];
+      /** Bound tables kept whose columns read now as a lossless widening. */
+      widened: WidenedTable[];
    } = {
       unread: [],
       contractMissing: [],
       incompatible: [],
+      widened: [],
    };
    /** {@link contractVerdicts}, for the snapshot it was read from. */
    private contractVerdictsMemo:
@@ -790,6 +798,19 @@ export class BindingLifecycle implements BoundTables {
          ],
          contractMissing: observed.contractMissing,
          incompatible: observed.incompatible,
+         // Stamped when a bind first finds a table widened: a later
+         // snapshot that finds the same columns keeps the stamp.
+         widened: observed.widened.map((w) => {
+            const before = this.observedOutcome.widened.find(
+               (p) =>
+                  p.sourceEntityId === w.sourceEntityId &&
+                  p.columns.join("\u0000") === w.columns.join("\u0000"),
+            );
+            return {
+               ...w,
+               detectedAt: before?.detectedAt ?? new Date().toISOString(),
+            };
+         }),
       };
       const { addresses, binding: asOfBuild } = this.asOfBuildTables();
       // Every table held to its declarations alone: their window, fallback
@@ -1310,6 +1331,41 @@ export class BindingLifecycle implements BoundTables {
       return [...bySourceID.values()];
    }
 
+   /**
+    * Deprecated in 0.26.0, refusal planned for 0.27.0: a bound extract entry
+    * whose host sent its generation only as `extract.generation`. Still read;
+    * counted per bind (`extract_generation_entry`) and logged once per
+    * lineage (the package's files and the extract's address), so a reload
+    * or a host's next bind does not log it again.
+    */
+   private noteGenerationAliasEntries(): void {
+      for (const entry of Object.values(this.extractEntries)) {
+         const alias = (entry.extract as { generation?: unknown } | undefined)
+            ?.generation;
+         if (entry.generation !== undefined || alias === undefined) continue;
+         recordDeprecatedUsage("extract_generation_entry");
+         const address = entry.extract?.address ?? entry.sourceEntityId;
+         if (
+            !firstDeprecationLog([
+               "deprecated-extract-generation-entry",
+               this.owner.packagePath(),
+               address,
+            ])
+         ) {
+            continue;
+         }
+         logger.warn(
+            "A bound extract entry names its generation only as extract.generation. Deprecated in 0.26.0, refusal planned for 0.27.0: the host should send the entry's generation as top-level generation",
+            {
+               code: "deprecated-extract-generation-entry",
+               packageName: this.owner.packageName(),
+               address,
+               target: entry.extract?.target,
+            },
+         );
+      }
+   }
+
    /** {@link bindCompiled}'s change of the bound state, before any publish. */
    private applyBind(update: BindUpdate) {
       this.stateGeneration++;
@@ -1338,6 +1394,7 @@ export class BindingLifecycle implements BoundTables {
       }
       if (update.extracts) {
          this.extractEntries = this.declineStorageTables(update.extracts);
+         this.noteGenerationAliasEntries();
          // An extract generation needs no served copy compiled over it: a
          // query pinned while this commit compiles reads the generations
          // bound now, beside the database tables from before the bind.
@@ -1720,6 +1777,15 @@ export class BindingLifecycle implements BoundTables {
          }
       }
       return out;
+   }
+
+   /**
+    * The bound tables the last bind kept whose columns read now as a
+    * lossless widening of what their build recorded, reported as
+    * `load-type-field-widened` beside the version's input findings.
+    */
+   widenedTables(): readonly WidenedTable[] {
+      return this.observedOutcome.widened;
    }
 
    /**

@@ -10,15 +10,17 @@ import {
    contractForms,
    contractsMalloyText,
    ContractTypeUncheckedError,
-   decodeContract,
+   type DecodedContract,
+   decodeContractInputs,
    inferredContractsOf,
    inputRowsOf,
    type PackageLoadInputs,
-   type VersionContract,
 } from "./inputs/contract";
 import {
    assertContractLocationAllowed,
+   contractLoadInputs,
    readContractLocation,
+   type LocationContract,
 } from "./inputs/contract_location";
 import { sameContractInputs } from "./inputs/contract";
 import {
@@ -76,8 +78,11 @@ import {
    type ExtractDeclarationFinding,
    ExtractDeclarationsRefusedError,
    InputsGenerationStaleError,
+   ContractLocationNotAllowedError,
+   CompileSupersededError,
    InputsRefusedError,
    InvalidModelPathError,
+   AdmissionRefusedError,
    ManifestBindFailedError,
    PackageAdmissionRefusedError,
    PackageNotFoundError,
@@ -150,11 +155,10 @@ import {
 import type { RunManifestLoad } from "./materialization/domain/types";
 import type { KeptTable } from "./materialization/domain/types";
 import { UPSTREAM_CHECK_INCOMPLETE } from "./materialization/domain/omitted_sources";
+import type { RegisteredManifest } from "./materialization";
 import { ApiConnection } from "./model";
 import {
-   DESTINATION_BUILDS_INTO_MAIN,
    destinationOverlaps,
-   destinationsInManagedMain,
    extractSchemasCurrent,
    refuseListedDestinationSchema,
 } from "./destination_overlap";
@@ -1325,21 +1329,6 @@ export class Environment {
     * them by name. A warning only: the operator's configuration decides.
     */
    private warnOnDestinationOverlap(): void {
-      // 0.25.1 warns; from 0.26.0 this configuration fails the load.
-      for (const { connection, destination } of destinationsInManagedMain(
-         this.apiConnections ?? [],
-         this.destinations ?? [],
-      )) {
-         logger.warn(
-            `${DESTINATION_BUILDS_INTO_MAIN}: storage destination "${destination}" builds into main, the schema managed connection "${connection}" reads as the database's own. Its tables in main (extracts and stored tables) are not protected from other packages' model text until it sets ducklakeConnection.destinationSchema to a schema of its own (create it with PUT /catalogs/{catalog}/schemas/{schema}). From 0.26.0 this configuration fails the environment's load.`,
-            {
-               environmentName: this.environmentName,
-               code: DESTINATION_BUILDS_INTO_MAIN,
-               connection,
-               destinationName: destination,
-            },
-         );
-      }
       for (const overlap of destinationOverlaps(
          this.apiConnections ?? [],
          this.destinations ?? [],
@@ -2812,7 +2801,7 @@ export class Environment {
       packageName: string,
       versionId: string,
    ): Promise<void> {
-      const k = `${packageName}@${versionId}`;
+      const k = versionKey(packageName, versionId);
       if (!this.versionBuilds.has(k)) return Promise.resolve();
       return new Promise((resolve) => {
          const waiting = this.versionBuildWaiters.get(k) ?? [];
@@ -2834,7 +2823,7 @@ export class Environment {
       packageName: string,
       versionId: string,
    ): () => void {
-      const k = `${packageName}@${versionId}`;
+      const k = versionKey(packageName, versionId);
       this.versionBuilds.set(k, (this.versionBuilds.get(k) ?? 0) + 1);
       let released = false;
       return () => {
@@ -3219,7 +3208,7 @@ export class Environment {
       getQueryAdmissionRejectionsCounter().add(1, {
          environment: this.environmentName,
       });
-      throw new ServiceUnavailableError(
+      throw new AdmissionRefusedError(
          `Publisher is under memory pressure and cannot accept new queries (environment "${this.environmentName}"). Retry after the server's memory usage drops below the low-water mark (PUBLISHER_MEMORY_LOW_WATER_FRACTION of PUBLISHER_MEMORY_MAX_BYTES), or raise PUBLISHER_MEMORY_MAX_BYTES if you have headroom.`,
       );
    }
@@ -4025,9 +4014,17 @@ export class Environment {
                      }
                   },
                   sameContract: (loaded) => {
+                     // Only contracts read whole, on both sides: one that
+                     // left an input out (or a later format) loads, so a
+                     // copy's check never stands in for what it could not
+                     // read, and its warning for one never outlives it.
                      const own = loaded.getInputContract();
                      return (
-                        own !== undefined && sameContractInputs(own, contract)
+                        own !== undefined &&
+                        !loaded.leftContractInputsOut() &&
+                        contract.contract !== undefined &&
+                        contract.skipped.length === 0 &&
+                        sameContractInputs(own, contract.contract)
                      );
                   },
                };
@@ -4042,15 +4039,8 @@ export class Environment {
                }
             },
             packageRemoved: (packageName, purgeAttempted) => {
+               this.forgetPackageHostMarks(packageName);
                const prefix = `${packageName}@`;
-               for (const keys of [
-                  this.hostOwnedVersionKeys,
-                  this.hostOwnedUnrecorded,
-               ]) {
-                  for (const key of keys) {
-                     if (key.startsWith(prefix)) keys.delete(key);
-                  }
-               }
                for (const key of this.lastBoundVersionManifests.keys()) {
                   if (key.startsWith(prefix)) {
                      this.lastBoundVersionManifests.delete(key);
@@ -4114,6 +4104,20 @@ export class Environment {
     */
    private readonly appliedGenerations = new Map<string, number>();
    /**
+    * A digest of the binding record each version last applied, beside its
+    * generation ({@link appliedGenerations}): a push of the same record at
+    * that generation, a retry of one applied, is answered with nothing
+    * applied again, never 409.
+    */
+   private readonly appliedRecordDigests = new Map<string, string>();
+   /**
+    * The generation of the binding record a placement or bind last passed
+    * over for each version with no contract, so each later load of it (a
+    * reload, a load after an eviction) reports `load-binding-record-passed-over`
+    * again until a record applies. In memory: a restart starts over.
+    */
+   private readonly passedOverRecords = new Map<string, number>();
+   /**
     * The refusals each version's applied binding records set, by
     * `<package>@<version>` and then by handle key: a host's refusal stands
     * until a newer record heals it, so every load and re-check of the
@@ -4159,12 +4163,13 @@ export class Environment {
          ? last.verdicts
          : undefined;
    }
-   /** Forget every version of `packageName`'s retained verdicts and re-check cooldown. */
+   /** Forget every version of `packageName`'s retained verdicts, re-check cooldown and carried re-check backoff. */
    private forgetInputState(packageName: string): void {
       for (const map of [
          this.lastVerdicts,
          this.queryRecheckAt,
          this.queryRecheckInterval,
+         this.refusedRecheckCarried,
       ]) {
          for (const key of [...map.keys()]) {
             if ((JSON.parse(key) as string[])[0] === packageName) {
@@ -4807,6 +4812,19 @@ export class Environment {
       const applied = this.appliedGenerations.get(key);
       if (applied !== undefined && record.generation <= applied) {
          if (mode === "push") {
+            // A retry of the push applied (the same record, at the generation
+            // applied): it is applied already, so nothing changes.
+            if (
+               record.generation === applied &&
+               this.appliedRecordDigests.get(key) ===
+                  bindingRecordDigest(record)
+            ) {
+               logger.info(
+                  "A binding record already applied was pushed again; nothing changes",
+                  { packageName, versionId, generation: record.generation },
+               );
+               return;
+            }
             throw new InputsGenerationStaleError(applied, record.generation);
          }
          logger.info(
@@ -4831,6 +4849,28 @@ export class Environment {
             ),
          ),
       ];
+      // A version placed with no contract (a host's, before its capture
+      // load) holds no handle a record can name: a placement's record is
+      // passed over, as a stale one is, and the placement serves live. A
+      // push is still refused (400).
+      // The copy the placement is about to serve decides, when it names one.
+      if (
+         mode === "placement" &&
+         (copy ?? targets[0])?.getInputContract() === undefined
+      ) {
+         logger.warn(
+            "A placement's binding record was passed over: the version has no input contract",
+            { packageName, versionId, generation: record.generation },
+         );
+         // And on /status, beside the version's other findings, on this
+         // copy and on each later load of the version.
+         const at = new Date();
+         for (const target of targets) {
+            target.notePassedOverRecord(record.generation, at);
+         }
+         this.passedOverRecords.set(key, record.generation);
+         return;
+      }
       const at = new Date();
       const verdicts = recordVerdicts(
          record,
@@ -4889,6 +4929,8 @@ export class Environment {
          });
       }
       this.appliedGenerations.set(key, record.generation);
+      this.appliedRecordDigests.set(key, bindingRecordDigest(record));
+      this.passedOverRecords.delete(key);
       logger.info("Applied a version's binding record", {
          packageName,
          versionId,
@@ -4915,6 +4957,8 @@ export class Environment {
          versionInputsKey(packageName, versionId),
       );
       if (applied !== undefined && record.generation <= applied) return;
+      // Passed over by the apply as well (applyBindingRecord).
+      if (loaded.getInputContract() === undefined) return;
       recordVerdicts(record, loaded.getInputContract(), new Date());
    }
 
@@ -4952,6 +4996,8 @@ export class Environment {
    private forgetBindingRecord(packageName: string, versionId: string): void {
       const key = versionInputsKey(packageName, versionId);
       this.appliedGenerations.delete(key);
+      this.appliedRecordDigests.delete(key);
+      this.passedOverRecords.delete(key);
       this.hostRefusals.delete(key);
       this.lastVerdicts.delete(key);
       this.compiledCopies.delete(key);
@@ -4965,6 +5011,8 @@ export class Environment {
       );
       for (const map of [
          this.appliedGenerations,
+         this.appliedRecordDigests,
+         this.passedOverRecords,
          this.hostRefusals,
          this.lastVerdicts,
          this.compiledCopies,
@@ -5119,7 +5167,7 @@ export class Environment {
     */
    public async readContractLocationFor(
       location: string,
-   ): Promise<VersionContract> {
+   ): Promise<LocationContract> {
       const resolved = await assertContractLocationAllowed(location, {
          storageRoot: this.environmentPath,
          roots: settings.get("contractLocationRoots"),
@@ -5237,7 +5285,7 @@ export class Environment {
       },
    ): Promise<{
       origin: "host" | "captured";
-      contract: VersionContract;
+      contract: DecodedContract["contract"];
    } | null> {
       const { versionId } = version;
       const stored = await this.storedContractOf(packageName, versionId);
@@ -5249,12 +5297,18 @@ export class Environment {
       if (!stored || stored.contentHash !== version.contentHash) return null;
       if (stored.contractLocation) {
          try {
-            return {
-               origin: "host",
-               contract: await this.readContractLocationFor(
-                  stored.contractLocation,
-               ),
-            };
+            const read = await this.readContractLocationFor(
+               stored.contractLocation,
+            );
+            // A contract in a later format is none this release reads; one
+            // that left inputs out answers what it read.
+            if (read.contract !== undefined) {
+               return { origin: "host", contract: read.contract };
+            }
+            logger.warn(
+               "A version's recorded contract location holds a contract this release cannot read",
+               { packageName, versionId },
+            );
          } catch (error) {
             // Nothing there, not a contract, or a location no longer
             // allowed (a BadRequestError, CONTRACT_UNREADABLE included) is
@@ -5279,7 +5333,8 @@ export class Environment {
       try {
          return {
             origin: "captured",
-            contract: decodeContract(JSON.parse(stored.contract)),
+            contract: decodeContractInputs(JSON.parse(stored.contract))
+               .contract,
          };
       } catch {
          return null;
@@ -5338,11 +5393,13 @@ export class Environment {
       // the version compiles live, unchecked, until this load captures it.
       // Only a location recorded for this content: one left by other
       // content (a version deleted and published again under its id) is
-      // not this version's, as a load reads it (`versionContractFor`).
+      // not this version's, as a load reads it (`versionContractFor`). One
+      // this release cannot decode at all (a newer format) is no contract
+      // either.
       const locationReadable =
          stored?.contractLocation && stored.contentHash === version.contentHash
             ? await this.readContractLocationFor(stored.contractLocation).then(
-                 () => true,
+                 (read) => read.contract !== undefined,
                  () => false,
               )
             : false;
@@ -5358,11 +5415,18 @@ export class Environment {
          storedReadable &&
          stored!.contentHash === version.contentHash
       ) {
-         const contract = decodeContract(JSON.parse(stored!.contract!));
+         const machine = JSON.parse(stored!.contract!) as {
+            [key: string]: unknown;
+         };
+         const { contract } = decodeContractInputs(machine);
          return {
             inferredContracts: inferredContractsOf(contract),
             inputs: inputRowsOf(contract),
-            contract: contractForms(contract),
+            // The machine form as stored, every input in it: a host keeps
+            // it and names it, and a worker that reads it leaves out, and
+            // says so, what it cannot decode, as this one did. The text
+            // form and the rows are what this release read.
+            contract: { ...contractForms(contract), schema: machine },
          };
       }
       // Once a location is recorded it is the version's contract, as a load
@@ -5500,8 +5564,9 @@ export class Environment {
     * its host keeps at a `contractLocation` (named on this placement, or on
     * an earlier placement, bind or reload), else the one this server stored
     * for the version's content. With neither, a standalone server's load
-    * captures one; a version a host owns is loaded live, since a worker never
-    * infers a host's contract (the host's capture load does).
+    * captures one; a version a host owns, or one placed naming a host's
+    * manifest, is loaded live, since a worker never infers a host's contract
+    * (the host's capture load does).
     */
    private async versionContractFor(
       packageName: string,
@@ -5520,11 +5585,14 @@ export class Environment {
    }> {
       // One the request names is the caller's: refused (400) when it is not
       // allowed or holds no contract, whatever the store holds.
+      // One that holds a contract this release cannot decode, in part or
+      // whole, compiles what it cannot read live, with a warning: a format
+      // change, or a rollback across one, never refuses a placement.
       if (contractLocation !== undefined) {
          return {
-            load: {
-               contract: await this.readContractLocationFor(contractLocation),
-            },
+            load: contractLoadInputs(
+               await this.readContractLocationFor(contractLocation),
+            ),
             location: contractLocation,
          };
       }
@@ -5555,9 +5623,9 @@ export class Environment {
       if (recorded !== undefined) {
          try {
             return {
-               load: {
-                  contract: await this.readContractLocationFor(recorded),
-               },
+               load: contractLoadInputs(
+                  await this.readContractLocationFor(recorded),
+               ),
                location: recorded,
             };
          } catch (error) {
@@ -5574,24 +5642,47 @@ export class Environment {
                   code: errorCodeOf(error),
                },
             );
+            // A location the roots no longer admit (a contractLocationRoots
+            // change since it was recorded) says so, so an operator can tell
+            // it from one that holds nothing.
             return {
                load: {
                   capture: false,
                   unreadable:
-                     "the location its host recorded could not be read",
+                     error instanceof ContractLocationNotAllowedError
+                        ? "the location its host recorded is no longer one this server may read (it is outside its package storage and every contractLocationRoots root)"
+                        : "the location its host recorded could not be read",
                   ...(unchecked ? { uncheckedTypes: unchecked } : {}),
                },
             };
          }
       }
+      // A host's version (host-owned, or placed naming its manifest) is
+      // held only to the contract its host keeps: a capture this server
+      // stored for it (0.25.x captured on a host's cold placement) is not
+      // read, and the version compiles live until a location is named.
+      const hosts = version.hostOwned || version.manifestPath !== null;
+      if (hosts && stored?.contract) {
+         logger.info(
+            "A host's version has a contract this server captured; it is not read, and the version compiles live until its host names one",
+            { packageName, versionId: version.versionId },
+         );
+      }
       if (
+         !hosts &&
          stored?.contract &&
          (version.contentHash === undefined ||
             stored.contentHash === version.contentHash)
       ) {
          try {
+            const { contract, skipped } = decodeContractInputs(
+               JSON.parse(stored.contract),
+            );
             return {
-               load: { contract: decodeContract(JSON.parse(stored.contract)) },
+               load: {
+                  contract,
+                  ...(skipped.length > 0 ? { skippedInputs: skipped } : {}),
+               },
             };
          } catch (error) {
             const unchecked =
@@ -5620,7 +5711,23 @@ export class Environment {
             };
          }
       }
-      return { load: { capture: !version.hostOwned } };
+      // A version that names a host's build manifest is the host's from its
+      // placement on, before its row is marked (a placement loads with
+      // `hostOwned: false`, the mark waiting on the manifest's bind): its
+      // contract is the host's capture load's, never inferred here.
+      // A host's version with no contract of its host's compiles live,
+      // unchecked, and says so on every load (load-contract-absent), so a
+      // reload, an eviction or a restart reports it again.
+      return hosts
+         ? {
+              load: {
+                 capture: false,
+                 contractAbsent: stored?.contract
+                    ? "capture_set_aside"
+                    : "no_location",
+              },
+           }
+         : { load: { capture: true } };
    }
 
    /** This server's row for the version's contract; none without a store, or on a failed read. */
@@ -5814,7 +5921,7 @@ export class Environment {
                () => compiled.releaseConnections(),
             );
             if (attempt >= MAX_SUPERSEDED_COMPILES - 1) {
-               throw new ConflictError(
+               throw new CompileSupersededError(
                   `Version ${version.versionId} of package ${packageName} was sent newer binding records while it compiled, ${MAX_SUPERSEDED_COMPILES} times; send the request again.`,
                );
             }
@@ -5829,6 +5936,12 @@ export class Environment {
             );
          }
          loaded.setLoadedContractLocation(inputs.location);
+         // A record passed over for this version, still standing: reported
+         // on this copy too, while it has no contract to apply one to.
+         const passedOver = this.passedOverRecords.get(verdictKey);
+         if (passedOver !== undefined && !loaded.getInputContract()) {
+            loaded.notePassedOverRecord(passedOver, new Date());
+         }
          // Unchecked only until the store reads again: the timed re-check
          // loads it again, with its backoff, rather than serving it
          // unchecked until its next load.
@@ -6386,6 +6499,21 @@ export class Environment {
    }
 
    /**
+    * Forget that a host owns any version of `packageName`: the package went,
+    * so a version published again under one of its ids starts unmarked.
+    */
+   private forgetPackageHostMarks(packageName: string): void {
+      for (const keys of [
+         this.hostOwnedVersionKeys,
+         this.hostOwnedUnrecorded,
+      ]) {
+         for (const key of keys) {
+            if (key.startsWith(`${packageName}@`)) keys.delete(key);
+         }
+      }
+   }
+
+   /**
     * Mark a loaded version host-owned, in memory and on its registry row
     * (which a version being published does not have yet: its publish's
     * commit records the mark, see VersionHost.hostMarked). A row that cannot
@@ -6452,6 +6580,80 @@ export class Environment {
             mz.markServingLive();
          });
       await this.trackPackageLoad(packageName, markOwned, { versionId });
+   }
+
+   /**
+    * Every build manifest a registered copy of a package here binds when it
+    * loads, loaded now or not: each registered version's `manifestPath`
+    * (archived ones flagged), and each unversioned package's
+    * `manifestLocation`, read from its publisher.json (what its next load
+    * binds) and from its loaded copy (what it binds now). A publisher.json
+    * that cannot be read is reported `unreadable`; one that does not parse
+    * binds nothing on a load, so only its loaded copy's counts. A caller's
+    * drop refuses a table any of these names (Reclaimer.dropRecordedTable).
+    */
+   public async registeredManifests(): Promise<RegisteredManifest[]> {
+      const out: RegisteredManifest[] = [];
+      const versions = (await this.versionService?.registeredVersions()) ?? [];
+      const versioned = new Set(versions.map((v) => v.packageName));
+      for (const v of versions) {
+         if (!v.manifestPath) continue;
+         out.push({
+            packageName: v.packageName,
+            versionId: v.versionId,
+            manifestLocation: v.manifestPath,
+            archived: v.archived,
+            loaded: this.peekVersion(v.packageName, v.versionId) !== undefined,
+         });
+      }
+      const names = new Set([
+         ...this.lifecycle.registeredNames(),
+         ...this.packages.keys(),
+      ]);
+      for (const packageName of names) {
+         if (versioned.has(packageName)) continue;
+         const resident = this.packages.get(packageName);
+         const locations = new Set<string>();
+         const bound = resident?.getManifestLocation();
+         if (bound) locations.add(bound);
+         let unreadable: string | undefined;
+         try {
+            const read = await readPackageManifest(
+               safeJoinUnderRoot(this.environmentPath, packageName),
+            );
+            const location =
+               "manifest" in read ? read.manifest.manifestLocation : undefined;
+            if (typeof location === "string" && location !== "") {
+               locations.add(location);
+            }
+         } catch (error) {
+            // A package with no folder (an unload under way) binds nothing.
+            if ((error as { code?: unknown } | null)?.code !== "ENOENT") {
+               unreadable = `its publisher.json could not be read (${
+                  error instanceof Error ? error.message : String(error)
+               })`;
+            }
+         }
+         const slot = {
+            packageName,
+            archived: false,
+            loaded: resident !== undefined,
+         };
+         for (const manifestLocation of locations) {
+            out.push({ ...slot, manifestLocation });
+         }
+         if (unreadable) {
+            out.push({ ...slot, manifestLocation: "", unreadable });
+         }
+      }
+      return out;
+   }
+
+   /** A registered manifest's entries, as its bytes read now (see registeredManifests). */
+   public readRegisteredManifest(
+      manifestLocation: string,
+   ): Promise<FetchedManifest> {
+      return this.fetchManifestOnce(manifestLocation);
    }
 
    /**
@@ -7728,6 +7930,7 @@ export class Environment {
                   return {
                      loaded: false,
                      step: "bind",
+                     hostOwned: true,
                      error:
                         "a host owns this version (it is bound to a host " +
                         "manifest, or was bound or built by a host): it " +
@@ -7749,6 +7952,7 @@ export class Environment {
             return {
                loaded: false,
                step: "bind",
+               hostOwned: true,
                error:
                   `bound to a host manifest (${manifestLocation}) while the ` +
                   `run built: its tables are served from that manifest, so ` +
@@ -7761,6 +7965,7 @@ export class Environment {
             return {
                loaded: false,
                step: "bind",
+               hostOwned: true,
                error:
                   `bound by a host while the run built: a version a host ` +
                   `has bound serves the host's manifest or live, so this ` +
@@ -9731,9 +9936,13 @@ export class Environment {
                // A version published again under one of these ids starts with
                // no binding record applied, as after a version's own delete.
                this.forgetPackageBindingRecords(packageName);
-               // As a version delete does: its versions' retained verdicts
-               // and query re-check cooldowns go too.
+               // As a version delete does: its versions' retained verdicts,
+               // query re-check cooldowns, carried re-check backoff and host
+               // marks go too, so a version published again under one of
+               // these ids binds this server's run store and starts its
+               // backoff afresh.
                this.forgetInputState(packageName);
+               this.forgetPackageHostMarks(packageName);
                // Its rows went with removeRecords (or before this was called).
                // Until this read lands, /status still lists the versions, as
                // not loaded: the window between a row's write and its read
@@ -10396,10 +10605,40 @@ export function holdsIncompleteUpstreamCheck(
  */
 const MAX_SUPERSEDED_COMPILES = 3;
 
-/** Whether `stored` (a stored contract's JSON) reads as a contract. */
+/**
+ * A binding record's identity: `record` serialized with its object keys
+ * sorted, so a retry that orders a handle's fields another way is the same
+ * record. Handles keep their order.
+ */
+function bindingRecordDigest(record: BindingRecord): string {
+   const sorted = (value: unknown): unknown =>
+      Array.isArray(value)
+         ? value.map(sorted)
+         : value !== null && typeof value === "object"
+           ? Object.fromEntries(
+                Object.keys(value)
+                   .sort()
+                   .map((k) => [
+                      k,
+                      sorted((value as Record<string, unknown>)[k]),
+                   ]),
+             )
+           : value;
+   return JSON.stringify(sorted(record));
+}
+
+/**
+ * Whether `stored` (a stored contract's JSON) is a contract, by the rule a
+ * load reads one with (`decodeContractInputs`): its envelope decodes in a
+ * format this release reads, whatever inputs it leaves out. A contract with
+ * some inputs left out is still the version's contract, so it is never
+ * captured over; a later format, or a declared type the check cannot
+ * declare, is none. A host's location is held to the same rule
+ * (`readContractLocation`).
+ */
 function decodesAsContract(stored: string): boolean {
    try {
-      decodeContract(JSON.parse(stored));
+      decodeContractInputs(JSON.parse(stored));
       return true;
    } catch {
       return false;

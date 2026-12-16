@@ -30,6 +30,7 @@
 
 import { UPSTREAM_CHECK_INCOMPLETE } from "./domain/omitted_sources";
 import { mkSourceID, parseSourceID } from "../source_identity";
+import type { WidenedTable } from "./serve/bind";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
 import * as path from "path";
@@ -593,6 +594,11 @@ export class PackageMaterialization {
     */
    boundTables(): BoundTables {
       return this.binding;
+   }
+
+   /** See {@link BindingLifecycle.widenedTables}. */
+   widenedTables(): readonly WidenedTable[] {
+      return this.binding.widenedTables();
    }
 
    /** See {@link BindingLifecycle.reportIncompatible}. */
@@ -1372,7 +1378,7 @@ export class PackageMaterialization {
             verdict: serves ? "serves" : "awaiting_build",
             message: serves
                ? `A generation of ${p.target} is bound: queries on it read that copy, never its origin.`
-               : `No generation of ${p.target} serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt, legacy reason EXTRACT_AWAITING_BUILD; load-table-expired past its bound, legacy reason EXTRACT_EXPIRED) until a build binds one, and are never answered live.`,
+               : `No generation of ${p.target} serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt; load-table-expired past its bound) until a build binds one, and are never answered live.`,
          });
       }
       return added.length > 0 ? [...verdicts, ...added] : verdicts;

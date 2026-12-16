@@ -1,7 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
+import { CronExpressionParser } from "cron-parser";
 import { CronEvaluator } from "./cron_evaluator";
 
 describe("CronEvaluator", () => {
@@ -122,12 +123,29 @@ describe("longestGapSeconds", () => {
    });
 
    it("reads an every-minute schedule by its days, not its firings", () => {
-      expect(cron.longestGapSeconds("* * * * *", 3600)).toBe(60);
-      // Warm, it reads about 3,300 days in a few milliseconds; firing by
-      // firing it walked 50,000 firings, a quarter of a second or more.
-      const started = performance.now();
-      expect(cron.longestGapSeconds("* * * * *", 3600)).toBe(60);
-      expect(performance.now() - started).toBeLessThan(100);
+      // Counted in steps, not timed: a shared runner's clock is no measure.
+      // Nine years of days is about 3,300 steps; firing by firing it walked
+      // 50,000.
+      const original = CronExpressionParser.parse.bind(CronExpressionParser);
+      let steps = 0;
+      const parse = spyOn(CronExpressionParser, "parse").mockImplementation(
+         (expr, options) => {
+            const parsed = original(expr, options);
+            const next = parsed.next.bind(parsed);
+            parsed.next = () => {
+               steps++;
+               return next();
+            };
+            return parsed;
+         },
+      );
+      try {
+         expect(cron.longestGapSeconds("* * * * *", 3600)).toBe(60);
+      } finally {
+         parse.mockRestore();
+      }
+      expect(steps).toBeGreaterThan(0);
+      expect(steps).toBeLessThan(4000);
    });
 
    it("is undefined for a cron that never fires", () => {

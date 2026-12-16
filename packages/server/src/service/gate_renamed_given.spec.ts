@@ -9,7 +9,7 @@
  */
 import { describe, expect, it } from "bun:test";
 import { unrecordedAudit } from "./access_record";
-import { AccessDeniedError } from "../errors";
+import { AccessDeniedError, internalErrorToHttpError } from "../errors";
 import {
    loadTempPackage,
    usePackageLoadPool,
@@ -170,6 +170,99 @@ source: mine is open extend {}
                givens: { G: "nobody" },
             }),
          ).rejects.toBeInstanceOf(AccessDeniedError);
+      } finally {
+         await loaded.cleanup();
+      }
+   });
+});
+
+describe("a gated source beside an imported gate whose given the importer renamed", () => {
+   const GATED = `##! experimental.givens
+given: G :: string
+given: ORG :: number
+#(authorize) 'admin' = $G
+source: s is ${ROWS} extend { measure: c is count() }
+source: plain is ${ROWS} extend { measure: c is count() }
+`;
+   const IMPORTER = `##! experimental.givens
+import {s, plain, H is G, ORG} from 'a.malloy'
+given: P :: number
+
+#(access_filter) org_id = $ORG
+source: t is plain extend { where: id > $P }
+`;
+
+   it("answers a missing non-gate given with its 400, a missing gate given with the opaque 403, and still drops the off-surface name", async () => {
+      const loaded = await loadTempPackage({
+         "a.malloy": GATED,
+         "m.malloy": IMPORTER,
+      });
+      try {
+         const model = loaded.pkg.getModel("m.malloy")!;
+         expect(model.getCompilationError()).toBeUndefined();
+         const run = (givens: Record<string, string | number>) =>
+            model.runQuery(unrecordedAudit(), {
+               query: "run: t -> { aggregate: c }",
+               givens,
+            });
+         // `G` is off this model's surface (it is `H` here), so no caller can
+         // bind it: leaving it out is not leaving out a gate's given, and the
+         // caller hears the `where:` given it did leave out.
+         const missingWhere = await run({ ORG: 2, H: "admin" }).then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expect(missingWhere).toBeDefined();
+         expect(missingWhere).not.toBeInstanceOf(AccessDeniedError);
+         expect(internalErrorToHttpError(missingWhere as Error).status).toBe(
+            400,
+         );
+         // The gate's own given left out is still the opaque 403.
+         await expect(run({ P: 0 })).rejects.toBeInstanceOf(AccessDeniedError);
+         // A caller that also sends `G` (meant for a.malloy) is not refused
+         // an unknown given: the off-surface gate name is dropped.
+         expect(count((await run({ ORG: 2, P: 0, G: "admin" })).result)).toBe(
+            2,
+         );
+      } finally {
+         await loaded.cleanup();
+      }
+   });
+});
+
+describe("a gate whose column reads another given through a dimension", () => {
+   it("answers a caller who omits that given with the opaque 403, not Malloy's error naming it", async () => {
+      const loaded = await loadTempPackage({
+         "m.malloy": `##! experimental.givens
+given: ORG :: number
+given: OFFSET :: number
+
+#(access_filter) scoped = $ORG
+source: t is ${ROWS} extend {
+   measure: c is count()
+   dimension: scoped is org_id + $OFFSET
+}
+`,
+      });
+      try {
+         const model = loaded.pkg.getModel("m.malloy")!;
+         expect(model.getCompilationError()).toBeUndefined();
+         const run = await model.runQuery(unrecordedAudit(), {
+            query: "run: t -> { aggregate: c }",
+            givens: { ORG: 3, OFFSET: 1 },
+         });
+         expect(count(run.result)).toBe(2);
+         const omitted = await model
+            .runQuery(unrecordedAudit(), {
+               query: "run: t -> { aggregate: c }",
+               givens: { ORG: 3 },
+            })
+            .then(
+               () => undefined,
+               (error: unknown) => error,
+            );
+         expect(omitted).toBeInstanceOf(AccessDeniedError);
+         expect(String((omitted as Error).message)).not.toContain("OFFSET");
       } finally {
          await loaded.cleanup();
       }
