@@ -236,7 +236,7 @@ describe("an unversioned package bound from a credentialed read", () => {
          },
          "bindLocalStoreOrLive",
       ).mockImplementationOnce(async (target: Package) => {
-         target.materialization().markServingLive();
+         target.materialization().binding.markServingLive();
          throw new Error("the models could not be recompiled");
       });
       try {

@@ -10491,7 +10491,7 @@ export class Environment {
                await undoPatch();
                // The clear may have gone live before it failed.
                if (
-                  _package.materialization().bindingState()
+                  _package.materialization().binding.bindingState()
                      .manifestBindingStatus !==
                   bindingBefore.manifestBindingStatus
                ) {
