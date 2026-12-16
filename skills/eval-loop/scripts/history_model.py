@@ -51,7 +51,7 @@ the app reads (workflows/build-history-app.md lists the views it runs):
 
   set.malloy        the set's stored rows: goldens, golden_reviews, set_meta (as set_meta_now), set_audits,
                     golden_history, set_events
-  questions.malloy  questions, set_versions, set_noise, set_measured, recently_asked, log_samples, judge_checks
+  questions.malloy  questions, set_versions, set_noise, set_measured, recently_asked, log_samples
   runs.malloy       kind_status, run_facts, workflows, timeline, names
   targets.malloy    targets (picker, listed_targets, next_quality, next_latency, publish_queue), attention
   boxes.malloy      the boxes' tables a view still reads here, messages, prices (a stored table as stored is

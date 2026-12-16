@@ -40,7 +40,7 @@ import history_freeze as hf  # noqa: E402
 BUDGET = {
     "stored_tables": 63,
     "stored_columns": 1059,
-    "sources": 325,                   # 341 less the 16 sources that only renamed a table and had no reader
+    "sources": 324,                   # 341 less the 17 sources that had no reader
     "joins": 283,
     "deepest_base_chain": 8,          # sources under latency_history, down its base chain
     "deepest_chain_with_joins": 22,   # sources under quality_tries, counting joined sources
@@ -49,9 +49,9 @@ BUDGET = {
 }
 # The same for the compiled definition of history.malloy. Written out as JSON it is counted without the
 # package folder's own path, which every source location repeats: that part moves with where the test runs.
-# Measured: 1,088.5 MB as JSON, 5.06 MB of distinct objects in memory, 324 names. Raised once, by the loop
+# Measured: 1,088.5 MB as JSON, 5.05 MB of distinct objects in memory, 323 names. Raised once, by the loop
 # follow-ups merged on 2026-12-16 (#2626), whose views added 0.1 MB.
-COMPILED_BUDGET = {"json_bytes_less_folder": 1_088_600_000, "memory_bytes_less_folder": 5_060_000, "entries": 324}
+COMPILED_BUDGET = {"json_bytes_less_folder": 1_088_550_000, "memory_bytes_less_folder": 5_050_000, "entries": 323}
 
 
 class AppQueries(unittest.TestCase):
