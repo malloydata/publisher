@@ -265,7 +265,10 @@ describe("the persist leg plans what v1 planned", () => {
    });
 });
 
-describe("a table takes the narrowest freshness of every source served through it", () => {
+describe("a table takes the narrowest freshness of every source served through it (an extension's one release of grace)", () => {
+   // Freshness v1: an extension follows its base's table, and its own keys
+   // warn freshness-key-on-follower. For one release they still fold in,
+   // as below; sources that build one SQL into a table no longer fold.
    // v1 planned an inherited-only extension at its base's address, so its
    // declaration joined the table's and the narrowest window won, its
    // fallback applying too. The persist leg does not plan it (it has no
@@ -344,7 +347,7 @@ describe("a table takes the narrowest freshness of every source served through i
       });
    }
 
-   it("two planned sources at one address carry the table's one freshness on the wire, as the run stamps it", async () => {
+   it("two planned sources at one address keep their own freshness on the wire; the run stamps the first sourceID's", async () => {
       const out = await plan(
          `${FLAGS}${T}#@ persist freshness.window="5s" freshness.fallback="stale_ok"\nsource: q is ${QUERY}\n#@ persist\nsource: q2 is ${QUERY}\n`,
       );
@@ -354,13 +357,13 @@ describe("a table takes the narrowest freshness of every source served through i
       ]);
       // One table: the same address.
       expect(new Set(out.planned.map((p) => p.split("=")[1])).size).toBe(1);
-      const folded = { window: "5s", fallback: "refuse" };
-      expect(out.wire).toEqual({ q: folded, q2: folded });
-      const stamped = {
-         freshnessWindowSeconds: 5,
-         freshnessFallback: "refuse",
-      };
-      expect(out.tables).toEqual({ q: stamped, q2: stamped });
+      expect(out.wire).toEqual({
+         q: { window: "5s", fallback: "stale_ok" },
+         q2: null,
+      });
+      // `q2@…` sorts before `q@…`, so q2, which declares nothing, stamps
+      // the table: they disagree, and freshness-shared-table-mismatch says so.
+      expect(out.tables).toEqual({ q: null, q2: null });
    });
 
    it("an extension that opts out of #@ persist is not served through the table, and leaves its freshness alone", async () => {
@@ -372,25 +375,27 @@ describe("a table takes the narrowest freshness of every source served through i
 });
 
 describe("a shared table's bound and the retired stale_ok", () => {
-   it("holds a table two sources share to the tighter bound, one's own max or twice the other's window", async () => {
-      // q alone would expire at 2h (twice its window); q2 declares 6h.
+   it("stamps a table two sources share with the first's bound, not the tighter of both (freshness v1)", async () => {
+      // q declares no max (2h, twice its window); q2 declares 6h. They
+      // disagree, which freshness-shared-table-mismatch reports; the run
+      // stamps the first sourceID's, q2's (`q2@…` sorts before `q@…`).
       const out = await plan(
          `${FLAGS}${T}#@ persist freshness.window="1h"\nsource: q is ${QUERY}\n#@ persist freshness.window="1h" freshness.max="6h"\nsource: q2 is ${QUERY}\n`,
       );
       expect(new Set(out.planned.map((p) => p.split("=")[1])).size).toBe(1);
       for (const name of ["q", "q2"]) {
-         expect(out.tables[name]).toMatchObject({
+         expect(out.tables[name]).toEqual({
             freshnessWindowSeconds: 3600,
-            freshnessMaxSeconds: 7200,
+            freshnessMaxSeconds: 6 * 3600,
          });
       }
    });
 
-   it("keeps a longer max no sharer tightens", async () => {
+   it("takes no other sharer's max: the stamping source's declaration alone", async () => {
       const out = await plan(
          `${FLAGS}${T}#@ persist freshness.window="1h" freshness.max="6h"\nsource: q is ${QUERY}\n#@ persist freshness.window="4h"\nsource: q2 is ${QUERY}\n`,
       );
-      expect(out.tables.q).toMatchObject({ freshnessMaxSeconds: 6 * 3600 });
+      expect(out.tables.q).toEqual({ freshnessWindowSeconds: 4 * 3600 });
    });
 
    for (const spelling of ["#@ persist", "#(materialize)"]) {

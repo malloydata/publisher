@@ -8,8 +8,10 @@
  * every serve verdict and materialization summary item of a planned table.
  *
  * The window is the plan entry's resolved `freshness.window`.
- * `freshnessOrigin` reads `package` when that window is the package
- * default's, and `table` otherwise.
+ * `freshnessOrigin` reads `table` when the table's own declaration writes a
+ * window (or, for a rollup that follows a stored base, the base's does), and
+ * `package` when the window is the package default's: where the planner
+ * resolved it from (`FreshnessFacts.declared`), not a comparison of values.
  *
  * Pure: the caller passes the instant.
  */
@@ -33,6 +35,12 @@ export type TableFreshnessStatus = Pick<
 export interface TableFreshnessInput {
    /** The plan entry's resolved window. */
    window?: string | null;
+   /**
+    * The window the table's own declaration writes, or the declaration of
+    * the stored base it follows (`FreshnessFacts`); absent when the window
+    * is the package default's.
+    */
+   ownWindow?: string | null;
    /** The package default window (`materialization.freshness.window`). */
    packageWindow?: string | null;
    /**
@@ -51,12 +59,6 @@ export interface TableFreshnessInput {
 
 const cron = new CronEvaluator();
 
-/** Whether two windows are one duration (`24h` and `1d`). */
-function sameWindow(a: string, b: string): boolean {
-   const x = freshnessWindowSeconds(a);
-   return x !== undefined && x === freshnessWindowSeconds(b);
-}
-
 /** One table's freshness status. */
 export function tableFreshnessStatus(
    input: TableFreshnessInput,
@@ -66,9 +68,7 @@ export function tableFreshnessStatus(
    if (window) {
       out.freshnessWindow = window;
       out.freshnessOrigin =
-         input.packageWindow && sameWindow(window, input.packageWindow)
-            ? "package"
-            : "table";
+         !input.ownWindow && input.packageWindow ? "package" : "table";
    }
    if (input.bound) out.freshnessState = freshnessOf(input.bound, input.now);
    const nextDue = nextDueOf(input, window);
