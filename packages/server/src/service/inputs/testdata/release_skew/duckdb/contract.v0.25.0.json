@@ -1,0 +1,388 @@
+{
+  "formatVersion": 1,
+  "capturedAt": "2026-12-14T01:22:16.907Z",
+  "inputs": [
+    {
+      "connectionName": "duckdb",
+      "handle": "'data/nested.parquet'",
+      "kind": "table",
+      "origin": "inferred",
+      "columns": [
+        {
+          "name": "payload",
+          "type": "record",
+          "nativeType": "STRUCT(a INTEGER, b VARCHAR, c STRUCT(d DOUBLE))"
+        },
+        {
+          "name": "ints",
+          "type": "array",
+          "nativeType": "INTEGER[]"
+        },
+        {
+          "name": "pairs",
+          "type": "array",
+          "nativeType": "STRUCT(k VARCHAR, v BIGINT)[]"
+        },
+        {
+          "name": "m",
+          "type": "sql native",
+          "nativeType": "MAP(VARCHAR, INTEGER)"
+        }
+      ],
+      "schema": {
+        "type": "table",
+        "name": "duckdb:'data/nested.parquet'",
+        "dialect": "duckdb",
+        "tablePath": "'data/nested.parquet'",
+        "connection": "duckdb",
+        "fields": [
+          {
+            "name": "payload",
+            "type": "record",
+            "fields": [
+              {
+                "name": "a",
+                "type": "number",
+                "numberType": "integer"
+              },
+              {
+                "name": "b",
+                "type": "string"
+              },
+              {
+                "name": "c",
+                "type": "record",
+                "fields": [
+                  {
+                    "name": "d",
+                    "type": "number",
+                    "numberType": "float"
+                  }
+                ],
+                "join": "one"
+              }
+            ],
+            "join": "one"
+          },
+          {
+            "name": "ints",
+            "type": "array",
+            "fields": [
+              {
+                "name": "value",
+                "type": "number",
+                "numberType": "integer"
+              },
+              {
+                "name": "each",
+                "type": "number",
+                "numberType": "integer",
+                "e": {
+                  "node": "field",
+                  "path": [
+                    "value"
+                  ]
+                }
+              }
+            ],
+            "join": "many",
+            "elementTypeDef": {
+              "type": "number",
+              "numberType": "integer"
+            }
+          },
+          {
+            "name": "pairs",
+            "type": "array",
+            "fields": [
+              {
+                "name": "k",
+                "type": "string"
+              },
+              {
+                "name": "v",
+                "type": "number",
+                "numberType": "bigint"
+              }
+            ],
+            "join": "many",
+            "elementTypeDef": {
+              "type": "record_element"
+            }
+          },
+          {
+            "name": "m",
+            "type": "sql native",
+            "rawType": "MAP"
+          }
+        ]
+      }
+    },
+    {
+      "connectionName": "duckdb",
+      "handle": "'data/scalars.parquet'",
+      "kind": "table",
+      "origin": "inferred",
+      "columns": [
+        {
+          "name": "t8",
+          "type": "number",
+          "numberKind": "integer",
+          "nativeType": "TINYINT"
+        },
+        {
+          "name": "t16",
+          "type": "number",
+          "numberKind": "integer",
+          "nativeType": "SMALLINT"
+        },
+        {
+          "name": "t32",
+          "type": "number",
+          "numberKind": "integer",
+          "nativeType": "INTEGER"
+        },
+        {
+          "name": "t64",
+          "type": "number",
+          "numberKind": "bigint",
+          "nativeType": "BIGINT"
+        },
+        {
+          "name": "t128",
+          "type": "number",
+          "numberKind": "float",
+          "nativeType": "DOUBLE"
+        },
+        {
+          "name": "u64",
+          "type": "number",
+          "numberKind": "bigint",
+          "nativeType": "UBIGINT"
+        },
+        {
+          "name": "amount",
+          "type": "number",
+          "numberKind": "float",
+          "nativeType": "DECIMAL(10,2)"
+        },
+        {
+          "name": "wide",
+          "type": "number",
+          "numberKind": "float",
+          "nativeType": "DECIMAL(38,9)"
+        },
+        {
+          "name": "rate",
+          "type": "number",
+          "numberKind": "float",
+          "nativeType": "DOUBLE"
+        },
+        {
+          "name": "ratio",
+          "type": "number",
+          "numberKind": "float",
+          "nativeType": "FLOAT"
+        },
+        {
+          "name": "region",
+          "type": "string",
+          "nativeType": "VARCHAR"
+        },
+        {
+          "name": "flag",
+          "type": "boolean",
+          "nativeType": "BOOLEAN"
+        },
+        {
+          "name": "day",
+          "type": "date",
+          "nativeType": "DATE"
+        },
+        {
+          "name": "at_ntz",
+          "type": "timestamp",
+          "nativeType": "TIMESTAMP"
+        },
+        {
+          "name": "at_tz",
+          "type": "timestamptz",
+          "nativeType": "TIMESTAMP WITH TIME ZONE"
+        },
+        {
+          "name": "clock",
+          "type": "string",
+          "nativeType": "TIME"
+        },
+        {
+          "name": "bytes",
+          "type": "sql native",
+          "nativeType": "BLOB"
+        },
+        {
+          "name": "id",
+          "type": "sql native",
+          "nativeType": "UUID"
+        },
+        {
+          "name": "span",
+          "type": "sql native",
+          "nativeType": "INTERVAL"
+        }
+      ],
+      "schema": {
+        "type": "table",
+        "name": "duckdb:'data/scalars.parquet'",
+        "dialect": "duckdb",
+        "tablePath": "'data/scalars.parquet'",
+        "connection": "duckdb",
+        "fields": [
+          {
+            "name": "t8",
+            "type": "number",
+            "numberType": "integer"
+          },
+          {
+            "name": "t16",
+            "type": "number",
+            "numberType": "integer"
+          },
+          {
+            "name": "t32",
+            "type": "number",
+            "numberType": "integer"
+          },
+          {
+            "name": "t64",
+            "type": "number",
+            "numberType": "bigint"
+          },
+          {
+            "name": "t128",
+            "type": "number",
+            "numberType": "float"
+          },
+          {
+            "name": "u64",
+            "type": "number",
+            "numberType": "bigint"
+          },
+          {
+            "name": "amount",
+            "type": "number",
+            "numberType": "float"
+          },
+          {
+            "name": "wide",
+            "type": "number",
+            "numberType": "float"
+          },
+          {
+            "name": "rate",
+            "type": "number",
+            "numberType": "float"
+          },
+          {
+            "name": "ratio",
+            "type": "number",
+            "numberType": "float"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "flag",
+            "type": "boolean"
+          },
+          {
+            "name": "day",
+            "type": "date"
+          },
+          {
+            "name": "at_ntz",
+            "type": "timestamp"
+          },
+          {
+            "name": "at_tz",
+            "type": "timestamptz"
+          },
+          {
+            "name": "clock",
+            "type": "string"
+          },
+          {
+            "name": "bytes",
+            "type": "sql native",
+            "rawType": "BLOB"
+          },
+          {
+            "name": "id",
+            "type": "sql native",
+            "rawType": "UUID"
+          },
+          {
+            "name": "span",
+            "type": "sql native",
+            "rawType": "INTERVAL"
+          }
+        ]
+      }
+    },
+    {
+      "connectionName": "duckdb",
+      "handle": "sql:sql://duckdb/459277c4-9e1e-562e-9cae-5eccb839a5e7",
+      "kind": "sql",
+      "origin": "inferred",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "total",
+          "type": "number",
+          "numberKind": "float"
+        },
+        {
+          "name": "n",
+          "type": "number",
+          "numberKind": "bigint"
+        },
+        {
+          "name": "latest",
+          "type": "timestamptz"
+        }
+      ],
+      "wholeRelation": true,
+      "schema": {
+        "type": "sql_select",
+        "name": "sql://duckdb/459277c4-9e1e-562e-9cae-5eccb839a5e7",
+        "dialect": "duckdb",
+        "connection": "duckdb",
+        "selectStr": "\n   SELECT region, SUM(amount) AS total, COUNT(*) AS n, MAX(at_tz) AS latest\n   FROM 'data/scalars.parquet' GROUP BY region\n",
+        "fields": [
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "total",
+            "type": "number",
+            "numberType": "float"
+          },
+          {
+            "name": "n",
+            "type": "number",
+            "numberType": "bigint"
+          },
+          {
+            "name": "latest",
+            "type": "timestamptz"
+          }
+        ]
+      },
+      "selectStr": "\n   SELECT region, SUM(amount) AS total, COUNT(*) AS n, MAX(at_tz) AS latest\n   FROM 'data/scalars.parquet' GROUP BY region\n"
+    }
+  ]
+}

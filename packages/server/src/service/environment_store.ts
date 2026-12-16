@@ -242,7 +242,11 @@ export function unrecoverableEntries(
  *   its latest reload failed to compile, or a recompile kept a file's last
  *   good model; or a version's rebind or a manifest bind a transient error
  *   stopped for the whole window (`transient`, `attempts`, `lastError`). One
- *   entry per package: its messages joined, `transient` when any part is.
+ *   entry per package, and one per version (with its `versionId`): its
+ *   messages joined, `transient` when any part is.
+ * - A version whose rebind or bind failed that way and whose copy has since
+ *   gone: an entry with its `versionId` and no `stale`, until the version
+ *   loads or binds again.
  */
 export function packageLoadProblems(
    environmentName: string,
@@ -276,15 +280,24 @@ export function packageLoadProblems(
          ...(load ? transientFields(load.failure) : {}),
       });
    }
-   // Serving, but not from the current state: one entry per package.
+   // Serving, but not from the current state: one entry per package, and
+   // one per version; and a version that stopped serving after its rebind
+   // or bind failed, one entry without `stale`.
    const serving = new Map<string, LoadError>();
-   const add = (packageName: string, part: LoadError) => {
-      const entry = serving.get(packageName);
+   const add = (
+      packageName: string,
+      part: LoadError,
+      versionId?: string,
+      stale = true,
+   ) => {
+      const key = JSON.stringify([packageName, versionId ?? null, stale]);
+      const entry = serving.get(key);
       if (!entry) {
-         serving.set(packageName, {
+         serving.set(key, {
             environment: environmentName,
             package: packageName,
-            stale: true,
+            ...(versionId !== undefined ? { versionId } : {}),
+            ...(stale ? { stale: true } : {}),
             // A part's own coded lines, though it is the entry's only part.
             ...codesField(part.message ?? ""),
             ...part,
@@ -322,7 +335,7 @@ export function packageLoadProblems(
       });
    }
    for (const t of transient) {
-      if (!t.serving) continue;
+      if (t.work === "load") continue;
       const tried = `${t.failure.attempts} attempt${t.failure.attempts === 1 ? "" : "s"}`;
       // Only the last failure is kept, so only it is described: the attempts
       // before it may have failed another way. A recompile that ran out of
@@ -332,15 +345,27 @@ export function packageLoadProblems(
             ? "its last attempt's recompile ran out of time"
             : "its last attempt failed on a transient database error";
       const expired = `the retry window expired (${tried}) and ${last}`;
-      const message =
+      const failed =
          t.work === "rebind"
-            ? `Version ${t.versionId} could not be rebound from the store: ${expired}, so it keeps serving the binding it had. Last error: ${t.failure.lastError}`
-            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}: ${expired}, so it serves as it did before the bind (bind_failed). Last error: ${t.failure.lastError}`;
-      add(t.packageName, {
-         message,
-         failedAt: t.failure.failedAt,
-         ...transientFields(t.failure),
-      });
+            ? `Version ${t.versionId} could not be rebound from the store`
+            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}`;
+      const outcome = !t.serving
+         ? "and the version has since stopped serving; it is listed until it loads or binds again"
+         : t.work === "rebind"
+           ? "so it keeps serving the binding it had"
+           : "so it serves as it did before the bind (bind_failed)";
+      const message = `${failed}: ${expired}, ${outcome}. Last error: ${t.failure.lastError}`;
+      // A version no longer serving is not stale: it does not serve at all.
+      add(
+         t.packageName,
+         {
+            message,
+            ...(t.serving ? { failedAt: t.failure.failedAt } : {}),
+            ...transientFields(t.failure),
+         },
+         t.versionId,
+         t.serving,
+      );
    }
    loadErrors.push(...serving.values());
    return loadErrors;
@@ -539,6 +564,17 @@ interface EnvironmentHooks {
         ) => void)
       | null;
    /**
+    * An unarchive is about to put a version back in service. Takes the
+    * Environment itself, as {@link owedReclaim} does.
+    */
+   versionUnarchived:
+      | ((
+           environment: Environment,
+           packageName: string,
+           versionId: string,
+        ) => Promise<void>)
+      | null;
+   /**
     * Takes the Environment itself: a configured package publishes while the
     * store is still initializing, when a lookup by name would wait for that
     * very initialization.
@@ -606,6 +642,11 @@ const ATTACH_HOOK: {
             ((packageName, versionId) =>
                hook(env.getEnvironmentName(), packageName, versionId)),
       ),
+   versionUnarchived: (env, hook) =>
+      env.setVersionUnarchivedHook(
+         hook &&
+            ((packageName, versionId) => hook(env, packageName, versionId)),
+      ),
    owedReclaim: (env, hook) =>
       env.setOwedReclaimHook(
          hook &&
@@ -620,6 +661,7 @@ const PACKAGE_HOOKS = ["packageLoaded", "packageRetiring"] as const;
 const VERSION_HOOKS = [
    "versionArchived",
    "versionDeleted",
+   "versionUnarchived",
    "owedReclaim",
 ] as const;
 
@@ -718,6 +760,7 @@ export class EnvironmentStore
       packageRetiring: null,
       versionArchived: null,
       versionDeleted: null,
+      versionUnarchived: null,
       owedReclaim: null,
       packageDeleted: null,
       environmentDeleted: null,
@@ -885,6 +928,17 @@ export class EnvironmentStore
    private readyGate:
       | ((environments: ReadonlyMap<string, Environment>) => Promise<void>)
       | null = null;
+
+   /**
+    * Attach (or detach with `null`) the callback an unarchive runs before it
+    * puts a version back in service, which re-checks the storage-destination
+    * tables its kept runs name.
+    */
+   public setVersionUnarchivedHook(
+      hook: EnvironmentHooks["versionUnarchived"],
+   ): void {
+      this.setHook("versionUnarchived", hook);
+   }
 
    /**
     * Attach (or detach with `null`) the callback a publish runs before it
@@ -2829,6 +2883,18 @@ export class EnvironmentStore
       );
       if (degraded.length > 0) {
          status.degraded = degraded;
+      }
+      // Where a held version may be missing from `environments` because its
+      // rows could not be read: absence there is unknown, not deleted.
+      // Absent, not empty, when every row is read.
+      const versionsUnread = [...this.environments].flatMap(
+         ([environmentName, environment]) =>
+            environment
+               .unreadVersionRows()
+               .map((v) => ({ environment: environmentName, ...v })),
+      );
+      if (versionsUnread.length > 0) {
+         status.versionsUnread = versionsUnread;
       }
       // The one place a /status poller learns the server found no config.
       if (this.unconfiguredNotice && status.environments.length === 0) {

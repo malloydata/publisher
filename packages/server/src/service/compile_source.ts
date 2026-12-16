@@ -4,6 +4,7 @@
 import { compileFacts } from "./compile_facts";
 import { compiledSQL } from "./query_execution";
 import type { CheckedRunnable } from "./governance/governed_runnable";
+import { surfaceOf, type SurfaceRule, withSurface } from "./surface_view";
 import {
    assertRefinementWhere,
    assertTimezoneReads,
@@ -289,6 +290,8 @@ interface CompileContext extends CompileRequest {
    /** Append-scope text that may be a document, gated cell by cell. */
    documentCandidate: boolean;
    runEarlyGate: () => Promise<void>;
+   /** The surface append-scope text compiles against; undefined, the whole model. */
+   surfaceRule: SurfaceRule | undefined;
    tagProblems: (problems: LogMessage[]) => TaggedLogMessage[];
    /**
     * The extracts' view targets this compile's text reaches, each at the
@@ -350,11 +353,13 @@ async function compileSourceWork(
       const ctx = await openCompileContext(host, request, versioned);
       // The diagnostics, and a refusal, name the package's files
       // package-relative, never where this server keeps them.
-      const result = await withPackageRelativeErrors(ctx.packagePath, () => {
-         if (scope === "package") return compilePackageDryRun(ctx);
-         if (scope === "file") return compileFile(ctx);
-         return compileAppend(ctx);
-      });
+      const result = await withSurface(ctx.surfaceRule, () =>
+         withPackageRelativeErrors(ctx.packagePath, () => {
+            if (scope === "package") return compilePackageDryRun(ctx);
+            if (scope === "file") return compileFile(ctx);
+            return compileAppend(ctx);
+         }),
+      );
       return {
          ...result,
          problems: result.problems.map((problem) =>
@@ -645,7 +650,15 @@ async function openCompileContext(
       (exceedsDocumentBudget(source)
          ? source.includes("artifact")
          : carriesArtifactTag(source));
-   const runEarlyGate = async (): Promise<void> => {
+   // Append-scope text is the caller's, and compiles against the published
+   // surface (surface_view.ts), as on the query route.
+   const surfaceRule =
+      scope === "append" && hasExactGateModel
+         ? gateModel?.surfaceRule()
+         : undefined;
+   const runEarlyGate = (): Promise<void> =>
+      withSurface(surfaceRule, () => earlyGate());
+   const earlyGate = async (): Promise<void> => {
       if (gateModel && hasExactGateModel && source !== undefined) {
          // Only the authorize gate (the *who* axis) applies to /compile, not
          // the query boundary (the *what* axis): gating the authoring loop
@@ -753,6 +766,7 @@ async function openCompileContext(
       },
       documentCandidate,
       runEarlyGate,
+      surfaceRule,
       tagProblems,
    };
 }
@@ -783,8 +797,11 @@ async function appendToSavedModel(
    } catch {
       // Empty content; a missing model is refused by `loadAppendBase`.
    }
+   // The caller's text, on the lines it would take after the saved model's,
+   // so every problem sits where it would in the saved file with the text
+   // appended; the text extends the saved model rather than repeating it.
    const fullSource = modelContent
-      ? `${modelContent}\n${source}`
+      ? `${"\n".repeat(modelContent.split("\n").length)}${source}`
       : (source ?? "");
    // Checked again in context: a saved model ending in an open block note
    // re-lexes the caller's prose. Both checks are load-bearing.
@@ -1065,6 +1082,9 @@ function loadVerdictProblems(
          versionScoped:
             ctx.pkg.getPackageMetadata().scope === "version" &&
             ctx.pkg.getVersionId() !== undefined,
+         // The manifest the worker read and planned with, which a package
+         // compile may hold edited since the served package loaded.
+         materialization: outcome.packageMetadata.materialization ?? null,
       },
    );
    return [
@@ -1100,7 +1120,15 @@ async function compileAppend(
    // query. "file" and "package" are NOT gated: there the source IS the model
    // file, and `import`/`connection.table(...)` are how a model declares what
    // it reads.
-   const { appendBase, baseModel } = await loadAppendBase(ctx);
+   const { appendBase: savedBase, baseModel: savedModel } =
+      await loadAppendBase(ctx);
+   // The caller's text extends the saved model as the query route's does:
+   // through its published surface, where a name off it names nothing. The
+   // fragment is judged against the same surface it compiles on, so a name
+   // the surface frees is not a declaration the judge skips.
+   const appendBase = await surfaceOf(savedBase, ctx.surfaceRule);
+   const baseModel =
+      appendBase === savedBase ? savedModel : await appendBase.getModel();
    // The fragment ALONE, against the compiled base model: passing the
    // concatenation would yield `Cannot redefine` for every source and abort
    // before the fragment is classified — a bypass. A continuation fragment
@@ -1123,12 +1151,9 @@ async function compileAppend(
       await ctx.runEarlyGate();
    }
 
-   // A notebook's virtual file holds only the caller's text, so it extends
-   // the notebook's model rather than loading as a model of its own.
-   return compileVirtualFile(
-      ctx,
-      ctx.modelName.endsWith(NOTEBOOK_FILE_SUFFIX) ? appendBase : undefined,
-   );
+   // The virtual file holds only the caller's text, so it extends the
+   // saved model rather than loading as a model of its own.
+   return compileVirtualFile(ctx, appendBase);
 }
 
 /**
