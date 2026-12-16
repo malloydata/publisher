@@ -2272,23 +2272,30 @@ export class VersionService<P = unknown> {
       if (target.archived) {
          throw versionArchived(packageName, versionId);
       }
+      // Loaded before the package's lock: a compile there would hold up
+      // every other change to the package.
       const loaded = await this.loadOrRefuse(packageName, versionId);
-      let moved: boolean;
-      try {
-         moved = await this.registry.setLatestVersion(
-            this.environmentId,
-            packageName,
-            versionId,
-         );
-      } finally {
-         await this.recordsWritten(packageName);
-      }
-      if (moved) {
-         this.latestSeen.set(packageName, versionId);
-         this.noteLatestWritten(packageName, versionId);
-         this.requireHost().onVersionLoaded?.(packageName, loaded, true);
-      }
-      return this.getVersion(packageName, versionId);
+      // The move holds the package's lock, as every reader that acts on
+      // `latest` (a versioned package's PATCH, say) does: one never binds
+      // the version that stopped being `latest` while it ran.
+      return this.requireHost().withPackageLock(packageName, async () => {
+         let moved: boolean;
+         try {
+            moved = await this.registry.setLatestVersion(
+               this.environmentId,
+               packageName,
+               versionId,
+            );
+         } finally {
+            await this.recordsWritten(packageName);
+         }
+         if (moved) {
+            this.latestSeen.set(packageName, versionId);
+            this.noteLatestWritten(packageName, versionId);
+            this.requireHost().onVersionLoaded?.(packageName, loaded, true);
+         }
+         return this.getVersion(packageName, versionId);
+      });
    }
 
    /**

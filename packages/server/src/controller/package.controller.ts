@@ -1114,6 +1114,28 @@ export class PackageController {
          throw new BadRequestError("`description` must be a string.");
       }
       const manifestLocation = versionManifestLocation(fields.manifestLocation);
+      // `latest` is resolved, judged and bound under the package's lock,
+      // which a move of `latest` takes too: a PATCH never binds the version
+      // that stopped being `latest` while it ran.
+      return environment.withPackageLock(packageName, () =>
+         this.updateLatestVersionLocked(
+            environment,
+            versions,
+            packageName,
+            fields,
+            manifestLocation,
+         ),
+      );
+   }
+
+   /** {@link updateVersionedPackage}, holding the package's lock. */
+   private async updateLatestVersionLocked(
+      environment: Environment,
+      versions: VersionService<Package>,
+      packageName: string,
+      fields: Record<string, unknown>,
+      manifestLocation: string | null | undefined,
+   ): Promise<ApiPackage> {
       const latest = await versions.latestOf(packageName);
       const refuse = (why: string) =>
          new PackageVersionError(
