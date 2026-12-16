@@ -2115,6 +2115,12 @@ export class Reclaimer {
          before.read
             .map((r) => r.holder)
             .find((m) => !listed.has(manifestKey(m)));
+      // Whether a holder is loaded is taken from this listing, made under
+      // the locks, not from the read before them: a load or an unload in
+      // between would otherwise report it wrongly in `heldBy.loaded`.
+      const listedNow = new Map(now.map((m) => [manifestKey(m), m]));
+      const current = (m: RegisteredManifest) =>
+         listedNow.get(manifestKey(m)) ?? m;
       if (moved) {
          throw refuse(
             `the manifest of ${manifestLabel(moved)} changed while the drop ` +
@@ -2123,8 +2129,9 @@ export class Reclaimer {
             moved,
          );
       }
-      for (const { holder, entries } of before.read) {
+      for (const { holder: read, entries } of before.read) {
          if (!entries?.some((e) => namesAtSite(site, e))) continue;
+         const holder = current(read);
          // An archived version's manifest still holds a connection's table
          // (archivedRunsHold), so archiving clears only a destination's.
          const fix =
@@ -2140,7 +2147,11 @@ export class Reclaimer {
             holder,
          );
       }
-      const unread = before.read.find((r) => r.error !== undefined);
+      const unreadRead = before.read.find((r) => r.error !== undefined);
+      const unread = unreadRead && {
+         ...unreadRead,
+         holder: current(unreadRead.holder),
+      };
       if (unread?.permanent) {
          // Not there, or not a manifest: a retry fails the same way.
          const fix =
