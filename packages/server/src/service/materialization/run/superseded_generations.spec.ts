@@ -363,6 +363,36 @@ describe("superseded extract generations", () => {
       expect(await tablesInLake()).toEqual(gens.map(name).sort());
    });
 
+   it("expires the snapshots of a superseded generation an earlier reclaim dropped, when that expiry failed", async () => {
+      const gens = await buildGenerations(4);
+      const runs = gens.map((g, i) => run(String(i + 1), i + 1, [g]));
+      // An earlier reclaim dropped generation 1's table, and its snapshot
+      // expiry failed after the drop: the snapshot is still there.
+      const [where] = await lake.query(
+         `SELECT schema_name AS s FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = '${name(gens[0])}'`,
+      );
+      await lake.query(
+         `DROP TABLE lake."${String(where.s)}"."${name(gens[0])}"`,
+      );
+      expect(await snapshotsInLake()).toContain(gens[0].extract!.snapshot!);
+
+      await reclaimer(runs).reclaimSupersededGenerations(
+         ENV,
+         PKG,
+         "4",
+         {},
+         true,
+      );
+      expect(await tablesInLake()).toEqual([gens[2], gens[3]].map(name).sort());
+      const snapshots = await snapshotsInLake();
+      for (const g of gens.slice(0, 2)) {
+         expect(snapshots).not.toContain(g.extract!.snapshot!);
+      }
+      for (const g of gens.slice(2)) {
+         expect(snapshots).toContain(g.extract!.snapshot!);
+      }
+   });
+
    it("reclaims past a registered location that holds no usable manifest, which names nothing", async () => {
       const gens = await buildGenerations(4);
       const runs = gens.map((g, i) => run(String(i + 1), i + 1, [g]));

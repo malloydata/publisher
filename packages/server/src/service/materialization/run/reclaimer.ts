@@ -341,6 +341,33 @@ function unarchivedLocations(
    return locations;
 }
 
+/**
+ * The extract generations `line`'s runs name that are not among `expired`:
+ * the ones the line keeps, whose snapshots stay. Indexed once by table, so
+ * the history is scanned in one pass.
+ */
+function lineEntriesKept(
+   line: readonly Materialization[],
+   expired: readonly ManifestEntry[],
+): ManifestEntry[] {
+   const expiredGenerations = new Map<string, Set<number | undefined>>();
+   for (const d of expired) {
+      const key = recordedTableKey(d);
+      const gens = expiredGenerations.get(key) ?? new Set();
+      gens.add(entryGeneration(d));
+      expiredGenerations.set(key, gens);
+   }
+   return line.flatMap((m) =>
+      Object.values(m.manifest?.entries ?? {}).filter(
+         (e) =>
+            isExtractGeneration(e) &&
+            !expiredGenerations
+               .get(recordedTableKey(e))
+               ?.has(entryGeneration(e)),
+      ),
+   );
+}
+
 /** Whether two maps hold the same keys. */
 function sameKeys(a: Map<string, unknown>, b: Map<string, unknown>): boolean {
    return a.size === b.size && [...a.keys()].every((k) => b.has(k));
@@ -350,14 +377,16 @@ function sameKeys(a: Map<string, unknown>, b: Map<string, unknown>): boolean {
  * The generation tables among `tables` (each a list of the generations on
  * one table) still in their destinations, by {@link recordedTableKey} of
  * each list's first entry: one read-only listing per destination, so a
- * reclaim never drops, or logs as reclaimed, a table already gone. A
+ * reclaim never drops, or logs as reclaimed, a table already gone, with the
+ * destinations that were listed (`listed`). A
  * destination that cannot be listed, or is no longer configured, holds none.
  */
 async function presentGenerationTables(
    environment: BuildEnvironment,
    tables: readonly (readonly ManifestEntry[])[],
-): Promise<Set<string>> {
+): Promise<{ present: Set<string>; listed: Set<string> }> {
    const present = new Set<string>();
+   const listed = new Set<string>();
    const byDestination = new Map<string, ManifestEntry[]>();
    for (const [first] of tables) {
       const destination = entryDestination(first);
@@ -373,7 +402,7 @@ async function presentGenerationTables(
       );
       if (!destinationConnection) continue;
       try {
-         const listed = new Set(
+         const tablesThere = new Set(
             (
                await listStorageTables({
                   destinationName,
@@ -383,8 +412,9 @@ async function presentGenerationTables(
                })
             ).map((t) => t.toLowerCase()),
          );
+         listed.add(destinationName);
          for (const e of entries) {
-            if (listed.has(leafKey(e.physicalTableName))) {
+            if (tablesThere.has(leafKey(e.physicalTableName))) {
                present.add(recordedTableKey(e));
             }
          }
@@ -395,7 +425,7 @@ async function presentGenerationTables(
          );
       }
    }
-   return present;
+   return { present, listed };
 }
 
 /**
@@ -3069,11 +3099,38 @@ export class Reclaimer {
          stillReferenced.add(referencedTableKey(e));
          stillReferenced.add(leafReferenceKey(e.physicalTableName));
       }
-      const present = await presentGenerationTables(environment, superseded);
+      const { present, listed } = await presentGenerationTables(
+         environment,
+         superseded,
+      );
       const candidates = superseded.filter((t) =>
          present.has(recordedTableKey(t[0])),
       );
-      if (candidates.length === 0) return;
+      // Superseded tables a listed destination no longer holds: dropped by
+      // an earlier reclaim whose snapshot expiry may have failed after the
+      // drop. Their snapshots are expired again (expiry skips any already
+      // gone), so a failed expiry is retried by the next reclaim rather
+      // than left until someone expires them in the catalog.
+      const gone = superseded
+         .filter(
+            (t) =>
+               !present.has(recordedTableKey(t[0])) &&
+               listed.has(entryDestination(t[0]) ?? "") &&
+               !stillReferenced.has(referencedTableKey(t[0])) &&
+               !stillReferenced.has(leafReferenceKey(t[0].physicalTableName)),
+         )
+         .flat();
+      if (candidates.length === 0) {
+         if (gone.length > 0) {
+            await expireDroppedGenerations(
+               environment,
+               gone,
+               runs.filter((other) => !lineIds.has(other.id)),
+               [...named.entries, ...lineEntriesKept(line, gone)],
+            );
+         }
+         return;
+      }
       const connectionFor = await this.connectionResolverFor(
          environment,
          packageName,
@@ -3111,28 +3168,12 @@ export class Reclaimer {
       }
       // Every snapshot something still names stays: a run off the line's, a
       // registered manifest's, and each generation the line keeps.
-      // Indexed once by table, so the history is scanned in one pass.
-      const droppedGenerations = new Map<string, Set<number | undefined>>();
-      for (const d of dropped) {
-         const key = recordedTableKey(d);
-         const gens = droppedGenerations.get(key) ?? new Set();
-         gens.add(entryGeneration(d));
-         droppedGenerations.set(key, gens);
-      }
-      const lineKept = line.flatMap((m) =>
-         Object.values(m.manifest?.entries ?? {}).filter(
-            (e) =>
-               isExtractGeneration(e) &&
-               !droppedGenerations
-                  .get(recordedTableKey(e))
-                  ?.has(entryGeneration(e)),
-         ),
-      );
+      const expired = [...dropped, ...gone];
       await expireDroppedGenerations(
          environment,
-         dropped,
+         expired,
          runs.filter((other) => !lineIds.has(other.id)),
-         [...named.entries, ...lineKept],
+         [...named.entries, ...lineEntriesKept(line, expired)],
       );
    }
 
