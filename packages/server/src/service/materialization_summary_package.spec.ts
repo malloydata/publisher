@@ -142,6 +142,9 @@ source: orders is ${ROWS} -> { select: * }
 
 #(materialize) name="staging_t"
 source: staging is ${ROWS} -> { group_by: region; aggregate: total is amount.sum() }
+
+#(materialize) name="daily_t" freshness.window="1d"
+source: daily is ${ROWS} -> { group_by: id; aggregate: total is amount.sum() }
 `,
          },
          {
@@ -161,6 +164,12 @@ source: staging is ${ROWS} -> { group_by: region; aggregate: total is amount.sum
       expect(item("staging")).toMatchObject({
          freshnessWindow: "24h",
          freshnessOrigin: "package",
+      });
+      // Its own declaration, though it equals the package default: the
+      // origin is where the window was declared, not a match of values.
+      expect(item("daily")).toMatchObject({
+         freshnessWindow: "1d",
+         freshnessOrigin: "table",
       });
       // Nothing bound: no state, and nothing to age a due time by.
       expect(item("orders")?.freshnessState).toBeUndefined();
