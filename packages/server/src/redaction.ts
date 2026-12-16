@@ -811,21 +811,25 @@ export interface LocationScope {
 }
 
 /**
- * Text the URL parser rejects, by what follows `scheme://` past the LAST `@`
- * anywhere in it, cut at the first `?` or `#` after that: a password can hold
- * any of `/`, `\`, `?`, `#` and `@`, so nothing short of the last `@` is known
- * not to be userinfo. Any other spelling (no `//`) shows its scheme alone.
+ * Text the URL parser rejects, by what follows its opener (`scheme://`, or the
+ * `//` of a scheme-relative one): past the LAST `@` anywhere in it, cut at the
+ * first `?` or `#` after that. A password can hold any of `/`, `\\`, `?`, `#`
+ * and `@`, so nothing short of the last `@` is known not to be userinfo; but
+ * when that `@` comes after a `?` or `#` it may be a query's or a fragment's
+ * (`?cred=a@b&sig=…`) as well as a password's, and the text cannot be told
+ * apart, so only the opener is shown.
  */
-function unparsedHostAndPath(text: string, scheme: string): string {
-   const opener = text.slice(scheme.length).startsWith("://");
-   if (!opener) return `${scheme.toLowerCase()}://<unparsed>`;
-   const after = text.slice(scheme.length + 3);
-   // Through the last `@`, by regex: the greedy `[^]*` crosses every character, a line break included.
-   const tail = after.replace(/^[^]*@/, "");
+function unparsedHostAndPath(text: string, opener: string): string {
+   const after = text.slice(opener.length);
+   const lastAt = /^[^]*@/.exec(after)?.[0].length;
+   const query = after.search(/[?#]/);
+   if (lastAt !== undefined && query >= 0 && lastAt - 1 > query) {
+      return `${opener}<unparsed>`;
+   }
+   const tail = lastAt === undefined ? after : after.slice(lastAt);
    // By index: a `.` stops at a line terminator, and what follows a query's break is still the query.
-   const query = tail.search(/[?#]/);
-   const shown = query >= 0 ? tail.slice(0, query) : tail;
-   return `${scheme.toLowerCase()}://${shown}`;
+   const cut = tail.search(/[?#]/);
+   return opener + (cut >= 0 ? tail.slice(0, cut) : tail);
 }
 
 /** A location shown as the URL parser reads it (it skips extra `/` and `\` after a special scheme, and drops tabs and newlines), so a textual cut misses `https:///u:pw@h/`; unparsed text shows its scheme alone. */
@@ -846,13 +850,20 @@ export function redactLocation(
    const scheme = (
       anyScheme ? /^[a-z][a-z0-9+.-]*(?=:)/i : /^https?(?=:)/i
    ).exec(text)?.[0];
-   if (scheme === undefined) return location;
+   if (scheme === undefined) {
+      // A scheme of the right shape that is out of this scope stays as written.
+      if (/^[a-z][a-z0-9+.-]*:/i.test(text)) return location;
+      // Text with no scheme at all but an authority (`ht!tp://u:p@h/x?s=1`, `//u:p@h/x?s=1`) is cut as unparsed text is.
+      const at = text.indexOf("://");
+      if (at >= 0) return unparsedHostAndPath(text, text.slice(0, at + 3));
+      return text.startsWith("//") ? unparsedHostAndPath(text, "//") : location;
+   }
    let url: URL;
    try {
       url = new URL(text);
    } catch {
-      return showUnparsed
-         ? unparsedHostAndPath(text, scheme)
+      return showUnparsed && text.slice(scheme.length).startsWith("://")
+         ? unparsedHostAndPath(text, `${scheme.toLowerCase()}://`)
          : `${scheme.toLowerCase()}://<unparsed>`;
    }
    const github = url.protocol === "https:" && url.hostname === "github.com";

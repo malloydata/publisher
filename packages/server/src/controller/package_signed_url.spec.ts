@@ -525,6 +525,41 @@ describe("a package published from a signed https .zip", () => {
       }
    });
 
+   it("fails a bind that cannot make the kept manifest unreadable, so a restart never binds stale bytes", async () => {
+      await publish();
+      await versionController.setManifest(ENV_NAME, PKG, "1.0.0", {
+         manifestLocation: SIGNED_MANIFEST,
+      });
+      const kept = path.join(envPath, ".kept", PKG, "1.0.0");
+      expect(fs.existsSync(path.join(kept, "record.json"))).toBe(true);
+
+      const other = path.join(root, "other-manifest.json");
+      fs.writeFileSync(other, JSON.stringify({ entries: {} }));
+      const real = fs.promises.rm.bind(fs.promises);
+      let refused = false;
+      const rm = spied(fs.promises, "rm").mockImplementation((async (
+         target: fs.PathLike,
+         options?: fs.RmOptions,
+      ) => {
+         if (String(target).endsWith("record.json")) {
+            refused = true;
+            throw Object.assign(new Error("busy"), { code: "EBUSY" });
+         }
+         return real(target, options);
+      }) as never);
+      try {
+         // A bind of another location, which would leave the old bytes readable.
+         await expect(
+            versionController.setManifest(ENV_NAME, PKG, "1.0.0", {
+               manifestLocation: other,
+            }),
+         ).rejects.toBeDefined();
+      } finally {
+         rm.mockRestore();
+      }
+      expect(refused).toBe(true);
+   });
+
    describe("a manifest that cannot be fetched at a bind", () => {
       const reset = () =>
          Object.assign(new TypeError("fetch failed"), {

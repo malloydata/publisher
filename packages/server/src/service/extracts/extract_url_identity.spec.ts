@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import { redactLocation } from "../../redaction";
 import { urlRefusal } from "./extract_url_identity";
 
 const shown = (url: string) =>
@@ -20,13 +21,43 @@ describe("urlRefusal", () => {
       ["several @", "https://user:p@ss@w0rd@[bad/data/f.parquet"],
       ["a / in the password", "https://user:pa/ss@w0rd@[bad/f.parquet"],
       ["a \\ in the password", "https://user:pa\\ss@w0rd@[bad/f.parquet"],
-      ["a ? in the password", "https://user:pa?ss@w0rd@[bad/f.parquet"],
-      ["a # in the password", "https://user:pa#ss@w0rd@[bad/f.parquet"],
       ["extra slashes", "https:///user:pa/ss@w0rd@[bad/f.parquet"],
    ])("shows no part of the password: %s", (_label, url) => {
       const message = shown(url);
       expect(message).toContain("[bad/");
       expect(message).not.toMatch(/user|pa[/\\?#]?ss|p@ss|w0rd/);
+   });
+
+   it.each([
+      ["a ? in the password", "https://user:pa?ss@w0rd@[bad/f.parquet"],
+      ["a # in the password", "https://user:pa#ss@w0rd@[bad/f.parquet"],
+      ["an @ in the query", "https://ho st/p?cred=sa@proj.iam&sig=S3CRET"],
+      [
+         "an @ in an s3 credential",
+         "https://[bad/p?X-Amz-Credential=a@b&X-Amz-Signature=S3CRET",
+      ],
+      ["an @ in the fragment", "https://[bad/p#frag@x&sig=S3CRET"],
+   ])(
+      "shows its opener alone when an @ may be a query's or fragment's, or a password's: %s",
+      (_label, url) => {
+         const message = shown(url);
+         expect(message).toContain("https://<unparsed> ");
+         expect(message).not.toMatch(
+            /S3CRET|proj\.iam|sig=|user|pa\?ss|pa#ss|w0rd/,
+         );
+      },
+   );
+
+   it.each([
+      [
+         "a scheme with a character no scheme holds",
+         "ht!tp://u:p4ss@h/x?s=S3CRET",
+      ],
+      ["a scheme-relative URL", "//u:p4ss@h/x?s=S3CRET"],
+   ])("cuts text with no scheme but an authority: %s", (_label, text) => {
+      const cut = redactLocation(text);
+      expect(cut).toMatch(/^(ht!tp:)?\/\/h\/x$/);
+      expect(cut).not.toMatch(/p4ss|S3CRET/);
    });
 
    it("keeps nothing after a query or fragment that holds a line break or a space", () => {

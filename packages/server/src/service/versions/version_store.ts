@@ -465,8 +465,42 @@ export class VersionStore {
          }
       }
 
+      await this.removeUnownedKept(versionedPackages);
       if (packagesWithRows)
          await this.removeUnownedPlacements(packagesWithRows);
+   }
+
+   /** The same rule for what the server keeps beside a version: a folder under `.kept` that no version row owns goes. */
+   private async removeUnownedKept(
+      versionedPackages: Map<string, Set<string>>,
+   ): Promise<void> {
+      const root = safeJoinUnderRoot(this.environmentPath, KEPT_DIR_NAME);
+      const names = async (dir: string): Promise<string[]> =>
+         fs.promises.readdir(dir).catch(() => []);
+      for (const packageName of await names(root)) {
+         try {
+            assertSafePackageName(packageName);
+            const owned = versionedPackages.get(packageName);
+            if (owned === undefined) {
+               await removeQuietly(safeJoinUnderRoot(root, packageName));
+               continue;
+            }
+            for (const dirName of await names(
+               safeJoinUnderRoot(root, packageName),
+            )) {
+               if (owned.has(dirName) || !DIR_NAME_RE.test(dirName)) continue;
+               await removeQuietly(this.keptPath(packageName, dirName));
+            }
+         } catch (err) {
+            logger.warn(
+               "Could not check what is kept for a package's versions",
+               {
+                  packageName,
+                  error: err,
+               },
+            );
+         }
+      }
    }
 
    /** See cleanup: a crashed first publish's folder, with no package row. */

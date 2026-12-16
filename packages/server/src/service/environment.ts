@@ -218,6 +218,7 @@ import {
 } from "./configured_publish_retry";
 import {
    dropKeptManifest,
+   forgetKeptRecord,
    isKeptManifest,
    keepManifest,
    readKeptManifest,
@@ -7628,24 +7629,29 @@ export class Environment {
       const packageName = pkg.getPackageName();
       const credentialed = this.credentialedReads.has(manifest);
       if (pkg.getVersionId()) {
-         try {
-            const keptDir = this.keptDirOf(packageName, pkg.getPackagePath());
-            const bytes = manifestBytesOf(manifest);
-            if (credentialed && bytes && manifest.digest) {
-               await keepManifest(keptDir, location, manifest.digest, bytes);
-               return;
-            }
-            // A refused bind's restore binds again what was kept (the same
-            // bytes, not the object): it is still what the version holds.
-            if (!(await isKeptManifest(keptDir, location, manifest.digest))) {
-               await dropKeptManifest(keptDir);
-            }
-         } catch (error) {
-            logger.warn("Could not keep a version's bound manifest", {
-               packageName,
-               versionId: pkg.getVersionId(),
-               error: errMessage(error),
-            });
+         const keptDir = this.keptDirOf(packageName, pkg.getPackagePath());
+         const bytes = manifestBytesOf(manifest);
+         if (credentialed && bytes && manifest.digest) {
+            // What was kept before stops being readable first, and a failure to
+            // make it so fails the bind. Then, not kept: a restart fetches the
+            // unsigned location.
+            await forgetKeptRecord(keptDir);
+            await keepManifest(keptDir, location, manifest.digest, bytes).catch(
+               (error) =>
+                  logger.warn("Could not keep a version's bound manifest", {
+                     packageName,
+                     versionId: pkg.getVersionId(),
+                     error: errMessage(error),
+                  }),
+            );
+            return;
+         }
+         // A refused bind's restore binds again what was kept (the same
+         // bytes, not the object): it is still what the version holds. Any
+         // other bind drops it, and a drop that fails fails the bind, since a
+         // restart would otherwise bind the stale bytes with no fetch.
+         if (!(await isKeptManifest(keptDir, location, manifest.digest))) {
+            await dropKeptManifest(keptDir);
          }
          return;
       }

@@ -4,6 +4,7 @@
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
+import { redactLocation } from "../../redaction";
 
 /**
  * The build manifest a request read with a credential (a signed URL), kept
@@ -27,11 +28,12 @@ export async function keepManifest(
 ): Promise<void> {
    await fs.promises.mkdir(keptDir, { recursive: true });
    // The record last: it is what makes the bytes readable.
-   await fs.promises.rm(path.join(keptDir, RECORD), { force: true });
+   await forgetKeptRecord(keptDir);
    await writeAtomically(path.join(keptDir, BYTES), bytes);
+   // Never written with a credential, whatever it is handed.
    await writeAtomically(
       path.join(keptDir, RECORD),
-      JSON.stringify({ location, digest }),
+      JSON.stringify({ location: redactLocation(location), digest }),
    );
 }
 
@@ -68,7 +70,8 @@ export async function readKeptManifest(
    location: string,
 ): Promise<{ bytes: Uint8Array; digest: string } | undefined> {
    const record = await recordOf(keptDir);
-   if (!record || record.location !== location) return undefined;
+   if (!record || record.location !== redactLocation(location))
+      return undefined;
    const bytes = await fs.promises.readFile(path.join(keptDir, BYTES));
    return crypto.createHash("sha256").update(bytes).digest("hex") ===
       record.digest
@@ -85,12 +88,21 @@ export async function isKeptManifest(
    const record = await recordOf(keptDir);
    return (
       digest !== undefined &&
-      record?.location === location &&
+      record?.location === redactLocation(location) &&
       record.digest === digest
    );
 }
 
-/** Drop what is kept. */
+/**
+ * Make what is kept unreadable: the record is what makes the bytes readable,
+ * so removing it is enough, and a failure to remove it throws.
+ */
+export async function forgetKeptRecord(keptDir: string): Promise<void> {
+   await fs.promises.rm(path.join(keptDir, RECORD), { force: true });
+}
+
+/** Drop what is kept: the record first ({@link forgetKeptRecord}), then the rest, which no reader reads without it. */
 export async function dropKeptManifest(keptDir: string): Promise<void> {
+   await forgetKeptRecord(keptDir);
    await fs.promises.rm(keptDir, { recursive: true, force: true });
 }
