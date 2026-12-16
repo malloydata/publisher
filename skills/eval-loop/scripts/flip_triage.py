@@ -189,13 +189,17 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--set", required=True, dest="set_dir", type=pathlib.Path)
     ap.add_argument("--model", default="opus")
     ap.add_argument("--parallel", type=int, default=4)
+    ap.add_argument("--skip", default="", help="questions, comma-joined, the two runs are not compared on: a try "
+                    "of one was measured another way (Compare set it aside), so its two verdicts are no flip "
+                    "and no agent is asked about them")
     a = ap.parse_args(argv)
 
     cases = {c["qid"]: c for c in ledger.read_cases(a.set_dir)}
     ra, rb = by_qid(a.a), by_qid(a.b)
     model = model_text(a.set_dir, a.b)
     import flip_table  # one definition of a flip: a move between pass and fail
-    flips = sorted(q for q in set(ra) & set(rb)
+    skip = {q for q in a.skip.split(",") if q}
+    flips = sorted(q for q in (set(ra) & set(rb)) - skip
                    if {flip_table.outcome((ra[q].get("score") or {}).get("verdict")),
                        flip_table.outcome((rb[q].get("score") or {}).get("verdict"))} == {"pass", "fail"})
     print(f"{len(flips)} of {len(set(ra) & set(rb))} questions moved between pass and fail in "

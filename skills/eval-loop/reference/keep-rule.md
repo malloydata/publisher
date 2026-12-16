@@ -37,7 +37,10 @@ app. A **stable pass** passed every one of 3 or more base tries. It
 rerun to 6 tries, and one failure in 6 is not a regression (`boxes/compare_rules.py`).
 
 A question whose wording or golden changed since the baseline is set aside and
-listed, never counted as fixed or lost.
+listed, never counted as fixed or lost. So is a question with a try, on either
+side, whose fields the model server served unpicked though it is set to have
+its model pick them (`boxes/compare_rules.py`, `UNPICKED_TRY`): that try was
+measured another way than its pair.
 
 ## The rule, in the order the code tests it
 

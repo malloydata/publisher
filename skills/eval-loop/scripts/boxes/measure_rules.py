@@ -85,9 +85,12 @@ NO_SEARCH_TARGETS = "no search targets"
 # from the ANSWER, never from what was configured:
 #   model     the answer names a model (`judge_model`) and its ranking step answered
 #   none      no model picked (`judge_model` is "off" or absent): top hits only
-#   degraded  a model is configured and its ranking step did not answer, for the whole answer (`ranking`
-#             is `search`, or the degraded warning) or for a source (a warning names it, or a field is
-#             marked as served without the step's check)
+#   degraded  a model is configured and a pick call of its did not answer, for the whole answer (the
+#             degraded warning) or for a source (a warning names it, or a field is marked as served
+#             without the step's check): those fields are top hits, served without a pick
+# The model makes one more call, which orders the sources. When only that call did not answer, the fields
+# are still the model's picks and the sources come back in search's order: `ranking` is `search` and no
+# warning or mark says a pick failed. That answer is `model`, and says its order apart (ordered_by_search).
 PICKED = ("model", "none", "degraded")
 # The words the server uses for a ranking step that did not answer (rerank.ts DEGRADED_WARNING and
 # leftOutWarnings; response.ts uncheckedReason).
@@ -102,15 +105,24 @@ def picked(payload: Any) -> str:
         return ""
     model = payload.get("judge_model")
     if not isinstance(model, str) or model in ("", "off"):
-        return "none"
+        # No model named. An answer that returned no source had nothing to pick from, and a server set to
+        # pick names no model for it either: it says nothing of who picked (the paid proof run, where two
+        # searches scoped to one field came back empty and were read as answers served unpicked).
+        return "none" if payload.get("sources") else ""
     warnings = " ".join(str(w) for w in payload.get("warnings") or [])
     unchecked = any(_UNCHECKED in str(t.get("match_reason") or "")
                     for s in payload.get("sources") or [] if isinstance(s, dict)
                     for e in s.get("entities") or [] if isinstance(e, dict)
                     for t in e.get("matched_targets") or [] if isinstance(t, dict))
-    if payload.get("ranking") == "search" or unchecked or any(x in warnings for x in _PICK_FAILED):
+    if unchecked or any(x in warnings for x in _PICK_FAILED):
         return "degraded"
     return "model"
+
+
+def ordered_by_search(payload: Any) -> bool:
+    """Did a ranked answer's sources come back in search's order, the model's ordering call not having
+    answered (`ranking: search`)? Its fields may still be the model's picks (`picked`)."""
+    return isinstance(payload, dict) and payload.get("ranking") == "search"
 
 
 # ---------------------------------------------------------------- the server's own trace of a search
@@ -248,22 +260,76 @@ def trace_of(payload: Any, in_response: Iterable[str]) -> dict[str, Any] | None:
 
 
 # A search mode as a Subject, a Measurement and a Scorecard carry it: how the searches were ranked, then
-# "+model" when the server's model picked the fields of every answer, or "+model-in-part" when it picked
-# some and not others. Compare refuses two Scorecards of different modes, so a check measured with the
-# model picking is never compared with one measured without.
+# "+model" when the server is set to have its model pick the fields. Compare refuses two Scorecards of
+# different modes, so a check measured with the model picking is never compared with one measured without.
+# It is what the server was set to and answered with in general. An answer the picking step did not answer
+# for does not change it: that is ONE try measured another way (`unpicked`), never a run measured another
+# way. "+model-in-part" is the label a run got for such a try before; no measurement is given it now.
 MODEL_PICKED, MODEL_IN_PART = "+model", "+model-in-part"
 
 
 def search_mode_said(answers: Iterable[tuple[str, str]]) -> str:
     """The search mode of a check from what its ranked answers said: each (how it was ranked, who picked).
-    "" with no ranked answer."""
+    "" with no ranked answer. MODEL_PICKED when any answer names a model, picked or not (`model`,
+    `degraded`): the server is set to pick."""
     said = [(r, p) for r, p in answers if r]
     if not said:
         return ""
     ranked = {r for r, _ in said}
     picks = {p or "none" for _, p in said}
     how = ranked.pop() if len(ranked) == 1 else "mixed"
-    return how + ("" if picks == {"none"} else MODEL_PICKED if picks == {"model"} else MODEL_IN_PART)
+    return how + (MODEL_PICKED if picks & {"model", "degraded"} else "")
+
+
+# ---------------------------------------------------------------- a try the picking step did not answer for
+# More than this share of a measurement's tries served unpicked, and it is no measurement under its mode: it
+# is refused before anything is compared. 5%: the worst real runs had 3 of 88 tries (3.4%) and 4 of 176
+# (2.3%), which must stand, and at 5% the questions set aside stay under about one in ten of a check of two
+# runs, so the comparison still reads nine questions in ten. Chosen by judgement from those four counts.
+UNPICKED_SHARE_LIMIT = 0.05
+# One or two such tries never refuse a measurement, however few tries it has: a flaky call is not a mode.
+UNPICKED_ALWAYS_ALLOWED = 2
+
+
+def unpicked(mode: str | None, picked_by: str | None) -> bool:
+    """Was a try's answer served without the model's pick, in a measurement whose server is set to pick
+    (`mode`): its answers say the picking step did not answer (`degraded`, or they differ), or name no model
+    (`none`). Under a mode with no model, top hits are how every try was measured: never unpicked."""
+    return picker_of(mode) != "none" and picked_by in ("degraded", "none")
+
+
+def call_picked(event: dict[str, Any]) -> str:
+    """Who picked the fields of one stored get_context call (`picked`, one of PICKED, or ""): what the call
+    kept (its `picked`), else, for a call stored before that was kept, the model its answer named. A call
+    that names no model and returned nothing had nothing to pick from: "" (see `picked`), which a call
+    stored as `none` before that rule is read by too."""
+    summary = event.get("rankedSummary")
+    said = event.get("picked") or ("" if summary is None or "judge_model" not in event else
+                                   "none" if event.get("judge_model") in (None, "", "off") else "model")
+    if said == "none" and isinstance(summary, dict) and not summary.get("entityIds") and not summary.get("resultCount"):
+        return ""
+    return said
+
+
+def run_picks(attempts: Iterable[dict[str, Any]]) -> bool:
+    """Is the server of these answers set to have its model pick the fields: does any call say a model
+    picked, or was due to (`degraded`)?"""
+    return any(call_picked(c) in ("model", "degraded") for a in attempts
+               for c in a.get("calls") or [] if c.get("tool") == "get_context")
+
+
+def attempt_unpicked(attempt: dict[str, Any], run_picks: bool = False) -> bool:
+    """Was one answer's search served unpicked: a get_context call of its says the picking step did not
+    answer (`degraded`), or returned fields and names no model (`none`) though a model picked for another
+    call of the attempt, or of the run (`run_picks`). What the run's recovery pass reads to answer it once
+    more (measure_answer.recover_voided). Score marks the same tries from the Measurement's mode (unpicked)."""
+    picks = {call_picked(c) for c in attempt.get("calls") or [] if c.get("tool") == "get_context"} - {""}
+    return "degraded" in picks or ("none" in picks and (run_picks or "model" in picks))
+
+
+def too_unpicked(n: int, tries: int) -> bool:
+    """Were too many of a measurement's tries served unpicked for it to be a measurement under its mode?"""
+    return n > max(UNPICKED_SHARE_LIMIT * tries, UNPICKED_ALWAYS_ALLOWED)
 
 
 def pinned_mode(ranking: str | None, payload: Any) -> str:

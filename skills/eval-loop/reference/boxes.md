@@ -354,8 +354,8 @@ items only; a Scorecard on both. So:
   Workload pinned again beside the first. It refuses when an item changed:
   that needs measuring again.
 - Compare sets aside an item whose item or golden changed between the two
-  sides, as accept.py sets aside a question whose question or golden changed
-  since the baseline. A set-aside item is not a gain or a loss. Each side's
+  sides, or with a try whose fields were served unpicked
+  (`compare_rules.UNPICKED_TRY`). It is not a gain or a loss. Each side's
   totals are then the instrument's own totals over the rest
   (`totals_over: "the rest"`, with `set_aside`). The replay's and the
   simulation's totals cannot be made from verdicts alone, so they stay whole

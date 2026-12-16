@@ -54,6 +54,68 @@ class Moves(unittest.TestCase):
                           compare.moved(v("miss", 0.5), None, order)], ["gained", "lost", "same", "undecided"])
 
 
+class UnpickedTries(unittest.TestCase):
+    """A try the server's picking step did not answer for was measured another way than its pair. Its
+    question is set aside from the comparison, with its own reason, and the rest is compared: it is never
+    a wrong answer or a worse search outcome. Too many such tries, and the run is no measurement under its
+    mode: the pair is refused."""
+
+    def cards(self, n=40, marked=("q1",), total=None):
+        base = scorecard([(f"q{i}", "first_search", 1.0) for i in range(n)], search_mode="semantic+model")
+        items = [(f"q{i}", "undecided" if f"q{i}" in marked else "first_search" if i else "later_search",
+                  None if f"q{i}" in marked else 1.0) for i in range(n)]
+        cand = scorecard(items, search_mode="semantic+model", measurement_id="ms-2")
+        for v in cand.items:
+            v["unpicked"] = 1 if v["qid"] in marked else 0
+        cand.totals.update(unpicked_tries=len(marked), unpicked=sorted(marked), try_count=total or n)
+        return base, cand
+
+    def test_the_question_is_set_aside_and_the_rest_is_compared(self):
+        from boxes import compare_rules
+        base, cand = self.cards()
+        c = compare.compare(base, cand)
+        by = {i["qid"]: i for i in c.items}
+        self.assertEqual((by["q1"]["moved"], by["q1"]["why"]),
+                         ("set_aside", f"{compare_rules.UNPICKED_TRY} (1 of the candidate's tries)"))
+        self.assertEqual((by["q0"]["moved"], by["q2"]["moved"]), ("lost", "same"))
+        self.assertEqual(c.candidate_totals["set_aside"], 1)
+        # Without the mark, the same question reads as judged on one side only, which stops the whole rule.
+        for v in cand.items:
+            v["unpicked"] = 0
+        self.assertEqual({i["qid"]: i["moved"] for i in compare.compare(base, cand).items}["q1"], "undecided")
+
+    def test_a_pooled_question_with_one_such_try_on_either_side_is_set_aside(self):
+        from boxes import compare_rules
+
+        def card(verdicts, n, subject):
+            return scorecard([(q, v, None) for q, v in verdicts.items()], instrument="answer",
+                             statuses=["pass", "unsure", "fail"], measurement_id=f"ms-{n}", subject_id=subject,
+                             search_mode="semantic+model", totals={})
+        bases = [card({"q1": "pass", "q2": "fail"}, n, "sb-base") for n in (1, 2)]
+        cands = [card({"q1": "fail", "q2": "pass"}, n, "sb-edit") for n in (3, 4)]
+        cands[1].items[0]["unpicked"] = 1  # q1's second try with the edit: its fields were served unpicked
+        c = compare.pool(bases, cands)
+        by = {i["qid"]: i for i in c.items}
+        self.assertEqual((by["q1"]["moved"], by["q2"]["moved"]), ("set_aside", "gained"))
+        self.assertIn(compare_rules.UNPICKED_TRY, by["q1"]["why"])
+        # Not marked, the same tries read as a lost question.
+        cands[1].items[0]["unpicked"] = 0
+        self.assertEqual({i["qid"]: i["moved"] for i in compare.pool(bases, cands).items}["q1"], "lost")
+
+    def test_too_many_and_the_run_is_no_measurement_under_its_mode(self):
+        base, cand = self.cards(n=40, marked=("q1", "q2", "q3"))  # 3 of 40 tries: 7.5%
+        with self.assertRaises(compare.CompareRefused) as e:
+            compare.compare(base, cand)
+        self.assertEqual(str(e.exception),
+                         "Refused: 3 of the candidate's 40 tries had their fields served unpicked: the server's "
+                         "picking step did not answer for them. That is more than 5% and more than 2 tries, so it "
+                         "is no measurement under semantic+model. Fix: check the model's key and the server's "
+                         "log, then measure it again.")
+        # The real counts are compared: 3 of 88 tries.
+        base, cand = self.cards(n=88, marked=("q1", "q2", "q3"))
+        self.assertEqual(len([i for i in compare.compare(base, cand).items if i["moved"] == "set_aside"]), 3)
+
+
 class Noise(unittest.TestCase):
     """Two scorecards of the unchanged model: what each item moved with nothing changed."""
 

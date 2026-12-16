@@ -183,14 +183,19 @@ class WhoPickedTheFields(unittest.TestCase):
 
     def test_an_answer_says_whether_the_servers_model_picked_its_fields(self):
         from boxes import measure_rules as mr
-        base = {"retrieval": "semantic", "ranking": "relevance", "sources": []}
+        base = {"retrieval": "semantic", "ranking": "relevance", "sources": [{"entities": [{"entity_id": "measure:s:f"}]}]}
         self.assertEqual(mr.picked({**base, "judge_model": "anthropic/claude-haiku"}), "model")
         # No model configured: the server serves each target's top hits. `ranking` still reads relevance.
         self.assertEqual(mr.picked({**base, "judge_model": "off"}), "none")
         self.assertEqual(mr.picked(base), "none")
         # A model is configured and its ranking step did not answer, in whole or for one source.
         on = {**base, "judge_model": "anthropic/claude-haiku"}
-        self.assertEqual(mr.picked({**on, "ranking": "search"}), "degraded")
+        # The model picked every field and its one call that orders the sources did not answer, so the
+        # sources came back in search's order (`ranking: search`, no warning). The fields are the model's
+        # picks: five of the six marks in the paid proof run's two search checks were this, and were read as
+        # fields served without a pick. The call says the order apart (ordered_by_search).
+        self.assertEqual(mr.picked({**on, "ranking": "search"}), "model")
+        self.assertEqual([mr.ordered_by_search(x) for x in ({**on, "ranking": "search"}, on, None)], [True, False, False])
         self.assertEqual(mr.picked({**on, "warnings": ["The final ranking step was unavailable, so these results are "
                                                        "the top few search matches without it."]}), "degraded")
         self.assertEqual(mr.picked({**on, "warnings": ["Source orders was not ranked because this request reached its "
@@ -207,13 +212,68 @@ class WhoPickedTheFields(unittest.TestCase):
         from boxes import measure_rules as mr
         self.assertEqual(mr.search_mode_said([("lexical", "none")] * 3), "lexical")
         self.assertEqual(mr.search_mode_said([("semantic", "model")] * 3), "semantic+model")
-        self.assertEqual(mr.search_mode_said([("semantic", "model"), ("semantic", "degraded")]), "semantic+model-in-part")
         self.assertEqual(mr.search_mode_said([("semantic", "model"), ("lexical", "model")]), "mixed+model")
-        self.assertEqual(mr.search_mode_said([("semantic", "model"), ("semantic", "none")]), "semantic+model-in-part")
+        # The paid proof run: the server's picking step did not answer for 3 of 88 tries, and the whole run
+        # was labelled "in part", which no other run is compared with. A run's mode is what the server was
+        # set to and answered with: an answer it could not pick for is one try measured another way.
+        self.assertEqual(mr.search_mode_said([("semantic", "model")] * 85 + [("semantic", "degraded")] * 3),
+                         "semantic+model")
+        self.assertEqual(mr.search_mode_said([("semantic", "model"), ("semantic", "none")]), "semantic+model")
+        self.assertEqual(mr.search_mode_said([("semantic", "degraded")]), "semantic+model")
         self.assertEqual(mr.search_mode_said([]), "")
         self.assertEqual(mr.ranking_of("semantic+model"), "semantic")
         self.assertEqual((mr.picker_of("semantic+model"), mr.picker_of("lexical"), mr.picker_of("lexical+model-in-part")),
                          ("model", "none", "degraded"))
+
+    def test_a_try_served_unpicked_is_one_try_measured_another_way(self):
+        from boxes import measure_rules as mr
+        # In a run whose server picks: a try an answer says was not picked for, or that names no model.
+        self.assertEqual([mr.unpicked("semantic+model", x) for x in ("model", "degraded", "none", "")],
+                         [False, True, True, False])
+        # With no model set, top hits are how every try was measured.
+        self.assertEqual([mr.unpicked("semantic", x) for x in ("none", "")], [False, False])
+        # One attempt's calls, shaped as the paid run's were. A call whose answer names the model and says
+        # its picking step did not answer (26 fields came back, as top hits):
+        got = lambda n: {"entityIds": [f"measure:s:f{i}" for i in range(n)], "resultCount": n}  # noqa: E731
+        call = lambda picked, n=5: {"tool": "get_context", "picked": picked, "rankedSummary": got(n)}  # noqa: E731
+        self.assertTrue(mr.attempt_unpicked({"calls": [call("degraded", 26)]}))
+        self.assertTrue(mr.attempt_unpicked({"calls": [call("model"), call("degraded")]}))
+        # Two of that run's three marked tries were this instead: a search scoped to one field that returned
+        # nothing, so the server had nothing to pick and named no model ("off"). Nothing was served
+        # unpicked: the call says nothing of who picked.
+        empty = {"tool": "get_context", "picked": "none", "judge_model": "off", "rankedSummary": got(0)}
+        self.assertEqual(mr.call_picked(empty), "")
+        self.assertFalse(mr.attempt_unpicked({"calls": [call("model"), empty, call("model"), empty]}))
+        self.assertFalse(mr.attempt_unpicked({"calls": [call("model"), empty]}, run_picks=True))
+        # An answer that returned fields and names no model, beside one a model picked: served unpicked.
+        self.assertTrue(mr.attempt_unpicked({"calls": [call("model"), call("none")]}))
+        self.assertFalse(mr.attempt_unpicked({"calls": [call("model"), call("model"), {"tool": "execute_query"}]}))
+        # Alone, it is unpicked only in a run whose other answers a model picked (`run_picks`).
+        self.assertFalse(mr.attempt_unpicked({"calls": [call("none")]}))
+        self.assertTrue(mr.attempt_unpicked({"calls": [call("none")]}, run_picks=True))
+        self.assertFalse(mr.attempt_unpicked({"calls": []}))
+        # The answer itself: no model named and no source returned is nothing to pick from.
+        self.assertEqual(mr.picked({"retrieval": "semantic", "judge_model": "off", "sources": []}), "")
+        self.assertEqual(mr.picked({"retrieval": "semantic", "judge_model": "off", "sources": [{"entities": [{}]}]}), "none")
+        self.assertEqual(mr.picked({"retrieval": "semantic", "judge_model": "a/b", "sources": []}), "model")
+        # A call stored before `picked` was kept is read by the model its answer named.
+        self.assertEqual([mr.call_picked({"judge_model": m, "rankedSummary": got(2)}) for m in ("a/b", "off")],
+                         ["model", "none"])
+        self.assertEqual(mr.call_picked({"rankedSummary": None, "judge_model": "a/b"}), "")
+        self.assertEqual(mr.call_picked({"rankedSummary": got(2)}), "")
+
+    def test_too_many_unpicked_tries_and_the_run_is_no_measurement_under_its_mode(self):
+        from boxes import measure_rules as mr
+        # The real counts stand: 3 of 88 and 1 of 88 (an answer check), 4 of 176 and 2 of 176 (search checks).
+        for n, of in ((3, 88), (1, 88), (4, 176), (2, 176)):
+            self.assertFalse(mr.too_unpicked(n, of), (n, of))
+        self.assertEqual(mr.UNPICKED_SHARE_LIMIT, 0.05)
+        self.assertTrue(mr.too_unpicked(5, 88))
+        self.assertTrue(mr.too_unpicked(9, 176))
+        # One or two flaky calls never refuse a run, however small it is.
+        self.assertFalse(mr.too_unpicked(2, 10))
+        self.assertTrue(mr.too_unpicked(3, 10))
+        self.assertFalse(mr.too_unpicked(0, 0))
 
 
 class TheServersOwnTrace(unittest.TestCase):

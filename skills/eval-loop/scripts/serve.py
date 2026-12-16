@@ -707,6 +707,11 @@ def search_mode_line(mcp_port: int, environment: str, package: str, env: dict[st
         return mode, (f"  ! search mode: {mode} ({ranked}): the model's settings are set and its picking step did not "
                       f"answer for this search, so its fields were top hits. Fix: check its key and the server's "
                       f"log, then start it again")
+    if not picked:
+        # The warm search returned no field, so there was nothing to pick from, and a server set to pick
+        # names no model for such an answer either.
+        return mode, (f"  ! search mode: {mode} ({ranked}): this search returned no field, so its answer does not say "
+                      f"whether the server's model picks. Each measurement reads it from its own answers")
     if wanted:
         return mode, (f"  ! search mode: {mode} ({ranked}, top hits only): the model's settings are set and the answer "
                       f"names no model, so the server did not take them. Fix: read the server's log, then start it again")

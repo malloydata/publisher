@@ -48,7 +48,7 @@ from __future__ import annotations
 import pathlib
 from typing import Any, Iterable
 
-from boxes import score_rules, values
+from boxes import measure_rules, score_rules, values
 
 import ledger  # noqa: E402
 import search_rows  # noqa: E402
@@ -80,10 +80,10 @@ def calls_of(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     A call that errored returned nothing and is left out."""
     return [{"mode": search_rows.mode(e), "ids": list(((e.get("rankedSummary") or {}).get("entityIds")) or []),
              "retrieval_mode": e.get("retrieval_mode"), "unmeasured": search_rows.unmeasured(e),
-             # Who picked the fields of the answer (measure_rules.picked). A call recorded before that was
-             # kept says it by the model the answer named, when it named one.
-             "picked": e.get("picked") or ("" if e.get("rankedSummary") is None or "judge_model" not in e else
-                                           "none" if e.get("judge_model") in (None, "", "off") else "model"),
+             # Who picked the fields of the answer, as the call says it (measure_rules.call_picked).
+             "picked": measure_rules.call_picked(e),
+             # `search` when its sources came back in search's order (measure_rules.ordered_by_search).
+             "ranking": e.get("ranking"),
              "searched": "; ".join(e.get("targets") or []) or search_words(e), "scopes": e.get("scopes") or [],
              # Its place among the try's tool calls, the `seq` of its `tool_call` row.
              "seq": n,
@@ -173,10 +173,13 @@ def need_rows_of(events: list[dict[str, Any]], got: dict[str, Any]) -> list[dict
 def undecided(qid: str, why: str, error: str | None = None) -> dict[str, Any]:
     return {"qid": qid, "status": UNDECIDED, "score": None, "why": why, "error": error, "tries": [],
             "needs": 0, "missed": 0, "missed_needs": [], "need_rows": [], "route": None, "source": "",
-            "rank": None, "ranked_by": "", "picked_by": ""}
+            "rank": None, "ranked_by": "", "picked_by": "", "unpicked": 0}
 
 
-def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, Any] | None) -> dict[str, Any]:
+def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, Any] | None,
+            mode: str = "") -> dict[str, Any]:
+    """`mode` is the Measurement's search mode: under one whose server picks the fields, a try an answer
+    was served unpicked for is not judged (measure_rules.unpicked)."""
     from boxes import measure_rules, measure_search
     qid = item["qid"]
     if measure_rules.skipped(item):
@@ -187,6 +190,15 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, 
         return undecided(qid, "no golden for this item")
     tries = [{"run": t.get("run") or "", **reading(t.get("calls") or [], routes), "events": t.get("calls") or []}
              for t in measure_search.tries(item)]
+    for t in tries:
+        if measure_rules.unpicked(mode, t.get("picked_by")):
+            # One try measured another way: what its top hits returned says nothing of the mode the run
+            # is measured under. It keeps what it read (`read_as`) and is not judged.
+            t.update(unpicked=True, read_as=t["search_outcome"], search_outcome=UNDECIDED,
+                     note=score_rules.UNPICKED_NOTE,
+                     # Nothing it missed is read as a miss: no need row, no finding, comes of it.
+                     needs=[], missing=[], first_missing=[], by_listing=[], route=None, source="", rank=None,
+                     fell_short=None)
     status = score_rules.question_search_outcome([t["search_outcome"] for t in tries])
     # The try that decides the status: the first with the worst search outcome (for an item not judged, the first not judged).
     worst = next((t for t in tries if t["search_outcome"] == status), tries[0] if tries else None)
@@ -215,7 +227,9 @@ def verdict(item: dict[str, Any], key: dict[str, Any] | None, routes: dict[str, 
             "need_rows": rows, "route": worst["route"], "source": worst["source"], "rank": worst["rank"],
             "ranked_by": "" if not said_by else said_by.pop() if len(said_by) == 1 else "mixed",
             # Who picked the fields of its tries' answers (score_rules.picked_by): `degraded` when they differ.
-            "picked_by": "" if not picks else picks.pop() if len(picks) == 1 else "degraded"}
+            "picked_by": "" if not picks else picks.pop() if len(picks) == 1 else "degraded",
+            # How many of its tries were served unpicked: Compare sets such a question aside.
+            "unpicked": sum(1 for t in tries if t.get("unpicked"))}
 
 
 def try_counts(verdicts: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -245,7 +259,19 @@ def totals(verdicts: list[dict[str, Any]]) -> dict[str, Any]:
             "search_outcome_score": sum(judged) / len(judged) if judged else None, "judged": len(judged),
             "tries": try_counts(verdicts),
             "ranked_by": "" if not said else said.pop() if len(said) == 1 else "mixed",
-            "picked_by": "" if not picks else picks.pop() if len(picks) == 1 else "degraded"}
+            "picked_by": "" if not picks else picks.pop() if len(picks) == 1 else "degraded",
+            **unpicked_totals(verdicts, sum(len(v.get("tries") or []) for v in verdicts))}
+
+
+def unpicked_totals(verdicts: list[dict[str, Any]], tries: int) -> dict[str, Any]:
+    """What a Scorecard says of the tries served unpicked (measure_rules.unpicked): how many, of how many
+    tries, and their questions. The answer run's Score writes the same three."""
+    return {"unpicked_tries": sum(int(v.get("unpicked") or 0) for v in verdicts),
+            "unpicked": sorted(v["qid"] for v in verdicts if v.get("unpicked")), "try_count": tries,
+            # Tries with an answer whose sources came back in search's order: judged like any other (their
+            # fields are the model's picks), and counted so the number is said.
+            "search_ordered_tries": sum(1 for v in verdicts for t in (v.get("tries") or [v.get("search") or {}])
+                                        if t.get("search_ordered"))}
 
 
 def model_use(m: values.Measurement) -> dict[str, Any]:
@@ -271,8 +297,8 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
     by_qid = {x["qid"]: x for x in k.items}
     by_route = {x["qid"]: x for x in (routes.items if routes else [])}
     split = {x["qid"]: x.get("split") for x in workload.items}
-    verdicts = [{**verdict(it, by_qid.get(it["qid"]), by_route.get(it["qid"])), "split": split.get(it["qid"])}
-                for it in m.items]
+    verdicts = [{**verdict(it, by_qid.get(it["qid"]), by_route.get(it["qid"]), m.search_mode),
+                 "split": split.get(it["qid"])} for it in m.items]
     return values.Scorecard(
         instrument=INSTRUMENT, measurement_id=m.id, golden_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,

@@ -35,10 +35,28 @@ def write_set(root: pathlib.Path, cases: list[dict[str, Any]] | None = None) -> 
     return d
 
 
-def transcript(text: str, query: str | None = None, cut: bool = False, cost: float = 0.1) -> str:
-    """An answerer's stream: an optional execute_query and its result, the
-    answer's prose, and the result line (`error_max_turns` when cut)."""
+# What a get_context answer adds when the server's model is set to pick the fields and no pick call
+# answered (the server's rerank.ts, degradedAnswer): top hits, in search's order, with its warning.
+PICK_FAILED = {"ranking": "search", "warnings": [
+    "The final ranking step was unavailable, so these results are the top few search matches without it. If a "
+    "field you need is missing, call get_context again with `scopes` set to its source and one target per "
+    "missing concept."]}
+
+
+def transcript(text: str, query: str | None = None, cut: bool = False, cost: float = 0.1,
+               search: dict[str, Any] | None = None, package: str = "p") -> str:
+    """An answerer's stream: an optional get_context search of `package` and the
+    server's answer to it (`search`, the payload), an optional execute_query and its
+    result, the answer's prose, and the result line (`error_max_turns` when cut)."""
     ev: list[dict[str, Any]] = [{"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}]
+    if search is not None:
+        ev += [{"type": "assistant", "message": {"content": [
+                   {"type": "tool_use", "id": "s1", "name": "mcp__publisher__get_context",
+                    "input": {"search_targets": [{"target_type": "measure", "search_text": "total"}],
+                              "scopes": [{"environment": "e", "package": package}]}}]}},
+               {"type": "user", "message": {"content": [
+                   {"type": "tool_result", "tool_use_id": "s1",
+                    "content": [{"type": "text", "text": json.dumps(search)}]}]}}]
     if query:
         ev += [{"type": "assistant", "message": {"content": [
                    {"type": "tool_use", "id": "t1", "name": "mcp__publisher__execute_query",

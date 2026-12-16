@@ -123,7 +123,7 @@ NOT_CHECKABLE = {"entities_required": None, "entities_delivered": None, "retriev
                  "search_outcome": score_rules.SEARCH_UNDECIDED, "source": "", "rank": None, "route": None, "missing": [],
                  "first_missing": [], "by_listing": [], "fell_short": None, "ranked_by": "", "picked_by": "", "searches": 0,
                  "listings": 0, "note": "", "first_search": "", "lacks": "", "hazards": {}, "named": [],
-                 "own_route": False}
+                 "own_route": False, "search_ordered": False}
 
 
 def call_events(qid: str, att: dict[str, Any]) -> list[dict[str, Any]]:
@@ -367,10 +367,24 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
     verdicts = [verdict(it, by_key.get(it["qid"]), by_item.get(it["qid"], {}), pathlib.Path(workload.set_dir),
                         by.settings, None if saved is None else saved.get(it["qid"], {}), by_route.get(it["qid"]))
                 for it in m.items]
+    for v in verdicts:
+        # An answer whose search was served unpicked, on a server set to pick, is one try measured another
+        # way (measure_rules.unpicked): marked, so Compare sets its question aside, and its search reads
+        # as not judged, never as fields search did not return.
+        found = v.get("search") or {}
+        v["unpicked"] = int(measure_rules.unpicked(m.search_mode, found.get("picked_by")))
+        if v["unpicked"]:
+            # Nothing it missed is read as a miss: no need row, no finding, comes of it.
+            v["search"] = {**NOT_CHECKABLE, **{k: found.get(k) for k in ("ranked_by", "picked_by", "searches", "listings",
+                                                                           "first_search", "stale_routes", "stale_why", "search_ordered")},
+                           "read_as": found.get("search_outcome"), "note": score_rules.UNPICKED_NOTE}
+            v["need_rows"] = []
+    from boxes import score_search
     return values.Scorecard(
         instrument=INSTRUMENT, measurement_id=m.id, golden_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
-        statuses=list(STATUSES), items=values.stamp(verdicts, workload), totals=totals(verdicts, judge_settings(m)),
+        statuses=list(STATUSES), items=values.stamp(verdicts, workload),
+        totals={**totals(verdicts, judge_settings(m)), **score_search.unpicked_totals(verdicts, len(verdicts))},
         at=ledger.now(), scorer_id=by.id, items_version=workload.items_version, goldens_version=workload.goldens_version,
         routes_id=routes.id if routes else "")
 

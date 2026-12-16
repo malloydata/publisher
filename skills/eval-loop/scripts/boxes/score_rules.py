@@ -799,6 +799,12 @@ def _complete(calls: list[tuple[int, dict[str, Any]]], routes: list[tuple[int, d
     return None
 
 
+# What a try reads as when the server's picking step did not answer for it (measure_rules.unpicked): it was
+# measured another way than every other try of the run, so it is not judged. Never a worse search outcome.
+UNPICKED_NOTE = ("the server's picking step did not answer for this try, so its fields were served unpicked: it "
+                 "was measured another way, and is not judged")
+
+
 def ranked_by(calls: Iterable[dict[str, Any]]) -> str:
     """How a try's searches were ranked (SEARCH_RANKED_WORDS): what its ranked calls' responses said."""
     said = {str(c.get("retrieval_mode") or "") for c in calls if c.get("mode") == RANKED_CALL} - {""}
@@ -872,6 +878,8 @@ def search_outcome(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | Non
              "listings": sum(1 for c in calls if c.get("mode") != RANKED_CALL)}
     base = {"route": None, "source": "", "rank": None, "call": None, "needs": [], "missing": [],
             "first_missing": [], "by_listing": [], "ranked_by": ranked_by(calls), "picked_by": picked_by(calls),
+            # A ranked answer of the try came back with its sources in search's order.
+            "search_ordered": any(c.get("ranking") == "search" for c in calls if c.get("mode") == RANKED_CALL),
             **kinds, "note": "",
             # For a question with no route: what it lacks, a definition the model could have or data nobody holds.
             "lacks": ""}

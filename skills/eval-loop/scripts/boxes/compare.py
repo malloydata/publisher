@@ -18,7 +18,12 @@ HOW AN ITEM MOVED, base to candidate:
              verdict's `item_sha` and `golden_sha`, values.stamp): it compares
              with nothing, as accept.py sets aside a question whose question
              or key changed since the baseline. `why` names which and the
-             hashes. It is neither a gain nor a loss.
+             hashes. It is neither a gain nor a loss. So is an item one of
+             whose tries had its fields served unpicked on a server set to
+             pick them (Score's `unpicked` mark, compare_rules.UNPICKED_TRY):
+             that try was measured another way than its pair. A Scorecard
+             with too many such tries is refused whole
+             (compare_rules.unpicked_refusal).
 
 When an item is set aside, the totals of each side are the instrument's own
 totals over the rest (`rest_totals`), with `set_aside` (how many) and
@@ -73,7 +78,8 @@ def refusal(base: values.Scorecard, cand: values.Scorecard) -> str | None:
     compared, else None: they were not measured the same way (`same_way`), or
     their goldens are a Measurement's rows and the candidate was not checked
     against the baseline's (compare_rules.goldens_refusal)."""
-    why = same_way(base, cand) or compare_rules.unfinished_refusal(base.totals.get("status"))
+    why = same_way(base, cand) or compare_rules.unfinished_refusal(base.totals.get("status")) \
+        or unpicked_refused(base, "baseline") or unpicked_refused(cand, "candidate")
     if why:
         return why
     from boxes import instruments
@@ -85,6 +91,13 @@ def refusal(base: values.Scorecard, cand: values.Scorecard) -> str | None:
         return None
     return compare_rules.goldens_refusal(base.measurement_id, base.totals.get(GOLDENS_FROM),
                                          cand.measurement_id, cand.totals.get(GOLDENS_FROM))
+
+
+def unpicked_refused(sc: values.Scorecard, which: str) -> str | None:
+    """The refusal for a Scorecard too many of whose tries were served unpicked
+    (compare_rules.unpicked_refusal over its totals), else None."""
+    return compare_rules.unpicked_refusal(sc.totals.get("unpicked_tries"), sc.totals.get("try_count"),
+                                          sc.search_mode, which)
 
 
 def same_way(base: values.Scorecard, cand: values.Scorecard) -> str | None:
@@ -184,7 +197,10 @@ def compare(base: values.Scorecard, cand: values.Scorecard) -> values.Comparison
     items = []
     for q in qids:
         a, b = A.get(q), B.get(q)
-        why = changed(a, b)
+        # Its item or golden changed between the sides, or a try of it was measured another way than its
+        # pair (its fields served unpicked): either way it compares with nothing.
+        why = changed(a, b) or compare_rules.unpicked_aside(
+            {"base": int((a or {}).get("unpicked") or 0), "candidate": int((b or {}).get("unpicked") or 0)})
         items.append({"qid": q, "base_status": a["status"] if a else None,
                       "candidate_status": b["status"] if b else None,
                       "base_score": a.get("score") if a else None,
@@ -335,6 +351,11 @@ def pool(bases: list[values.Scorecard], cands: list[values.Scorecard],
     if twice:
         raise CompareRefused(f"Refused: scorecard {', '.join(twice)} is named twice. Each try is its own "
                              "measurement. Fix: name each scorecard once, on one side.")
+    for side, scs in (("baseline", bases), ("candidate", cands)):
+        for s in scs:
+            why = unpicked_refused(s, side)
+            if why:
+                raise CompareRefused(why)
     for s in [*bases[1:], *cands]:
         why = refusal(bases[0], s)
         if why:
@@ -368,7 +389,11 @@ def pool(bases: list[values.Scorecard], cands: list[values.Scorecard],
         if q in since:
             return since[q]
         vs = [v for s in [*bases, *cands] for v in s.items if v["qid"] == q]
-        return next((w for v in vs[1:] for w in [changed(vs[0], v)] if w), None) if vs else None
+        moved_ = next((w for v in vs[1:] for w in [changed(vs[0], v)] if w), None) if vs else None
+        # Or a try of it, on either side, had its fields served unpicked: measured another way.
+        return moved_ or compare_rules.unpicked_aside(
+            {side: sum(int(v.get("unpicked") or 0) for s in scs for v in s.items if v["qid"] == q)
+             for side, scs in (("base", bases), ("candidate", cands))})
     items = []
     for q in qids:
         a, b = count(bases, q), count(cands, q)

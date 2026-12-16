@@ -241,6 +241,34 @@ def unfinished_refusal(status: object) -> str | None:
             f"compare with a complete one.")
 
 
+# ------------------------------------------------------------ a try measured another way than its pair
+# A question one of whose tries had its fields served unpicked, in a run whose server picks them
+# (measure_rules.unpicked, marked by Score as `unpicked` on the verdict): set aside from the comparison,
+# whichever side the try is on. The try was measured another way, so it is evidence that cannot be compared:
+# never a wrong answer, a lost question or a worse search outcome.
+UNPICKED_TRY = "a try of it had its fields served unpicked: the server's picking step did not answer for it"
+
+
+def unpicked_aside(sides: dict[str, int]) -> str | None:
+    """Why a question is set aside for tries served unpicked: `sides` is how many such tries each side
+    holds ("base", "candidate"). None with none."""
+    said = [f"{n} of the {side}'s tries" for side, n in sides.items() if n]
+    return f"{UNPICKED_TRY} ({' and '.join(said)})" if said else None
+
+
+def unpicked_refusal(n: object, tries: object, mode: str, which: str) -> str | None:
+    """Why a Scorecard with too many tries served unpicked is no measurement under its mode
+    (measure_rules.too_unpicked), or None: it is refused before anything is compared. `which` names its
+    side. A Scorecard that does not say how many (made before the count was kept) is not refused."""
+    from boxes import measure_rules
+    if not isinstance(n, int) or not isinstance(tries, int) or not measure_rules.too_unpicked(n, tries):
+        return None
+    return (f"Refused: {n} of the {which}'s {tries} tries had their fields served unpicked: the server's picking "
+            f"step did not answer for them. That is more than {measure_rules.UNPICKED_SHARE_LIMIT:.0%} and more "
+            f"than {measure_rules.UNPICKED_ALWAYS_ALLOWED} tries, so it is no measurement under {mode}. Fix: "
+            f"check the model's key and the server's log, then measure it again.")
+
+
 # ------------------------------------------------------------ a golden that changed during the run
 # A question whose golden's fixed part changed since the run's first pin is set
 # aside for the rest of the run, whichever way the change went, and waits for

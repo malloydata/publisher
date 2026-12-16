@@ -5223,6 +5223,82 @@ def run_answers(a, label: str, rows_dir: str | None = None) -> list[dict]:
     return stored_answers(a.out, label) if pathlib.Path(a.out).is_dir() else []
 
 
+def unpicked_in(totals: dict, held: set[str]) -> dict | None:
+    """What a Scorecard's totals say of its tries served unpicked (Score's `unpicked_tries`, `unpicked`,
+    `try_count`): {"n", "tries", "qids" (the working questions), "held" (how many held-out ones), "too_many"}.
+    None with none, or for a Scorecard made before the count was kept."""
+    n, tries = totals.get("unpicked_tries"), totals.get("try_count")
+    if not isinstance(n, int) or not n or not isinstance(tries, int):
+        return None
+    qids = list(totals.get("unpicked") or [])
+    return {"n": n, "tries": tries, "qids": [q for q in qids if q not in held],
+            "held": sum(1 for q in qids if q in held), "too_many": measure_rules.too_unpicked(n, tries)}
+
+
+def search_ordered_words(label: str, totals: dict) -> str:
+    """One line when tries of a measurement had an answer whose sources came back in search's order, or ""."""
+    n, tries = totals.get("search_ordered_tries"), totals.get("try_count")
+    if not n:
+        return ""
+    return (f"{label}: {n} of {tries} tries had an answer whose sources came back in search's order: the server's "
+            f"model picked the fields and its call that orders the sources did not answer. They are judged and "
+            f"compared like any other try; only the order of their sources is search's.")
+
+
+def unpicked_words(label: str, got: dict, repair: str) -> str:
+    """One line on a measurement's tries served unpicked: how many, which questions (a held-out one is
+    counted, never named), what becomes of them, and the cheap repair when there is one."""
+    named = ", ".join(got["qids"]) + (f"{' and ' if got['qids'] else ''}{got['held']} held out" if got["held"] else "")
+    return (f"{label}: the server's picking step did not answer for {got['n']} of {got['tries']} tries, so their "
+            f"fields were served unpicked ({named or 'no question named'}). Each such try was measured another "
+            f"way than the rest: its question is set aside from every comparison of this run (never read as a "
+            f"wrong answer or a worse search outcome), and the rest is compared. {repair}")
+
+
+# What can still make a run whole, by the kind of measurement.
+UNPICKED_REPAIR = {
+    "answer": "The run already answered each of them once more (its recovery pass, once per question), so no "
+              "cheaper repair is left: go on, and the pair is compared without those questions.",
+    "search": "No answer run is paid for a search check: R measure --search again judges them when the step "
+              "answers."}
+
+
+def run_totals(a, st: State, label: str) -> dict:
+    """The totals of the Scorecard the record made of run `label`; {} when it holds none."""
+    row = record_store(a, st).run_scorecard_row(label)
+    try:
+        return json.loads((row or {}).get("totals_json") or "{}")
+    except ValueError:
+        return {}
+
+
+def unpicked_of_run(a, st: State, label: str) -> dict | None:
+    """unpicked_in for the Scorecard the record made of run `label`."""
+    held = {q for q, sp in case_splits(a.set_dir).items() if sp not in WORKING_SPLITS}
+    return unpicked_in(run_totals(a, st, label), held)
+
+
+def unpicked_qids(a, st: State, label: str) -> set[str]:
+    """The questions of run `label` whose try had its fields served unpicked (Score's mark)."""
+    return set(run_totals(a, st, label).get("unpicked") or [])
+
+
+def unpicked_gate(a, st: State, labels: list[str]) -> None:
+    """Before the next run of a check is paid for: refuse when a run it already measured holds too many
+    tries served unpicked (measure_rules.too_unpicked). That run is no measurement under the run's search
+    mode, Compare would refuse the pair, and the next run's answers would be paid for nothing."""
+    for label in labels:
+        got = unpicked_of_run(a, st, label)
+        if got and got["too_many"]:
+            raise Refused(f"{label} is no measurement under this run's search mode: the server's picking step did "
+                          f"not answer for {got['n']} of its {got['tries']} tries (more than "
+                          f"{measure_rules.UNPICKED_SHARE_LIMIT:.0%} and more than "
+                          f"{measure_rules.UNPICKED_ALWAYS_ALLOWED}), so no run is compared with it, and the next "
+                          f"run is not paid for.",
+                          "check the model's key and the server's log (serve.py prints the search mode it reads), "
+                          "then R check --abandon and measure the check again")
+
+
 def record_search_line(a, label: str) -> str:
     """One line on what search did for an answer run, as the record reads it: the one sentence of the
     search measure (score_rules, "the search outcome"), in questions, read from the calls the run's own
@@ -6120,6 +6196,8 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
         raise Refused(f"check {p['n']} was started with --select {p.get('requested', 'all')}, and run a and "
                       f"run b of a check answer the same questions.",
                       f"R measure --select {p.get('requested', 'all')} (or no --select)")
+    if p:
+        unpicked_gate(a, st, [r["label"] for r in [*p["a"], *p["b"]]])
     early = not p and role == "candidate" and not a.confirm
     if early:
         # Before the candidate's check opens: the golden's routes on its edit (GO7), then the search
@@ -6204,6 +6282,14 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
     said = record_search_line(a, label)
     if said:
         print(f"# {said}.", file=sys.stderr)
+    ordered = search_ordered_words(label, run_totals(a, st, label))
+    if ordered:
+        print(f"# {ordered}", file=sys.stderr)
+    off = unpicked_of_run(a, st, label)
+    if off:
+        print(f"# {unpicked_words(label, off, UNPICKED_REPAIR['answer'])}"
+              + (" It holds too many of them to be compared at all: R measure refuses the next run of this check "
+                 "(R check --abandon, then measure again)." if off["too_many"] else ""), file=sys.stderr)
     if a.quick:
         finish_check(a, st, p, "unverified", ["quick"], {})
     elif side == "b" and side_complete(p["b"], slices):
@@ -7245,6 +7331,11 @@ def measure_search(a, st: State) -> int:
     for line in score_search_box.report_lines(sc, held_out):
         print(f"#   {line}", file=sys.stderr)
     print(f"#   what it cost: {measure_rules.cost_line(sc.totals)}", file=sys.stderr)
+    off = unpicked_in(sc.totals, held_out)
+    if off:
+        print(f"# {unpicked_words(label, off, UNPICKED_REPAIR['search'])}", file=sys.stderr)
+    if search_ordered_words(label, sc.totals):
+        print(f"# {search_ordered_words(label, sc.totals)}", file=sys.stderr)
     for f in found[:8]:
         print(f"#   {diagnose_search.lines(f)[0]}", file=sys.stderr)
     ranked_calls = [e for i in m.items for e in measure_search_box.events_of(i)
@@ -7266,6 +7357,15 @@ def measure_search(a, st: State) -> int:
                       f"call is not compared and decides nothing.",
                       "see the error (the model server's log has more), then R measure --search again: no answer run is paid "
                       "for it, and it replaces this check")
+    if off and off["too_many"]:
+        # Too many tries served unpicked: no measurement under its mode. Like a check with an errored call,
+        # it is not the loop's base and is not compared, so it decides nothing.
+        raise Refused(f"{label} is no measurement under {sc.search_mode}: the server's picking step did not answer "
+                      f"for {off['n']} of its {off['tries']} tries (more than "
+                      f"{measure_rules.UNPICKED_SHARE_LIMIT:.0%} and more than "
+                      f"{measure_rules.UNPICKED_ALWAYS_ALLOWED}). It is not compared and decides nothing.",
+                      "check the model's key and the server's log, then R measure --search again: no answer run is "
+                      "paid for it, and it replaces this check")
     if not oc:
         st["search"] = {"base": sc.id, "workload": w.id, "subject": s.id, "runs": runs, "from": where,
                         "decisions": []}
@@ -8928,6 +9028,9 @@ def cmd_check(a) -> int:
     flips: list[dict] = []
     flip_findings: list = []
     untriaged = 0  # flips in a pair compared from stored rows: never classified
+    # A question Compare set aside (its golden changed between the runs, or a try of it had its fields
+    # served unpicked) is compared on nothing: its two verdicts are no flip, and no classifier is paid for it.
+    aside = {i["qid"]: i.get("why") or "" for i in cmp_.items if i.get("moved") == "set_aside"}
     if not a.skip_triage:
         for ra, rb in pairs:
             da, db = run_dir(a, ra["label"]), run_dir(a, rb["label"])
@@ -8937,9 +9040,10 @@ def cmd_check(a) -> int:
                 print(f"# {ra['label']} / {rb['label']}: a run folder is gone, so their flips are compared "
                       f"from stored rows and left unclassified", file=sys.stderr)
                 asked = {v["qid"] for v in cards[ra["label"]].items}
-                untriaged += sum(1 for i in cmp_.items if i["qid"] in asked and flipped(i))
+                untriaged += sum(1 for i in cmp_.items if i["qid"] in asked and i["qid"] not in aside and flipped(i))
                 continue
-            words = ["SCRIPT", "flip_triage.py", "--a", str(da), "--b", str(db), "--set", str(a.set_dir)]
+            words = ["SCRIPT", "flip_triage.py", "--a", str(da), "--b", str(db), "--set", str(a.set_dir),
+                     *(["--skip", ",".join(sorted(aside))] if aside else [])]
             rc, _ = call(words, a.env_file)
             f = db / "flips.jsonl"
             if rc != 0 or not f.is_file():
@@ -8958,8 +9062,9 @@ def cmd_check(a) -> int:
     unstable = unstable_findings(a, st, [r["label"] for r in p["a"] + p["b"]])
     if unstable:
         record_store(a, st).write_findings("", unstable, batch=f"{st.wf}_{p['n']}_un")
-    compared = [i["qid"] for i in cmp_.items if i.get("base_measured") and i.get("candidate_measured")]
-    changed = [i["qid"] for i in cmp_.items if flipped(i)]
+    compared = [i["qid"] for i in cmp_.items if i.get("base_measured") and i.get("candidate_measured")
+                and i["qid"] not in aside]
+    changed = [i["qid"] for i in cmp_.items if flipped(i) and i["qid"] not in aside]
     va = {q: v for r in p["a"] for q, v in r["verdicts"].items()}
     vb = {q: v for r in p["b"] for q, v in r["verdicts"].items()}
     no_golden = sorted({q for r in p["a"] + p["b"] for q in r.get("no_golden") or []}
@@ -9014,6 +9119,13 @@ def cmd_check(a) -> int:
               f"reported, not a test", file=sys.stderr)
     if changed:
         print(f"# unstable (the two runs disagree): {', '.join(sorted(changed))}", file=sys.stderr)
+    if aside:
+        splits = case_splits(a.set_dir)
+        named = sorted(q for q in aside if splits.get(q, "") in WORKING_SPLITS)
+        held = len(aside) - len(named)
+        print(f"# set aside, not compared and no flip: "
+              + "; ".join([*(f"{q} ({aside[q]})" for q in named), *([f"{held} held out"] if held else [])]),
+              file=sys.stderr)
     for f in unstable:
         print(f"# unstable {unstable_words(f)}; fix: {f.items[0]['fix']}", file=sys.stderr)
     for side in ("a", "b"):
@@ -9662,8 +9774,11 @@ def unstable_findings(a, st: State, labels: list[str]) -> list:
     splits = case_splits(a.set_dir)
     by_q: dict[str, list[dict]] = {}
     for label in labels:
+        # A try whose fields were served unpicked was measured another way than the rest (Score's mark):
+        # it is no try of the series, so it never makes its question unstable.
+        off = unpicked_qids(a, st, label)
         for t in run_tries(a, st, label):
-            if splits.get(t["qid"], "") in WORKING_SPLITS:
+            if splits.get(t["qid"], "") in WORKING_SPLITS and t["qid"] not in off:
                 by_q.setdefault(t["qid"], []).append(t)
     store = record_store(a, st)
     classes: dict[str, list[str]] = {}

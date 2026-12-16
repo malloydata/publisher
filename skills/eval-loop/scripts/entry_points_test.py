@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import datetime
 import io
 import json
@@ -46,7 +47,7 @@ import improve_mode as im  # noqa: E402
 import improve_mode_test  # noqa: E402
 import optimize  # noqa: E402
 import record  # noqa: E402
-from boxes import decide, decide_rules, measure_replay, pin, pin_replay, values  # noqa: E402
+from boxes import answer_fixtures, decide, decide_rules, measure_replay, pin, pin_replay, values  # noqa: E402
 from boxes.store import Store  # noqa: E402
 
 ENTRY_POINTS = ("box.py", "R", "eval.py optimize", "scheduled routine")
@@ -102,8 +103,11 @@ class Quality:
 
     def __init__(self, name: str, base: dict[str, str], edit: dict[str, str], targets: list[str],
                  want: tuple[str, str], holdout: tuple[str, ...] = (), rule: str = "keep",
-                 cannot: dict[str, str] | None = None):
+                 cannot: dict[str, str] | None = None, unpicked: tuple[str, ...] = ()):
         self.name, self.targets, self.want, self.holdout, self.rule = name, targets, want, holdout, rule
+        # The questions whose fields the server's picking step did not answer for, in the first run of the
+        # edit. With any, the server of every run is one set to pick.
+        self.unpicked = unpicked
         self.base = {**{q: "match" for q in QIDS}, **base}
         self.edit = {**{q: "match" for q in QIDS}, **edit}
         self.cannot = cannot or {}
@@ -119,6 +123,12 @@ QUALITY = [
     # one pass rate, 1 of 1, in every reader. So q3 is no loss and the edit is kept on every path.
     Quality("one pass and one unsure", {"q1": "no_match", "q2": "no_match"}, {"q3": ONE_UNSURE}, ["q1", "q2"],
             ("kept", "keep_rule_held")),
+    # The paid proof run (review 2, item 8): the server's picking step did not answer for one try of the edit's
+    # first run, so that answer's fields were top hits, and it was wrong. Read as it stands, q3 passed every
+    # try before and fails twice with the edit: a loss, and the edit is dropped. That try was measured another
+    # way than its pair, so q3 is set aside and the rest decides: the edit is kept, on every path.
+    Quality("a try served unpicked", {"q1": "no_match", "q2": "no_match"}, {"q3": "no_match"}, ["q1", "q2"],
+            ("kept", "keep_rule_held"), unpicked=("q3",)),
 ]
 
 
@@ -159,6 +169,11 @@ class QualityEntryPoints(Base):
                 pattern[q] = "match" if self._unsure % 2 else "needs_human"
         self.fake.verdicts[label] = pattern
         self.fake.run_meta[label] = {"modelSha": "edit" if edit else "base", "modelGitSha": "edit" if edit else "base"}
+        if case.unpicked:
+            self.fake.picker = "vertex/a-model"
+            if edit and not getattr(self, "_unpicked_in", None):
+                self._unpicked_in = label
+                self.fake.unpicked[label] = set(case.unpicked)
 
     def plant(self, case: Quality, wf: str) -> None:
         for lab in ("1a", "1b", *(f"c1r{r}b{i}" for r in (1, 2) for i in (1, 2, 3))):
@@ -171,6 +186,7 @@ class QualityEntryPoints(Base):
         """The case through R (`by` "R"), or through optimize.py's own decide step (`by` "eval.py optimize"):
         the decision row it stored, and the accept call that names the runs it decided on."""
         self.write_cases(self.set, case)
+        self._unpicked_in = None
         self.R("begin", "--task", "improve-quality", "--target", TARGET)
         wf = self.state()["workflow"]
         self.plant(case, wf)
@@ -228,6 +244,7 @@ class QualityEntryPoints(Base):
         mode.setUp()
         self.addCleanup(mode.tearDown)
         set_dir = mode.cfg.set_dir
+        self._unpicked_in = None
         self.write_cases(set_dir, case)
         improve_mode_test.sh(mode.repo, "add", ".")
         improve_mode_test.sh(mode.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "the set")
@@ -310,6 +327,17 @@ class QualityEntryPoints(Base):
 
     def test_a_plain_drop(self):
         self.check(QUALITY[1])
+
+    def test_a_try_served_unpicked_sets_its_question_aside_on_every_path(self):
+        case = QUALITY[3]
+        self.check(case)
+        # Unmarked, the same answers are a loss: the mark is what sets q3 aside.
+        self.tearDown(), self.setUp()
+        plain = Quality("the same answers, every try picked", {"q1": "no_match", "q2": "no_match"}, {"q3": "no_match"},
+                        ["q1", "q2"], ("", ""))
+        with self.assertRaises(SystemExit) as e:
+            self.through_r(plain, "R")
+        self.assertIn("lost q3; it lost a question that passed every try before: q3", str(e.exception))
 
     def test_one_pass_and_one_unsure_is_one_pass_rate_for_every_reader(self):
         self.check(QUALITY[2])
@@ -776,6 +804,88 @@ class SearchEntryPoints(unittest.TestCase):
         self.assertEqual(same_row(row_o), same_row(row_r))
         self.assertEqual(sorted({*ran, *self.CANNOT}), sorted(ENTRY_POINTS))
         self.assertEqual(set(ran.values()), {self.WANT}, ran)
+
+    # ----- review 2, item 8: a call the server's picking step did not answer for
+    def unpicked_through_r(self, by: str, mark: bool = True):
+        """An edit that makes search return the region three questions were aimed at. In its check, the first
+        search of q5 comes back without the field q5 reads, as top hits do. With `mark`, that answer says the
+        server's picking step did not answer for it."""
+        import run_baseline
+        from boxes import pin
+        h = record_test.SearchFirstTest("test_search_first_drops_for_free_keeps_tries_again_and_asks_for_the_answer_check")
+        h.setUp()
+        self.addCleanup(h.tearDown)
+        # A server set to have its model pick the fields: every answer names the model.
+        subject = pin.subject
+        pin.subject = lambda server: values.Subject(**{**dataclasses.asdict(subject(server)),
+                                                       "search_mode": "lexical+model"})
+        seen = {"q5": 0}
+
+        def mcp_call(url, tool, args, timeout=None, headers=None):
+            h.sent.append(args)
+            ids = {"base": [h.TOTAL], "good": [h.TOTAL, h.REGION]}[h.served]
+            texts = " ".join(t["search_text"] for t in args["search_targets"])
+            off = h.served == "good" and "q5" in texts and not seen["q5"]
+            if off:
+                seen["q5"] += 1
+                ids = [h.REGION]
+            return {**record_test.search_response(ids, args), "judge_model": "vertex/a-model",
+                    **(answer_fixtures.PICK_FAILED if off and mark else {})}
+        run_baseline.mcp_call = mcp_call
+        h.baseline()
+        wf = h.state()["workflow"]
+        h.R("measure", "--search")
+        h.R("candidate", "--targets", "q0,q1,q2", "--title", "find the region")
+        h.served = "good"
+        if by == "R":
+            h.R("measure", "--search")
+        else:
+            run = optimize.Run(argparse.Namespace(out=h.out, set_dir=h.set, workdir=h.work, env_file=None,
+                                                  budget_usd=1000.0))
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                optimize.after_search(run, f"{wf}_c1")
+        (row,) = [r for r in h.rows("opt_decision__") if r["instrument"] == "search"]
+        return row, h
+
+    def test_a_search_the_picking_step_did_not_answer_for_is_not_judged_on_any_path(self):
+        from boxes import compare_rules
+        ran: dict[str, tuple[str, str]] = {}
+        # Unmarked, the same answers are a question that got worse: the edit is dropped.
+        plain, _ = self.unpicked_through_r("R", mark=False)
+        self.assertEqual((said(plain), json.loads(plain["lost_json"])), (self.WANT, ["q5"]))
+        row_r, h = self.unpicked_through_r("R")
+        ran["R"] = said(row_r)
+        self.assertEqual(json.loads(row_r["lost_json"]), [])
+        self.assertIn("the server's picking step did not answer for 1 of 20 tries, so their fields were served "
+                      "unpicked (q5)", h.err)
+        rec = h.tmp / "box"
+        shutil.copytree(h.out, rec)
+        st = Store(rec, TARGET)
+        c = st.comparison(row_r["comparison_id"])
+        card = st.scorecard(c.candidate_scorecard_id)
+        (q5,) = [v for v in card.items if v["qid"] == "q5"]
+        # Not judged, never "never got it"; one mode for the whole check; and the count is on the Scorecard.
+        self.assertEqual((q5["status"], q5["unpicked"], card.search_mode), ("undecided", 1, "lexical+model"))
+        self.assertEqual((card.totals["unpicked_tries"], card.totals["unpicked"], card.totals["try_count"]),
+                         (1, ["q5"], 20))
+        (item,) = [i for i in c.items if i["qid"] == "q5"]
+        self.assertEqual(item["moved"], "set_aside")
+        self.assertIn(compare_rules.UNPICKED_TRY, item["why"])
+        comp, _ = box_cli(rec, "compare", "--base", c.base_scorecard_id, "--candidate", c.candidate_scorecard_id)
+        diff = h.tmp / "edit.diff"
+        diff.write_text("+ a change\n")
+        cand, _ = box_cli(rec, "candidate", "--subject", c.base_subject_id, "--diff", str(diff), "--edit-kind",
+                          "describe", "--aim", "q0", "--aim", "q1", "--aim", "q2")
+        did, _ = box_cli(rec, "decide", "--comparison", comp, "--candidate", cand)
+        row_box = st.rows("decision", decision_id=did)[0]
+        ran["box.py"] = said(row_box)
+        self.assertEqual(same_row(row_box), same_row(row_r))
+        row_o, _ = self.unpicked_through_r("eval.py optimize")
+        ran["eval.py optimize"] = said(row_o)
+        self.assertEqual(same_row(row_o), same_row(row_r))
+        self.assertEqual(sorted({*ran, *self.CANNOT}), sorted(ENTRY_POINTS))
+        self.assertEqual({r[0] for r in ran.values()}, {"kept"}, ran)
+        self.assertEqual(len(set(ran.values())), 1, ran)
 
 
 if __name__ == "__main__":

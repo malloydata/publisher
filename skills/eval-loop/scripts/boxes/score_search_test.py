@@ -5,6 +5,7 @@ import unittest
 
 import boxes  # noqa: F401
 from boxes import fixtures, measure_search, score_rules, score_search, values
+from boxes.answer_fixtures import PICK_FAILED
 
 
 class EveryItem(unittest.TestCase):
@@ -96,6 +97,46 @@ class EveryStoredTry(unittest.TestCase):
                           listed["fell_short"]["scope"]),
                          ([self.SPEND], "measure: spend", [fixtures.SALES], "the package"))
         self.assertEqual([x["working"]["never"] for x in sc.totals["tries"]], [0, 0, 1])
+
+    def picked(self, replies):
+        """One question, two stored tries of one search each, on a server set to pick: each answer says
+        who picked (`replies`: per call, the answer's own fields)."""
+        said = iter(replies)
+        search = {"search_targets": [{"target_type": "measure", "search_text": "spend"}],
+                  "scopes": [{"environment": "e", "package": "p"}]}
+        item = {"qid": "q", "question": "Who spent most?", "split": "dev",
+                "tries": [{"run": f"run-{n}", "calls": [search]} for n in (1, 2)]}
+        other = {"qid": "r", "question": "Who spent least?", "split": "dev", "tries": [{"run": "run-1", "calls": [search]}]}
+        w = values.Workload(set_name="s", version="v", items=[item, other])
+        m = measure_search.measure(w.items, fixtures.SUBJECT, w.id, lambda args: {
+            **fixtures.response(fixtures.SALES, text="spend"), "judge_model": "vertex/a-model", **next(said)})
+        r = fixtures.routes(w, {"q": [self.SPEND], "r": [self.SPEND]})
+        return score_search.score(m, values.Golden(workload_id=w.id, items=[{"qid": "q"}, {"qid": "r"}]), w, routes=r)
+
+    def test_a_try_the_picking_step_did_not_answer_for_is_not_judged_never_a_miss(self):
+        # The paid proof run: the server's model did not answer for one call, so that try's fields were top
+        # hits. It read `never`, a worse search outcome, though the try was measured another way.
+        sc = self.picked([{}, PICK_FAILED, {}])
+        q, r = sc.items
+        self.assertEqual(sc.search_mode, "lexical+model")
+        self.assertEqual([(t["search_outcome"], t.get("unpicked", False)) for t in q["tries"]],
+                         [("never", False), ("undecided", True)])
+        self.assertEqual((q["status"], q["unpicked"], q["score"]), ("undecided", 1, 0.0))
+        self.assertIn("the server's picking step did not answer for this try", q["why"])
+        self.assertEqual((r["status"], r["unpicked"]), ("never", 0))
+        # The count is on the Scorecard, with the questions and how many tries it has.
+        self.assertEqual((sc.totals["unpicked_tries"], sc.totals["unpicked"], sc.totals["try_count"]), (1, ["q"], 3))
+        # An answer that names no model, on a server that picks for the others, is the same try.
+        sc = self.picked([{}, {"judge_model": "off"}, {}])
+        self.assertEqual((sc.search_mode, sc.items[0]["unpicked"], sc.totals["unpicked_tries"]), ("lexical+model", 1, 1))
+        # The model picked and only its call that orders the sources did not answer: the try is judged like
+        # any other, and the Scorecard counts it.
+        sc = self.picked([{}, {"ranking": "search"}, {}])
+        self.assertEqual((sc.items[0]["status"], sc.items[0]["unpicked"], sc.totals["unpicked_tries"],
+                          sc.totals["search_ordered_tries"]), ("never", 0, 0, 1))
+        # A server with no model picks for nobody: every try is measured the one way, and none is marked.
+        sc = self.picked([{"judge_model": "off"}] * 3)
+        self.assertEqual((sc.search_mode, sc.totals["unpicked_tries"], sc.items[0]["status"]), ("lexical", 0, "never"))
 
     def test_a_field_a_try_got_by_a_scoped_search_or_an_enumeration_is_reached_at_the_pre_check(self):
         """Paid run 9, the pre-check before an answer run (fix-reports/app-9b.md, E4): the base try's first,

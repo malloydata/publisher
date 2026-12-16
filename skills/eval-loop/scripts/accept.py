@@ -430,7 +430,8 @@ def main(argv: list[str] | None = None) -> int:
     if r["notDevTargets"]:
         print(f"  not counted as targets (holdout or test): {', '.join(r['notDevTargets'])}")
     if r["setAside"]:
-        print(f"  set aside (question or key changed since the baseline): {', '.join(r['setAside'])}")
+        print(f"  set aside (the question or its golden changed since the baseline, or a try of it had its fields "
+              f"served unpicked): {', '.join(r['setAside'])}")
         if r["setAsideTargets"]:
             print(f"    not counted as targets (set aside): {', '.join(r['setAsideTargets'])}")
     if r["doubtedGoldens"]:

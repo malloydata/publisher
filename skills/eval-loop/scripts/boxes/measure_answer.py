@@ -1329,6 +1329,8 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
                                   "retrieval_mode": (payload or {}).get("retrieval"),
                                   **retrieval_models(payload),
                                   "picked": measure_rules.picked(payload),
+                                  # `search` when the sources came back in search's order (ordered_by_search).
+                                  "ranking": (payload or {}).get("ranking"),
                                   "rankedSummary": {
                                       "entityIds": ids,
                                       # `hits` carries each entity's position
@@ -1454,6 +1456,15 @@ def run_answerer(case: dict[str, Any], a: argparse.Namespace,
 voided_reason = measure_rules.void_kind
 
 
+def recovery_reason(attempt: dict[str, Any], run_picks: bool = False) -> str | None:
+    """Why an answer is answered once more by the run's recovery pass (recover_voided), or None: it is
+    void (voided_reason), or its search was served unpicked on a server set to pick the fields
+    (measure_rules.attempt_unpicked; `run_picks`: a model picked for another answer of the run). The
+    second is not void: it has a verdict. It was measured another way than the rest of the run, and one
+    more answer is the cheap way to make the run whole."""
+    return voided_reason(attempt) or ("unpicked" if measure_rules.attempt_unpicked(attempt, run_picks) else None)
+
+
 def recovery_marker(out: pathlib.Path, qid: str) -> dict[str, Any] | None:
     """What a recovered case's first attempt was, kept beside its transcript."""
     try:
@@ -1464,7 +1475,8 @@ def recovery_marker(out: pathlib.Path, qid: str) -> dict[str, Any] | None:
 
 def recover_voided(cases: list[dict[str, Any]], attempts: dict[str, dict[str, Any]],
                    a: argparse.Namespace, art: pathlib.Path) -> list[str]:
-    """Answer each voided case once more, and return the qids answered again.
+    """Answer each voided case once more, and return the qids answered again. So is a case whose search
+    was served unpicked (recovery_reason), with the same settings.
 
     A truncated case gets double the turn cap: the cap is a harness setting,
     and the same cap would cut it off at the same place. A contaminated or
@@ -1480,7 +1492,8 @@ def recover_voided(cases: list[dict[str, Any]], attempts: dict[str, dict[str, An
     Not when too many cases are voided (measure_rules.too_void). That is a
     broken harness, and paying for every case again would measure the same fault.
     """
-    todo = [(c, voided_reason(attempts[c["qid"]])) for c in cases]
+    picks = measure_rules.run_picks(attempts.values())
+    todo = [(c, recovery_reason(attempts[c["qid"]], picks)) for c in cases]
     todo = [(c, why) for c, why in todo
             if why and not (a.out / "voided" / c["qid"]).exists()]
     if not todo:
@@ -1538,7 +1551,7 @@ def recover_voided(cases: list[dict[str, Any]], attempts: dict[str, dict[str, An
                       f"Left as it was", flush=True)
                 continue
             attempts[c["qid"]] = att
-            now = voided_reason(att)
+            now = recovery_reason(att, picks)
             print(f"  {c['qid']}: was {why}, now "
                   f"{now + ' again' if now else 'answered'}", flush=True)
             done.append(c["qid"])

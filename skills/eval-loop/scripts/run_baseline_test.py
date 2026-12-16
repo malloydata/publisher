@@ -2252,6 +2252,28 @@ class Recovery(unittest.TestCase):
         self.assertEqual([ma.voided_reason(self.attempts[q]) for q in ("ok", "cut", "dirty")],
                          [None, "truncated", "contaminated"])
 
+    def test_an_answer_whose_search_was_served_unpicked_is_answered_once_more_and_is_not_void(self):
+        # The paid proof run: 3 of 88 answers of a run had their fields served unpicked, and nothing answered
+        # them again. The pass that answers a void answer once more takes them too: one answer each, in the
+        # run, before anything is compared. They are not void: an answer served unpicked a second time is
+        # judged, marked by Score, and its question is set aside by Compare.
+        call = lambda picked: {"tool": "get_context", "picked": picked}  # noqa: E731
+        self.attempts["dirty"] = {"qid": "dirty", "cost_usd": 0.1}  # two of four to answer again, not most of them
+        self.attempts["ok2"] = {"qid": "ok2", "cost_usd": 0.1, "calls": [call("model"), call("degraded")]}
+        self.assertEqual((ma.voided_reason(self.attempts["ok2"]), ma.recovery_reason(self.attempts["ok2"])),
+                         (None, "unpicked"))
+        self.assertEqual(ma.recovery_reason(self.attempts["cut"]), "truncated")
+        self.assertIsNone(ma.recovery_reason(self.attempts["ok"]))
+        done, seen = self.recover(result={"ok2": {"qid": "ok2", "cost_usd": 0.2, "calls": [call("model")]}})
+        self.assertIn("ok2", done)
+        self.assertEqual(seen["ok2"], (30, False))  # the same settings: only the truncated one gets more turns
+        self.assertEqual(json.loads((self.out / "voided" / "ok2" / "recovered.json").read_text())["reason"], "unpicked")
+        self.assertEqual(self.attempts["ok2"]["recovered_from"]["reason"], "unpicked")
+        # Once per question, ever: unpicked again, it stays as it is, judged.
+        self.attempts["ok2"]["calls"] = [call("degraded")]
+        again, _ = self.recover()
+        self.assertNotIn("ok2", again)
+
     def test_a_dead_server_is_failed_never_contaminated(self):
         # The server died before the answer: an error and a breach that says
         # so. The error is read first, so it is the environment's.

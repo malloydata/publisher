@@ -741,9 +741,15 @@ class ThePickerIsOnWhenItsSettingsAre(unittest.TestCase):
                                                          "picked by the server's model vertex/a-chat-model)"))
         self.assertEqual([(u, t) for u, t, _ in sent], [("http://localhost:4987/mcp", "get_context")] * 2)
         # No settings: lexical, top hits only.
-        call, _ = self.answers({"retrieval": "lexical", "judge_model": "off", "sources": []})
+        some = [{"entities": [{"entity_id": "measure:s:f"}]}]
+        call, _ = self.answers({"retrieval": "lexical", "judge_model": "off", "sources": some})
         self.assertEqual(serve.search_mode_line(4987, "e", "p", {}, None, call=call, pause=0),
                          ("lexical", "  search mode: lexical (ranked by keywords, top hits only: no model picks)"))
+        # A search that returned no field had nothing to pick from: its answer names no model on any server.
+        call, _ = self.answers({"retrieval": "semantic", "judge_model": "off", "sources": []})
+        mode, line = serve.search_mode_line(4987, "e", "p", self.VERTEX, None, call=call, pause=0)
+        self.assertEqual(mode, "semantic")
+        self.assertIn("this search returned no field, so its answer does not say whether the server's model picks", line)
 
     def test_settings_that_are_set_and_a_model_that_did_not_pick_is_said_plainly(self):
         # A dead key: the server starts, ranks, and its model's step does not answer. Not a refusal: a line.
@@ -751,12 +757,13 @@ class ThePickerIsOnWhenItsSettingsAre(unittest.TestCase):
                "warnings": ["The final ranking step did not answer."]}
         call, _ = self.answers(off)
         mode, line = serve.search_mode_line(4987, "e", "p", self.VERTEX, None, call=call, pause=0)
-        self.assertEqual(mode, "semantic+model-in-part")
-        self.assertIn("! search mode: semantic+model-in-part", line)
+        self.assertEqual(mode, "semantic+model")
+        self.assertIn("! search mode: semantic+model", line)
         self.assertIn("the model's settings are set and its picking step did not answer", line)
         self.assertIn("check its key", line)
         # Settings set, and the answer names no model: the server did not take them.
-        call, _ = self.answers({"retrieval": "lexical", "judge_model": "off", "sources": []})
+        call, _ = self.answers({"retrieval": "lexical", "judge_model": "off",
+                                "sources": [{"entities": [{"entity_id": "measure:s:f"}]}]})
         mode, line = serve.search_mode_line(4987, "e", "p", self.VERTEX, None, call=call, pause=0)
         self.assertEqual(mode, "lexical")
         self.assertIn("! search mode: lexical", line)

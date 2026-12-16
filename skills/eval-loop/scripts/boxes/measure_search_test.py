@@ -6,6 +6,7 @@ import unittest
 
 import boxes  # noqa: F401
 from boxes import fixtures, measure_search, pin
+from boxes.answer_fixtures import PICK_FAILED
 
 
 def keys_in(x) -> list[str]:
@@ -86,7 +87,7 @@ class TheModeIsWhatTheAnswersSaid(unittest.TestCase):
     ITEMS = [{"qid": q, "searchTargets": [{"target_type": "measure", "search_text": "revenue"}]} for q in "ab"]
 
     def answer(self, **kw):
-        return lambda args: {"retrieval": "lexical", "ranking": "relevance", "sources": [], **kw}
+        return lambda args: {**fixtures.response(fixtures.SALES, text="revenue"), "ranking": "relevance", **kw}
 
     def test_a_check_s_mode_and_each_call_say_who_picked(self):
         none = measure_search.measure(self.ITEMS, fixtures.SUBJECT, "wl-1", self.answer(judge_model="off"))
@@ -96,10 +97,12 @@ class TheModeIsWhatTheAnswersSaid(unittest.TestCase):
         call = picked.items[0]["event"]["tries"][0]["calls"][0]
         self.assertEqual((call["judge_model"], call["ranking"], call["picked"]), ("anthropic/haiku", "relevance", "model"))
         self.assertEqual(none.items[0]["event"]["tries"][0]["calls"][0]["picked"], "none")
-        # Its ranking step failed on one answer: the check says the model picked in part, never "picked".
-        replies = iter([{"judge_model": "anthropic/haiku"}, {"judge_model": "anthropic/haiku", "ranking": "search"}])
+        # Its ranking step failed on one answer: the check's mode is still what the server is set to, and
+        # the call says it was not picked for (Score reads that try as not judged).
+        replies = iter([{"judge_model": "anthropic/haiku"}, {"judge_model": "anthropic/haiku", **PICK_FAILED}])
         part = measure_search.measure(self.ITEMS, fixtures.SUBJECT, "wl-1", lambda args: self.answer(**next(replies))(args))
-        self.assertEqual(part.search_mode, "lexical+model-in-part")
+        self.assertEqual(part.search_mode, "lexical+model")
+        self.assertEqual([i["event"]["tries"][0]["calls"][0]["picked"] for i in part.items[:2]], ["model", "degraded"])
 
     def test_compare_refuses_a_check_with_the_model_picking_against_one_without(self):
         import dataclasses

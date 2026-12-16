@@ -242,11 +242,14 @@ def subject_of_run(run: dict[str, Any]) -> values.Subject:
                           mcp_url=ledger.public_url(run.get("mcpUrl")) or "", publisher=run.get("publisher") or "",
                           # How its searches were ranked, and whether the server's model picked the fields:
                           # the one model every answer of the run named (run_baseline.models_of_run).
+                          # A run some of whose answers named no model ("off": the picking step did not
+                          # answer for them) was still measured on a server set to pick: its mode is that,
+                          # and Score marks those tries (measure_rules.unpicked).
                           search_mode=(run.get("retrievalMode") or "lexical") + (
-                              measure_rules.MODEL_PICKED if isinstance(run.get("retrievalJudgeModel"), str)
-                              and run["retrievalJudgeModel"] not in ("", "off") else
-                              measure_rules.MODEL_IN_PART if isinstance(run.get("retrievalJudgeModel"), list)
-                              and any(x not in ("", "off") for x in run["retrievalJudgeModel"]) else ""),
+                              measure_rules.MODEL_PICKED if any(
+                                  x not in ("", "off") for x in (
+                                      run["retrievalJudgeModel"] if isinstance(run.get("retrievalJudgeModel"), list)
+                                      else [run.get("retrievalJudgeModel") or ""])) else ""),
                           gate=json.dumps(run.get("retrievalGate"), sort_keys=True) if isinstance(
                               run.get("retrievalGate"), (dict, list)) else str(run.get("retrievalGate") or ""),
                           version_id=pv.get("id"), model_repo=run.get("modelRepo") or "",

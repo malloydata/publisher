@@ -124,6 +124,11 @@ class FakeEval:
         self.accept_explain: dict = {}  # the `explain` triggers accept writes into its result
         self.accept_extra: dict = {}  # other fields of its result (heldForRepair, say)
         self.accept_questions: list | None = None  # the `questions` it writes; None: q1 gained, q3 regressed
+        # A server set to have its model pick the fields: every answer searched once, and the server's
+        # answer names the model. `unpicked[label]` are the questions its picking step did not answer for
+        # in that run. None: no answer searched (the default).
+        self.picker: str | None = None
+        self.unpicked: dict[str, set[str]] = {}
         self.covered: list[dict] = []  # sample_logs.py's covered.jsonl: groups the set already holds
         self.accept_rc = 0
         self.accept_out = ""
@@ -177,6 +182,8 @@ class FakeEval:
             (d / "run.json").write_text(json.dumps({"status": "complete", "package": TARGET,
                                                     "packageVersion": {"id": "1.0.0"}, "modelSha": "c0ffee",
                                                     "datasetSha": ledger.dataset_sha(pathlib.Path(flag("--set"))),
+                                                    **({"retrievalMode": "semantic",
+                                                        "retrievalJudgeModel": self.picker} if self.picker else {}),
                                                     "answererModel": "sonnet", "judgeModel": "opus",
                                                     "maxTurns": 30, "answererCostUsd": 1.5,
                                                     "judgeCostUsd": 0.5,
@@ -197,7 +204,10 @@ class FakeEval:
                 text = self.answers.get(label, {}).get(q, f"It is 7 for {q}.")
                 shown = self.shown.get(label, {}).get(q)
                 (art / "answerer.jsonl").write_text(answer_fixtures.transcript(
-                    f"{text}{again}", query="run: s -> v" if shown is not None else None))
+                    f"{text}{again}", query="run: s -> v" if shown is not None else None,
+                    package=TARGET, search=None if not self.picker else {
+                        "retrieval": "semantic", "judge_model": self.picker, "sources": [],
+                        **(answer_fixtures.PICK_FAILED if q in self.unpicked.get(label, ()) else {})}))
                 if shown is not None:
                     (art / "prediction.json").write_text(json.dumps(
                         {"query": "run: s -> v", "givens": None, "rendered": "rows", "rows": shown}))
@@ -247,9 +257,10 @@ class FakeEval:
             va = self.verdicts.get(a.name, self.default)
             vb = self.verdicts.get(b.name, self.default)
             asked = 0
+            skip = (flag("--skip") or "").split(",") if "--skip" in words else []
             with (b / "flips.jsonl").open("w") as f:
                 for q in self.qids:
-                    if q in va and va.get(q) != vb.get(q):
+                    if q in va and va.get(q) != vb.get(q) and q not in skip:
                         asked += 1
                         f.write(json.dumps({"run_a": a.name, "run_b": b.name, "qid": q, "split": "dev",
                                             "verdict_a": va.get(q), "verdict_b": vb.get(q),
@@ -963,6 +974,64 @@ class ImproveQualityTest(Base):
         self.assertAlmostEqual(float(ck["flip_high"]), high, places=9)
         self.assertEqual({r["cause"] for r in self.rows("opt_flip__")}, {"model_ambiguous"})
         self.R("candidate", "--targets", "q1", "--title", "t")  # a VALID baseline
+
+    def test_a_try_served_unpicked_sets_its_question_aside_and_the_rest_of_the_run_is_compared(self):
+        # The paid proof run: the server's picking step did not answer for a few tries of a run. The whole
+        # run was relabelled, and R check refused the pair after both runs were paid for. Such a try is one
+        # try measured another way: its question is set aside, with its own reason, and the rest is compared.
+        self.fake.picker = "vertex/a-model"
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.unpicked[f"q-{wf}-1a"] = {"q3"}
+        # Its answer was judged wrong, and right in run b: read as it stands, a flip and an unstable question.
+        self.fake.verdicts[f"q-{wf}-1a"] = {**self.fake.default, "q3": "no_match", "q5": "no_match"}
+        self.R("measure")
+        self.assertIn(f"q-{wf}-1a: the server's picking step did not answer for 1 of 10 tries, so their fields "
+                      f"were served unpicked (q3).", self.err)
+        self.assertIn("its question is set aside from every comparison of this run", self.err)
+        self.R("measure")
+        self.R("check")
+        # Both runs are measured under the one mode, the server's.
+        self.assertEqual({r["search_mode"] for r in self.rows("opt_scorecard__")}, {"semantic+model"})
+        (ck,) = self.rows("opt_check__")
+        # q5 is the one flip. q3 is no flip, no unstable question, and no classifier was paid for it.
+        self.assertEqual((ck["verdict"], ck["flips"], ck["compared"]), ("VALID", "1", "9"))
+        self.assertIn("# unstable (the two runs disagree): q5", self.err)
+        self.assertIn("# set aside, not compared and no flip: q3 (a try of it had its fields served unpicked: the "
+                      "server's picking step did not answer for it (1 of the base's tries))", self.err)
+        triage = [c for c in self.fake.calls if c[:2] == ["SCRIPT", "flip_triage.py"]][-1]
+        self.assertEqual(triage[triage.index("--skip") + 1], "q3")
+        self.assertEqual({json.loads(r["items_json"])[0]["qid"] for r in self.rows("opt_finding__")
+                          if r["code"] == "flip" or r["code"].startswith("UNSTABLE")}, {"q5"})
+        # The mark is on the verdict and the count on the Scorecard, and the try's search is not judged.
+        totals = [json.loads(r["totals_json"]) for r in self.rows("opt_scorecard__") if r["instrument"] == "answer"]
+        self.assertEqual(sorted((t["unpicked_tries"], tuple(t["unpicked"]), t["try_count"]) for t in totals),
+                         [(0, (), 10), (1, ("q3",), 10)])
+        tries = {(r["run"], r["qid"]): r for r in self.rows("opt_search_try__")}
+        self.assertEqual((tries[f"q-{wf}-1a", "q3"]["picked_by"], tries[f"q-{wf}-1a", "q3"]["search_outcome"]),
+                         ("degraded", "undecided"))
+        self.assertIn("did not answer for this try", tries[f"q-{wf}-1a", "q3"]["why"])
+
+    def test_a_run_with_too_many_tries_served_unpicked_stops_the_next_run_before_it_is_paid_for(self):
+        # 3 of 10 tries: no measurement under the run's mode. The paid run found this out at R check, after
+        # run b's answers were paid for. R measure refuses run b, with the fix.
+        self.fake.picker = "vertex/a-model"
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.unpicked[f"q-{wf}-1a"] = {"q1", "q2", "q3"}
+        self.R("measure")
+        self.assertIn("It holds too many of them to be compared at all", self.err)
+        paid = len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]])
+        why = self.refused("measure")
+        self.assertIn(f"q-{wf}-1a is no measurement under this run's search mode: the server's picking step did "
+                      f"not answer for 3 of its 10 tries (more than 5% and more than 2)", why)
+        self.assertIn("R check --abandon and measure the check again", why)
+        self.assertEqual(len([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]]), paid)
+        # Abandoned, the check is measured again from run a.
+        self.fake.unpicked.clear()
+        self.R("check", "--abandon")
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.assertEqual([r["verdict"] for r in self.rows("opt_check__")][-1], "VALID")
 
     def test_invalid_is_only_the_harness(self):
         # No verdict for 1 of 10 (over 5%): the harness lost a case.
@@ -3409,6 +3478,33 @@ class SearchFirstTest(Base):
         # The fake server sends no trace, as an older or a hosted one: said once, and nothing fails.
         self.assertEqual(self.err.count("sent no trace of its ranking"), 1)
         self.assertEqual(self.rows("opt_search_candidate__"), [])
+
+    def test_a_search_check_with_too_many_calls_the_picking_step_did_not_answer_for_is_refused(self):
+        """3 of 20 tries served unpicked: the check is no measurement under its mode. It is refused like a
+        check with an errored call: not the loop's base, not compared, and it decides nothing. Measured
+        again once the step answers, it replaces it."""
+        import run_baseline
+        from boxes import pin
+        subject = pin.subject
+        pin.subject = lambda server: __import__("boxes.values", fromlist=["x"]).Subject(**{
+            **__import__("dataclasses").asdict(subject(server)), "search_mode": "lexical+model"})
+        off = {"left": 3}
+
+        def mcp_call(url, tool, args, timeout=None, headers=None):
+            down = off["left"] > 0
+            off["left"] -= 1
+            return {**search_response([self.TOTAL], args), "judge_model": "vertex/a-model",
+                    **(__import__("boxes.answer_fixtures", fromlist=["x"]).PICK_FAILED if down else {})}
+        run_baseline.mcp_call = mcp_call
+        self.baseline()
+        why = self.refused("measure", "--search")
+        self.assertIn("is no measurement under lexical+model: the server's picking step did not answer for 3 of "
+                      "its 20 tries (more than 5% and more than 2). It is not compared and decides nothing.", why)
+        self.assertIn("R measure --search again", why)
+        self.assertNotIn("search", self.state())
+        self.assertEqual(self.R("measure", "--search")[0], 0)
+        self.assertTrue(self.state()["search"]["base"])
+        self.assertNotIn("served unpicked", self.err)
 
     def test_a_search_check_waits_while_the_server_answers_indexing(self):
         """Live: a check sent right after a reload read every call as an error (0 measured, 88 errors). The

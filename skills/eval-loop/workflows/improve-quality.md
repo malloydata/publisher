@@ -143,7 +143,19 @@ each candidate and what became of it. The stop rules are in `concepts.md`,
    "top hits only (no model picked the fields)", `serve.py` and
    `R measure --search` say so in one line when no model picks, and a
    check measured one way is never compared with a check measured the
-   other. `serve.py` passes the model's settings to the model server
+   other. An answer where a pick call of the server's model did not
+   answer (a dead key, a time-out) has fields served as top hits. It
+   is one try measured the other way, not a run measured the other
+   way. The run keeps its mode, that try's search is not judged, its
+   question is set aside from the comparison with its own reason, and
+   the rest is compared. An answer run answers such a question once
+   more by itself. R says how many there were after each measurement,
+   and refuses a run where they pass 5% of its tries and 2 tries:
+   check the model's key, then measure again. Two answers look like
+   that one and are not. Where only the model's call that orders the
+   sources did not answer, the fields are still the model's picks: the
+   try is judged like any other, and R says how many. A search that
+   returned no field had nothing to pick from. `serve.py` passes the model's settings to the model server
    whenever they are exported and prints the mode the server ended up
    in (`reference/setting-up-a-set.md`). `R begin` pins the mode,
    and R refuses a measurement on a server in another mode before it

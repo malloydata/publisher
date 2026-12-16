@@ -160,7 +160,7 @@ def keep(split: dict[str, str | None], base: dict[str, Tally], cand: dict[str, T
         ok, code = None, "aimed_not_compared"
         detail = "nothing it aimed at could be compared: " + "; ".join(
             [f"{', '.join(set_aside_targets)} {'is' if len(set_aside_targets) == 1 else 'are'} set aside (the "
-             f"question or golden changed)"] * bool(set_aside_targets)
+             f"question or golden changed, or a try of it had its fields served unpicked)"] * bool(set_aside_targets)
             + [f"{', '.join(held_targets)} held for repair (the judge doubts the golden)"] * bool(held_targets)
             + [f"{', '.join(not_dev)} not a working question"] * bool(not_dev))
     elif not targets:
