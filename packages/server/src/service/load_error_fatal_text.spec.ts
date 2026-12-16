@@ -115,7 +115,10 @@ describe("a DuckDB fatal error in a package's load record", () => {
    it("keeps any other error's text, and DuckDB's invalidation answer", () => {
       const invalidated =
          "FATAL Error: Failed: database has been invalidated because of a previous fatal error. The database must be restarted prior to being used again.";
-      for (const text of [CATALOG, invalidated])
+      // A word that only ends in the class name is not DuckDB's text.
+      const named =
+         'Binder Error: column "NONFATAL Error:" or "x_INTERNAL Error:" or "1FATAL Error:" not found';
+      for (const text of [CATALOG, invalidated, named])
          for (const event of EVENTS(text))
             expect(recorded(callerVisibleEvent(event))).toBe(text);
    });

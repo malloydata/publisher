@@ -72,8 +72,8 @@ export function withheldFatalMessage(error: unknown): string | undefined {
    return undefined;
 }
 
-/** Where fatal text that is not the invalidation answer starts: at the top, or wrapped after a word boundary (`Invalid SQL, INTERNAL Error: …`, `a.malloy: FATAL Error: …`). Unanchored, so a quoted `FATAL Error:` matches too: that only withholds more. */
-const WRAPPED_FATAL = /(?<![A-Za-z])(INTERNAL|FATAL) Error:/g;
+/** Where fatal text that is not the invalidation answer starts: at the top, or wrapped after a non-word character (`Invalid SQL, INTERNAL Error: …`, `a.malloy: FATAL Error: …`). Unanchored, so a quoted `FATAL Error:` matches too: that only withholds more. */
+const WRAPPED_FATAL = /(?<![A-Za-z0-9_])(INTERNAL|FATAL) Error:/g;
 
 function wrappedFatalAt(
    text: string,
