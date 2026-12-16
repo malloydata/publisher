@@ -20,6 +20,7 @@ import {
 } from "../../../errors";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import type { ManifestEntry } from "../domain/types";
+import { WRITES_TARGETS_KEY } from "../../versions/materialization_scope";
 import { stagingSuffix } from "./build_table_names";
 import { Reclaimer } from "./reclaimer";
 
@@ -71,6 +72,8 @@ function drop(
       materializationId?: string;
       table?: string;
       bound?: string[];
+      /** What the loaded package is bound to in a database. */
+      databaseBound?: string[];
       /** The loaded package's host lacks boundStorageTableNames (old types, plain JS). */
       unboundHost?: boolean;
       archived?: string[];
@@ -82,8 +85,8 @@ function drop(
       ? { getPackageName: () => PKG }
       : {
            getPackageName: () => PKG,
-           boundStorageTableNames: (d?: string) =>
-              d === DEST || d === undefined ? (options.bound ?? []) : [],
+           boundStorageTableNames: () => options.bound ?? [],
+           boundTableNames: () => options.databaseBound ?? [],
         };
    const environment = {
       getEnvironmentName: () => "e1",
@@ -190,6 +193,17 @@ describe("drop-storage-materialized-table's guards", () => {
       expect(error.message).toContain("is bound to it");
    });
 
+   it("refuses TABLE_IN_USE while a loaded copy's database binding names it, as every reclaim keeps it", async () => {
+      const error = await refusal(
+         drop([run("1", "FAILED", [entry(TABLE)])], {
+            databaseBound: [`analytics.${TABLE.toUpperCase()}`],
+         }),
+      );
+      expect((error as MaterializedTableDropRefusedError).reason).toBe(
+         "TABLE_IN_USE",
+      );
+   });
+
    it("refuses TABLE_IN_USE while a loaded copy's host cannot say which tables it is bound to", async () => {
       const error = await refusal(
          drop([run("1", "FAILED", [entry(TABLE)])], { unboundHost: true }),
@@ -266,6 +280,38 @@ describe.skipIf(process.platform === "win32")(
          // Idempotent: the table is gone, the record still names it.
          await drop(runs, options);
          expect(await tables()).not.toContain(OLD);
+      });
+
+      // A build that failed before it committed: its manifest names
+      // nothing, its recorded writes name the table.
+      const failed = {
+         ...run("3", "FAILED", []),
+         metadata: {
+            mode: "auto",
+            [WRITES_TARGETS_KEY]: [
+               {
+                  sourceEntityId: "orders__x0123456789abcdef",
+                  physicalTableName: TABLE,
+                  connectionName: "pg",
+                  storageDestinationName: DEST,
+               },
+            ],
+         },
+      } as unknown as Materialization;
+
+      it("404s TABLE_NOT_FOUND for a table that is there when only a failed run's recorded writes name it", async () => {
+         await lake.query(
+            `CREATE TABLE ${DEST}.main.${TABLE} AS SELECT 1 AS id`,
+         );
+         const error = await refusal(drop([failed], { lake }));
+         expect(error).toBeInstanceOf(TableNotFoundError);
+         expect(await tables()).toContain(TABLE);
+         await lake.query(`DROP TABLE ${DEST}.main.${TABLE}`);
+      });
+
+      it("answers a retried drop of a failed build's table that is gone, which only its recorded writes name, as absent", async () => {
+         expect(await tables()).not.toContain(TABLE);
+         expect(await drop([failed], { lake })).toBe("absent");
       });
 
       it("404s TABLE_NOT_FOUND once no run record names it", async () => {
