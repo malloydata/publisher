@@ -121,6 +121,7 @@ which costs more warehouse compute.
 | A request refused `503 ADMISSION_REFUSED` (memory back-pressure, the query or dry-run slots, live-reload connections) | `Retry-After: 5` | `Retry-After` a whole number of seconds from 5 to 10, so the callers one episode refused do not all come back at once | Honour the header rather than a fixed 5 s | #2557 |
 | Admin API `DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}` of a table in the schema a storage destination of a loaded environment builds into (its `destinationSchema`, or `main` when it sets none) | `204`; the build's table dropped | **Breaking:** `409 SCHEMA_IS_DESTINATION`, as a schema `DELETE` of that schema already answered; nothing dropped | Drop a build's table through its package's drop route on the serving API (`DELETE …/materializedTables/{tableName}`), which checks whether the package still serves it | #TBD |
 | Admin API `DELETE /catalogs/{catalog}/schemas/{schema}` while a table write of that schema (a `PUT`, a load or a compaction) runs, or a table write of the schema while that `DELETE` runs | Both went ahead: the `CASCADE` could drop a table the write was creating | **Breaking:** the one that comes second answers `503 LOAD_BUSY` (`detail.cause` `lock`), nothing written or dropped | Retry it, as for any `LOAD_BUSY` | #TBD |
+| A create (`POST …/materializations`) of a version's run, or an auto-run's start, naming a table the reclaim of an archived or deleted version of the package is dropping at that moment | Started; the reclaim, deciding from runs it read before the claim, could drop the table the run was writing | **Breaking:** `409 MATERIALIZATION_CONFLICT`, saying the table is being dropped, until the drop settles; a reclaim also keeps any table a run claimed after its first read | Retry, as for any `MATERIALIZATION_CONFLICT` that clears on its own | #TBD |
 
 ### Manifest binds (#2557, #2600)
 
@@ -309,3 +310,6 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
     rebuild): a drop now answers `409 MATERIALIZATION_CONFLICT` while a `name=` build of a table
     with the same name runs, where it used to wait; retry it once the build settles
     ([section 2](#materialized-table-drops-2549-2603)).
+13. **Make sure a host retries a run create answered `409 MATERIALIZATION_CONFLICT`** when it names
+    another version's tables: while an archived or deleted version's reclaim drops one of them, the
+    create is refused until the drop settles ([section 2](#http-statuses-and-request-shapes)).

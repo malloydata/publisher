@@ -4882,8 +4882,10 @@ paths:
         "409":
           description: >-
             `reason: MATERIALIZATION_CONFLICT`. Clears on its own, so retry
-            later: the package already has an active materialization, or a
-            table the run would write is being written by another run. Does
+            later: the package already has an active materialization, a
+            table the run would write is being written by another run, or
+            (from 0.26.0) it is being dropped by the reclaim of an archived or
+            deleted version of the package. Does
             not clear until something changes: a table the run would write is
             one the package's versions share, which only an auto-run of its
             latest version rebuilds (name tables of your own in
