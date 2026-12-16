@@ -95,6 +95,16 @@ describe("longestGapSeconds", () => {
       expect(cron.longestGapSeconds("0 0 * * 0", 3600)).toBe(604_800);
    });
 
+   it("answers a gap within one day past stopAbove, for a schedule that fires more than once a day", () => {
+      expect(cron.longestGapSeconds("0 * * * *", 1800)).toBe(3600);
+      expect(cron.longestGapSeconds("0 0,12 * * *", 21_600)).toBe(43_200);
+   });
+
+   it("answers undefined under stopAbove for a schedule whose days never fire", () => {
+      // February 31st: the times of day alone would pass stopAbove.
+      expect(cron.longestGapSeconds("0 0,12 31 2 *", 3600)).toBeUndefined();
+   });
+
    it("reads the gap past a run of frequent firings: every minute of January to March waits 275 days for the next January", () => {
       // Firing by firing, 50,000 firings end in February, and the longest
       // gap read is a minute.

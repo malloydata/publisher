@@ -133,13 +133,6 @@ export class CronEvaluator {
       let previousDay: number | undefined;
       let firingDays = 0;
       while (days.hasNext()) {
-         if (
-            stopAbove !== undefined &&
-            longest !== undefined &&
-            longest > stopAbove
-         ) {
-            break;
-         }
          const day = days.next().toDate().getTime() / 1000;
          firingDays++;
          if (previousDay !== undefined) {
@@ -147,6 +140,15 @@ export class CronEvaluator {
             if (longest === undefined || gap > longest) longest = gap;
          }
          previousDay = day;
+         // Stop only once a day is known to fire: a gap within one day says
+         // nothing for a cron whose day fields never match (`0 0,12 31 2 *`).
+         if (
+            stopAbove !== undefined &&
+            longest !== undefined &&
+            longest > stopAbove
+         ) {
+            break;
+         }
       }
       if (firingDays === 0) return undefined;
       // One day that fires, at one time of day: fewer than two firings.

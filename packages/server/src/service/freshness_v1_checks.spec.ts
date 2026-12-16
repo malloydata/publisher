@@ -699,6 +699,15 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
       });
       expect(warnings(pkg, MAX_BELOW_GAP)).toEqual([]);
    });
+
+   it("warns a max shorter than the gap of a schedule that fires more than once a day", async () => {
+      const pkg = await load(MODEL("30m"), {
+         scope: "version",
+         schedule: "0 * * * *",
+      });
+      const [w] = warnings(pkg, MAX_BELOW_GAP);
+      expect(w?.message).toContain("1h");
+   });
 });
 
 describe("a package-scope compile checks the manifest it plans with", () => {
