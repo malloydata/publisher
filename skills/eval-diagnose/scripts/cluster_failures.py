@@ -43,7 +43,7 @@ from typing import Any
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
 from score_retrieval import (DELIVERED, MODEL, NEVER_ASKED,  # noqa: E402
-                             NOT_RETURNED, REFUSAL, UNMEASURED,
+                             NOT_RETURNED, REFUSAL,
                              load, score_case)
 
 # The labels are imported, never spelled again here. They were spelled out
@@ -57,7 +57,6 @@ WHERE_NOT_RETRIEVED = NOT_RETURNED[2]
 WHERE_NEVER_ASKED = NEVER_ASKED[2]
 WHERE_MODEL = MODEL[2]
 WHERE_REFUSAL = REFUSAL[2]
-WHERE_UNMEASURED = UNMEASURED[2]
 
 # A DIAGNOSED cluster arrives labelled by eval-diagnose's OWNER rather than by
 # a retrieval outcome, and both land in the same `where_to_fix` column of the
@@ -80,8 +79,8 @@ WHERE_BY_OWNER = {
     "package-skill": "package guidance",
 }
 # Which artifact the edit lands in. An owner nobody has named yet -- eval-
-# diagnose has not run, or it ran and declined (`undecided` for a
-# delivered-wrong or an unreturned entity, `unknown` for unmeasured coverage)
+# diagnose has not run, or it ran and declined (the empty owner, for a
+# delivered-wrong, an unreturned entity or unmeasured coverage)
 # -- yields no lever rather than a guessed one, because a guess here is the
 # default blame this taxonomy exists to remove.
 LEVER_BY_OWNER = {
@@ -163,8 +162,8 @@ def main(argv: list[str] | None = None) -> int:
             "owner": r["owner"], "lever": LEVER_BY_OWNER.get(r["owner"]),
             "qids": [], "evidence": [], "proposedEdit": "", "confidence": None})
         g["qids"].append(r["qid"])
-        # No rubric: it is the key's text, and this file and the --json print
-        # are read by the conductor, which must never see a key.
+        # No rubric: it is the golden's text, and this file and the --json print
+        # are read by the conductor, which must never see a golden.
         g["evidence"].append({
             "qid": r["qid"], "question": c.get("question"),
             "verdict": r["verdict"], "missing": r.get("missing") or [],

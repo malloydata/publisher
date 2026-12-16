@@ -1,0 +1,3 @@
+key,run_id,workflow_run_id,target,query_id,source_name,median_ms,max_ms,served_from,bytes,rows_sha,stable,error,min_ms,query_text,times_run,table_id,engine,tags,served_tier,served_mode,measured_on,served_by_stable,as_of_form,skipped,data_as_of,error_reason
+l-261212074324_f7b4e0-2|brand_performance,l-261212074324_f7b4e0-2,261212000000_abcdef,storefront,brand_performance,order_items,8,19,none,,4d9e8e347d7d3591,true,,5,run: order_items -> brand_performance,1,,warehouse,,,,,true,,,,
+l-261212074324_f7b4e0-2|by_category,l-261212074324_f7b4e0-2,261212000000_abcdef,storefront,by_category,order_items,4,5,none,,9b42162e69252c78,true,,4,run: order_items -> by_category,1,,warehouse,,,,,true,,,,

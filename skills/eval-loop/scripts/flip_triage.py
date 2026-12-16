@@ -6,19 +6,22 @@ model, and name who fixes it. Stdlib only, plus `claude`.
 
 Two runs of one model version, one set and one harness should agree. Where
 they do not, a single run's number is a draw, not a measurement. Each flip is
-one of five classes, each with its own owner:
+one of five classes. The classes, their owners (from Diagnose's one list of
+owners) and the rule that reads a reply are Diagnose's, in
+boxes/diagnose_rules.py; this script gathers the evidence and asks:
 
   model_ambiguous     the two answers took different readings the model leaves
-                      open (period, population, measure, grain). Owner: the
-                      model, with a doc line or a default.
+                      open (period, population, measure, grain). Owner: model.
   question_or_rubric  the question itself is open, or the rubric is too strict
-                      or vague. Owner: the set, by a person.
-  key_wrong           the golden is wrong. Owner: the set, by a person.
-  run_failed          timeout, error, turn limit or contamination. Owner: the
-                      harness. Decided here from the run's own record, before
-                      any agent is asked.
-  answerer_slip       same reading, one answer simply got it wrong. Owner: the
-                      answering skills; noise.
+                      or vague. Owner: dataset, settled by a person.
+  golden_wrong        the golden is wrong. Owner: dataset, settled by a person.
+  run_failed          timeout, error, turn limit or contamination. No owner:
+                      the measurement failed, so the flip is not a finding.
+                      Decided from the run's own record, before any agent is
+                      asked.
+  answerer_slip       same reading, one answer simply got it wrong. Owner:
+                      model: the answer changed between tries, which the
+                      model's documentation is meant to prevent.
 
 A separate agent judges each other flip, holding the question, its golden,
 both answers, both final queries and the target model's text (its .malloy
@@ -27,7 +30,9 @@ reading the model leaves open from a line the wrong answer ignored, and an
 `answerer_slip` must quote that line. It answers with a class and a dimension, both from fixed lists;
 no prose is kept, because the agent held the golden. A reply outside the lists
 leaves the flip unclassified (class ""). Writes `<b>/flips.jsonl`, which
-`record.py check` reads.
+`record.py check` reads, and `<b>/flips_cost.json`: how many agent calls it
+made and what they cost, which it also prints. `R check` says that cost and
+counts it in the run's spend.
 """
 from __future__ import annotations
 
@@ -48,10 +53,11 @@ import agent_harness  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 import ledger  # noqa: E402
 
-from record import FLIP_CLASSES as CLASSES, FLIP_OWNER  # noqa: E402  (one definition of the classes)
+from boxes import diagnose_rules  # noqa: E402
 
-OWNERS = {**FLIP_OWNER, "": ""}
-DIMENSIONS = ("period", "population", "measure", "grain", "tie_order", "rounding", "unit", "other")
+OWNERS = {**diagnose_rules.FLIP_OWNER, "": ""}
+classify = diagnose_rules.flip_class
+failed_run = diagnose_rules.failed_run
 # The most model text one prompt carries. A model past it is cut, and says so.
 MODEL_CAP = 60000
 
@@ -62,7 +68,7 @@ Classes (pick one):
 - model_ambiguous: the two answers took different readings the model leaves open (which
   period, population, measure, grain).
 - question_or_rubric: the question itself is open, or the rubric is too strict or vague.
-- key_wrong: the answer key is wrong.
+- golden_wrong: the golden is wrong.
 - answerer_slip: the same reading, but one answer simply got it wrong.
 
 Both runs finished: the harness has already checked each run's record for a
@@ -140,27 +146,36 @@ def model_text(set_dir: pathlib.Path, run: pathlib.Path, cap: int = MODEL_CAP) -
     return text
 
 
-def classify(got: dict[str, Any]) -> tuple[str, str]:
-    """The class and dimension of a classifier's reply. An answerer_slip
-    without a quoted model line is not a slip: the model did not say which
-    reading was right, so it is model_ambiguous. A reply of run_failed is
-    left unclassified: only the run's record says a run failed."""
-    # run_failed is read from the run's own record (failed_run), never from
-    # an agent: on 2026-12-10 the agent called a holdout flip run_failed when
-    # both runs had finished cleanly, and that one reply made the check INVALID.
-    cls = got.get("class") if got.get("class") in CLASSES and got.get("class") != "run_failed" else ""
-    dim = got.get("dimension") if got.get("dimension") in DIMENSIONS else ""
-    if cls == "answerer_slip" and not str(got.get("quote") or "").strip():
-        cls = "model_ambiguous"
-    return cls, dim
+COST = "_cost_usd"          # on a row while the calls run; never written to flips.jsonl
+COST_FILE = "flips_cost.json"
 
 
-def failed_run(s: dict[str, Any]) -> bool:
-    """A side the harness, not the answer, explains: an error, contamination,
-    or no verdict for any reason but the golden's own state (`golden_*`)."""
-    if s.get("run_error") or s.get("contaminated"):
-        return True
-    return s.get("verdict") is None and not str(s.get("judge_reason") or "").startswith("golden_")
+def write_cost(run_b: pathlib.Path, model: str, asked: list[float | None]) -> dict[str, Any]:
+    """Keep what the classifier's calls cost beside the flips: {"model", "calls", "cost_usd", "unpriced"}.
+    `asked` holds one cost per agent call, None where the call reported none (`unpriced` counts those)."""
+    cost = {"model": model, "calls": len(asked), "cost_usd": round(sum(x or 0 for x in asked), 4),
+            "unpriced": sum(1 for x in asked if x is None)}
+    (run_b / COST_FILE).write_text(json.dumps(cost) + "\n")
+    return cost
+
+
+def read_cost(run_b: pathlib.Path) -> dict[str, Any] | None:
+    """What write_cost kept for a check's run b; None when the classifier never ran there, or ran before
+    it kept its cost."""
+    try:
+        return json.loads((run_b / COST_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def cost_words(cost: dict[str, Any] | None) -> str:
+    """What the flip classifier cost, in one line."""
+    if cost is None:
+        return "the flip classifier's cost was not kept (it ran before the script kept it)"
+    if not cost.get("calls"):
+        return "the flip classifier asked no agent: $0.00"
+    return (f"the flip classifier cost ${float(cost.get('cost_usd') or 0):.2f}: {cost['calls']} agent call(s)"
+            + (f", {cost['unpriced']} of them with no cost reported" if cost.get("unpriced") else ""))
 
 
 def prompt(evidence: dict[str, Any], model: str) -> str:
@@ -174,13 +189,17 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--set", required=True, dest="set_dir", type=pathlib.Path)
     ap.add_argument("--model", default="opus")
     ap.add_argument("--parallel", type=int, default=4)
+    ap.add_argument("--skip", default="", help="questions, comma-joined, the two runs are not compared on: a try "
+                    "of one was measured another way (Compare set it aside), so its two verdicts are no flip "
+                    "and no agent is asked about them")
     a = ap.parse_args(argv)
 
     cases = {c["qid"]: c for c in ledger.read_cases(a.set_dir)}
     ra, rb = by_qid(a.a), by_qid(a.b)
     model = model_text(a.set_dir, a.b)
     import flip_table  # one definition of a flip: a move between pass and fail
-    flips = sorted(q for q in set(ra) & set(rb)
+    skip = {q for q in a.skip.split(",") if q}
+    flips = sorted(q for q in (set(ra) & set(rb)) - skip
                    if {flip_table.outcome((ra[q].get("score") or {}).get("verdict")),
                        flip_table.outcome((rb[q].get("score") or {}).get("verdict"))} == {"pass", "fail"})
     print(f"{len(flips)} of {len(set(ra) & set(rb))} questions moved between pass and fail in "
@@ -195,24 +214,34 @@ def main(argv: list[str]) -> int:
             return {**row, "class": "run_failed", "dimension": "", "owner": OWNERS["run_failed"]}
         gold = ledger.gold_record(a.set_dir, qid)
         evidence = {"question": cases.get(qid, {}).get("question"),
-                    "answer_key": json.loads(gold.read_text()) if gold.is_file() else cases.get(qid, {}).get("golden"),
+                    "golden": json.loads(gold.read_text()) if gold.is_file() else cases.get(qid, {}).get("golden"),
                     "run_a": sa, "run_b": sb}
         r = agent_harness.spawn_agent(
             prompt(evidence, model),
-            skills=["eval-judge"], skills_root=agent_harness.skills_roots(),
+            # Its classes and tie-breaks are complete in PROMPT: no skill.
+            skills=[], skills_root=agent_harness.skills_roots(),
             model=a.model, turns=4, timeout=600)
         # The quote is the agent's prose and it held the golden: it decides
         # the class here and is never kept.
         cls, dim = classify(agent_harness.last_json_object(r.text or "") or {})
-        return {**row, "class": cls, "dimension": dim, "owner": OWNERS[cls]}
+        return {**row, "class": cls, "dimension": dim, "owner": OWNERS[cls], COST: r.cost_usd}
 
     with futures.ThreadPoolExecutor(max_workers=max(1, a.parallel)) as pool:
         rows = list(pool.map(judge, flips))
 
+    # What the classifier cost: one agent call per flip that no run's own record settled.
+    asked = [r.pop(COST) for r in rows if COST in r]
+    cost = write_cost(a.b, a.model, asked)
     with (a.b / "flips.jsonl").open("w") as f:
         for r in rows:
             f.write(json.dumps({"kind": "flip", **r}) + "\n")
+    print(cost_words(cost), file=sys.stderr)
     for r in rows:
+        # A held-out question is named as a flip and no more: the conductor reads this output, and may
+        # not learn how a held-out question was answered or why it flipped. R check reads the file.
+        if ledger.is_held_out(r):
+            print(f"{r['qid']:<48} {r['split'] or '':<8} held out: its verdicts and class are not shown")
+            continue
         print(f"{r['qid']:<48} {r['split'] or '':<8} {r['verdict_a'] or '-':>10} -> {r['verdict_b'] or '-':<10} "
               f"{r['class'] or 'unclassified':<19} {r['owner']}")
     print(f"Wrote {a.b / 'flips.jsonl'}.", file=sys.stderr)
