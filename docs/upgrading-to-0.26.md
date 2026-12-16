@@ -233,6 +233,14 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | A published version's first load that stores its captured contract and is then refused by the deadline | `504 PACKAGE_LOAD_TIMEOUT` saying nothing was committed | The same `504`, saying the captured contract stays | Nothing | #2602 |
 | A reload from a location while a `PATCH` of `manifestLocation` lands, or while the package is deleted | The PATCH was undone; a deleted package was installed again | The reload keeps the manifest the package binds when it takes the lock, and answers `404` for a deleted package | Nothing | #2612 |
 
+### Patch fixes (0.26.x)
+
+| Situation | 0.26.0 | 0.26.x | What to do |
+| --- | --- | --- | --- |
+| A reload from a location while the package is deleted and then registered again under its name | Installed the deleted package's files under the new package and bound the new package's manifest over them | `404`, as for a package still deleted; the new package is left as it was registered | Nothing; reload the new package if that is the one meant |
+| A managed DuckLake connection or extract destination and a storage destination on one catalog, one leaving `metadataSchema` unset and the other naming `public` | Two catalogs: no pairing, so no write credentials or destination were taken from the other | One catalog, where DuckLake keeps an unnamed catalog's metadata. A config naming the schema as the other does still wins, and two that match only as `public` pair with neither, as before | Nothing |
+| `GET …/versions/{versionId}/contract` while a placement, manifest bind or reload of the version runs | Could answer the `contractLocation` that request named before it committed, one it then put back, or a stored capture under the row of a version deleted and published again meanwhile | Waits for the request and answers what it committed, judged by the version's own row | Nothing; the GET can take as long as the write it waits for |
+
 ### New routes and fields
 
 | Addition | 0.26.0 | PR |
