@@ -7568,10 +7568,10 @@ export class Environment {
          return this.keptManifests.get(JSON.stringify([packageName, location]));
       }
       try {
-         const kept = await readKeptManifest(
-            this.keptDirOf(packageName, versionPath),
-            location,
-         );
+         const keptDir = this.keptDirOf(packageName, versionPath);
+         const kept = keptDir
+            ? await readKeptManifest(keptDir, location)
+            : undefined;
          return kept
             ? manifestFromBytes(kept.bytes, redactLocation(location))
             : undefined;
@@ -7602,19 +7602,29 @@ export class Environment {
    }
 
    /** The server-owned folder a version's kept manifest lives in, beside its tree. */
-   private keptDirOf(packageName: string, versionPath: string): string {
-      return new VersionStore(this.environmentPath).keptPath(
-         packageName,
-         path.basename(versionPath),
-      );
+   private keptDirOf(
+      packageName: string,
+      versionPath: string,
+   ): string | undefined {
+      try {
+         return new VersionStore(this.environmentPath).keptPath(
+            packageName,
+            path.basename(versionPath),
+         );
+      } catch {
+         // A folder that is no version's (a test's own) has nowhere to keep one.
+         return undefined;
+      }
    }
 
    /** Drop what `pkg` keeps for its bound manifest. */
    private async forgetKept(pkg: Package): Promise<void> {
       if (pkg.getVersionId()) {
-         await dropKeptManifest(
-            this.keptDirOf(pkg.getPackageName(), pkg.getPackagePath()),
+         const keptDir = this.keptDirOf(
+            pkg.getPackageName(),
+            pkg.getPackagePath(),
          );
+         if (keptDir) await dropKeptManifest(keptDir);
       } else {
          this.forgetKeptManifests(pkg.getPackageName());
       }
@@ -7630,6 +7640,7 @@ export class Environment {
       const credentialed = this.credentialedReads.has(manifest);
       if (pkg.getVersionId()) {
          const keptDir = this.keptDirOf(packageName, pkg.getPackagePath());
+         if (!keptDir) return;
          const bytes = manifestBytesOf(manifest);
          if (credentialed && bytes && manifest.digest) {
             // What was kept before stops being readable first, and a failure to
