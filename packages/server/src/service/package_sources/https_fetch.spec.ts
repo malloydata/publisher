@@ -420,10 +420,23 @@ describe("classifyFetchFailure", () => {
       ],
       ["a self-signed TLS certificate", coded("DEPTH_ZERO_SELF_SIGNED_CERT")],
       ["a TLS host mismatch", coded("ERR_TLS_CERT_ALTNAME_INVALID")],
-      ["a failure with no status or code", new Error("the transfer failed")],
+      [
+         "an HttpFetchError with no status or known code",
+         coded("the transfer failed"),
+      ],
       ["a wrapped reset", new Error("x", { cause: { code: "ECONNRESET" } })],
    ])("reads %s as unreachable", (_label, error) => {
       expect(classifyFetchFailure(error)).toBe("unreachable");
+   });
+
+   it.each([
+      ["a local EACCES", Object.assign(new Error("x"), { code: "EACCES" })],
+      ["a local EIO", Object.assign(new Error("x"), { code: "EIO" })],
+      ["an empty S3 body", new Error("Empty S3 response")],
+      ["a TypeError", new TypeError("x is not a function")],
+      ["a non-error", "the transfer failed"],
+   ])("reads %s as no transport failure", (_label, error) => {
+      expect(classifyFetchFailure(error)).toBeUndefined();
    });
 
    it("reads a wrapped 404 as refused", () => {

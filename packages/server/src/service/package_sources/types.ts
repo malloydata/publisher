@@ -1,10 +1,21 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { fetchFailureWords, PackageFetchFailedError } from "../../errors";
+import {
+   BadRequestError,
+   fetchFailureWords,
+   filesystemAccessFailure,
+   PackageFetchFailedError,
+   PackageVersionError,
+   PayloadTooLargeError,
+} from "../../errors";
 import { logger } from "../../logger";
 import { redactLocation } from "../../redaction";
-import { classifyFetchFailure, transportCode } from "./https_fetch";
+import {
+   classifyFetchFailure,
+   HttpFetchError,
+   transportCode,
+} from "./https_fetch";
 
 /** What a fetch needs to know beyond the location: who asked, for messages. */
 export interface PackageFetchOptions {
@@ -74,10 +85,16 @@ export interface PackageSource {
 }
 
 /**
- * `rethrow` for an object store's SDK call: its failure is a
- * {@link PackageFetchFailedError} (424 when the location refused, 502 when it
- * could not be reached), the message naming the class and never the SDK's
- * status or text, which go to the log; a cancelled load's own reason passes.
+ * The one wrapper of a failed location read, for an object store's SDK call
+ * and an https download alike, passed to `.catch`: a failure that is a
+ * transport failure is a {@link PackageFetchFailedError} (424 when the
+ * location refused, 502 when it could not be reached), the message naming the
+ * class and never the status or text, which go to the log with the status and
+ * the SDK's error name; the cause is kept for the log. A cancelled load's own
+ * reason, a refusal already ours (a 413, a bad archive, a location the URL
+ * parser rejects, which is a 400 `INVALID_REQUEST`) and this disk's own
+ * failure (its path left out) pass; so does anything that is no transport
+ * failure (classifyFetchFailure), which stays a 500.
  */
 export function asFetchFailure(
    location: string,
@@ -85,15 +102,55 @@ export function asFetchFailure(
 ): (error: unknown) => never {
    return (error) => {
       if (signal?.aborted) throw signal.reason ?? error;
-      const failure = classifyFetchFailure(error);
       const named = redactLocation(location);
+      if (
+         error instanceof PayloadTooLargeError ||
+         error instanceof BadRequestError ||
+         error instanceof PackageFetchFailedError ||
+         error instanceof PackageVersionError
+      ) {
+         throw error;
+      }
+      if (error instanceof HttpFetchError && error.code === "ERR_INVALID_URL") {
+         throw new PackageVersionError(
+            "INVALID_REQUEST",
+            `The package location ${named} is not a valid URL.`,
+         );
+      }
+      // This disk's own failure: the code, and no path of the server's.
+      if (
+         !(error instanceof HttpFetchError) &&
+         filesystemAccessFailure(error)
+      ) {
+         throw Object.assign(
+            new Error(
+               `Could not write the package archive from ${named}: ${transportCode(error)}`,
+            ),
+            { code: (error as { code?: unknown }).code },
+         );
+      }
+      const failure = classifyFetchFailure(error);
+      if (failure === undefined) throw error;
+      const detail = error as {
+         name?: string;
+         status?: number;
+         $metadata?: { httpStatusCode?: number };
+      };
       logger.warn(`Failed to download the package from ${named}`, {
          failure,
+         status:
+            detail.status ??
+            detail.$metadata?.httpStatusCode ??
+            (typeof (error as { code?: unknown }).code === "number"
+               ? (error as { code: number }).code
+               : undefined),
+         errorName: detail.name,
          code: transportCode(error),
       });
       throw new PackageFetchFailedError(
          `Could not download the package from ${named}: ${fetchFailureWords(failure)}.`,
          failure,
+         { cause: error },
       );
    };
 }

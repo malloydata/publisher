@@ -142,6 +142,27 @@ describe("PUT …/versions/{v}/manifest answers what is missing", () => {
       expect(res.body.reason).toBe("MANIFEST_UNAVAILABLE");
    });
 
+   it.skipIf(process.getuid?.() === 0)(
+      "a manifest this server cannot read from its own disk is a 500, not a location that refused it",
+      async () => {
+         await publish("1.0.0");
+         const unreadable = path.join(root, "unreadable-manifest.json");
+         fs.writeFileSync(unreadable, "{}");
+         fs.chmodSync(unreadable, 0o000);
+         try {
+            const res = await put(ENV, PKG, "1.0.0", {
+               manifestLocation: unreadable,
+            });
+            // The server's own disk refused it: the operator's to fix, never a retry.
+            expect(res.status).toBe(500);
+            expect(res.body.reason).not.toBe("MANIFEST_UNAVAILABLE");
+            expect(res.headers["retry-after"]).toBeUndefined();
+         } finally {
+            fs.chmodSync(unreadable, 0o600);
+         }
+      },
+   );
+
    it("every request-side 400 is INVALID_REQUEST, which the caller does not resend", async () => {
       await publish("1.0.0");
       const url = `/api/v0/environments/${ENV}/packages/${PKG}/versions/1.0.0/manifest`;

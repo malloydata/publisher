@@ -530,6 +530,10 @@ describe("a package published from a signed https .zip", () => {
          Object.assign(new TypeError("fetch failed"), {
             cause: Object.assign(new Error("x"), { code: "ECONNRESET" }),
          });
+      const coded = (code: string) =>
+         Object.assign(new TypeError("fetch failed"), {
+            cause: Object.assign(new Error("x"), { code }),
+         });
       const cert = () =>
          Object.assign(new TypeError("fetch failed"), {
             cause: Object.assign(new Error("x"), { code: "CERT_HAS_EXPIRED" }),
@@ -545,6 +549,21 @@ describe("a package published from a signed https .zip", () => {
          ["a 404", answering(404), 400],
          ["a 403", answering(403), 400],
          ["a 400, ExpiredToken", answering(400), 400],
+         ["an unresolvable host", failing(() => coded("ENOTFOUND")), 400],
+         [
+            "a forbidden address",
+            failing(() => coded("ERR_ADDRESS_FORBIDDEN")),
+            400,
+         ],
+         [
+            "a redirect to http",
+            async () =>
+               new Response(null, {
+                  status: 302,
+                  headers: { location: "http://insecure.example.test/m.json" },
+               }),
+            400,
+         ],
          // Unreachable, 503.
          ["a 408", answering(408), 503],
          ["a 429", answering(429), 503],

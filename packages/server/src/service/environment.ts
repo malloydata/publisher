@@ -148,7 +148,10 @@ import {
    type FetchedManifest,
    type ManifestPreread,
 } from "./materialization/run/manifest_loader";
-import { classifyFetchFailure } from "./package_sources/https_fetch";
+import {
+   classifyFetchFailure,
+   HttpFetchError,
+} from "./package_sources/https_fetch";
 import type { RunManifestLoad } from "./materialization/domain/types";
 import type { KeptTable } from "./materialization/domain/types";
 import { ApiConnection } from "./model";
@@ -8268,8 +8271,10 @@ export class Environment {
       const timeout = new Promise<never>((_, reject) => {
          timer = setTimeout(() => {
             reject(
-               new Error(
+               new HttpFetchError(
                   `Timed out after ${MANIFEST_FETCH_TIMEOUT_MS}ms fetching manifest ${manifestLocation}`,
+                  undefined,
+                  "ETIMEDOUT",
                ),
             );
             abort.abort();

@@ -198,6 +198,39 @@ describe("S3PackageSource", () => {
       },
    );
 
+   it("answers a reset mid-body as 502 PACKAGE_FETCH_FAILED, and a disk failure not at all as one", async () => {
+      const body = (error: Error) => ({
+         transformToWebStream: () =>
+            new ReadableStream<Uint8Array>({
+               start(controller) {
+                  controller.error(error);
+               },
+            }),
+      });
+      const answerFor = async (error: Error) => {
+         const s3 = {
+            send: async () => ({ Body: body(error) }),
+         } as unknown as S3;
+         const target = path.join(root, `p-${Math.random()}`);
+         const failure = await new S3PackageSource(() => s3)
+            .fetch("s3://bucket/pkg.zip", target, {} as never)
+            .then(
+               () => undefined,
+               (e: Error) => e,
+            );
+         return failure!;
+      };
+      const reset = await answerFor(
+         Object.assign(new Error("connection reset mid-stream"), {
+            code: "ECONNRESET",
+         }),
+      );
+      expect(reset).toBeInstanceOf(PackageFetchFailedError);
+      expect(internalErrorToHttpError(reset, { log: false }).status).toBe(502);
+      const plain = await answerFor(new Error("something local"));
+      expect(plain).not.toBeInstanceOf(PackageFetchFailedError);
+   });
+
    it("rejects a zip download whose body errors mid-stream", async () => {
       const target = path.join(root, "pkg");
       await expect(

@@ -26,6 +26,7 @@ import { logger } from "../../../logger";
 import { redactLocation } from "../../../redaction";
 import {
    guardedFetch,
+   HttpFetchError,
    httpsGet,
    transportCode,
 } from "../../package_sources/https_fetch";
@@ -179,8 +180,11 @@ async function readBodyBounded(
    } catch (error) {
       if (error instanceof LocationTooLargeError) throw error;
       // A body that stalls or is cut surfaces here, outside httpsGet's mapping.
-      throw new Error(
+      // A transport failure, which the bind classifies (classifyFetchFailure).
+      throw new HttpFetchError(
          `Could not download the build manifest from ${redactLocation(uri)}: ${transportCode(error)}`,
+         undefined,
+         transportCode(error),
       );
    }
 }
@@ -233,15 +237,12 @@ export async function readManifestBytes(
                { cause: error },
             );
          }
-         // Plain, so a 4xx from the host is not this server's 400. A refusal
-         // (401, 403, 410) is what an expired signature answers, so it reads as
-         // a 404 does: nothing this request may read is there.
-         const status = (error as { status?: number }).status;
+         // Plain, so a 4xx from the host is not this server's 400; its status
+         // and code stay, which the bind classifies (classifyFetchFailure).
+         const { status, code } = error as { status?: number; code?: string };
          throw Object.assign(new Error((error as Error).message), {
-            status:
-               status === 401 || status === 403 || status === 410
-                  ? 404
-                  : status,
+            status,
+            code,
             httpStatus: status,
          });
       });

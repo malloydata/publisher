@@ -34,17 +34,26 @@ export class HttpFetchError extends Error {
 /** Why a location failed: it `refused` (it answered no, which a retry does not change) or was `unreachable` (the server's or the network's, which may clear). */
 export type FetchFailureClass = "refused" | "unreachable";
 
+/** Network and TLS failures a read can end in: a retry may clear them. */
+const TRANSPORT_CODE =
+   /^(?:ECONN[A-Z]+|ETIMEDOUT|ESOCKETTIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EAI_AGAIN|EPROTO|UND_ERR_[A-Z_]+|ERR_SOCKET_[A-Z_]+|ERR_STREAM_PREMATURE_CLOSE|ERR_SSL_[A-Z0-9_]+|ERR_TLS_[A-Z_]+|CERT_[A-Z_]+|UNABLE_TO_[A-Z_]+|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|HOSTNAME_MISMATCH)$/;
+
 /**
  * The one classifier of a failed location read, for an https download, an
  * object store's SDK error and a manifest alike. Refused: any 4xx but 408 and
  * 429 (a 400 included, which is GCS's ExpiredToken), a refused redirect, a
  * forbidden address and a host that does not resolve. Unreachable: a 408, a
- * 429, a 5xx, a reset, a timeout, a TLS certificate error, and any failure
- * that carries neither a status nor a code. The status is read off the error
- * or its cause chain: `status`, an SDK's `$metadata.httpStatusCode`, or a
- * numeric `code`.
+ * 429, a 5xx, a reset, a timeout, a TLS certificate error. The status is read
+ * off the error or its cause chain: `status`, an SDK's
+ * `$metadata.httpStatusCode`, or a numeric `code`. An {@link HttpFetchError}
+ * is a transport failure whatever it carries. Anything else with neither a
+ * status nor a known network or TLS code (a local EACCES or EIO, an empty S3
+ * body, a TypeError) is not a transport failure: undefined, which stays the
+ * server's own 500.
  */
-export function classifyFetchFailure(error: unknown): FetchFailureClass {
+export function classifyFetchFailure(
+   error: unknown,
+): FetchFailureClass | undefined {
    for (
       let current = error as Record<string, unknown> | null | undefined,
          depth = 0;
@@ -65,15 +74,23 @@ export function classifyFetchFailure(error: unknown): FetchFailureClass {
             ? "refused"
             : "unreachable";
       }
-      if (typeof current.code === "string") {
-         return ["REDIRECT", "ERR_ADDRESS_FORBIDDEN", "ENOTFOUND"].includes(
-            current.code,
-         )
-            ? "refused"
-            : "unreachable";
+      const code = typeof current.code === "string" ? current.code : undefined;
+      if (code !== undefined) {
+         if (
+            ["REDIRECT", "ERR_ADDRESS_FORBIDDEN", "ENOTFOUND"].includes(code)
+         ) {
+            return "refused";
+         }
+         if (TRANSPORT_CODE.test(code)) return "unreachable";
+      }
+      if (
+         current instanceof HttpFetchError ||
+         current.name === "TimeoutError"
+      ) {
+         return "unreachable";
       }
    }
-   return "unreachable";
+   return undefined;
 }
 
 /** A response whose status `Response` cannot carry (outside 200-599); {@link httpsGet} names it like any other status. */

@@ -69,7 +69,7 @@ export class S3PackageSource implements PackageSource {
                   signal,
                ).catch(failed);
                if (!item.Body) throw nothingAt(s3Path);
-               await writeBody(item.Body, zipFilePath);
+               await writeBody(item.Body, zipFilePath).catch(failed);
             },
             redactLocation(s3Path),
          );
@@ -129,7 +129,7 @@ export class S3PackageSource implements PackageSource {
             if (!item.Body) {
                return;
             }
-            await writeBody(item.Body, absoluteFilePath);
+            await writeBody(item.Body, absoluteFilePath).catch(failed);
          }),
       );
       logger.info(`Downloaded S3 directory ${s3Path} to ${absoluteDirPath}`);
