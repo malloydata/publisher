@@ -437,14 +437,22 @@ def copies_stale(routes: list[dict[str, Any]], server: Server, defs: dict[str, d
     on a reproducing route's source has no copy route, or one too many is
     stored; one could not be checked; or one was sent to a file the package
     does not answer through (what the 404 notes of paid run 9 look like)."""
-    now = sorted((r["source"], c) for r in golden_rules.own_routes(routes) if r.get("state") == "reproduces"
-                 for c in copy_sources(r.get("source") or "", defs, entities))
+    # The copies assemble would keep, read the way it keeps them: one for each reproducing route of the
+    # golden agent's and each published source built on its source, unless a route already kept reads the
+    # same fields on that source (another route, or the copy of an earlier route that reads the same
+    # fields: two routes that differ only in how the query is written have one copy between them).
+    kept = {golden_rules.route_key(r) for r in routes if golden_rules.origin_of(r) != "copy"}
+    now = []
+    for r in golden_rules.own_routes(routes):
+        if r.get("state") != "reproduces":
+            continue
+        for c in copy_sources(r.get("source") or "", defs, entities):
+            key = (c, golden_rules.route_key(r)[1])
+            if key not in kept:
+                kept.add(key)
+                now.append((r["source"], c))
     stored = copies_of(routes)
-    # A copy that reads what another route already reads is not kept (assemble), so it is not missing.
-    keys = {golden_rules.route_key(r) for r in routes if golden_rules.origin_of(r) != "copy"}
-    own = {r["source"]: r for r in golden_rules.own_routes(routes)}
-    now = [(src, c) for src, c in now if (c, golden_rules.route_key(own[src])[1]) not in keys]
-    return (sorted((c.get("from"), c.get("source")) for c in stored) != now
+    return (sorted((c.get("from"), c.get("source")) for c in stored) != sorted(now)
             or any(c.get("state") == "unchecked" or c.get("state") not in golden_rules.COPY_STATES
                    or c.get("model_path") != copy_path(server, defs, c["source"]) for c in stored))
 

@@ -866,6 +866,37 @@ class Copies(Base):
         self.assertEqual(gr.fill_copies(self.set, self.server)["checked"], [])
         self.assertEqual(self.sent, [])
 
+    def test_two_routes_that_read_the_same_fields_have_one_copy_and_it_is_not_run_again(self):
+        """Two of the golden agent's routes read the same source and fields and both give the value (the
+        second is the first written out again with another layout, as a rewrite after a model change keeps
+        an earlier route beside the new one). Their copies are the same route, so one is kept (assemble).
+        The stale check counted two, so every later check ran the copies' queries again and wrote the
+        unchanged line again."""
+        again = self.Q.replace("{ aggregate", "{\n  aggregate")
+        for source, rows in (("order_items", 10.0), ("overview", 10.0), ("scoped", 7.5)):
+            self.answers[again.replace("order_items", source)] = self.answers[self.Q.replace("order_items", source)]
+        gr.check(self.set, self.reply(rev=[self.Q, again]), self.server)
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual([(r["source"], r["origin"], r["state"]) for r in line["routes"]],
+                         [("order_items", "golden_agent", "reproduces"), ("order_items", "golden_agent", "reproduces"),
+                          ("overview", "copy", "reproduces"), ("scoped", "copy", "differs")])
+        wrote = (self.set / "routes.jsonl").read_text()
+        self.sent.clear()
+        self.assertEqual(gr.fill_copies(self.set, self.server)["checked"], [])
+        self.assertEqual(self.sent, [])
+        self.assertEqual((self.set / "routes.jsonl").read_text(), wrote)
+        # A route on another field still gets its own copies: nothing is merged that reads something else.
+        other = "run: order_items -> { aggregate: revenue is total_sales; where: status = 'Complete' }"
+        self.answers[other] = answer([{"revenue": 10.0}], measures=["total_sales"], filtered=["status"])
+        self.answers[other.replace("order_items", "overview")] = answer([{"revenue": 10.0}], source="overview")
+        self.answers[other.replace("order_items", "scoped")] = answer([{"revenue": 7.5}], source="scoped")
+        gr.check(self.set, self.reply(rev=[self.Q, other]), self.server)
+        [line] = ledger.read_jsonl(self.set / "routes.jsonl")
+        self.assertEqual(len(self.copies(line)), 4)
+        self.sent.clear()
+        self.assertEqual(gr.fill_copies(self.set, self.server)["checked"], [])
+        self.assertEqual(self.sent, [])
+
     # ---- paid run 9: on a package with an index.malloy the copy's query went to the file that declares
     # the copy, which answers 404, and the 404 was kept as "the route fails" and read as another answer.
 
