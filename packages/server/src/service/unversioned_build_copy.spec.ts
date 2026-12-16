@@ -58,6 +58,20 @@ describe("an unversioned package reloaded while it builds", () => {
       expect(released).toHaveBeenCalledTimes(1);
    });
 
+   it("releases a copy held for a running build when the environment closes", async () => {
+      const building = env.peekPackage("pkg")!;
+      const released = spyOn(building, "releaseConnections");
+      const release = env.registerUnversionedBuild("pkg");
+      await env.getPackage(parsePackageName("pkg"), true);
+
+      await env.closeAllConnections();
+      expect(released).toHaveBeenCalledTimes(1);
+      // The build settling afterwards releases nothing more.
+      release();
+      await (env as unknown as Drains).releaseAllRetiredConnectionGenerations();
+      expect(released).toHaveBeenCalledTimes(1);
+   });
+
    it("drains a replaced copy at once when no build runs", async () => {
       const replaced = env.peekPackage("pkg")!;
       const released = spyOn(replaced, "releaseConnections");

@@ -11240,8 +11240,15 @@ export class Environment {
       this.statusVersionsRetry = undefined;
       // Package configs (each with its own sandbox `duckdb`) first, or hard
       // unload leaks their handles.
+      // A replaced unversioned copy held for a build still running goes now
+      // too: nothing serves from a closed environment, and the build's
+      // settling then finds nothing to release.
+      const heldForBuilds = [...this.pendingUnversionedReleases.values()].flat();
+      this.pendingUnversionedReleases.clear();
       const packageReleases = await Promise.allSettled(
-         Array.from(this.packages.values(), (pkg) => pkg.releaseConnections()),
+         [...this.packages.values(), ...heldForBuilds].map((pkg) =>
+            pkg.releaseConnections(),
+         ),
       );
       for (const result of packageReleases) {
          if (result.status === "rejected") {
