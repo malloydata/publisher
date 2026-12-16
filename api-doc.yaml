@@ -2494,8 +2494,18 @@ paths:
           auto-run of the package commits, and at startup) and drops it once nothing binds it. Its
           files stay on disk, so it can be unarchived. To remove them, delete the version with
           `DELETE .../versions/{versionId}`.
-        - `archived: false` puts it back in service. It loads again on its next read, and serves live
-          until it is built again.
+        - `archived: false` puts it back in service. It loads again on its next read. Once that
+          background reclaim has run, it is not built: a stored source follows its fallback (live
+          by default) and an extract answers 409 `SOURCE_REFUSED` (`load-table-unbuilt`), until
+          it is built again. An unarchive before
+          the reclaim has run keeps the version's run records, and a table they name that still
+          exists is bound again with no rebuild. It first checks each table they name in a storage
+          destination, which a host may drop while the version is archived: one the check finds
+          gone is not built here, so an extract on it answers 409 `SOURCE_REFUSED`
+          (`load-table-unbuilt`) and a stored table follows its fallback, until a build replaces
+          it. The check is best effort: a table it cannot read (the destination is unreachable,
+          its catalog may hide tables, or the check times out) is left as recorded, and the
+          unarchive still succeeds.
 
         Archiving stops the version's materialization schedule, if it has one, and unarchiving
         starts it again. An archive is refused with 409 when:

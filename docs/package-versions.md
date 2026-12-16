@@ -151,7 +151,7 @@ Clients send whole objects, so a body that echoes the package back is accepted: 
 
 ## Archive and unarchive
 
-`PATCH …/versions/{version}` with `{"archived": true}` takes a version out of service. Reads that name it answer 410 `VERSION_ARCHIVED`, and it is unloaded. `{"archived": false}` puts it back; it loads on its next read, and serves live until it is built again. Sending the state a version is already in changes nothing.
+`PATCH …/versions/{version}` with `{"archived": true}` takes a version out of service. Reads that name it answer 410 `VERSION_ARCHIVED`, and it is unloaded. `{"archived": false}` puts it back; it loads on its next read. Once its archive's reclaim has run, it is not built until it is built again: a stored source follows its fallback (live by default), and an extract answers 409 `SOURCE_REFUSED` (`load-table-unbuilt`). Sending the state a version is already in changes nothing.
 
 An archive is refused with 409 when:
 
