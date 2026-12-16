@@ -2279,9 +2279,12 @@ class GoldenAuditTest(AuditFixtures, Base):
         self.R("candidate", "--targets", "q1", "--title", "t")
         t = self.transcript(self.read_of(str(self.set / "held-out" / "cases.jsonl"), "2020-01-01T00:00:00Z"))
         self.R("end", "--transcript", t)
-        self.assertEqual(self.state()["candidates"]["1"]["last"], "open")
+        # The audit changed nothing. The run's end leaves no change open: it is undecided because the run ended.
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "undecided")
         self.R("end") if self.state().get("step") else None
-        self.assertNotIn("golden_read", [r["event"] for r in self.rows("opt_candidate_event__")])
+        events = [(r["event"], r["reason"]) for r in self.rows("opt_candidate_event__")]
+        self.assertNotIn("golden_read", [e for e, _ in events] + [r for _, r in events])
+        self.assertIn(("undecided", "run_ended"), events)
 
     def test_begin_prints_a_mark_and_keeps_its_digest_and_time(self):
         import golden_audit
