@@ -1187,6 +1187,16 @@ describe("the admin listener's Host and Origin guard", () => {
             });
             socket.on("end", finish);
             socket.on("error", reject);
+            // A guard that waited for the body would never answer; fail with
+            // that reason, inside the test's own timeout, so `finally` runs.
+            socket.setTimeout(2000, () => {
+               socket.destroy();
+               reject(
+                  new Error(
+                     "no response before the body was sent: the guard is reading the body",
+                  ),
+               );
+            });
          });
          const split = text.indexOf("\r\n\r\n");
          expect([
