@@ -127,15 +127,26 @@ function sourceName(name: string): string | undefined {
  * or dotted path, since `region = 'East' or region = 'West' = false` binds
  * the `=` to the last disjunct only. A lone name that is a reserved word
  * (`timestamp`) is back-quoted, or it does not compile (#2043). A constant
- * group-by's code is its own text, so a literal keyword (`true`, `null`)
- * stays verbatim: back-quoted, it names a field that does not exist.
+ * group-by's code is its own text, so a literal keyword stays verbatim when
+ * the value agrees with it (`true` at true, `null` at null): back-quoted, it
+ * names a field that does not exist. Malloy writes a raw column's code bare,
+ * so a column named `now`, or `true` at another value, is back-quoted.
  */
-function operand(code: string): string {
-   if (/^(true|false|null|now)$/i.test(code)) return code;
+function operand(code: string, value?: Malloy.LiteralValue): string {
+   if (value && isOwnLiteral(code, value)) return code;
    const segment = "(?:[A-Za-z_][A-Za-z0-9_]*|`[^`\\\\]+`)";
    if (!new RegExp(`^${segment}(\\.${segment})*$`).test(code))
       return `(${code})`;
    return malloyPath(code);
+}
+
+/** Whether a dimension's code is the literal its value is: a constant group-by. */
+function isOwnLiteral(code: string, value: Malloy.LiteralValue): boolean {
+   const word = code.toLowerCase();
+   if (value.kind === "null_literal") return word === "null";
+   if (value.kind === "boolean_literal")
+      return word === String(value.boolean_value);
+   return false;
 }
 
 /** Each dimension at its value; undefined if any one cannot be written. */
@@ -145,7 +156,7 @@ function dimensionFilters(request: RowsRequest): string[] | undefined {
       for (const { code, value } of request.dimensions) {
          // A row whose dimension is null is the rows where it is null.
          if (value.kind === "null_literal") {
-            out.push(`${operand(code)} is null`);
+            out.push(`${operand(code, value)} is null`);
             continue;
          }
          const literal = literalText(value, request.timezone);
@@ -153,8 +164,8 @@ function dimensionFilters(request: RowsRequest): string[] | undefined {
          const upper = nextMillisecond(value, request.timezone);
          out.push(
             upper === undefined
-               ? `${operand(code)} = ${literal}`
-               : `${operand(code)} ? ${literal} to ${upper}`,
+               ? `${operand(code, value)} = ${literal}`
+               : `${operand(code, value)} ? ${literal} to ${upper}`,
          );
       }
       return out;

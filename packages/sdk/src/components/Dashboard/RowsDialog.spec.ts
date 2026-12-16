@@ -87,6 +87,33 @@ describe("the rows query", () => {
       );
    });
 
+   it("back-quotes a column named like a keyword when its value is not that literal", () => {
+      const query = rowsQuery({
+         target: { source: "orders", filters: [] },
+         field: "now",
+         rawValue: "x",
+         label: "x",
+         dimensions: [
+            {
+               code: "now",
+               value: { kind: "string_literal", string_value: "a" },
+            },
+            {
+               code: "true",
+               value: { kind: "boolean_literal", boolean_value: false },
+            },
+            {
+               code: "null",
+               value: { kind: "string_literal", string_value: "b" },
+            },
+         ],
+      });
+      // Bare, `now = 'a'` compares the current time, not the column.
+      expect(query).toBe(
+         "run: orders -> { where: `now` = 'a', `true` = false, `null` = 'b'; select: *; limit: 200 }",
+      );
+   });
+
    it("writes a click with no row by its own value, and nothing it cannot spell", () => {
       const target = { source: "overview", filters: [] };
       expect(
