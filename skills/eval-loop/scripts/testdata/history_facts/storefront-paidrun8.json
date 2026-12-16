@@ -333,6 +333,31 @@
    ]
   }
  },
+ "base_versions": {
+  "q-261213142557_9efa75-1a": "1.0.0",
+  "q-261213142557_9efa75-1b": "1.0.0",
+  "q-261213142557_9efa75-2a": "1.0.0",
+  "q-261213142557_9efa75-2b": "1.0.0",
+  "q-261213142557_9efa75-c3r1b1": "1.0.0",
+  "q-261213142557_9efa75-c3r1c1": "1.0.0",
+  "s-261213142557_9efa75-base1": "",
+  "s-261213142557_9efa75-c1": "",
+  "s-261213142557_9efa75-c2": "",
+  "s-261213142557_9efa75-c3": "",
+  "s-261213142557_9efa75-c3-2": "",
+  "s-261213142557_9efa75-c3-3": "",
+  "s-261213142557_9efa75-c3-4": "",
+  "s-261213142557_9efa75-emb-base-lexical": "",
+  "s-261213142557_9efa75-emb-base-semantic": "",
+  "s-261213142557_9efa75-emb-end-lexical": "",
+  "s-261213142557_9efa75-emb-end-semantic": "",
+  "s-261213142557_9efa75-tr-base-lx": "",
+  "s-261213142557_9efa75-tr-base-sm": "",
+  "s-261213142557_9efa75-tr-base-smm": "",
+  "s-261213142557_9efa75-tr-end-lx": "",
+  "s-261213142557_9efa75-tr-end-sm": "",
+  "s-261213142557_9efa75-tr-end-smm": ""
+ },
  "candidate_events": [
   {
    "at": "2026-12-13T14:51:26+00:00",
@@ -446,14 +471,20 @@
  "checks": [
   {
    "candidate_id": "",
+   "cases": "15",
    "check_n": "1",
+   "passed_a": "13",
+   "passed_b": "13",
    "result": "valid",
    "role": "baseline",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "261213142557_9efa75_c3",
+   "cases": "15",
    "check_n": "2",
+   "passed_a": "15",
+   "passed_b": "15",
    "result": "valid",
    "role": "candidate",
    "workflow_run_id": "261213142557_9efa75"
@@ -1256,6 +1287,36 @@
    "unsure": 0
   }
  ],
+ "model_runs": [
+  {
+   "baseline_checks": 1,
+   "baseline_high": 13,
+   "baseline_low": 13,
+   "baseline_out_of": 15,
+   "baseline_right_every": 13,
+   "baseline_right_some": 0,
+   "baseline_valid": 1,
+   "checks_invalid": 0,
+   "checks_total": 2,
+   "checks_unverified": 0,
+   "checks_valid": 2,
+   "latency_p50_ms": null,
+   "latency_p95_ms": null,
+   "latency_queries": null,
+   "latency_run_id": null,
+   "latency_total_ms": null,
+   "measurements_taken": 6,
+   "quality_high": 15,
+   "quality_low": 13,
+   "quality_out_of": 15,
+   "quality_right_every": 13,
+   "quality_right_some": 0,
+   "steps_running": 0,
+   "steps_stopped": 0,
+   "workflow_run_id": "261213142557_9efa75",
+   "workflows_done": 1
+  }
+ ],
  "model_search_checks": [
   {
    "answer_checked": false,
@@ -1494,6 +1555,113 @@
    "scorecard_id": "sc-84988e78bb3811d2",
    "started_at": "2026-12-15T16:07:36.000Z",
    "state": "base"
+  }
+ ],
+ "model_search_items": [
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "storefront-tour-best-customers",
+   "run_id": "s-261213142557_9efa75-tr-end-smm"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "storefront-tour-top-customer-spend",
+   "run_id": "s-261213142557_9efa75-tr-end-smm"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "storefront-tour-avg-discount",
+   "run_id": "s-261213142557_9efa75-tr-end-smm"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "storefront-tour-avg-price-paid",
+   "run_id": "s-261213142557_9efa75-tr-end-smm"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "storefront-tour-customer-count-basis",
+   "run_id": "s-261213142557_9efa75-tr-end-smm"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "storefront-tour-net-sales-2025",
+   "run_id": "s-261213142557_9efa75-tr-end-smm"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "storefront-tour-orders-per-customer",
+   "run_id": "s-261213142557_9efa75-tr-end-smm"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "storefront-tour-peak-month-2025",
+   "run_id": "s-261213142557_9efa75-tr-end-smm"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "storefront-tour-signup-cohort-2025",
+   "run_id": "s-261213142557_9efa75-tr-end-smm"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "storefront-tour-summer-sales-2025",
+   "run_id": "s-261213142557_9efa75-tr-end-smm"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "storefront-tour-top-category",
+   "run_id": "s-261213142557_9efa75-tr-end-smm"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "storefront-tour-top-label-items",
+   "run_id": "s-261213142557_9efa75-tr-end-smm"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "storefront-tour-top-margin-brand",
+   "run_id": "s-261213142557_9efa75-tr-end-smm"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "storefront-tour-top-region",
+   "run_id": "s-261213142557_9efa75-tr-end-smm"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "storefront-tour-transactions-2025",
+   "run_id": "s-261213142557_9efa75-tr-end-smm"
   }
  ],
  "model_search_split": [

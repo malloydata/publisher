@@ -1769,6 +1769,17 @@
    ]
   }
  },
+ "base_versions": {
+  "q-261215220907_c688cd-1a": "0.0.1",
+  "q-261215220907_c688cd-1b": "0.0.1",
+  "q-261215220907_c688cd-2a": "0.0.1",
+  "q-261215220907_c688cd-2b": "0.0.1",
+  "s-261215220907_c688cd-base1": "",
+  "s-261215220907_c688cd-c1": "",
+  "s-261215220907_c688cd-c2": "",
+  "s-261215220907_c688cd-c3": "",
+  "s-261215220907_c688cd-c3-2": ""
+ },
  "candidate_events": [
   {
    "at": "2026-12-15T22:41:18+00:00",
@@ -1866,7 +1877,10 @@
  "checks": [
   {
    "candidate_id": "",
+   "cases": "88",
    "check_n": "1",
+   "passed_a": "80",
+   "passed_b": "77",
    "result": "valid",
    "role": "baseline",
    "workflow_run_id": "261215220907_c688cd"
@@ -2282,6 +2296,36 @@
    "unsure": 0
   }
  ],
+ "model_runs": [
+  {
+   "baseline_checks": 1,
+   "baseline_high": 80,
+   "baseline_low": 77,
+   "baseline_out_of": 88,
+   "baseline_right_every": 74,
+   "baseline_right_some": 9,
+   "baseline_valid": 1,
+   "checks_invalid": 0,
+   "checks_total": 1,
+   "checks_unverified": 0,
+   "checks_valid": 1,
+   "latency_p50_ms": null,
+   "latency_p95_ms": null,
+   "latency_queries": null,
+   "latency_run_id": null,
+   "latency_total_ms": null,
+   "measurements_taken": 4,
+   "quality_high": 80,
+   "quality_low": 77,
+   "quality_out_of": 88,
+   "quality_right_every": 74,
+   "quality_right_some": 9,
+   "steps_running": 0,
+   "steps_stopped": 1,
+   "workflow_run_id": "261215220907_c688cd",
+   "workflows_done": 0
+  }
+ ],
  "model_search_checks": [
   {
    "answer_checked": false,
@@ -2352,6 +2396,449 @@
    "scorecard_id": "sc-3e024f7e2d8b21d0",
    "started_at": "2026-12-15T23:07:53.000Z",
    "state": "before_answers"
+  }
+ ],
+ "model_search_items": [
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-density-birds-2020",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 1,
+   "answer_tries": 2,
+   "answers_right": "some",
+   "qid": "feederwatch-widespread-species-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-biggest-count-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-max-amecro-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-max-pinsis-2020",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 0,
+   "answer_tries": 2,
+   "answers_right": "none",
+   "qid": "feederwatch-mallard-2022",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-species-10k-checklists-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 1,
+   "answer_tries": 2,
+   "answers_right": "some",
+   "qid": "feederwatch-top-species-birds-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-families-checklists-2022",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-richest-families-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 0,
+   "answer_tries": 2,
+   "answers_right": "none",
+   "qid": "feederwatch-states-count-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-top-families-birds-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 0,
+   "answer_tries": 2,
+   "answers_right": "none",
+   "qid": "feederwatch-top-species-checklists-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 0,
+   "answer_tries": 2,
+   "answers_right": "none",
+   "qid": "feederwatch-top-species-on-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-amegfi-by-month-2022",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-avg-feeders-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-birds-2022",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-birds-by-month-2024",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-birds-nov-2022",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-blujay-pct-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-cardinals-ny-2022",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-cats-share-2022",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-checklists-100birds-2022",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-checklists-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-checklists-30plus-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-checklists-all",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-checklists-by-month-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-checklists-by-season",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-checklists-dec-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-date-range",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-evegro-by-season",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 1,
+   "answer_tries": 2,
+   "answers_right": "some",
+   "qid": "feederwatch-foxspa-top-places-2022",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-housing-density-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-monthly-species-per-checklist-2022",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-paibun-all",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-pinsis-2020",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-places-200-sites-2022",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-places-5000-checklists-2020",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-provinces-2022",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-richness-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-richness-fl-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-richness-on-2021",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-richness-tx-all",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-rocpig-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-season-dates-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-seasons-by-birds",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-seasons-covered",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-site-max-species-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-sites-20plus-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-sites-all-time",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-sites-by-season",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-sites-with-cats-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-sites-with-squirrels-2022",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 1,
+   "answer_tries": 2,
+   "answers_right": "some",
+   "qid": "feederwatch-top-seasons-sites-2016",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-top-species-tx-2021",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-undescribed-checklists-2021",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-urban-birds-share-2020",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-urban-richness-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-us-share-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-us-states-by-season",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-varthr-places-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 2,
+   "answer_tries": 2,
+   "answers_right": "every",
+   "qid": "feederwatch-woodpecker-share-2023",
+   "run_id": "s-261215220907_c688cd-base1"
+  },
+  {
+   "answer_right_tries": 1,
+   "answer_tries": 2,
+   "answers_right": "some",
+   "qid": "feederwatch-yerwar-by-season",
+   "run_id": "s-261215220907_c688cd-base1"
   }
  ],
  "model_search_split": [

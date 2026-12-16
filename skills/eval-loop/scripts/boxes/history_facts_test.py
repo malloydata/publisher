@@ -9,7 +9,7 @@ import json
 import pathlib
 import unittest
 
-from boxes import decide_rules, loop_rules, measure_rules, propose_rules, score_rules, search_loop
+from boxes import compare_rules, decide_rules, loop_rules, measure_rules, propose_rules, score_rules, search_loop
 
 DATA = pathlib.Path(__file__).resolve().parents[1] / "testdata" / "history_facts"
 RECORDS = ("feederwatch-paidrun10", "storefront-paidrun8", "latency-run-3")
@@ -364,6 +364,66 @@ class Line(unittest.TestCase):
         self.assertEqual([g("baseline", "", False), g("", "c9", False), g("candidate", "c1", False),
                           g("candidate", "c1", True), g("confirm", "", False), g("confirm", "c1", False)],
                          [True, True, False, True, True, False])
+
+
+class Runs(unittest.TestCase):
+    """Fact 18: a run's numbers, from what the run stored."""
+
+    def test_each_runs_numbers_are_the_models(self):
+        for name in RECORDS:
+            fx = record(name)
+            right = {m["check_key"]: m for m in fx["model_checks"]}  # fact 6: a rule already (compare_rules)
+            runs = {m["run_id"]: m for m in fx["measurements"]}
+            for want in fx["model_runs"]:
+                wf = want["workflow_run_id"]
+                checks = [{**c, "verdict": loop_rules.check_verdict(c["result"]), "selection": "all",
+                           "right_every": right[f"{wf}|{c['check_n']}"]["right_every"],
+                           "right_some": right[f"{wf}|{c['check_n']}"]["right_some"]}
+                          for c in fx["checks"] if c["workflow_run_id"] == wf]
+                replays = [{"run_id": r, "started_at": runs[r]["started_at"], **t} for r, t in fx["replays"].items()
+                           if runs[r]["workflow_run_id"] == wf
+                           and measure_rules.usable_replay(runs[r]["kind"], runs[r]["status"], t["p50_ms"], False)]
+                got = loop_rules.run_numbers(checks, replays, [s for s in fx["steps"] if s["workflow_run_id"] == wf])
+                self.assertEqual(got, {k: want[k] for k in got}, name)
+                taken = sum(1 for m in fx["measurements"] if m["workflow_run_id"] == wf and measure_rules.loop_measurement(
+                    m["kind"], m["instrument"], m["run_id"], m["measurement_id"]))
+                self.assertEqual(taken, want["measurements_taken"], name)
+
+    def test_only_a_valid_check_of_every_question_counts_and_the_baseline_is_carried(self):
+        checks = [{"verdict": "INVALID", "role": "baseline", "selection": "all", "cases": 10, "passed_a": 6, "passed_b": 7,
+                   "right_every": 5, "right_some": 2},
+                  {"verdict": "VALID", "role": "candidate", "selection": "focus", "cases": 4, "passed_a": 4, "passed_b": 4,
+                   "right_every": 4, "right_some": 0}]
+        got = loop_rules.run_numbers(checks, [], [])
+        self.assertEqual((got["quality_right_every"], got["quality_out_of"], got["checks_valid"], got["checks_invalid"]),
+                         (None, None, 1, 1))
+        self.assertEqual((got["baseline_right_every"], got["baseline_low"], got["baseline_high"], got["baseline_valid"]),
+                         (5, 6, 7, 0))
+        self.assertEqual(loop_rules.check_verdict("unverified"), "unverified")
+
+
+class SearchAnswers(unittest.TestCase):
+    """Fact 21: a question at a search check, beside its answers on the model version the check read."""
+
+    def test_each_questions_answers_on_the_checks_model_are_the_models(self):
+        seen = collections.Counter()
+        for name in ("feederwatch-paidrun10", "storefront-paidrun8"):
+            fx = record(name)
+            runs = {m["run_id"]: m for m in fx["measurements"]}
+            key = lambda r: compare_rules.model_key(runs[r]["content_hash"], fx["base_versions"][r])
+            full = [r for r, m in runs.items() if m["full"] == "true" and r in fx["answers"]
+                    and measure_rules.loop_measurement(m["kind"], m["instrument"], r, m["measurement_id"])]
+            for item in fx["model_search_items"]:
+                on = [fx["answers"][r][item["qid"]][0] for r in full
+                      if key(r) == key(item["run_id"]) and item["qid"] in fx["answers"][r]]
+                got = compare_rules.answers_on_model(on)
+                self.assertEqual((got["tries"], got["right_tries"], got["answers_right"]),
+                                 (item["answer_tries"], item["answer_right_tries"], item["answers_right"]), item["qid"])
+                seen[got["answers_right"]] += 1
+        self.assertEqual(seen, {"every": 69, "some": 5, "none": 4})
+        self.assertEqual(compare_rules.answers_on_model([]), {"tries": 0, "right_tries": 0, "answers_right": None})
+        self.assertEqual(compare_rules.answers_on_model(["unsure", "pass", None])["answers_right"], "some")
+        self.assertEqual(compare_rules.model_key("", "1.2.0"), "1.2.0")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,10 @@
 {
  "answers": {},
+ "base_versions": {
+  "l-261213064021_6c386c-1": "0.0.1",
+  "l-261213064021_6c386c-2": "0.0.1",
+  "l-261213064021_6c386c-3": "0.0.1"
+ },
  "candidate_events": [
   {
    "at": "2026-12-13T06:57:50+00:00",
@@ -270,7 +275,38 @@
    "unsure": null
   }
  ],
+ "model_runs": [
+  {
+   "baseline_checks": 0,
+   "baseline_high": null,
+   "baseline_low": null,
+   "baseline_out_of": null,
+   "baseline_right_every": null,
+   "baseline_right_some": null,
+   "baseline_valid": 0,
+   "checks_invalid": 0,
+   "checks_total": 0,
+   "checks_unverified": 0,
+   "checks_valid": 0,
+   "latency_p50_ms": 7,
+   "latency_p95_ms": 1013,
+   "latency_queries": 32,
+   "latency_run_id": "l-261213064021_6c386c-3",
+   "latency_total_ms": 31268,
+   "measurements_taken": 3,
+   "quality_high": null,
+   "quality_low": null,
+   "quality_out_of": null,
+   "quality_right_every": null,
+   "quality_right_some": null,
+   "steps_running": 0,
+   "steps_stopped": 0,
+   "workflow_run_id": "261213064021_6c386c",
+   "workflows_done": 1
+  }
+ ],
  "model_search_checks": [],
+ "model_search_items": [],
  "model_search_split": [],
  "model_status": {
   "261213064021_6c386c_c1": "kept"
@@ -292,15 +328,24 @@
  "replays": {
   "l-261213064021_6c386c-1": {
    "from_storage": 0,
-   "p50_ms": 431
+   "p50_ms": 431,
+   "p95_ms": 7302,
+   "queries": null,
+   "total_ms": 75447
   },
   "l-261213064021_6c386c-2": {
    "from_storage": 0,
-   "p50_ms": 429
+   "p50_ms": 429,
+   "p95_ms": 7253,
+   "queries": null,
+   "total_ms": 77291
   },
   "l-261213064021_6c386c-3": {
    "from_storage": 10,
-   "p50_ms": 7
+   "p50_ms": 7,
+   "p95_ms": 1013,
+   "queries": null,
+   "total_ms": 31268
   }
  },
  "search_scorecards": {},

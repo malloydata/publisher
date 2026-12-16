@@ -104,7 +104,8 @@ HOMES = {
                       "NONE_IS_A_VALUE", "setting_differences", "UNFINISHED", "unfinished_refusal",
                       "UNPICKED_TRY", "unpicked_aside", "unpicked_refusal",
                     "RUN_SUMMARY_VERSION", "stored_summary",
-                      "SERIES_READING_VERSION"],
+                      "SERIES_READING_VERSION",
+                      "ANSWERS_ON_MODEL_VERSION", "model_key", "answers_on_model"],
     "decide_rules": ["LATENCY_BAND", "MIN_DELTA_MS", "MIN_TRIES", "MIN_TRIES_ONE_TARGET", "CHURN_LOST_PER_NET",
                      "FLIP_FAILS", "RERUNS", "MAX_RERUN_ROUNDS", "EXPLANATION_MIN_CHARS", "QUALITY_NUMBERS",
                      "rerun_plan", "REASONS", "REASON_WORDS", "TRIGGER_WORDS", "OUTCOME_WORDS", "KEPT_REPLAYED_WORDS",
@@ -127,7 +128,8 @@ HOMES = {
                    "confirm_due", "covered_edits", "base_is_origin", "origin_candidate", "base_candidate_of",
                    "edit_stands_on", "STEP_STATUS_VERSION", "NORMAL_END_REASONS", "command_status", "step_end",
                    "SEARCH_GAIN_VERSION", "SEARCH_PHASE_VERSION",
-                   "STEP_READING_VERSION", "LOST_AFTER_S", "STEP_READINGS", "step_readings", "run_ended_at"],
+                   "STEP_READING_VERSION", "LOST_AFTER_S", "STEP_READINGS", "step_readings", "run_ended_at",
+                   "RUN_NUMBERS_VERSION", "run_numbers", "CHECK_VERDICTS", "check_verdict"],
 }
 
 # A function that keeps a home's name and calls the home, in a shape its own

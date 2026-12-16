@@ -575,3 +575,25 @@ def stored_summary(rows: list[dict]) -> dict:
             "scored": sum(r["verdict"] is not None for r in rows),
             "passed": sum(r["passed"] is True for r in rows),
             "splits": score_rules.split_counts(rows), "doubted": sorted(r["qid"] for r in rows if r["doubted"])}
+
+
+# ---- A question's answers on one model version ----
+ANSWERS_ON_MODEL_VERSION = 1
+
+
+def model_key(content_hash: str | None, base_version: str | None) -> str:
+    """The model version a measurement read: its package's content hash, else
+    its version; '' when it recorded neither, which names no model version."""
+    return content_hash or base_version or ""
+
+
+def answers_on_model(outcomes: Iterable[str | None]) -> dict[str, Any]:
+    """One question's answers over the full answer measurements of one model
+    version (never a rerun of chosen questions, never a voided one), from
+    each answer's outcome now: `tries` had an outcome (pass, fail or unsure),
+    `right_tries` passed, and `answers_right` is every, some or none of its
+    tries; None with no try. `some` is a failure to fix, never half a point."""
+    tried = [o for o in outcomes if o in ("pass", "fail", UNSURE_TRY)]
+    right = sum(1 for o in tried if o == "pass")
+    return {"tries": len(tried), "right_tries": right,
+            "answers_right": None if not tried else "every" if right == len(tried) else "none" if not right else "some"}

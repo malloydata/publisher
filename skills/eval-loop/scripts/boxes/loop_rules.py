@@ -499,3 +499,64 @@ def run_ended_at(rows: Iterable[dict[str, Any]]) -> str | None:
         ends[int(r["seq"])] = (max(started, at) if r.get("event") == "started" else started,
                                max(ended, at) if r.get("event") == "ended" else ended)
     return max((e or s for s, e in ends.values()), default=None) or None
+
+
+# ---- A run's numbers ----
+RUN_NUMBERS_VERSION = 1
+
+
+def run_numbers(checks: Iterable[dict[str, Any]], replays: Iterable[dict[str, Any]],
+                steps: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """The numbers of one workflow run that the list of runs shows, from what
+    the run stored.
+
+    `checks`: its checks that have no voided run, each with its `verdict`
+    (VALID, INVALID, unverified), `role`, `selection` (of its first run),
+    `cases`, `passed_a`, `passed_b`, and its questions right on every try
+    and on some (`right_every`, `right_some`). A quality number counts only
+    from a VALID check of every question; a focus check answered fewer. The
+    baseline check is carried whatever its verdict.
+    `replays`: its usable replays (measure_rules.usable_replay); its latency
+    is the newest.
+    `steps`: its stored `step` rows. A workflow step that stopped or was lost
+    counts as stopped; a command that failed inside a step that went on does
+    not."""
+    checks = list(checks)
+    counted = [c for c in checks if c.get("verdict") == "VALID" and (c.get("selection") or "all") == "all"]
+    base = [c for c in checks if c.get("role") == "baseline"]
+
+    def passes(rows: list[dict[str, Any]], pick: Any) -> int | None:
+        got = [pick(int(c["passed_a"]), int(c["passed_b"])) for c in rows
+               if c.get("passed_a") not in (None, "") and c.get("passed_b") not in (None, "")]
+        return pick(got) if got else None
+
+    def number(rows: list[dict[str, Any]], key: str, pick: Any) -> int | None:
+        got = [int(c[key]) for c in rows if c.get(key) not in (None, "")]
+        return pick(got) if got else None
+    rows = list(steps)
+    read = step_readings(rows)
+    command = {int(r["seq"]) for r in rows if r.get("command") in (True, "true", "True", "1")}
+    newest = max(replays, key=lambda r: measure_rules.instant(r["started_at"]), default=None)
+    return {
+        "quality_right_every": number(counted, "right_every", min), "quality_right_some": number(counted, "right_some", max),
+        "quality_low": passes(counted, min), "quality_high": passes(counted, max),
+        "quality_out_of": number(counted, "cases", max),
+        "baseline_right_every": number(base, "right_every", min), "baseline_right_some": number(base, "right_some", max),
+        "baseline_low": passes(base, min), "baseline_high": passes(base, max), "baseline_out_of": number(base, "cases", max),
+        "baseline_valid": sum(1 for c in base if c.get("verdict") == "VALID"), "baseline_checks": len(base),
+        "checks_valid": sum(1 for c in checks if c.get("verdict") == "VALID"),
+        "checks_invalid": sum(1 for c in checks if c.get("verdict") == "INVALID"),
+        "checks_unverified": sum(1 for c in checks if c.get("verdict") == "unverified"), "checks_total": len(checks),
+        "latency_run_id": newest and newest["run_id"], "latency_p50_ms": newest and newest.get("p50_ms"),
+        "latency_p95_ms": newest and newest.get("p95_ms"), "latency_total_ms": newest and newest.get("total_ms"),
+        "steps_stopped": sum(1 for q, s in read.items() if q not in command and s in ("stopped", "lost")),
+        "steps_running": sum(1 for s in read.values() if s == "running"),
+        "workflows_done": sum(1 for q, s in read.items() if q not in command and s == "done")}
+
+
+CHECK_VERDICTS = {"valid": "VALID", "invalid": "INVALID"}
+
+
+def check_verdict(result: str | None) -> str | None:
+    """A stored check's `result` as every reader says it: VALID, INVALID, or the result itself."""
+    return CHECK_VERDICTS.get(result or "", result)
