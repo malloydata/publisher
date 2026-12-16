@@ -14,6 +14,7 @@ import { ManifestEntry } from "../domain/types";
 import {
    fetchManifestEntries,
    isManifestNotFound,
+   LocationNotAFileError,
    ManifestUnusableError,
    readLocationBounded,
    splitManifestEntries,
@@ -474,6 +475,42 @@ describe("readLocationBounded on a local location", () => {
             readLocationBounded(fifo, { maxBytes: 1024, timeoutMs: 5_000 }),
          ).rejects.toThrow(/not a regular file/);
          expect(Date.now() - started).toBeLessThan(2_000);
+      },
+   );
+
+   // Windows has no UNIX socket file a path open reaches.
+   it.skipIf(process.platform === "win32")(
+      "refuses a UNIX socket, whose open itself fails, as not a regular file",
+      async () => {
+         const net = await import("net");
+         const socket = path.join(dir, "s.sock");
+         const server = net.createServer();
+         await new Promise<void>((resolve) => server.listen(socket, resolve));
+         try {
+            await expect(
+               readLocationBounded(socket, {
+                  maxBytes: 1024,
+                  timeoutMs: 5_000,
+               }),
+            ).rejects.toBeInstanceOf(LocationNotAFileError);
+         } finally {
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+         }
+      },
+   );
+
+   // A caller resolves every symlink before it checks the path it reads, so
+   // a link at the path now was put there after that check.
+   it.skipIf(process.platform === "win32")(
+      "refuses a symlink at the path, never reading the file it points to",
+      async () => {
+         const target = path.join(dir, "elsewhere.json");
+         await fs.writeFile(target, "{}");
+         const link = path.join(dir, "linked.json");
+         await fs.symlink(target, link);
+         await expect(
+            readLocationBounded(link, { maxBytes: 1024, timeoutMs: 5_000 }),
+         ).rejects.toBeInstanceOf(LocationNotAFileError);
       },
    );
 

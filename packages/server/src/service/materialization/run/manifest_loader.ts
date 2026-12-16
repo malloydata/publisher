@@ -191,13 +191,26 @@ export class LocationTooLargeError extends Error {
    }
 }
 
+/** A local location that names something other than a regular file: a directory, a FIFO, a device. */
+export class LocationNotAFileError extends Error {
+   constructor(
+      uri: string,
+      readonly directory: boolean,
+   ) {
+      super(`${uri} is ${directory ? "a directory, " : ""}not a regular file`);
+      this.name = "LocationNotAFileError";
+   }
+}
+
 /**
  * Read `uri` (gs://, s3://, file://, or a local path) as `readManifestBytes`
  * does, streamed: refused once it passes `maxBytes`, and refused after
  * `timeoutMs` whatever the read is waiting on, the request aborted and any
  * stream or file opened then or later closed. A local location must be a
  * regular file: it is opened without blocking (a FIFO with no writer would
- * otherwise hold the open) and refused when it is anything else.
+ * otherwise hold the open) and without following a symlink at its last
+ * segment (a caller resolves symlinks before it checks a path, so one there
+ * now was put there after the check), and refused when it is anything else.
  */
 export async function readLocationBounded(
    uri: string,
@@ -232,13 +245,28 @@ export async function readLocationBounded(
          stream = res.Body as NodeJS.ReadableStream;
       } else {
          const local = uri.startsWith("file://") ? fileURLToPath(uri) : uri;
-         const handle = await fs.open(
-            local,
-            fsConstants.O_RDONLY | fsConstants.O_NONBLOCK,
-         );
+         const handle = await fs
+            .open(
+               local,
+               fsConstants.O_RDONLY |
+                  fsConstants.O_NONBLOCK |
+                  (fsConstants.O_NOFOLLOW ?? 0),
+            )
+            .catch(async (error: unknown) => {
+               // Some non-files refuse the open itself (a UNIX socket:
+               // ENXIO on Linux, EOPNOTSUPP on macOS; a directory on
+               // Windows; a symlink, ELOOP): told apart from a missing or
+               // unreadable file by what is there, the link itself unread.
+               const stat = await fs.lstat(local).catch(() => undefined);
+               if (stat && !stat.isFile()) {
+                  throw new LocationNotAFileError(uri, stat.isDirectory());
+               }
+               throw error;
+            });
          try {
-            if (!(await handle.stat()).isFile()) {
-               throw new Error(`${uri} is not a regular file`);
+            const stat = await handle.stat();
+            if (!stat.isFile()) {
+               throw new LocationNotAFileError(uri, stat.isDirectory());
             }
          } catch (error) {
             await handle.close();
