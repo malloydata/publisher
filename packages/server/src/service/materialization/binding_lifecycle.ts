@@ -85,7 +85,7 @@ import {
    catalogConnection,
    extractScopeOf,
 } from "../connection_type";
-import { destinationTablePath } from "./domain/destination_table_path";
+import { destinationTableParts } from "./domain/destination_table_path";
 import { observedDatabaseColumns } from "./run/database_column_read";
 import {
    applyObservedColumns,
@@ -268,7 +268,7 @@ async function readDatabaseTables(
  * statements read it: the view runs them on the destination's session, held
  * to names in full (`boundCatalogReads`), so a table the managed connection
  * names bare, or by its own catalog name, is read at the destination's name
- * for it ({@link destinationTablePath}, the move the view makes of a
+ * for it ({@link destinationTableParts}, the move the view makes of a
  * `.table()` path). The path comes from the bound table's manifest entry and
  * the view's own scope, never from model text. A table the move cannot
  * place is unread (`unparseable`), so it answers live, as one the view
@@ -306,14 +306,15 @@ async function servedThroughBoundViews(
       if (!bound) continue;
       let servedAt: string | undefined;
       try {
-         // The name as written, which a manifest may quote, as its parts.
+         // The name as written, which a manifest may quote, as its parts,
+         // kept as parts: a quoted part may itself hold a dot.
          const parts = TablePath.manifestParts(tableName, bound.dialect);
-         const placed = destinationTablePath(parts.join("."), {
+         const placed = destinationTableParts(parts, {
             connection: name,
             destination: bound.scope.catalog,
             schemas: bound.scope.schemas,
          });
-         servedAt = placed && TablePath.renderManifest(placed, bound.dialect);
+         servedAt = placed && TablePath.render(placed, bound.dialect);
       } catch (err) {
          if (!(err instanceof UnquotableIdentifierError)) throw err;
       }

@@ -167,6 +167,17 @@ describe("a bound table a package's extract-bound view serves, with a storage de
       expect(observed.get("elsewhere")).not.toHaveProperty("servedAt");
    });
 
+   it("is unread, and answers live, when a quoted part of its name holds a dot", async () => {
+      // One table named `main.secret`, beside a `secret` in `main`: placing
+      // the one at the other's name would check the contract against a
+      // table other than the one served.
+      await managed.runSQL('CREATE TABLE "main.secret" AS SELECT 3 AS id');
+      await managed.runSQL("CREATE TABLE main.secret AS SELECT 4 AS other");
+      const observed = await read({ dotted: '"main.secret"' });
+      expect(observed.get("dotted")).toMatchObject({ unread: "unparseable" });
+      expect(observed.get("dotted")).not.toHaveProperty("servedAt");
+   });
+
    it("still refuses model SQL a bare name, another schema, or another package's extract", async () => {
       for (const [sql, outOfScope] of [
          // As the managed connection names it: the destination's session
