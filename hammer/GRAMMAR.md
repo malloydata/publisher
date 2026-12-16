@@ -177,7 +177,10 @@ creds) still means extending `run.ts` and the `available` set.
 **`(known-red)` on any step** (`known-red` or `known-red=<substring>`) marks the
 checks that step records — all of them, or those whose name contains the
 substring — as expected to fail in a scenario tagged `known-red`. Only marked
-checks may fail without failing the run; see README, _Red scenarios_.
+checks may fail without failing the run; see README, _Red scenarios_. The
+substring may not be empty: `known-red=` is refused at load. A mark never covers
+a step that throws (a query that errors fails the scenario) or the step's
+`asserted nothing` check.
 
 ## Semantics worth knowing
 

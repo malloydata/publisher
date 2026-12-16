@@ -482,6 +482,34 @@ export function stepMustAssert(kind: string): boolean {
    return !SIDE_EFFECT_ONLY_STEPS.has(kind);
 }
 
+/**
+ * Close a step that ran to completion: apply its `(known-red)` mark to the
+ * checks it recorded since `checksBefore`, THEN record "asserted nothing" if it
+ * recorded none. The order is the point: a mark covers only what the step
+ * verified, never the harness's own guard, so a marked step that verifies
+ * nothing still fails the run. (A step that throws, such as a query that
+ * errors, never reaches here: the scenario records `scenario threw`, which no
+ * mark reaches, and reports FAIL.)
+ */
+export function closeStep(
+   assert: Assert,
+   kind: string,
+   checksBefore: number,
+   knownRedFilter: string | true | undefined,
+): void {
+   if (knownRedFilter !== undefined)
+      assert.markKnownRed(checksBefore, knownRedFilter);
+   // A step that verified nothing is a false green in the making: it looks
+   // like coverage in the report and is not. See SIDE_EFFECT_ONLY_STEPS.
+   if (stepMustAssert(kind) && assert.checks.length === checksBefore) {
+      assert.fail(
+         `step "${kind}" asserted nothing`,
+         `this step ran but contributed no check — it needs an Expect: table, ` +
+            `a cites:/excludes: key, or (rows=N), or it is not verifying anything`,
+      );
+   }
+}
+
 const SIDE_EFFECT_ONLY_STEPS = new Set([
    "model",
    "mutate",
@@ -635,6 +663,15 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
       flushKnownRed();
       const { kind, arg, attrs } = parseHeader(sec.header);
       const krAttr = attrs["known-red"];
+      // `known-red=` with nothing after it would be the substring "", which every
+      // check name contains: a whole-step mark spelled as a filter. Refused, so
+      // a filter that lost its text cannot silently widen to the whole step.
+      if (krAttr === "") {
+         throw new Error(
+            `## ${sec.header}: known-red= needs a check-name substring; ` +
+               `write (known-red) to mark every check the step records`,
+         );
+      }
       if (krAttr !== undefined) {
          pendingKnownRed = {
             from: steps.length,
@@ -3487,21 +3524,12 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                break;
             }
          }
-         // A step that verified nothing is a false green in the making: it looks
-         // like coverage in the report and is not. See SIDE_EFFECT_ONLY_STEPS.
-         if (
-            stepMustAssert(step.kind) &&
-            assert.checks.length === checksBefore
-         ) {
-            assert.fail(
-               `step "${step.kind}" asserted nothing`,
-               `this step ran but contributed no check — it needs an Expect: table, ` +
-                  `a cites:/excludes: key, or (rows=N), or it is not verifying anything`,
-            );
-         }
-         const knownRedFilter = parsed.knownRedSteps.get(step);
-         if (knownRedFilter !== undefined)
-            assert.markKnownRed(checksBefore, knownRedFilter);
+         closeStep(
+            assert,
+            step.kind,
+            checksBefore,
+            parsed.knownRedSteps.get(step),
+         );
          if (stepTiming) {
             const took = performance.now() - stepStart;
             if (took >= 500) {
