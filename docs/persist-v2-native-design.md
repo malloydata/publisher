@@ -1,13 +1,13 @@
 # Planning `#@ persist` natively in the v2 planner
 
-Status: **decided, not yet implemented.** Requested by Kyle Nesbit, 2026-11-28. Kyle took
-decisions D1–D10 the same day; they are recorded in [Decisions (Kyle, 2026-11-28)](#decisions-kyle-2026-11-28).
+Status: **decided, not yet implemented.** Requested 2026-11-28. Decisions
+D1–D10 were taken the same day; they are recorded in [Decisions (2026-11-28)](#decisions-2026-11-28).
 Re-checked against `origin/main` at `35dcd26d2` (after #2072, #2073, #2075 and #2076). Code is
 cited by file and symbol; a line number is given only where a symbol does not pin the spot, and is
 correct at that commit. Paths are under `packages/server/src/service/materialization/` unless they
 name another root.
 
-Items marked **Signed off** are new contract values or behaviour changes that Kyle approved with the
+Items marked **Signed off** are new contract values or behaviour changes approved with the
 decisions. Section 7 lists all of them.
 
 ## Summary
@@ -54,7 +54,7 @@ conformance job:
 - a `publisher_ref` dispatch input for shadowing candidates;
 - the daily job on Publisher `main` as the early warning.
 
-The flip is a code change in one release, **the flip release**. Kyle does not consider any part of
+The flip is a code change in one release, **the flip release**. The maintainers do not consider any part of
 this design breaking, D9 included. Everything pending ships in that release: the gtme fixes
 (#2075 and #2076, merged; #2077, open), the harness and containment from #2078, and the flip. That release also carries:
 
@@ -163,7 +163,7 @@ The release notes record the result (`RELEASE_NOTES.md`, the three `[0.13.0]` v1
 
 ## 2. Fixed positions
 
-These are Kyle's, and the design treats them as constraints:
+These are the maintainers', and the design treats them as constraints:
 
 - `#@ persist` on a query-shaped source, a named query and a view is correct and supported
   indefinitely. Sources are materialized with `#(materialize)`. Metrics roll up with `#(rollup)`.
@@ -174,7 +174,7 @@ These are Kyle's, and the design treats them as constraints:
   Only an **own** `#@ persist` on a table-shaped source produces it.
 - One leg per `sourceID`. An inherited-only `#@ persist` never creates a table.
   `inherited_persist` goes away, except where ownership is genuinely ambiguous.
-- Kyle's general rule: an invalid annotation fails publish and load. Only a valid declaration that
+- The general rule: an invalid annotation fails publish and load. Only a valid declaration that
   cannot be built is refused.
 
 ## 3. The design
@@ -205,7 +205,7 @@ attributed or throws on read. Such a source falls through to the later rows.
 
 | Own notes, and the chain                                                                                                                                            | Shape        | Owner and outcome                                                                                                                                                             |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| the chain declares `persist` (`declares(chain, "@", "persist")`), and own and inherited notes cannot be told apart                                                  | any          | refused alone, answered live (see decision [D5](#decisions-kyle-2026-11-28))                                                                                                  |
+| the chain declares `persist` (`declares(chain, "@", "persist")`), and own and inherited notes cannot be told apart                                                  | any          | refused alone, answered live (see decision [D5](#decisions-2026-11-28))                                                                                                  |
 | own `#(materialize)`, and no own `#@` note writing the word `persist`                                                                                               | any          | materialize leg (unchanged). This holds whatever other own `#@` keys it carries (`queryMetadata`, `name=`), even when its chain declares `persist`                            |
 | own `#(materialize)`, and an own `#@` note writing the word `persist`                                                                                               | any          | malformed `materialize-invalid` ("declare one or the other", `plan/materialize_plan.ts:1482-1486`), keyed on the word `persist`, unchanged                                    |
 | no own `#(materialize)`; the chain declares `persist`; an own `#@` note writes `persist` or a table-changing key (`name`, `storage`, `refresh`, an incremental key) | query-shaped | persist leg                                                                                                                                                                   |
@@ -552,7 +552,7 @@ These are deleted:
 - `persistOverMaterializedReason` (D6);
 - the internal `droppedPersistSources` field (`domain/compiled_build_plan.ts:94`,
   `domain/package_plan.ts`) and its golden key;
-- the `inherited_persist` refusal, apart from decision [D5](#decisions-kyle-2026-11-28);
+- the `inherited_persist` refusal, apart from decision [D5](#decisions-2026-11-28);
 - the five copies of the ownership rule;
 - the v1 `#@ preaggregate` synthesis, classifier and validation (D8). The line itself is still read,
   by the rollup leg, as a `#(rollup)` synonym;
@@ -645,7 +645,7 @@ fleet and re-seeds every incremental source on it.
      (`bindStorageEntries` in `serve/bind.ts`, from #1713).
    - So, in both modes: once an inherited-only extension that names a shared entry leaves the plan,
      the base's table is declined and serves live until a replan rewrites the manifest.
-   - The fix is decision [D4](#decisions-kyle-2026-11-28), signed off: a temporary bind rule that accepts an
+   - The fix is decision [D4](#decisions-2026-11-28), signed off: a temporary bind rule that accepts an
      entry whose named source is absent from the plan when a persist-leg source holds the entry's
      address. It needs no control-plane change, and it covers standalone and hosted manifests alike.
      It ships in the flip release and is deleted once every cell has replanned. **Deleted:** it
@@ -793,7 +793,7 @@ Phase 2 adds comparisons of its own:
   checkout is `[]`, and a spec runs it. `packages/server/scripts/README.md` documents the runner.
 
 It prints classed rows per fixture, and the Python wrapper fails on any diff outside the expected
-classes. **Each class matches its definition, not something near it.** Kyle accepted imprecision
+classes. **Each class matches its definition, not something near it.** The maintainers accepted imprecision
 about own versus inherited, not classes that ignore their definitions; #2078 is being tightened to
 match:
 
@@ -935,8 +935,8 @@ refusal, and phase 2.
      The live leg compiles with `EMPTY_BUILD_MANIFEST`, so it is safe.
 
    - **Goldens:** regenerated only after address parity is green, and differing only by E1–E10.
-   - **Heuristic classes get a human look.** E1, E3, E5 and E8 are matched heuristically, and Kyle
-     accepted that. Any flip-time diff in those four classes is reviewed by a person before it is
+   - **Heuristic classes get a human look.** E1, E3, E5 and E8 are matched heuristically, and that
+     was accepted. Any flip-time diff in those four classes is reviewed by a person before it is
      accepted.
    - **Unexported sources (decision A):** the `export { r }` case plans `q` and `r`, and one
      unbuildable source does not omit its siblings (4.1, item 6).
@@ -978,7 +978,7 @@ refusal, and phase 2.
 
 ### `#@ preaggregate` as a synonym of `#(rollup)`
 
-**Signed off ([D8](#decisions-kyle-2026-11-28), revised):** `#@ preaggregate` is not retired and
+**Signed off ([D8](#decisions-2026-11-28), revised):** `#@ preaggregate` is not retired and
 does not fail the load. It becomes a pure synonym of `#(rollup)`. It behaves identically and shares
 one implementation, the v2 rollup leg, and using it warns. The authoring rule is unchanged: docs,
 skills and examples write `#(rollup)` only.
@@ -1027,7 +1027,7 @@ Today's message is:
 
 > Measure M on source S uses #@ preaggregate, which is deprecated: its v2 spelling is #(rollup) grain=[…] (see …). Until you switch, #@ preaggregate still builds and serves its rollups.
 
-**The message (signed off by Kyle, 2026-11-28).** It names the exact rewrite and drops "until you switch",
+**The message (signed off 2026-11-28).** It names the exact rewrite and drops "until you switch",
 since the synonym is not retired:
 
 > Measure `total` on source `orders` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=["category", "order_day"]`. Write `#(rollup)` instead (see docs/materialization-migration.md#preaggregate).
@@ -1037,7 +1037,7 @@ when the line has one. There is one warning per measure and line, with `subject`
 
 `#(preaggregate)`, the existing route alias of `#(rollup)` (`plan/rollup_plan.ts:877-884`), keeps
 working the same way under the same code. Its text says "one release", which is no longer true, so it
-is reworded to match. **Signed off** (Kyle, 2026-11-28): `#(preaggregate)` stays a synonym under the
+is reworded to match. **Signed off** (2026-11-28): `#(preaggregate)` stays a synonym under the
 same code, with its "one release" wording replaced, rather than being retired on its own.
 
 **Addresses stay the same, and how that is proven.** A rollup's name, and so its readable table
@@ -1141,7 +1141,7 @@ None is treated as breaking.
     its **declaring file's** `##` layers, not the last importing model's (decision B). The flip's
     release notes say so, and the plan-diff shows it as `E10_declaring_file_layers`.
 
-## Decisions (Kyle, 2026-11-28)
+## Decisions (2026-11-28)
 
 Several choices differ from this doc's earlier recommendations. The design above follows the
 choices.
@@ -1167,7 +1167,7 @@ The flip is a code change in one release. A cell takes it only after a green bum
 
 **D4. Manifest entries named after an inherited-only extension: (b), the temporary bind rule.** The
 bind accepts an entry whose named source is absent from the plan when a persist-leg source holds the
-entry's address. It ships in the flip release and is deleted once every cell has replanned. Kyle
+entry's address. It ships in the flip release and is deleted once every cell has replanned. The maintainers
 signed off on this temporary relaxation of the bind's same-name check. The alternatives, (a) with a
 control-plane `inheritsPersist` flag and (c) accepting live serving, are not taken.
 
@@ -1183,7 +1183,7 @@ expected class E7. There is no "lift after" follow-up.
 inherited-only extension's gate refusal. An adversarial security review of the read path, a gated
 extension over an ungated base's stored table, is a flip gate.
 
-**D8. `#@ preaggregate`: revised by Kyle, a synonym, not a retirement.** `#@ preaggregate` does
+**D8. `#@ preaggregate`: revised, a synonym, not a retirement.** `#@ preaggregate` does
 not fail the load. It is a pure synonym of `#(rollup)`: it behaves identically and shares the v2
 rollup leg's implementation. The line is read as `#(rollup)`, and the v1 synthesis and classifier
 are deleted with the v1 walk. Using it warns that it is deprecated and to write `#(rollup)`, with the
@@ -1193,8 +1193,8 @@ wording replaced (signed off). The authoring rule is unchanged: docs, skills and
 `#(rollup)` only. This replaces the earlier choice of `rollup-retired-annotation` and its
 counter-triggered fallback.
 
-**D9. `materialize.enabled`: (a).** Its off position is removed first, in the flip release. Kyle
-does not treat this as a break.
+**D9. `materialize.enabled`: (a).** Its off position is removed first, in the flip release. It is
+not treated as a break.
 
 **D10. One shape predicate: (a), in the flip.** Core's `query_source` or `sql_select` is used
 everywhere. A persisted `.sql()` source becomes a stored upstream, and the plans that moves are
@@ -1205,9 +1205,9 @@ through `tableOwnerOf`, and removes the option. #2077 (open, stacked on #2076) a
 and the run-time `upstream_contract_unread` failure. Those are run-time `SourceFailure` codes, never a
 plan refusal, so they move no plan and need no plan-diff class.
 
-## Review items decided (Kyle, 2026-11-28)
+## Review items decided (2026-11-28)
 
-An independent review raised two items that needed Kyle's call. He decided both.
+An independent review raised two items that needed a maintainer's call. Both were decided.
 
 **A. Exports and isolation granularity: (a).** The companion is compiled within the declaring
 file's own scope, not through `import { … }`, which `export {}` curation can hide (3.2, step 3).
