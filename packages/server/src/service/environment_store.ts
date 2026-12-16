@@ -59,7 +59,11 @@ import {
    type EnvironmentRecord as DbEnvironment,
    type ResourceRepository,
 } from "../storage/DatabaseInterface";
-import { StorageConfig, StorageManager } from "../storage/StorageManager";
+import {
+   isRemoteCatalogFailure,
+   StorageConfig,
+   StorageManager,
+} from "../storage/StorageManager";
 import {
    countRecreation,
    hasInterruptedSetAside,
@@ -237,7 +241,11 @@ export function unrecoverableEntries(
  *   its latest reload failed to compile, or a recompile kept a file's last
  *   good model; or a version's rebind or a manifest bind a transient error
  *   stopped for the whole window (`transient`, `attempts`, `lastError`). One
- *   entry per package: its messages joined, `transient` when any part is.
+ *   entry per package, and one per version (with its `versionId`): its
+ *   messages joined, `transient` when any part is.
+ * - A version whose rebind or bind failed that way and whose copy has since
+ *   gone: an entry with its `versionId` and no `stale`, until the version
+ *   loads or binds again.
  */
 export function packageLoadProblems(
    environmentName: string,
@@ -271,15 +279,24 @@ export function packageLoadProblems(
          ...(load ? transientFields(load.failure) : {}),
       });
    }
-   // Serving, but not from the current state: one entry per package.
+   // Serving, but not from the current state: one entry per package, and
+   // one per version; and a version that stopped serving after its rebind
+   // or bind failed, one entry without `stale`.
    const serving = new Map<string, LoadError>();
-   const add = (packageName: string, part: LoadError) => {
-      const entry = serving.get(packageName);
+   const add = (
+      packageName: string,
+      part: LoadError,
+      versionId?: string,
+      stale = true,
+   ) => {
+      const key = JSON.stringify([packageName, versionId ?? null, stale]);
+      const entry = serving.get(key);
       if (!entry) {
-         serving.set(packageName, {
+         serving.set(key, {
             environment: environmentName,
             package: packageName,
-            stale: true,
+            ...(versionId !== undefined ? { versionId } : {}),
+            ...(stale ? { stale: true } : {}),
             // A part's own coded lines, though it is the entry's only part.
             ...codesField(part.message ?? ""),
             ...part,
@@ -317,7 +334,7 @@ export function packageLoadProblems(
       });
    }
    for (const t of transient) {
-      if (!t.serving) continue;
+      if (t.work === "load") continue;
       const tried = `${t.failure.attempts} attempt${t.failure.attempts === 1 ? "" : "s"}`;
       // Only the last failure is kept, so only it is described: the attempts
       // before it may have failed another way. A recompile that ran out of
@@ -327,15 +344,27 @@ export function packageLoadProblems(
             ? "its last attempt's recompile ran out of time"
             : "its last attempt failed on a transient database error";
       const expired = `the retry window expired (${tried}) and ${last}`;
-      const message =
+      const failed =
          t.work === "rebind"
-            ? `Version ${t.versionId} could not be rebound from the store: ${expired}, so it keeps serving the binding it had. Last error: ${t.failure.lastError}`
-            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}: ${expired}, so it serves as it did before the bind (bind_failed). Last error: ${t.failure.lastError}`;
-      add(t.packageName, {
-         message,
-         failedAt: t.failure.failedAt,
-         ...transientFields(t.failure),
-      });
+            ? `Version ${t.versionId} could not be rebound from the store`
+            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}`;
+      const outcome = !t.serving
+         ? "and the version has since stopped serving; it is listed until it loads or binds again"
+         : t.work === "rebind"
+           ? "so it keeps serving the binding it had"
+           : "so it serves as it did before the bind (bind_failed)";
+      const message = `${failed}: ${expired}, ${outcome}. Last error: ${t.failure.lastError}`;
+      // A version no longer serving is not stale: it does not serve at all.
+      add(
+         t.packageName,
+         {
+            message,
+            ...(t.serving ? { failedAt: t.failure.failedAt } : {}),
+            ...transientFields(t.failure),
+         },
+         t.versionId,
+         t.serving,
+      );
    }
    loadErrors.push(...serving.values());
    return loadErrors;
@@ -626,6 +655,24 @@ export interface EnvironmentStoreDeps extends PackageSourceClients {
    storageManager?: StorageManager;
 }
 
+/**
+ * The Postgres URL the store opens, or undefined for publisher.db: only with
+ * store.backend=postgres, so a URL set alone never moves the records (a set
+ * URL under duckdb is ignored, with a warning). Startup refuses postgres
+ * without a URL (settings/combinations.ts).
+ */
+function storePostgresUrl(): string | undefined {
+   const url = settings.get("store.postgresUrl") || undefined;
+   if (settings.get("store.backend") === "postgres") return url;
+   if (url) {
+      logger.warn(
+         "store.postgresUrl is set but store.backend is duckdb: the store stays in publisher.db. Set store.backend=postgres to use the Postgres database.",
+         { code: "store_postgres_url_ignored" },
+      );
+   }
+   return undefined;
+}
+
 export class EnvironmentStore
    implements
       EnvironmentAdmin,
@@ -738,6 +785,7 @@ export class EnvironmentStore
          duckdb: {
             path: path.join(serverRootPath, "publisher.db"),
          },
+         postgresUrl: storePostgresUrl(),
       };
       this.storageManager =
          deps.storageManager ?? new StorageManager(storageConfig);
@@ -1383,6 +1431,25 @@ export class EnvironmentStore
             "operator",
          );
          const mode = settings.get("store.onUnusable");
+         if (isRemoteCatalogFailure(error)) {
+            // The Postgres catalog refused: setting publisher.db and the
+            // package copies aside would move healthy local files and leave
+            // the catalog as it is.
+            throw new StoreUnusableError(
+               reason,
+               detail,
+               "The refused store is the Postgres database at store.postgresUrl, which store.onUnusable=recreate never sets aside. To recover: run the release that migrated it, or a newer one; or restore the catalog from a backup; or reset it with --initialize-storage.",
+            );
+         }
+         if (mode === "recreate" && this.storageManager.usesRemoteCatalog()) {
+            // A set-aside moves the package copies with publisher.db, and a
+            // Postgres catalog's records still name them.
+            throw new StoreUnusableError(
+               reason,
+               detail,
+               "store.onUnusable=recreate does not set the server root aside with store.backend=postgres: the records in Postgres name the package files under publisher_data/. To recover: move publisher.db and its .wal out of the server root (with store.backend=postgres they hold only what the models rebuild) and start again.",
+            );
+         }
          if (mode !== "recreate" || !RECREATABLE.has(reason)) {
             throw new StoreUnusableError(
                reason,
@@ -1785,21 +1852,26 @@ export class EnvironmentStore
                location,
                stagingPath,
             ),
-         // The package row and retrieval's rows for it go in one commit.
-         purgeWithPackageRow: async (packageName, tx) => {
-            const hook = this.hooks.packageDeleted;
-            if (!hook) return;
-            try {
-               await hook(environmentName, packageName, tx);
-            } catch (error) {
-               this.reportPurgeFailure(
-                  "package",
-                  { environmentName, packageName },
-                  error,
-               );
-               throw error;
-            }
-         },
+         // The package row and retrieval's rows for it go in one commit,
+         // when both are in publisher.db. On a Postgres catalog this is not
+         // offered, so the purge is never attempted on the catalog's
+         // transaction and packageRemoved cleans publisher.db after.
+         purgeWithPackageRow: !this.storageManager.catalogIsEmbedded()
+            ? undefined
+            : async (packageName, tx) => {
+                 const hook = this.hooks.packageDeleted;
+                 if (!hook) return;
+                 try {
+                    await hook(environmentName, packageName, tx);
+                 } catch (error) {
+                    this.reportPurgeFailure(
+                       "package",
+                       { environmentName, packageName },
+                       error,
+                    );
+                    throw error;
+                 }
+              },
          packageRemoved: (packageName, purgeAttempted) => {
             // Only when the purge did not ride the row's transaction (it was
             // never attempted), not after one that failed and was counted.
@@ -2097,10 +2169,9 @@ export class EnvironmentStore
          logger.info(`Synced package: ${pkg.name}`);
       } catch (err: unknown) {
          const error = err as Error;
-         if (
-            error.message?.includes("UNIQUE") ||
-            error.message?.includes("Constraint")
-         ) {
+         // The catalog's driver tells a duplicate key; its message differs
+         // between DuckDB and Postgres.
+         if (this.storageManager.getCatalogDriver().isUniqueViolation(err)) {
             await this.updatePackage(
                pkgs.name,
                environmentId,
@@ -2493,7 +2564,9 @@ export class EnvironmentStore
     * and the delete is repeated without it: retrieval's rows are derived data,
     * and a purge that cannot run must not keep the package from being deleted.
     * A repository that does not run `within` (it found no row to delete) gets
-    * the purge on its own afterwards.
+    * the purge on its own afterwards. On a Postgres catalog, whose
+    * transactions cannot reach publisher.db where retrieval's rows are, the
+    * purge runs on its own before the delete.
     */
    private async deleteRowsWithPurge<T>(
       kind: RetrievalPurgeKind,
@@ -2504,6 +2577,14 @@ export class EnvironmentStore
       ) => Promise<T>,
    ): Promise<T> {
       if (!purge) return deleteRows();
+      if (!this.storageManager.catalogIsEmbedded()) {
+         // Retrieval's rows are in publisher.db and the catalog's in
+         // Postgres: no transaction holds both. The purge goes first, so a
+         // crash between the two loses only rows the models rebuild, never
+         // leaves a deleted package's indexed values behind.
+         await this.purgeAlone(kind, names, purge);
+         return deleteRows();
+      }
       let ran = false;
       let failed = false;
       const within = async (tx: TransactionQueries): Promise<void> => {
@@ -2768,6 +2849,18 @@ export class EnvironmentStore
       );
       if (degraded.length > 0) {
          status.degraded = degraded;
+      }
+      // Where a held version may be missing from `environments` because its
+      // rows could not be read: absence there is unknown, not deleted.
+      // Absent, not empty, when every row is read.
+      const versionsUnread = [...this.environments].flatMap(
+         ([environmentName, environment]) =>
+            environment
+               .unreadVersionRows()
+               .map((v) => ({ environment: environmentName, ...v })),
+      );
+      if (versionsUnread.length > 0) {
+         status.versionsUnread = versionsUnread;
       }
       // The one place a /status poller learns the server found no config.
       if (this.unconfiguredNotice && status.environments.length === 0) {
