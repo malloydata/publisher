@@ -92,71 +92,129 @@ source: rollup is daily -> {
 
 const JOIN = "join_one: c is counts on order_date = c.order_date";
 
-/** Each shape: its model, the reader, and the reader's table reads. */
+/** Each shape: its files, the reader, and the reader's table reads. */
 const SHAPES: {
    label: string;
-   model: string;
+   files: Record<string, string>;
+   /** The file the reader is queried in; `model.malloy` when absent. */
+   query?: string;
    reader: string;
    reads: string[];
 }[] = [
    {
       label: "a join the stored parent's where: reads, to a stored query over a stored source",
-      model: [
-         HEADER,
-         ORDERS,
-         COUNTS_OVER_STORED,
-         daily(`${JOIN}\n  where: c.order_count > 1`),
-         ROLLUP,
-      ].join("\n\n"),
+      files: {
+         "model.malloy": [
+            HEADER,
+            ORDERS,
+            COUNTS_OVER_STORED,
+            daily(`${JOIN}\n  where: c.order_count > 1`),
+            ROLLUP,
+         ].join("\n\n"),
+      },
       reader: "rollup",
       reads: ["counts", "daily"],
    },
    {
       label: "a chain of three stored sources, each joining the next",
-      model: [
-         HEADER,
-         ORDERS,
-         COUNTS,
-         daily(JOIN),
-         `#@ persist name="pe_top"
+      files: {
+         "model.malloy": [
+            HEADER,
+            ORDERS,
+            COUNTS,
+            daily(JOIN),
+            `#@ persist name="pe_top"
 source: top is orders -> { group_by: order_date } extend {
   join_one: d is daily on order_date = d.order_date
 }`,
-         `#@ persist name="pe_rollup"
+            `#@ persist name="pe_rollup"
 source: rollup is top -> {
   aggregate:
     t is d.total_amount.sum()
     orders is d.c.order_count.sum()
 }`,
-      ].join("\n\n"),
+         ].join("\n\n"),
+      },
       reader: "rollup",
       reads: ["counts", "daily", "top"],
    },
    {
       label: "a carried join to a stored query over a stored source",
-      model: [HEADER, ORDERS, COUNTS_OVER_STORED, daily(JOIN), ROLLUP].join(
-         "\n\n",
-      ),
+      files: {
+         "model.malloy": [
+            HEADER,
+            ORDERS,
+            COUNTS_OVER_STORED,
+            daily(JOIN),
+            ROLLUP,
+         ].join("\n\n"),
+      },
       reader: "rollup",
       reads: ["counts", "daily"],
    },
    {
       label: "a carried join to a stored source in the parent's file",
-      model: [HEADER, ORDERS, COUNTS, daily(JOIN), ROLLUP].join("\n\n"),
+      files: {
+         "model.malloy": [HEADER, ORDERS, COUNTS, daily(JOIN), ROLLUP].join(
+            "\n\n",
+         ),
+      },
       reader: "rollup",
       reads: ["counts", "daily"],
    },
    {
       label: "an alias of the stored parent",
-      model: [
-         HEADER,
-         ORDERS,
-         COUNTS,
-         "source: counts_alias is counts",
-         `#@ persist name="pe_total"
+      files: {
+         "model.malloy": [
+            HEADER,
+            ORDERS,
+            COUNTS,
+            "source: counts_alias is counts",
+            `#@ persist name="pe_total"
 source: total is counts_alias -> { aggregate: orders is order_count.sum() }`,
-      ].join("\n\n"),
+         ].join("\n\n"),
+      },
       reader: "total",
+      reads: ["counts"],
+   },
+   {
+      label: "a carried join to a stored source declared in another file",
+      files: {
+         "counts.malloy": [HEADER, ORDERS, COUNTS].join("\n\n"),
+         "daily.malloy": [HEADER, `import "counts.malloy"`, daily(JOIN)].join(
+            "\n\n",
+         ),
+         "model.malloy": [HEADER, `import "daily.malloy"`, ROLLUP].join("\n\n"),
+      },
+      reader: "rollup",
+      reads: ["counts", "daily"],
+   },
+   {
+      // `daily`'s own build reads `counts` through its input, declared in
+      // counts.malloy, so its build copy re-roots that file (#2648) and the
+      // plan names `counts` as its upstream.
+      label: "a stored parent whose input, in another file, joins a stored source it joins too",
+      files: {
+         "counts.malloy": [
+            HEADER,
+            ORDERS,
+            COUNTS,
+            "source: orders2 is orders extend { join_one: cc is counts on order_date = cc.order_date }",
+         ].join("\n\n"),
+         "daily.malloy": [
+            HEADER,
+            `import "counts.malloy"`,
+            `#@ persist name="pe_daily"
+source: daily is orders2 -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum(), cc_sum is cc.order_count.sum()
+} extend {
+  ${JOIN}
+}`,
+         ].join("\n\n"),
+      },
+      query: "daily.malloy",
+      reader: "daily",
       reads: ["counts"],
    },
 ];
@@ -180,11 +238,9 @@ for (const shape of SHAPES) {
             id: ENV_ID,
             name: ENV,
          }));
-         writePackageFiles(
-            path.join(envPath, "pa"),
-            { "model.malloy": shape.model },
-            { manifest: { name: "pa", description: "fixture" } },
-         );
+         writePackageFiles(path.join(envPath, "pa"), shape.files, {
+            manifest: { name: "pa", description: "fixture" },
+         });
          env = await Environment.create(ENV, envPath, [WAREHOUSE as never]);
          await env.addPackage("pa");
          service = serviceOverEnvironment(
@@ -226,7 +282,7 @@ for (const shape of SHAPES) {
       async function answer(): Promise<unknown> {
          const pkg = await env.getPackage(parsePackageName("pa"), false);
          const r = await pkg
-            .getModel("model.malloy")!
+            .getModel(shape.query ?? "model.malloy")!
             .runQuery(unrecordedAudit(), {
                query: `run: ${shape.reader} -> { select: * }`,
             });

@@ -544,11 +544,15 @@ may now see.
 
 ## 7. 0.26.3
 
-0.26.3 is a patch. A build plan's `dependsOn` now lists every stored table a build reads (#2650):
-until now a table read through a stored parent's join or through an alias could be left out, so a
-host that supplied exactly the listed upstreams to an orchestrated build was refused. No table's
-address moves, no answer changes, and nothing new is refused. Nothing needs a change before
-upgrading; each row says what an author or host may now see.
+0.26.3 is a patch. A build that reads a stored source through a join declared against another
+file's stored source now reads that source's table, as the same-file form does since 0.26.2 (#2648),
+so such a build with no table for it gets the strict refusal the same-file form gets
+([below](#api-clients-and-hosts-in-0263)). And a build plan's `dependsOn` now lists every stored
+table a build reads (#2650): until now a table read through a stored parent's join or through an
+alias could be left out, so a host that supplied exactly the listed upstreams to an orchestrated
+build was refused. No table's address moves and no answer changes. Check that a joined source in
+another file is built, or supplied, before its downstream builds; nothing else needs a change before
+upgrading. Each row says what an author or host may now see.
 
 ### Package authors in 0.26.3
 
@@ -556,9 +560,12 @@ upgrading; each row says what an author or host may now see.
 | --- | --- | --- | --- |
 | A `#@ persist` source that reads another stored source through a stored parent's join, when that joined source is itself a stored query over another stored source (`counts is base_c -> { … }`), or through a chain of stored sources each joining the next (`rollup is top -> { … d.c.order_count … }`) | Built over every table it reads, but the build plan left one out of its upstreams (`counts`, or `daily`), naming a table it does not read (`base_c`) in its place | Built the same way; the build plan lists each table it reads, and only those, so the in-process run orders it after them and its freshness is bounded by them. No table's address moves, so nothing rebuilds | Nothing (#2650) |
 | A `#@ persist` source over an alias of a stored source (`total is counts_alias -> { … }`, `counts_alias is counts`) | Built over `counts`'s table, with no upstream in the build plan | Lists `counts` among its upstreams | Nothing (#2650) |
+| A `#@ persist` source whose own `extend` joins a stored source declared in a file its file imports (`daily.malloy`: `import "counts.malloy"`, `daily is orders -> { … } extend { join_one: c is counts … }`), filtered or not, and a `#@ persist` source that reads through the join (`rollup is daily -> { aggregate: orders is c.order_count.sum() }`) | `rollup` built over `daily`'s table, but recomputed `counts` from the warehouse, since 0.25.0 | Built over `daily`'s table and `counts`'s, as 0.24.x did and as the same-file form does since 0.26.2. No table's address moves, so nothing rebuilds; `rollup` now orders after `counts`, and `daily`'s own build, which reads no join, does not | Nothing (#2648) |
+| A `#@ persist` source whose own query reads a join to a stored source in an imported file (`daily is orders2 -> { aggregate: n is cc.order_count.sum() }`, with `orders2 is orders extend { join_one: cc is counts … }` in counts.malloy) | Built by recomputing `counts` from the warehouse, with no upstream | Built over `counts`'s table, with `counts` among its upstreams, as when both are declared in one file | Nothing (#2648) |
 
 ### API clients and hosts in 0.26.3
 
 | Situation | 0.26.2 | 0.26.3 | What to do |
 | --- | --- | --- | --- |
-| An orchestrated build of one of the sources above that supplies exactly the upstreams its build-plan node lists in `dependsOn` (`referenceManifest`) | Refused with `its persisted upstream '…' (…) has no table this build can read`, naming the table the plan left out | Builds: `dependsOn` names that table, so the host supplies it. A host that supplies its own choice of tables is refused, as before, when one the build reads is missing | Nothing; a host that walks `dependsOn` for a rerun's upstream closure or a freshness bound now reaches the table the build reads (#2650) |
+| A build of one of the #2648 sources in [Package authors in 0.26.3](#package-authors-in-0263) with no table for `counts` that build can read: an orchestrated build of `rollup` (or of `daily` in its `orders2` form) that neither builds nor references `counts`, or an auto run in which `counts`'s own build fails | Built: recomputed `counts` from the warehouse without saying so, since 0.25.0 | **Refused again**, with the existing message `its persisted upstream 'counts' (counts.malloy) has no table this build can read`, as 0.24.x refused it and as [materialization.md](materialization.md#every-build-is-strict) promises. The build plan lists `counts` among that source's upstreams, so a host that supplies the listed upstreams supplies it | Build `counts` first, in the same run or an earlier one whose table you supply in `referenceManifest` (#2648) |
+| An orchestrated build of one of the #2650 sources in [Package authors in 0.26.3](#package-authors-in-0263) that supplies exactly the upstreams its build-plan node lists in `dependsOn` (`referenceManifest`) | Refused with `its persisted upstream '…' (…) has no table this build can read`, naming the table the plan left out | Builds: `dependsOn` names that table, so the host supplies it. A host that supplies its own choice of tables is refused, as before, when one the build reads is missing | Nothing; a host that walks `dependsOn` for a rerun's upstream closure or a freshness bound now reaches the table the build reads (#2650) |
