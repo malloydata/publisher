@@ -120,7 +120,7 @@ which costs more warehouse compute.
 | A request to a server whose drain window after SIGTERM has passed (anything but `/health*` and `/metrics`, which still answer; a request over the rate limit gets its 429 first) | `503 {"message", "details"}`, no `reason` | `503` with `code: 503` and `reason: SERVER_DRAINING` beside the same fields | Retry on another replica; branch on the reason, not the message | #2557 |
 | A request over the opt-in per-client rate limit (`rateLimit`) | `429 {"code", "message"}` | Also `reason: RATE_LIMITED`. `/api/v0/status` is no longer limited, as `/health*` and `/metrics` never were | Nothing | #2557 |
 | A request refused `503 ADMISSION_REFUSED` (memory back-pressure, the query or dry-run slots, live-reload connections) | `Retry-After: 5` | `Retry-After` a whole number of seconds from 5 to 10, so the callers one episode refused do not all come back at once | Honour the header rather than a fixed 5 s | #2557 |
-| Admin API `DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}` of a table in the schema a storage destination of a loaded environment builds into (its `destinationSchema`, or `main` when it sets none) | `204`; the build's table dropped | **Breaking:** `409 SCHEMA_IS_DESTINATION`, as a schema `DELETE` of that schema already answered; nothing dropped | Drop a build's table through its package's drop route on the serving API (`DELETE …/materializedTables/{tableName}`), which checks whether the package still serves it | #2620 |
+| Admin API `DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}` of a table in the schema a storage destination of a loaded environment builds into (its `destinationSchema`, or `main` when it sets none) | `204`; the build's table dropped | **Breaking:** `409 SCHEMA_IS_DESTINATION`, as a schema `DELETE` of that schema already answered; nothing dropped | While a run record of the package names the table (an extract's generation, or a stored table an earlier release built there), drop it with `DELETE …/storageDestinations/{destinationName}/materializedTables/{tableName}` (`drop-storage-materialized-table`) on the serving API, which checks whether the package still serves it; it answers `404 TABLE_NOT_FOUND` for a table no run record names. Such a table is dropped with this admin route on an admin-only listener (`servingApiEnabled: false`), which loads no environments, so nothing refuses it there | #2620 |
 | Admin API `DELETE /catalogs/{catalog}/schemas/{schema}` while a table write of that schema (a `PUT`, a load or a compaction) runs, or a table write of the schema while that `DELETE` runs | Both went ahead: the `CASCADE` could drop a table the write was creating | **Breaking:** the one that comes second answers `503 LOAD_BUSY` (`detail.cause` `lock`), nothing written or dropped. A `DELETE` whose schema lock was lost before its `DROP` ran (its catalog-database connection died) answers `503 LOAD_BUSY` (`detail.cause` `lost`), nothing dropped | Retry it, as for any `LOAD_BUSY` | #2620 |
 | A create (`POST …/materializations`) of a version's run, or an auto-run's start, naming a table the reclaim of an archived or deleted version of the package is dropping at that moment | Started; the reclaim, deciding from runs it read before the claim, could drop the table the run was writing | **Breaking:** `409 MATERIALIZATION_CONFLICT`, saying the table is being dropped, until the drop settles; a reclaim also keeps any table a run claimed after its first read | Retry, as for any `MATERIALIZATION_CONFLICT` that clears on its own | #2620 |
 
@@ -366,10 +366,13 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 19. **Find hosts that store and echo manifest entries**, and make sure they keep unknown entry
     fields, `builtAddress` among them, as written, and never re-key an entry to another
     `sourceEntityId` ([section 2](#manifest-entries-builtaddress-2605), #2605).
-20. **Find callers of the admin API's table `DELETE` that drop a storage destination's build tables**
-    (a cleanup job, a pipeline's reset step), and send them to the package's drop route on the
-    serving API (`DELETE …/materializedTables/{tableName}`) instead, or they answer
-    `409 SCHEMA_IS_DESTINATION` ([section 2](#http-statuses-and-request-shapes), #2620).
+20. **Find callers of the admin API's table `DELETE` that drop tables in a storage destination's
+    build schema** (a cleanup job, a pipeline's reset step), or they answer
+    `409 SCHEMA_IS_DESTINATION` ([section 2](#http-statuses-and-request-shapes), #2620). Send them to
+    `drop-storage-materialized-table` on the serving API while a run record of the package names the
+    table; drop a build-schema table no run record names (its records already deleted) with the admin
+    `DELETE` on an admin-only listener (`servingApiEnabled: false`). Tables in any other schema are
+    unaffected.
 21. **Find hosts that drop a materialized table while builds run** (a cleanup that follows a
     rebuild): a drop now answers `409 MATERIALIZATION_CONFLICT` while a `name=` build of a table
     with the same name runs, where it used to wait; retry it once the build settles

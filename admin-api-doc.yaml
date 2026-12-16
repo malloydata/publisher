@@ -563,9 +563,14 @@ paths:
         Drops the table. A table that does not exist answers 204 as well, so a
         retried drop is free. A table in the schema a storage destination
         builds into is `409 SCHEMA_IS_DESTINATION` (from 0.26.0; earlier
-        releases dropped it): Publisher built it and may be serving it, so
-        drop a build's table through its package's drop route on the serving
-        API, which checks whether the package still serves it. Its data files
+        releases dropped it): Publisher built it and may be serving it. While
+        a run record of the package names the table (an extract's generation,
+        or a stored table an earlier release built there), drop it with the
+        serving API's `drop-storage-materialized-table`, which checks whether
+        the package still serves it; that route answers `404
+        TABLE_NOT_FOUND` for a table no run record names, which this route
+        drops on an admin-only listener (`servingApiEnabled: false`), where
+        no environment is loaded and nothing refuses it. Its data files
         stay until a snapshot delete reclaims them, which is also the window
         in which the table can still be read at an earlier snapshot.
       responses:

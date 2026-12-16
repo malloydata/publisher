@@ -600,8 +600,11 @@ Publisher builds the schema a storage destination builds into (`destinationSchem
 sets none), so the admin API refuses a table PUT or a load there with `409 SCHEMA_IS_DESTINATION`, naming
 the destination: a table a person wrote there would feed the rebuild of an incompatible table and could
 be served as the build's. A table DELETE there is refused the same way (from 0.26.0; earlier releases
-allowed it): drop a build's table through its package's drop route on the serving API, which checks whether
-the package still serves it.
+allowed it). While a run record of a package names the table (an extract's generation, or a stored table an
+earlier release built there), drop it with the serving API's `drop-storage-materialized-table`, which checks
+whether the package still serves it; that route answers `404 TABLE_NOT_FOUND` for a table no run record names,
+which the admin table DELETE drops on an admin-only listener (`servingApiEnabled: false`), where no environment
+is loaded and nothing refuses it.
 A destination that builds into `main` therefore makes
 `main` read-only to a table PUT, so give a destination that shares a catalog with people's tables a
 `destinationSchema`. Only the storage destinations of the environments this server serves count, so an
@@ -718,9 +721,13 @@ because it is not a single SELECT never ran and is not. A statement that fails i
 
 The main API's storage-destination routes (`GET …/storageDestinations/{dest}/schemas/{schema}/tables`
 and `POST …/fileCleanups`) are deprecated: the admin API's catalog, table and snapshot resources replace
-them, and they will be removed. A destination's table is dropped through the admin API
-(`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`), or an extract's generation through
-`drop-storage-materialized-table`.
+them, and they will be removed. A table in a destination's build schema (its `destinationSchema`, or `main`
+when it sets none) is dropped with `drop-storage-materialized-table` while a run record of a package names it
+(an extract's generation, or a stored table an earlier release built there); the admin API's
+`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}` refuses it (`409 SCHEMA_IS_DESTINATION`, from
+0.26.0) while an environment on that server holds the destination, and drops one no run record names on an
+admin-only listener (`servingApiEnabled: false`). A table in any other schema of the catalog is dropped with
+that admin `DELETE`.
 
 ## Catalog-format compatibility
 
