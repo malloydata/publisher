@@ -306,24 +306,110 @@ function findSourceDef(
  * caller can fall back.
  *
  * `extend` exists to CHANGE a source, so the parent's description is not the
- * child's. The IR keeps them apart (`annotations.blockNotes` vs
- * `annotations.inherits.blockNotes`), while `to_stable` flattens them with the
- * inherited notes first. A source that extends without documenting itself
- * reports no doc, which is true and fixable.
+ * child's. When the child is annotated, the IR keeps them apart
+ * (`annotations.blockNotes` vs `annotations.inherits.blockNotes`), while
+ * `to_stable` flattens them with the inherited notes first. When it is not,
+ * the IR copies the parent's notes into the child's own `blockNotes` (#1497),
+ * so a note is the child's only when it is written above the child's own
+ * declaration (see isOwnNote). A source that extends without documenting
+ * itself reports no doc, which is true and fixable.
  *
  * Field docs are untouched: an inherited field IS the parent's field.
  */
 function readSourceOwnDoc(
    modelDef: ModelDef | undefined,
    sourceName: string,
+   sourceTextFor?: (url: string) => string | undefined,
 ): string[] | undefined {
-   const annotations = findSourceDef(modelDef, sourceName)?.annotations as
-      | { blockNotes?: Array<{ text?: string }> }
+   const def = findSourceDef(modelDef, sourceName) as
+      | (SourceDefWithLocation & {
+           annotations?: { blockNotes?: NoteWithLocation[] };
+        })
       | undefined;
+   const annotations = def?.annotations;
    if (!annotations) return undefined;
+   const others = Object.values(modelDef?.contents ?? {}).filter(
+      (candidate) => candidate !== def,
+   ) as SourceDefWithLocation[];
    return (annotations.blockNotes ?? [])
+      .filter((note) => isOwnNote(note, def, others, sourceTextFor))
       .map((note) => note.text ?? "")
       .filter(Boolean);
+}
+
+type IrRange = {
+   start: { line: number; character: number };
+   end: { line: number; character: number };
+};
+type IrLocation = { url?: string; range?: IrRange };
+type NoteWithLocation = { text?: string; at?: IrLocation };
+type SourceDefWithLocation = { location?: IrLocation };
+
+function positionAtOrBefore(
+   a: { line: number; character: number },
+   b: { line: number; character: number },
+): boolean {
+   return a.line < b.line || (a.line === b.line && a.character <= b.character);
+}
+
+/**
+ * Whether a note on `def` was written on `def`'s own statement. A note is
+ * written above the statement it annotates, so a note in another file, after
+ * the declaration, or above an earlier statement that defines another source
+ * (the parent, when `def` copied the parent's notes) is inherited. A
+ * statement may define several sources (`source: a is … b is …`), and its
+ * note is each one's own: another definition between the note and `def`
+ * counts only when the text between it and `def` holds more than comments and
+ * annotations, which is the start of another statement. Kept when either
+ * location is missing, as before.
+ */
+function isOwnNote(
+   note: NoteWithLocation,
+   def: SourceDefWithLocation,
+   others: readonly SourceDefWithLocation[],
+   sourceTextFor?: (url: string) => string | undefined,
+): boolean {
+   const at = note.at;
+   const own = def.location;
+   if (!at?.range || !own?.range || !at.url || !own.url) return true;
+   if (at.url !== own.url) return false;
+   const noteEnd = at.range.end;
+   const ownStart = own.range.start;
+   if (!positionAtOrBefore(noteEnd, ownStart)) return false;
+   const text = sourceTextFor?.(own.url);
+   return !others.some((other) => {
+      const range = other.location?.range;
+      if (other.location?.url !== own.url || !range) return false;
+      if (
+         !positionAtOrBefore(noteEnd, range.start) ||
+         !positionAtOrBefore(range.end, ownStart)
+      ) {
+         return false;
+      }
+      // Without the text, any definition between is taken as another
+      // statement's.
+      if (text === undefined) return true;
+      const between = sliceRange(text, { start: range.end, end: ownStart });
+      return between === undefined || startsAnotherStatement(between);
+   });
+}
+
+/**
+ * Whether the text between two definitions holds anything but whitespace,
+ * comments, annotations and the comma that may separate two definitions of
+ * one statement: a keyword (`source:`) that starts another statement.
+ */
+function startsAnotherStatement(between: string): boolean {
+   return between
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .split("\n")
+      .map((line) =>
+         line
+            .replace(/(\/\/|--).*$/, "")
+            .replace(/,/g, " ")
+            .trim(),
+      )
+      .some((line) => line !== "" && !line.startsWith("#"));
 }
 
 /**
@@ -1052,7 +1138,7 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
          // The source's own doc, not an inherited one (see readSourceOwnDoc),
          // falling back to the flattened annotations with no compiled model.
          // Undocumented, it takes its table's `#(dbmeta)` description.
-         const ownDoc = readSourceOwnDoc(modelDef, sourceName);
+         const ownDoc = readSourceOwnDoc(modelDef, sourceName, sourceTextFor);
          entities.push({
             id: String(n++),
             kind: "source",
