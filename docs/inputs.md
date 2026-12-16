@@ -555,7 +555,7 @@ destination (`orders` is read as `<destination>.main.orders`). The compiled read
 path, never the one the model wrote, so it matches no capture: the contract does not hold it, and
 it compiles live and unchecked, as on a release before contracts. An extract's target, which the
 same connection answers at its address, is held by the extract binder instead (`SOURCE_REFUSED`, with
-`detail.legacyReason` `EXTRACT_REFUSED` or `EXTRACT_AWAITING_BUILD`), and its readers' schema is kept in the contract for isolation (F-58).
+its own `extract-*` finding or `load-table-unbuilt`), and its readers' schema is kept in the contract for isolation (F-58).
 
 **A missing table is confirmed before it is refused** (0.25.1). A table whose read says it is not
 there is read again a few seconds later, on every load and re-check alike, and refused
@@ -771,6 +771,7 @@ target, the record says `healed`, and the source serves. No reload: the path is 
 | A table or view is dropped | `load-table-missing`: the same, for every source on it |
 | A contract column changes Malloy type | `load-type-field-mismatch`, for declared and inferred contracts alike |
 | A column widens under an inferred contract (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | the warning `load-type-field-widened`; the input is accepted. A narrowing change, or a change of kind, is a mismatch |
+| A column reads, on a new release, as another spelling of the same type (a native-type synonym, another case, or another Malloy reading of one native type) | the warning `load-type-field-remapped`; the input is accepted ([below](#a-contract-captured-by-another-release)) |
 | A column outside the contract changes | nothing |
 | A column is added to a table or query an inferred contract reads | the information finding `load-input-columns-added`, naming each column in `detail.columnsAdded`. Nothing is refused: the version's contract, fixed at publish, does not hold the column. Publish a new version to serve it. Never for a declared contract (`virtual('h')::T` or `table('t')::T`), whose type names its columns on purpose |
 | A field is added inside a record the contract covers | refused, until Malloy compares records by subset |
@@ -781,6 +782,72 @@ target, the record says `healed`, and the source serves. No reload: the path is 
 | The upstream of a plain source breaks | refused whole, with its dependents |
 | A managed database's tables are lost | the readers of what is lost are refused; recovery is a rebuild |
 | An environment admin rebinds a handle | the version recompiles against the new target, which is checked against the same contract |
+
+### A contract captured by another release
+
+A contract records what the release that captured it read: each column's Malloy type, number kind
+and native type, and a record's members. Since 0.26.0 it also records that release, as
+`capturedBy`: `publisher`, the Publisher version, and `malloy`, the Malloy
+version whose connections read the schema. `formatVersion` stays 1. A contract captured before
+0.26.0 has no `capturedBy` and is read, checked and honoured exactly as one that has it; the field
+is informational and never a reason to refuse a contract.
+
+A later release, or a rollback to an earlier 0.26.0 or later one, can read an unchanged table
+with another spelling (a rollback to 0.25.x has none of what follows, and refuses as 0.25.x did): a catalog reader that reports `TIMESTAMP WITH TIME ZONE` where another reported
+`TIMESTAMPTZ`, BigQuery's `INT64` or its legacy `INTEGER`, Snowflake's `TEXT` or
+`VARCHAR(16777216)`, `int4` or `integer`, a Malloy release that reads a `BIGINT` as an `integer`
+number where another read it as `bigint`, or a nested raw type in another case. The binding check
+compares such a column as this release reads both sides, and reports it, never refuses it:
+
+- **A native-type synonym, spelling or case** on the column's dialect, when the contract and the
+  read name the same dialect (across a change of dialect, only case and spacing fold): one table
+  per dialect says
+  which spellings name the same type (case and spacing, a synonym, a parameter list the dialect
+  defaults to such as BigQuery's `NUMERIC(38,9)`, a MySQL display width, a struct member's
+  quotes). A synonym is listed only where both spellings hold exactly the same values on that
+  dialect: Postgres's bare `NUMERIC` is unconstrained, so it is not BigQuery's.
+- **Another Malloy reading of one native type**: another number kind, `timestamp` and
+  `timestamptz`, or `sql native` on one side and a type of its own on the other, in either
+  direction: a Malloy release that came to understand the native type (a `HUGEINT` captured as
+  `sql native` and now read as a number), or a rollback across one (the number read back as
+  `sql native`). It holds when the native type on both sides is the same type, read on a dialect
+  whose catalog gives the whole type: DuckDB, Postgres, BigQuery, Trino and Presto. On
+  Snowflake, Databricks, MySQL (whose `data_type` drops `unsigned`, lengths and precision) and
+  SQL Server, another number kind or `sql native` against a type of its
+  own is a change, as before; so is any of these with no native type on either side to show the
+  table did not change.
+- **A record's or an array's members** read differently in the same ways, a member's
+  `sql native` and a type of its own included, in either direction. The column's own native type
+  shows it only when it spells its members (`STRUCT(h HUGEINT)`, `STRUCT<h INT64>`, `ROW(h
+  integer)`, `INTEGER[]`; a list of a composite type such as Postgres's `address[]` does not) on
+  both sides, on a dialect above. A bare `OBJECT`, `ARRAY`, `VARIANT` or
+  `STRUCT`, which is all Snowflake's and Databricks's catalogs report for a nested column (and
+  Snowflake's members are sampled), says nothing of the members: there a lost or retyped member
+  refuses. Without a native type that spells them, each such member's raw type on both sides must
+  show one native type.
+
+Each is the warning `load-type-field-remapped`, naming the columns in
+`detail.tableColumns`, the capturing release in `detail.capturedBy` when the contract recorded one,
+and both releases in its `why`; its cause is `contract`. The contract itself is never rewritten: a
+host's copy stays as the host keeps it, and the stored one is unchanged. The comparison is made in
+this release's reading on every check, so a later real change from the contract still refuses.
+Republish the version to capture its contract on the current release and clear the warning.
+
+A real change still refuses: a column gone, another Malloy type family (a `number` that reads as
+a `string`, a `timestamp` as a `date`), a narrowing, or a native type that is not a synonym on
+the dialect, or a reading in another type with no native type read on one side to show the table
+did not change (a member's included). A widening across a synonym (`int4` to `int8`) is still `load-type-field-widened`.
+
+A test in the repository holds this release's reader to contracts from earlier releases
+(`packages/server/src/service/inputs/testdata/release_skew`). DuckDB's contract was captured by a
+real load of v0.25.0 over the fixture's data. Each other dialect's is modelled, not captured: built
+by v0.25.0's capture code over v0.25.0's Malloy type mapping of a hand-written catalog, with no
+warehouse behind it. The DuckDB load gates a later Malloy, driver or catalog-reader change that
+would refuse one of its inputs; the modelled contracts gate only Malloy's type mapping and this
+release's comparison, since no other dialect's driver or catalog reader runs in the test. Hand-written columns spelled by one reader against another's
+spelling of the same type cover the folds above. If a release's reading still refuses on upgrade,
+observe mode (`refuseOnDrift` off) reports the findings without refusing while the version is
+republished.
 
 **Refusal spreads to every replica.** A replica that refuses a handle reports it in `/status`
 `degraded`. Behind a host, the host records the refusal and sends it to every replica, so all of
@@ -1101,7 +1168,9 @@ Decided 2026-12-12, for the enforcing release (0.25.0):
     manifest carries a table's `dataAsOf` and nothing else about its freshness: a window
     (`freshnessWindowSeconds`), fallback (`freshnessFallback`) or max a host still sends on an
     entry is ignored, neither obeyed nor refused, and no run writes one. An extract resolves to
-    `refuse`, fixed. A `refuse` table whose `dataAsOf` cannot be read is expired, never fresh. The
+    `refuse`, fixed. A table with a window or max whose `dataAsOf` is missing or cannot be read is
+    aged from the epoch, so it is expired, never fresh: `live` answers live and `refuse` refuses
+    (0.26.0; before, only a `refuse` table read so). The
     bound is the declared max, or twice the declared window when no max is declared, by one
     resolution rule for every kind. `neverLive` is derived from `fallback = refuse`, not from the
     kind. A table several sources share takes the strictest fallback: `refuse` when any one of
@@ -1141,8 +1210,9 @@ code upper-cased.
 | Code | Severity | When | Refuses |
 | --- | --- | --- | --- |
 | `load-type-field-missing` | error | a contract field is absent from the bound table | the sources on the handle, with dependents |
-| `load-type-field-mismatch` | error | a contract field is present with another Malloy type, or, for an inferred contract, a narrower native type or another kind | the same |
+| `load-type-field-mismatch` | error | a contract field is present with another Malloy type, or, for an inferred contract, a narrower native type or another kind; another kind or a zoned-timestamp reading over one native type is `load-type-field-remapped` | the same |
 | `load-type-field-widened` | warn | under an inferred contract, a column widened (`INT` → `BIGINT`, `DECIMAL(10,2)` → `DECIMAL(18,2)`) | nothing |
+| `load-type-field-remapped` | warn | under an inferred contract, a column reads, on this release, as another spelling of the same type than the release that captured the contract read (a native-type synonym on its dialect, another case, another number kind or zoned-timestamp reading over one native type, `sql native` on one side and a type of its own on the other over the same native type, in either direction, a record's or an array's members likewise); cause `contract`, `detail.capturedBy` the capturing release when recorded ([§6](#a-contract-captured-by-another-release)) | nothing |
 | `load-type-field-precision` | warn | a declared `number` over a bigint, or over a decimal beyond 2^53; values beyond 2^53 are rounded. Never on an inferred contract | nothing |
 | `load-table-missing` | error | the bound table does not exist: the database's own error for that one table (DuckDB's `Table with name … does not exist`, Postgres's `relation "…" does not exist` or db-postgres's empty schema read, BigQuery's `Not found: Table`, MySQL's `doesn't exist`, SQL Server's `Invalid object name`, Databricks's `TABLE_OR_VIEW_NOT_FOUND`, Trino's `Table '…' does not exist`, a local file not found), still missing on a second read a few seconds later (0.25.1) | the sources on the handle, with dependents |
 | `load-table-unreadable` | error | a declared contract's type check failed other than by a missing field or a type mismatch, or an extract the binder refused with no code of its own. Since 0.25.1 a read the database refused (permission denied, or Snowflake's `does not exist or not authorized`) is no longer reported as it: it is `load-check-incomplete` | the same |
@@ -1167,9 +1237,8 @@ code upper-cased.
 
 Query answers: `409 SOURCE_REFUSED`, `409 MODEL_REFUSED`, and a gate's own 403. Since 0.25.0 an
 extract's reader that the extract cannot answer gets `SOURCE_REFUSED` too (`load-table-unbuilt`,
-the extract's own `extract-*` code, or `load-table-expired`), with the 0.24.x
-`EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED` on `detail.legacyReason` for one
-minor. An extract or ingest source past its
+the extract's own `extract-*` code, or `load-table-expired`); 0.26.0 removed the
+`detail.legacyReason` that carried the 0.24.x reason. An extract or ingest source past its
 freshness bound answers `SOURCE_REFUSED` with `load-table-expired`; a warehouse-backed source answers live under `live` with a healthy upstream, and is refused under `refuse` or with a broken upstream ([§5](#5-serving-and-refusal),
 "Expiry is a contract break"); in 0.25.0 this replaces `409 EXTRACT_EXPIRED` and its retry on
 another replica. Load answers: [§4](#4-the-binding-check). "Binding" already names

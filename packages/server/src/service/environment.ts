@@ -152,11 +152,10 @@ import {
 import type { RunManifestLoad } from "./materialization/domain/types";
 import type { KeptTable } from "./materialization/domain/types";
 import { UPSTREAM_CHECK_INCOMPLETE } from "./materialization/domain/omitted_sources";
+import type { RegisteredManifest } from "./materialization";
 import { ApiConnection } from "./model";
 import {
-   DESTINATION_BUILDS_INTO_MAIN,
    destinationOverlaps,
-   destinationsInManagedMain,
    extractSchemasCurrent,
    refuseListedDestinationSchema,
 } from "./destination_overlap";
@@ -1327,21 +1326,6 @@ export class Environment {
     * them by name. A warning only: the operator's configuration decides.
     */
    private warnOnDestinationOverlap(): void {
-      // 0.25.1 warns; from 0.26.0 this configuration fails the load.
-      for (const { connection, destination } of destinationsInManagedMain(
-         this.apiConnections ?? [],
-         this.destinations ?? [],
-      )) {
-         logger.warn(
-            `${DESTINATION_BUILDS_INTO_MAIN}: storage destination "${destination}" builds into main, the schema managed connection "${connection}" reads as the database's own. Its tables in main (extracts and stored tables) are not protected from other packages' model text until it sets ducklakeConnection.destinationSchema to a schema of its own (create it with PUT /catalogs/{catalog}/schemas/{schema}). From 0.26.0 this configuration fails the environment's load.`,
-            {
-               environmentName: this.environmentName,
-               code: DESTINATION_BUILDS_INTO_MAIN,
-               connection,
-               destinationName: destination,
-            },
-         );
-      }
       for (const overlap of destinationOverlaps(
          this.apiConnections ?? [],
          this.destinations ?? [],
@@ -4052,15 +4036,8 @@ export class Environment {
                }
             },
             packageRemoved: (packageName, purgeAttempted) => {
+               this.forgetPackageHostMarks(packageName);
                const prefix = `${packageName}@`;
-               for (const keys of [
-                  this.hostOwnedVersionKeys,
-                  this.hostOwnedUnrecorded,
-               ]) {
-                  for (const key of keys) {
-                     if (key.startsWith(prefix)) keys.delete(key);
-                  }
-               }
                for (const key of this.lastBoundVersionManifests.keys()) {
                   if (key.startsWith(prefix)) {
                      this.lastBoundVersionManifests.delete(key);
@@ -4169,12 +4146,13 @@ export class Environment {
          ? last.verdicts
          : undefined;
    }
-   /** Forget every version of `packageName`'s retained verdicts and re-check cooldown. */
+   /** Forget every version of `packageName`'s retained verdicts, re-check cooldown and carried re-check backoff. */
    private forgetInputState(packageName: string): void {
       for (const map of [
          this.lastVerdicts,
          this.queryRecheckAt,
          this.queryRecheckInterval,
+         this.refusedRecheckCarried,
       ]) {
          for (const key of [...map.keys()]) {
             if ((JSON.parse(key) as string[])[0] === packageName) {
@@ -6421,6 +6399,21 @@ export class Environment {
    }
 
    /**
+    * Forget that a host owns any version of `packageName`: the package went,
+    * so a version published again under one of its ids starts unmarked.
+    */
+   private forgetPackageHostMarks(packageName: string): void {
+      for (const keys of [
+         this.hostOwnedVersionKeys,
+         this.hostOwnedUnrecorded,
+      ]) {
+         for (const key of keys) {
+            if (key.startsWith(`${packageName}@`)) keys.delete(key);
+         }
+      }
+   }
+
+   /**
     * Mark a loaded version host-owned, in memory and on its registry row
     * (which a version being published does not have yet: its publish's
     * commit records the mark, see VersionHost.hostMarked). A row that cannot
@@ -6487,6 +6480,80 @@ export class Environment {
             mz.markServingLive();
          });
       await this.trackPackageLoad(packageName, markOwned, { versionId });
+   }
+
+   /**
+    * Every build manifest a registered copy of a package here binds when it
+    * loads, loaded now or not: each registered version's `manifestPath`
+    * (archived ones flagged), and each unversioned package's
+    * `manifestLocation`, read from its publisher.json (what its next load
+    * binds) and from its loaded copy (what it binds now). A publisher.json
+    * that cannot be read is reported `unreadable`; one that does not parse
+    * binds nothing on a load, so only its loaded copy's counts. A caller's
+    * drop refuses a table any of these names (Reclaimer.dropRecordedTable).
+    */
+   public async registeredManifests(): Promise<RegisteredManifest[]> {
+      const out: RegisteredManifest[] = [];
+      const versions = (await this.versionService?.registeredVersions()) ?? [];
+      const versioned = new Set(versions.map((v) => v.packageName));
+      for (const v of versions) {
+         if (!v.manifestPath) continue;
+         out.push({
+            packageName: v.packageName,
+            versionId: v.versionId,
+            manifestLocation: v.manifestPath,
+            archived: v.archived,
+            loaded: this.peekVersion(v.packageName, v.versionId) !== undefined,
+         });
+      }
+      const names = new Set([
+         ...this.lifecycle.registeredNames(),
+         ...this.packages.keys(),
+      ]);
+      for (const packageName of names) {
+         if (versioned.has(packageName)) continue;
+         const resident = this.packages.get(packageName);
+         const locations = new Set<string>();
+         const bound = resident?.getManifestLocation();
+         if (bound) locations.add(bound);
+         let unreadable: string | undefined;
+         try {
+            const read = await readPackageManifest(
+               safeJoinUnderRoot(this.environmentPath, packageName),
+            );
+            const location =
+               "manifest" in read ? read.manifest.manifestLocation : undefined;
+            if (typeof location === "string" && location !== "") {
+               locations.add(location);
+            }
+         } catch (error) {
+            // A package with no folder (an unload under way) binds nothing.
+            if ((error as { code?: unknown } | null)?.code !== "ENOENT") {
+               unreadable = `its publisher.json could not be read (${
+                  error instanceof Error ? error.message : String(error)
+               })`;
+            }
+         }
+         const slot = {
+            packageName,
+            archived: false,
+            loaded: resident !== undefined,
+         };
+         for (const manifestLocation of locations) {
+            out.push({ ...slot, manifestLocation });
+         }
+         if (unreadable) {
+            out.push({ ...slot, manifestLocation: "", unreadable });
+         }
+      }
+      return out;
+   }
+
+   /** A registered manifest's entries, as its bytes read now (see registeredManifests). */
+   public readRegisteredManifest(
+      manifestLocation: string,
+   ): Promise<FetchedManifest> {
+      return this.fetchManifestOnce(manifestLocation);
    }
 
    /**
@@ -9766,9 +9833,13 @@ export class Environment {
                // A version published again under one of these ids starts with
                // no binding record applied, as after a version's own delete.
                this.forgetPackageBindingRecords(packageName);
-               // As a version delete does: its versions' retained verdicts
-               // and query re-check cooldowns go too.
+               // As a version delete does: its versions' retained verdicts,
+               // query re-check cooldowns, carried re-check backoff and host
+               // marks go too, so a version published again under one of
+               // these ids binds this server's run store and starts its
+               // backoff afresh.
                this.forgetInputState(packageName);
+               this.forgetPackageHostMarks(packageName);
                // Its rows went with removeRecords (or before this was called).
                // Until this read lands, /status still lists the versions, as
                // not loaded: the window between a row's write and its read
