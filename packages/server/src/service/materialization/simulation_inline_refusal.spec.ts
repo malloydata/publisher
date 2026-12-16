@@ -171,8 +171,10 @@ describe("predictInlineRefusal", () => {
       );
       // The same kind as a repeated key, with the key-type message.
       expect(refused?.code).toBe("inlined_join_not_unique");
-      expect(refused?.message).toMatch(/HUGEINT/);
+      // The detected types, not the unread probe's message.
+      expect(refused?.message).toMatch(/is a HUGEINT compared to a UHUGEINT/);
       expect(c.statements.every((s) => !/COUNT/.test(s))).toBe(true);
+      expect(c.statements.some((s) => s.startsWith("DESCRIBE"))).toBe(true);
    });
 
    it("issues no read once its budget has run out, though an earlier read answers late", async () => {
