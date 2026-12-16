@@ -115,6 +115,19 @@ async function openConnections(args: {
    return { connections, connectionFailures, digests };
 }
 
+/** The connections `args.tables` read on that are a package's extract-bound view. */
+async function extractBoundConnections(args: {
+   tables: readonly UpstreamTable[];
+   extractBound?: (connectionName: string) => Promise<boolean>;
+}): Promise<Set<string>> {
+   const bound = new Set<string>();
+   if (!args.extractBound) return bound;
+   for (const name of new Set(args.tables.map((t) => t.connectionName))) {
+      if (await args.extractBound(name).catch(() => false)) bound.add(name);
+   }
+   return bound;
+}
+
 /**
  * The reading of each of `tables`, by `upstreamTableKey`. `refresh` reads
  * every table from its catalog again (an explicit reload or publish);
@@ -177,14 +190,7 @@ export async function readUpstreamSchemas(args: {
    const out: Record<string, UpstreamSchemaReading> = {};
    const { connections, connectionFailures, digests } =
       await openConnections(args);
-   const extractBound = new Set<string>();
-   if (args.extractBound) {
-      for (const name of new Set(args.tables.map((t) => t.connectionName))) {
-         if (await args.extractBound(name).catch(() => false)) {
-            extractBound.add(name);
-         }
-      }
-   }
+   const extractBound = await extractBoundConnections(args);
    const toRead: { key: string; table: UpstreamTable; cached: string }[] = [];
    for (const table of args.tables) {
       const key = upstreamTableKey(table);
