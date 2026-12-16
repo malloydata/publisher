@@ -1222,7 +1222,11 @@ async function loadAppendBase(
             `Cannot validate the submitted source: the model ` +
                `"${modelName}" does not compile, so there is nothing ` +
                `to check the submitted source against. Problems: ` +
-               error.problems.map((p) => p.message).join("; "),
+               // A DuckDB INTERNAL or FATAL error's text is fixed words here
+               // too, as in every scope's diagnostics (#2379).
+               error.problems
+                  .map((p) => withheldFatalText(p.message) ?? p.message)
+                  .join("; "),
          );
       }
       if (error instanceof ModelCompilationError) {

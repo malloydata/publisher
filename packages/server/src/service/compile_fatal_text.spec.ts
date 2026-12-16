@@ -82,6 +82,33 @@ describe("a compile diagnostic for a DuckDB error", () => {
       );
    });
 
+   it("append: withholds it in the refusal for a base model that does not compile", async () => {
+      // The saved model's own schema read hits the fatal error, so append
+      // refuses with the base model's problems.
+      await fs.writeFile(
+         path.join(rootDir, "env", "pkg", "m.malloy"),
+         `source: base is duckdb.sql("select 1 as id, 2 as fatal_marker")`,
+      );
+      const refusal = await env
+         .compileSource(
+            "pkg",
+            "m.malloy",
+            "query: q is base -> { select: id }",
+            false,
+            undefined,
+            "append",
+         )
+         .then(
+            () => undefined,
+            (e: unknown) => e as Error,
+         );
+      expect(refusal).toBeInstanceOf(Error);
+      expect(refusal?.message).not.toContain(VALUE);
+      expect(refusal?.message).toContain(
+         "Problems: Invalid SQL, INTERNAL Error: ",
+      );
+   });
+
    it("keeps a Catalog Error's text", async () => {
       expect(await messages("catalog_marker")).toContainEqual(
          'Invalid SQL, Catalog Error: Table with name "ordrs" does not exist!',
