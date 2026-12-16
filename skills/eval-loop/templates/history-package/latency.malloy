@@ -471,22 +471,6 @@ source: domain_results is domain_result extend {
   }
 }
 
-#(doc) Each table a replayed package had built, one row per table (record.py's `build`): what it cost to build, where it is stored and whether it serves. A number the server did not report is null; a build with no time is `unknown` (reference/latency-data.md).
-source: builds is build extend {
-  primary_key: build_id
-  measure:
-    build_count is count()
-    total_build_ms is build_ms.sum()
-    unreported_build_ms is count() { where: build_ms is null }
-  #(doc) One replay's tables, filtered by run_id.
-  view: by_run is {
-    select: build_id, recorded_from, `source`, kind, grain, physical_table, table_id, storage_destination,
-      ended_at, build_ms, `rows`, scanned_bytes, stored_bytes, status, error, refresh, serving_state, data_as_of
-    order_by: `source`, physical_table
-    limit: 2000
-  }
-}
-
 #(doc) The queries each built table answered in its replay: a query whose answering table id is the table's, or starts with the table's id without its kind prefix.
 source: table_answers is build extend {
   join_many: t is timing on t.run_id = run_id
@@ -535,18 +519,6 @@ source: host_build_units is host_build_unit extend {
   view: by_build is {
     select: unit_kind, name, outcome, reason, message, settled, build_id, run_id
     order_by: settled desc, unit_kind, name
-    limit: 2000
-  }
-}
-
-#(doc) How large each source, or one of its tables, was each time it was measured (record.py's `source_size`). `grain` is `all` for every row.
-source: source_sizes is source_size extend {
-  primary_key: `key`
-  #(doc) Every measurement, the newest first; filter by `source`.
-  view: by_source is {
-    select: `source`, kind, grain, measured_at, `rows`, `bytes`, method, error, run_id, simulation_id,
-      counted_at, as_of
-    order_by: measured_at desc, `source`
     limit: 2000
   }
 }

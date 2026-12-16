@@ -100,11 +100,6 @@ source: set_meta_now is set_meta -> {
   primary_key: `key`
 }
 
-#(doc) How often people asked each stored question, from one read of the logs (sample_id): asks, users, and when they were first and last seen.
-source: case_asks is case_ask extend {
-  primary_key: `key`
-}
-
 #(doc) Each target's newest set version: the set the latest run measured.
 source: set_newest is set_version -> {
   group_by: target, set_sha, `at`
@@ -112,16 +107,6 @@ source: set_newest is set_version -> {
 } -> {
   where: newest = 1
   select: target, set_sha
-}
-
-#(doc) Every question of each set version (set_sha): its split and state, and the case and golden it read (by hash). Hashes, never a golden.
-source: set_members is set_member extend {
-  primary_key: `key`
-  view: by_question is {
-    select: set_sha, qid, split, state, case_sha, golden_sha
-    order_by: qid
-    limit: 5000
-  }
 }
 
 #(doc) The set audit R begin ran before each quality run (set_audit.py): the tier and group sizes, its label, its gaps with their fixes, and the reason a person gave to run anyway. Splits and pattern names, never a golden.

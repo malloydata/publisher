@@ -1,33 +1,9 @@
-// The stored tables read as they are: the boxes' values (eval-loop/reference/boxes.md), one source per table, each
-// row naming the ids it came from; a measurement's voids; a candidate's target questions; one answer's transcript;
-// and each target's prices. Real Malloy over record.malloy, the same local and hosted.
+// The boxes' values that a view or another source still reads here (eval-loop/reference/boxes.md), one answer's
+// transcript, and each target's prices. Every stored table is read as stored under `stored_<table>`
+// (history.malloy), so a table has no second source here that only renames it. Real Malloy over record.malloy,
+// the same local and hosted.
 import "record.malloy"
 import "replays.malloy"
-
-#(doc) Each measurement voided with `R void --run`: who voided it, when and why. The measurement's own rows stay; every number leaves it out.
-source: measurement_voids is measurement_void extend {
-  primary_key: run_id
-}
-
-#(doc) Each golden's hash as a workflow run pinned it when its improve-quality step began (pin 1), and each pin a rename the model made moved since (a higher pin). A hash, never a golden. R begin --resume reads them back.
-source: golden_pins is golden_pin extend {
-  primary_key: `key`
-}
-
-#(doc) Each run judged or answered again as a copy (R repair, R candidate --reopen): the run it replaces, the copy every comparison reads from then on, why, and for which questions. R begin --resume reads them back.
-source: run_copies is run_copy extend {
-  primary_key: `key`
-}
-
-#(doc) What a run paid for that no run folder holds: the judge check, the golden agent's routes on an edit, and each agent call of eval.py optimize. One row a payment. R begin --resume adds them up again.
-source: spends is spend extend {
-  primary_key: `key`
-}
-
-#(doc) The questions each candidate aimed at (R candidate --targets).
-source: candidate_targets is candidate_target extend {
-  primary_key: `key`
-}
 
 #(doc) One answer's transcript, as the answerer saw it (message_rows.py): each block in order, a long one in pieces (`part` of `parts`) to join in order.
 source: messages is message extend {
@@ -41,16 +17,6 @@ source: messages is message extend {
   }
 }
 
-#(doc) Each workload a box measured: its questions or queries, by set version. No app page reads it yet.
-source: workloads is workload extend {
-  primary_key: `key`
-}
-
-#(doc) Each item of a workload, with its split and whether it is a working item (not held out).
-source: workload_items is workload_item extend {
-  primary_key: `key`
-}
-
 #(doc) Each subject a box measured: the served model, by content hash, and how it was searched.
 source: subjects is subject extend {
   primary_key: subject_id
@@ -60,11 +26,6 @@ source: subjects is subject extend {
 source: subject_fields is subject_field extend {
   primary_key: `key`
   join_one: subjects on subject_id = subjects.subject_id
-}
-
-#(doc) Each item a Measurement read: an answer's facts (measure_answer.item_summary) or a replayed query's (measure_replay.item_summary).
-source: measurement_items is measurement_item extend {
-  primary_key: `key`
 }
 
 #(doc) Each Scorecard: the verdicts one instrument made of one Measurement, with its totals.
@@ -84,16 +45,6 @@ source: agreement_items is agreement_item extend {
 
 #(doc) How each Scorecard's verdicts were made (boxes/values.Scorer): the judge, the routes credited, the simulation's method, and every setting as JSON.
 source: scorers is scorer extend {
-  primary_key: `key`
-}
-
-#(doc) Each Comparison of two Scorecards: what moved, item by item, and each side's totals.
-source: comparisons is comparison extend {
-  primary_key: comparison_id
-}
-
-#(doc) Each item of a Comparison: its reading on both sides and how it moved.
-source: comparison_items is comparison_item extend {
   primary_key: `key`
 }
 

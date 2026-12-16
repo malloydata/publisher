@@ -49,13 +49,13 @@ source that wants one row per question picks its newest.
 No view the app runs carries a dollar figure. Which file defines each source
 the app reads (workflows/build-history-app.md lists the views it runs):
 
-  set.malloy        the set's stored rows: goldens, golden_reviews, set_meta (as set_meta_now), case_asks,
-                    set_members, set_audits, golden_history, set_events
+  set.malloy        the set's stored rows: goldens, golden_reviews, set_meta (as set_meta_now), set_audits,
+                    golden_history, set_events
   questions.malloy  questions, set_versions, set_noise, set_measured, recently_asked, log_samples, judge_checks
   runs.malloy       kind_status, run_facts, workflows, timeline, names
   targets.malloy    targets (picker, listed_targets, next_quality, next_latency, publish_queue), attention
-  boxes.malloy      the boxes' tables read as they are, measurement_voids, golden_pins, run_copies, spends,
-                    candidate_targets, messages, prices
+  boxes.malloy      the boxes' tables a view still reads here, messages, prices (a stored table as stored is
+                    stored_<table>, below)
   steps.malloy, measurements.malloy, measured.malloy, candidates.malloy, checks.malloy, answers.malloy,
   replays.malloy, changes.malloy, evidence.malloy, latency.malloy, search.malloy
                     steps, measurements, checks, answers, replays, candidates and their evidence, the quality

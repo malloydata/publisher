@@ -33,12 +33,12 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import history_freeze as hf  # noqa: E402
 
-# What the model measures at the start of the rebuild (2026-12-16, main df3a7e809). A count may go down, never
-# up: lower the number here in the change that lowers it.
+# What the model measures today. It started the rebuild at 341 sources (2026-12-16, main df3a7e809). A count
+# may go down, never up: lower the number here in the change that lowers it.
 BUDGET = {
     "stored_tables": 63,
     "stored_columns": 1055,
-    "sources": 341,
+    "sources": 325,                   # 341 less the 16 sources that only renamed a table and had no reader
     "joins": 282,
     "deepest_base_chain": 8,          # sources under latency_history, down its base chain
     "deepest_chain_with_joins": 22,   # sources under quality_tries, counting joined sources
@@ -47,8 +47,8 @@ BUDGET = {
 }
 # The same for the compiled definition of history.malloy. Written out as JSON it is counted without the
 # package folder's own path, which every source location repeats: that part moves with where the test runs.
-# Measured: 1,088.6 MB as JSON, 5.10 MB of distinct objects in memory, 340 names.
-COMPILED_BUDGET = {"json_bytes_less_folder": 1_090_000_000, "memory_bytes_less_folder": 5_110_000, "entries": 340}
+# Measured: 1,088.4 MB as JSON, 5.04 MB of distinct objects in memory, 324 names.
+COMPILED_BUDGET = {"json_bytes_less_folder": 1_088_500_000, "memory_bytes_less_folder": 5_050_000, "entries": 324}
 
 
 class AppQueries(unittest.TestCase):
