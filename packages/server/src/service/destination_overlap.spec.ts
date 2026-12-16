@@ -339,10 +339,12 @@ describe("refuseListedDestinationSchema", () => {
       }
    });
 
-   it("lets a destination that builds into main on a managed connection's catalog through, and names it for the warning (0.25.1)", () => {
+   it("refuses a destination that builds into main on a managed connection's catalog, and never counts main as an extract schema (0.26.0)", () => {
       const managedView = { ...lake("view", catalog), managed: true };
       for (const schema of [undefined, "", "main", "MAIN"]) {
-         refuseListedDestinationSchema([managedView], [builds(schema)]);
+         expect(() =>
+            refuseListedDestinationSchema([managedView], [builds(schema)]),
+         ).toThrow(/sets ducklakeConnection\.destinationSchema/);
          expect([
             schema,
             destinationsInManagedMain([managedView], [builds(schema)]),
