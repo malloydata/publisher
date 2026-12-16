@@ -156,7 +156,7 @@ const Q = {
   allCheckSplits: `run: check_splits -> by_check_split + { where: target = ${S.lit(TARGET)}; limit: 20000 }`,
   // Which queries a stored table answered in each replay: a timed call that names the table that answered it. A
   // warm-up call is not counted: it is not one of the times the replay reports.
-  tabled: `run: timing_calls -> { where: target = ${S.lit(TARGET)}; group_by: run_id, query_id; aggregate: tabled is count() { where: table_id is not null and table_id != '' and (role is null or role != 'warmup') }; limit: 100000 }`,
+  tabled: `run: timing_calls -> { where: target = ${S.lit(TARGET)}; group_by: run_id, query_id; aggregate: tabled is count() { where: table_id is not null and table_id != '' and (role is null or role != 'warmup') }; order_by: run_id, query_id; limit: 100000 }`,
   // Each replayed query's time and tags: a tag names the dashboard's tiles when the workload marked them.
   timingTags: `run: timings -> { where: target = ${S.lit(TARGET)}; select: run_id, query_id, median_ms, tags; limit: 100000 }`,
   // Before and after, defined once (history.malloy): the first and latest full measurement of the model people use,

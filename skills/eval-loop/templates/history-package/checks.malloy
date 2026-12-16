@@ -111,7 +111,7 @@ source: quality_points is check_try_split extend {
   #(doc) Every point, oldest first.
   view: trend is {
     select: workflow_run_id, check_n, split, `at`, role, candidate_id, passed, scored, questions, rate, low, high
-    order_by: `at`
+    order_by: `at`, workflow_run_id, check_n, split
     limit: 5000
   }
 }

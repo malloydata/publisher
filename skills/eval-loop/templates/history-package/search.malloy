@@ -276,7 +276,7 @@ source: search_items is verdict extend {
   view: of_change is {
     where: not is_base and working
     select: `key`, qid, status, found, lacks, searches, first_hits, causes, run_id, candidate_id
-    order_by: found, status, qid
+    order_by: found, status, qid, `key`
     limit: 5000
   }
   #(doc) Each question at every search check, for one question's history (filter by qid).
@@ -440,7 +440,7 @@ source: try_fields is try_field extend {
     where: delivery != 'first_search'
     group_by: `source`, field, delivery
     aggregate: tries is count()
-    order_by: tries desc
+    order_by: tries desc, `source`, field, delivery
     limit: 5000
   }
 }
@@ -496,7 +496,7 @@ source: question_routes is route extend {
   view: attested is {
     where: attested_by = 'judges'
     group_by: qid, content_hash, `source`, fields_json, origin_from
-    order_by: content_hash, qid
+    order_by: content_hash, qid, `source`, fields_json, origin_from
     limit: 5000
   }
   view: by_origin is {

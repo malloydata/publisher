@@ -589,6 +589,7 @@ source: search_answers is search_items extend {
       right_every is count() { where: answers_right = 'every' }
       right_some is count() { where: answers_right = 'some' }
       right_none is count() { where: answers_right = 'none' }
+    order_by: run_id, status, lacks
     limit: 5000
   }
 }

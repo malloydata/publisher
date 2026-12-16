@@ -479,8 +479,8 @@ source: timeline is timeline_rows extend {
   view: by_time is {
     select: `at`, ended_at, what, seq, label, detail, p50_ms, p95_ms, queries, failed, status, status_label,
       reason, opens, opens_id, unnamed, check_n, side, part, parts, try_passed, try_questions,
-      measurement_label
-    order_by: `at`, seq
+      measurement_label, row_id
+    order_by: `at`, seq, what, row_id
     limit: 2000
   }
 }
@@ -517,6 +517,7 @@ source: names is name_rows extend {
   dimension: name_key is concat(what, '|', target, '|', id)
   view: every is {
     select: what, id, label, workflow_run_id, kind, `at`, target
+    order_by: what, target, id
     limit: 50000
   }
 }

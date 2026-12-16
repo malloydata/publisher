@@ -218,7 +218,7 @@ source: set_events is set_event_rows extend {
   dimension: event_key is concat(target, '|', on_day::string, '|', workflow_run_id ?? '', '|', what, '|', `source` ?? '')
   view: by_day is {
     select: on_day, workflow_run_id, what, `source`, n
-    order_by: on_day desc, what
+    order_by: on_day desc, what, workflow_run_id, `source`
     limit: 2000
   }
 }

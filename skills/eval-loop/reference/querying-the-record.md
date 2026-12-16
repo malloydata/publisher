@@ -145,6 +145,7 @@ got its fields: `first_search`, `later_search`, `listing`, `never`,
           where: check_run = '<run>' and working
           group_by: search_outcome, source_rank
           aggregate: tries is count()
+          order_by: search_outcome, source_rank
         }
 
 12. Where a search check and the answer run it replayed disagree:
