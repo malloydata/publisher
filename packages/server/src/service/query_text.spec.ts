@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { derivationTerminals } from "./caller_joins";
 import {
    extractRunQueryCall,
@@ -379,10 +379,44 @@ describe("service/query_text", () => {
          }
       });
 
-      it("blanks `//` and block comments, including an unterminated one", () => {
+      it("blanks `//` and block comments, and reads an unterminated one as code, as the lexer does", () => {
          expect(strip("a // x\nb")).toBe("a     \nb");
          expect(strip("a /* x */ b")).toBe("a         b");
-         expect(strip("a /* x")).toBe("a     ");
+         // No closing `*/`: Malloy's lexer reads `/`, `*`, then `x` as code.
+         expect(strip("a /* x")).toBe("a /* x");
+         // A later block comment still closes and is still blanked.
+         expect(strip("a /* x /* y */ z")).toBe("a              z");
+         // A string after the unterminated opener is still a string.
+         expect(strip("a /* 'x'")).toBe("a /* ' '");
+      });
+
+      it("reads many unterminated block comment openers in one pass", () => {
+         // Each opener after the first that finds no closer does not search
+         // again. Counted, not timed: the characters every search for a
+         // closer reads stay linear in the text, where searching again from
+         // each opener reads a quadratic number.
+         const scanned = (openers: number): number => {
+            const text = "/* x ".repeat(openers);
+            const indexOf = String.prototype.indexOf;
+            let read = 0;
+            const spy = spyOn(String.prototype, "indexOf").mockImplementation(
+               function (this: string, search: string, from?: number) {
+                  if (search === "*/" && this === text) {
+                     read += text.length - (from ?? 0);
+                  }
+                  return indexOf.call(this, search, from);
+               },
+            );
+            try {
+               expect(strip(text)).toBe(text);
+            } finally {
+               spy.mockRestore();
+            }
+            return read;
+         };
+         for (const openers of [1_000, 10_000]) {
+            expect(scanned(openers)).toBeLessThanOrEqual(5 * openers);
+         }
       });
 
       it("blanks a string-literal body but keeps both delimiters", () => {
@@ -978,6 +1012,24 @@ describe("service/query_text", () => {
          expect(collectIdentifierNames("run: `\\locked`").has("locked")).toBe(
             true,
          );
+      });
+
+      it("reads a name after an unterminated block comment opener", () => {
+         for (const text of [
+            "run: x -> { select: * } /* locked",
+            "run: x -> { select: * } /*locked",
+            "run: x -> { select: * }\n/* locked -> { select: * }",
+            "run: x -> { select: * } /* `locked`",
+            "run: x -> { select: * } /* 'a' locked",
+         ]) {
+            expect(collectIdentifierNames(text).has("locked")).toBe(true);
+         }
+         // Closed, it is a comment.
+         expect(
+            collectIdentifierNames("run: x -> { select: * } /* locked */").has(
+               "locked",
+            ),
+         ).toBe(false);
       });
    });
 

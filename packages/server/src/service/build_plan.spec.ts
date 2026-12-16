@@ -604,8 +604,9 @@ describe("resolveFreshness", () => {
       expect(resolveFreshness(source, null)).toBeNull();
    });
 
-   it("falls back to model-file then package per field (most-specific-wins)", () => {
-      // freshness.window from source, freshness.fallback from model-file.
+   it("falls back to the package per field, never the model file (freshness v1)", () => {
+      // freshness.window from the source, freshness.fallback from the
+      // package: the model file's ## freshness is no longer a layer.
       const source = fakeSource({
          name: "s",
          sourceEntityId: "bid",
@@ -618,7 +619,7 @@ describe("resolveFreshness", () => {
       };
       expect(resolveFreshness(source, pkg)).toEqual({
          window: "1h",
-         fallback: "stale_ok",
+         fallback: "live",
       });
    });
 
@@ -637,41 +638,17 @@ describe("resolveFreshness", () => {
       expect(resolveFreshness(source, null)).toEqual({ window: "1h" });
    });
 
-   it("reads the model-file `materialization` envelope", () => {
-      const source = fakeSource({
-         name: "s",
-         sourceEntityId: "bid",
-         modelMaterialization: { freshness: { freshness: { window: "12h" } } },
-      });
-      expect(resolveFreshness(source, null)).toEqual({ window: "12h" });
-   });
-
-   it("prefers the envelope over the deprecated bare model-file form", () => {
+   it("reads neither model-file form (freshness v1)", () => {
       const source = fakeSource({
          name: "s",
          sourceEntityId: "bid",
          modelFreshnessSchedule: { freshness: { window: "48h" } },
          modelMaterialization: { freshness: { freshness: { window: "12h" } } },
       });
-      expect(resolveFreshness(source, null)).toEqual({ window: "12h" });
+      expect(resolveFreshness(source, null)).toBeNull();
    });
 
-   it("still reads a bare model-file knob the envelope does not declare", () => {
-      // A package published before the envelope existed keeps resolving, and the
-      // envelope does not hide the knobs it says nothing about.
-      const source = fakeSource({
-         name: "s",
-         sourceEntityId: "bid",
-         modelFreshnessSchedule: { freshness: { fallback: "stale_ok" } },
-         modelMaterialization: { freshness: { freshness: { window: "12h" } } },
-      });
-      expect(resolveFreshness(source, null)).toEqual({
-         window: "12h",
-         fallback: "stale_ok",
-      });
-   });
-
-   it("reads a rollup's own declaration in place of its generated source's tag, over the model and package", () => {
+   it("reads a rollup's own declaration in place of its generated source's tag, over the package only", () => {
       // The generated `#@ persist` line of a rollup declares none of its own.
       const source = fakeSource({
          name: "s",
@@ -682,13 +659,9 @@ describe("resolveFreshness", () => {
       const pkg = { schedule: null, freshness: { window: "24h" } };
       expect(resolveFreshness(source, pkg, { window: "2h" })).toEqual({
          window: "2h",
-         fallback: "stale_ok",
       });
-      // A rollup that declares nothing takes the model's and package's.
-      expect(resolveFreshness(source, pkg, {})).toEqual({
-         window: "24h",
-         fallback: "stale_ok",
-      });
+      // A rollup that declares nothing takes the package's.
+      expect(resolveFreshness(source, pkg, {})).toEqual({ window: "24h" });
    });
 });
 

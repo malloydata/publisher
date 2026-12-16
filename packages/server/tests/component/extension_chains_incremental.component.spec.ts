@@ -30,7 +30,6 @@ import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { MaterializationController } from "../../src/controller/materialization.controller";
-import { BadRequestError } from "../../src/errors";
 import { unrecordedAudit } from "../../src/service/access_record";
 import { Environment } from "../../src/service/environment";
 import { parsePackageName } from "../../src/service/identity";
@@ -1378,19 +1377,13 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
          expect((await f.stored(ext(7))).total).toBe(sumOf(rows));
       });
 
-      it("still refuses an echoed ledger entry for a table the run does not instruct", async () => {
-         const controller = new MaterializationController(f.service);
+      it("drops an echoed ledger entry for a table the run does not instruct, and builds", async () => {
+         // Since 0.26.0 a stale entry is dropped with a warning, never a 400.
          const request = body(["ext_rr"], [parentReference()]);
          request.buildInstructions.ledger.push(newestLedger(host("ev"))!);
-         const err = await controller
-            .createMaterialization(
-               ENV,
-               PKG,
-               JSON.parse(JSON.stringify(request)) as Record<string, unknown>,
-            )
-            .catch((e: unknown) => e);
-         expect(err).toBeInstanceOf(BadRequestError);
-         expect(String((err as Error).message)).toContain(host("ev"));
+         const run = await f.buildOverHttp(request);
+         expect(run.status).toBe("MANIFEST_FILE_READY");
+         expect(entryNamed(run, "ext_rr")).toBeDefined();
       });
    });
 }

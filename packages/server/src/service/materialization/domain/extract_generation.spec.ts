@@ -614,7 +614,7 @@ describe("the top-level generation, and extract.generation its deprecated alias"
       ]) {
          const { extracts, problems, generationAliases } = check(i);
          expect(problems).toEqual([]);
-         expect(generationAliases).toBe(0);
+         expect(generationAliases).toEqual([]);
          expect(extracts.map((e) => [e.generation, e.mode])).toEqual([
             [1, "full"],
          ]);
@@ -627,7 +627,7 @@ describe("the top-level generation, and extract.generation its deprecated alias"
    it("reads extract.generation alone as the alias, and counts it", () => {
       const { extracts, problems, generationAliases } = check(instruction());
       expect(problems).toEqual([]);
-      expect(generationAliases).toBe(1);
+      expect(generationAliases).toEqual([ADDRESS]);
       expect(extracts[0].instruction.generation).toBe(1);
    });
 

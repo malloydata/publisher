@@ -846,11 +846,13 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
-      // An extract past its freshness bound: EXTRACT_EXPIRED is retired.
+      // An extract past its freshness bound: EXTRACT_EXPIRED is retired, and
+      // its `extract` object (since 0.26.0) tells it from a stored table's.
       "SourceRefusedError load-table-expired",
       () =>
-         new SourceRefusedError(
+         errors.extractExpired(
             "credible.orders",
+            { queryName: "orders_extract", modelPath: "sales.malloy" },
             tableExpiredFinding(
                "credible.orders",
                { environment: "prod", package: "sales" },
@@ -859,17 +861,16 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
-      // The same, with its 0.24.x reason kept on detail.legacyReason.
-      "SourceRefusedError load-table-expired, an extract's",
+      // A stored table past its bound, with a refusing fallback: no extract.
+      "SourceRefusedError load-table-expired stored table",
       () =>
          new SourceRefusedError(
-            "credible.orders",
+            "orders",
             tableExpiredFinding(
-               "credible.orders",
+               "orders",
                { environment: "prod", package: "sales" },
                new Date("2026-12-12T00:00:00.000Z"),
             ),
-            "EXTRACT_EXPIRED",
          ),
    ],
    [
@@ -1138,9 +1139,16 @@ describe("error mapping snapshot", () => {
 
    beforeAll(async () => {
       snapshot = {};
-      for (const [name, make] of CASES) {
-         expect(snapshot[name]).toBeUndefined();
-         snapshot[name] = await mapError(make);
+      // ADMISSION_REFUSED's Retry-After is jittered from 5 to 10 seconds
+      // (admissionRetryAfterSeconds); the golden records its floor.
+      const random = spyOn(Math, "random").mockReturnValue(0);
+      try {
+         for (const [name, make] of CASES) {
+            expect(snapshot[name]).toBeUndefined();
+            snapshot[name] = await mapError(make);
+         }
+      } finally {
+         random.mockRestore();
       }
       rendered = `${JSON.stringify(snapshot, null, 2)}\n`;
       if (process.env.UPDATE_GOLDEN === "1") {
