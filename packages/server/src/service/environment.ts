@@ -163,6 +163,7 @@ import {
    extractSchemasCurrent,
    refuseListedDestinationSchema,
 } from "./destination_overlap";
+import { refuseResolvedOverlap } from "./catalog_default_schema";
 import {
    BUILD_PLAN_REFRESH_WAIT_MS,
    type PackageMaterialization,
@@ -1077,6 +1078,13 @@ export class Environment {
                   nextMalloyConfig?.apiConnections ?? this.apiConnections,
                   nextDestinations ?? this.destinations,
                );
+               // The same refusals on the metadata schemas an unset one
+               // resolves to (a catalog read).
+               await refuseResolvedOverlap(
+                  nextMalloyConfig?.apiConnections ?? this.apiConnections,
+                  nextDestinations ?? this.destinations,
+                  this.environmentName,
+               );
                if (payload.readme !== undefined) {
                   await this.writeEnvironmentReadme(payload.readme);
                   this.metadata.readme = payload.readme;
@@ -1157,6 +1165,15 @@ export class Environment {
             malloyConfig,
             malloyConfig.apiConnections,
             storageDestinations,
+         );
+         // The constructor's overlap refusals compare the metadata schemas
+         // each side declares; these compare what an unset one resolves to,
+         // with a catalog read, so an implicit default fails the load as an
+         // explicit one does.
+         await refuseResolvedOverlap(
+            environment.listApiConnections(),
+            environment.listStorageDestinations(),
+            environmentName,
          );
       } catch (error) {
          // Nobody else holds the config: its connections' broker members

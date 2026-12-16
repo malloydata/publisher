@@ -8,6 +8,7 @@ import { logger } from "../logger";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { mergeConnectionUpdate } from "./connection_public_view";
 import { refuseListedDestinationSchema } from "./destination_overlap";
+import { refuseResolvedOverlap } from "./catalog_default_schema";
 import { connectionDialectOf } from "./dialects";
 import type { ConnectionAdmin } from "./environment_ports";
 import { parseEnvironmentName } from "./identity";
@@ -162,6 +163,11 @@ export class ConnectionService {
                nextMalloyConfig.apiConnections,
                environment.listStorageDestinations(),
             );
+            await refuseResolvedOverlap(
+               nextMalloyConfig.apiConnections,
+               environment.listStorageDestinations(),
+               parseEnvironmentName(environmentName),
+            );
             await this.environmentStore.addConnection(
                connection,
                dbEnvironment.id,
@@ -236,6 +242,11 @@ export class ConnectionService {
             refuseListedDestinationSchema(
                nextMalloyConfig.apiConnections,
                environment.listStorageDestinations(),
+            );
+            await refuseResolvedOverlap(
+               nextMalloyConfig.apiConnections,
+               environment.listStorageDestinations(),
+               parseEnvironmentName(environmentName),
             );
             await this.environmentStore.updateConnection(
                updatedConnection,

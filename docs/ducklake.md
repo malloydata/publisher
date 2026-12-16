@@ -589,7 +589,13 @@ there); a load may not, so loads, and the tables a load will later merge into, g
 connection must set `destinationSchema` to a schema other than `main`, since every managed connection reads
 `main`, and a build without one writes there, where its tables (extracts and stored tables) would not be protected
 from other packages' model text. So the environment's load fails, and a destination or connection update that
-would make that pair answers 400, naming both (0.25.1 warned `destination-builds-into-main` instead). No build creates the schema: the catalog's owner does, and a build into a destination whose
+would make that pair answers 400, naming both (0.25.1 warned `destination-builds-into-main` instead). One
+catalog is the same catalog database and the same metadata schema; a side that leaves `metadataSchema` unset
+is compared by the schema its catalog role resolves it to (its default schema), which Publisher reads once,
+at load and on each such update, in the session broker's metadata lane (from 0.26.0; earlier releases
+compared the declared names, so an unset one never matched a named one). A read that does not answer, the
+broker turning it away included, leaves that pair unchecked, logged, until the next load or update; it never
+fails the load. No build creates the schema: the catalog's owner does, and a build into a destination whose
 `destinationSchema` the catalog lacks is refused with a message naming both.
 
 Publisher builds the schema a storage destination builds into (`destinationSchema`, or `main` when it

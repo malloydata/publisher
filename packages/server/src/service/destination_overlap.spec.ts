@@ -10,8 +10,11 @@ import {
    extractSchemasCurrent,
    destinationsInManagedMain,
    refuseListedDestinationSchema,
+   refuseResolvedDestinationSchema,
    withExtractSchemas,
 } from "./destination_overlap";
+import { isBrokerRefusedSchemaRead } from "./catalog_default_schema";
+import { SessionBroker } from "./sessions/broker";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -447,5 +450,190 @@ describe("withExtractSchemas", () => {
       })[];
       expect(held.extractSchemas).toBeUndefined();
       expect([...managedReadSchemas(held)]).toEqual(["main"]);
+   });
+});
+
+describe("an implicit metadataSchema, resolved to its catalog role's default (0.26.0)", () => {
+   /** A managed connection on catalog database `cat` that leaves metadataSchema unset. */
+   const managedImplicit = {
+      ...lake("models", { host: "pg", databaseName: "cat" }),
+      managed: true,
+   } as ApiConnection;
+   /** A destination on the same database naming `metadataSchema`, building into `schema` (main when unset). */
+   const destinationOn = (metadataSchema: string, schema?: string) => {
+      const d = lake("dest", {
+         host: "pg",
+         databaseName: "cat",
+         metadataSchema,
+      });
+      return (
+         schema
+            ? {
+                 ...d,
+                 ducklakeConnection: {
+                    ...d.ducklakeConnection,
+                    destinationSchema: schema,
+                 },
+              }
+            : d
+      ) as ApiConnection;
+   };
+   const readsAs = (schema: string) => {
+      const reads: string[] = [];
+      return {
+         reads,
+         read: async (c: ApiConnection) => {
+            reads.push(c.name ?? "");
+            return schema;
+         },
+      };
+   };
+
+   it("passes the declared check: the declared names differ", () => {
+      expect(() =>
+         refuseListedDestinationSchema(
+            [managedImplicit],
+            [destinationOn("lake")],
+         ),
+      ).not.toThrow();
+   });
+
+   it("refuses a destination building into main when the managed connection's default is the destination's metadata schema, as an explicit one is, with one read", async () => {
+      const r = readsAs("lake");
+      await expect(
+         refuseResolvedDestinationSchema(
+            [managedImplicit],
+            [destinationOn("lake")],
+            r.read,
+         ),
+      ).rejects.toThrow(
+         /Storage destination "dest" builds into main, the schema managed connection "models" reads/,
+      );
+      await expect(
+         refuseResolvedDestinationSchema(
+            [managedImplicit],
+            [destinationOn("lake")],
+            r.read,
+         ),
+      ).rejects.toThrow(BadRequestError);
+      expect(r.reads).toEqual(["models", "models"]);
+   });
+
+   it("refuses the other way round: a destination with none, whose role's default is the managed connection's", async () => {
+      const managedExplicit = {
+         ...lake("models", {
+            host: "pg",
+            databaseName: "cat",
+            metadataSchema: "lake",
+         }),
+         managed: true,
+      } as ApiConnection;
+      const r = readsAs("lake");
+      await expect(
+         refuseResolvedDestinationSchema(
+            [managedExplicit],
+            [lake("dest", { host: "pg", databaseName: "cat" })],
+            r.read,
+         ),
+      ).rejects.toThrow(/builds into main/);
+      expect(r.reads).toEqual(["dest"]);
+   });
+
+   it("passes when the default resolves to another schema, or the destination builds into a schema of its own", async () => {
+      expect(
+         await refuseResolvedDestinationSchema(
+            [managedImplicit],
+            [destinationOn("lake")],
+            readsAs("public").read,
+         ),
+      ).toEqual([]);
+      expect(
+         await refuseResolvedDestinationSchema(
+            [managedImplicit],
+            [destinationOn("lake", "materialized")],
+            readsAs("lake").read,
+         ),
+      ).toEqual([]);
+   });
+
+   it("reads nothing for another catalog database, a connection no refusal can name, or two named schemas", async () => {
+      const r = readsAs("lake");
+      await refuseResolvedDestinationSchema(
+         [
+            {
+               ...managedImplicit,
+               ducklakeConnection: {
+                  catalog: {
+                     postgresConnection: { host: "pg", databaseName: "other" },
+                  },
+               },
+            } as ApiConnection,
+            lake("plain", { host: "pg", databaseName: "cat" }),
+            {
+               ...lake("named", {
+                  host: "pg",
+                  databaseName: "cat",
+                  metadataSchema: "x",
+               }),
+               managed: true,
+            } as ApiConnection,
+         ],
+         [destinationOn("lake")],
+         r.read,
+      );
+      expect(r.reads).toEqual([]);
+   });
+
+   it("leaves the pair unchecked, never refused, when the session broker turns the catalog read away", async () => {
+      // A database with a cap of 3, whose one metadata session is held: the lane's refusal.
+      const broker = new SessionBroker(() => ({
+         perDatabase: 3,
+         total: 64,
+         waitMs: 50,
+         queueMax: 100,
+         idleMs: 10_000,
+         maxLifetimeMs: 0,
+         loginsPerSecond: 100,
+         loginBurst: 100,
+         statementsPerDatabase: undefined,
+         breaker: true,
+      }));
+      const member = broker.register<object>({
+         databaseKey: "db",
+         groupKey: "g",
+         connectionName: "models",
+         reuse: true,
+         driver: {
+            open: async () => ({}),
+            reset: async () => undefined,
+            lend: async () => undefined,
+            cancel: async () => undefined,
+            close: () => undefined,
+            broken: () => false,
+            isRefusal: () => false,
+         },
+      });
+      const held = await member.acquire("metadata", "load");
+      try {
+         const unresolved = await refuseResolvedDestinationSchema(
+            [managedImplicit],
+            [destinationOn("lake")],
+            async () => {
+               const lease = await member.acquire(
+                  "metadata",
+                  "destination-overlap",
+               );
+               lease.release();
+               return "lake";
+            },
+            isBrokerRefusedSchemaRead,
+         );
+         expect(unresolved).toEqual([
+            { connection: "models", destination: "dest", brokerRefused: true },
+         ]);
+      } finally {
+         held.release();
+         await member.close();
+      }
    });
 });

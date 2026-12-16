@@ -239,6 +239,7 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | Configured | 0.25.x | 0.26.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
 | A storage destination with no `destinationSchema`, an empty one, or `destinationSchema: "main"`, on the catalog of a managed connection | Loads, and warns `destination-builds-into-main` at load and on each connection or destination update: its tables in `main` (extracts and stored tables) are not protected from other packages' model text | **Stricter:** the environment fails to load, and a destination or connection update that would make that pair answers 400, naming both | Before upgrading, on 0.25.x: create a schema (`PUT /catalogs/{catalog}/schemas/{schema}`), set it as the destination's `destinationSchema`, then run a build of each extract that destination holds. Nothing moves the tables already in `main`: until a build writes a generation into the new schema, a query that reads one of those extracts answers 409 `SOURCE_REFUSED` (`load-table-unbuilt`), so expect that window for each affected package's callers, and change the setting when they can take it. The environment keeps loading on 0.25.x throughout; upgrade once the builds have bound | #2610 |
+| The same pair, or a `readableSchemas` entry naming a destination's schema, where one side leaves `catalog.metadataSchema` unset and its catalog role's default schema is the metadata schema the other names | Loads: an unset `metadataSchema` never matched a named one, so neither refusal (nor the 0.25.1 warning) saw the pair | **Breaking:** the same refusals, on the schema the unset side resolves to, read once from the catalog database at load and on each connection or destination update (in the session broker's metadata lane). A read the broker turns away, or one that does not answer, leaves the pair unchecked and logged, never refused, until the next load or update | As for the row above; or set `metadataSchema` on both sides, so they compare by name | #TBD |
 
 ### Connection digests (#2513)
 
@@ -313,3 +314,8 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 13. **Make sure a host retries a run create answered `409 MATERIALIZATION_CONFLICT`** when it names
     another version's tables: while an archived or deleted version's reclaim drops one of them, the
     create is refused until the drop settles ([section 2](#http-statuses-and-request-shapes)).
+14. **Find managed DuckLake connections and storage destinations that leave `catalog.metadataSchema`
+    unset** on a catalog database another of them names one on. Run `SELECT current_schema()` as the
+    unset side's catalog role: if it answers the other's metadata schema, the two are one catalog,
+    and a destination there that builds into `main` (or a `readableSchemas` entry naming its schema)
+    now fails the environment's load ([section 3](#configuration-that-fails-the-load)).

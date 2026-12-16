@@ -206,3 +206,131 @@ export function extractSchemasCurrent(
          ),
    );
 }
+
+/**
+ * Reads the schema a DuckLake connection's catalog role resolves an unnamed
+ * metadata schema to (its default schema), with one catalog read. Throws
+ * when the read did not answer; a refusal by this server's session broker
+ * is one ({@link refuseResolvedDestinationSchema} reads it as a check that
+ * did not finish).
+ */
+export type CatalogDefaultSchemaReader = (
+   connection: ApiConnection,
+) => Promise<string>;
+
+/** A pair the resolved check could not compare: its catalog read did not answer. */
+export interface UnresolvedOverlap {
+   connection: string;
+   destination: string;
+   /** Why the read did not answer, for the log; never the connection's text. */
+   brokerRefused: boolean;
+}
+
+/** `connection` with its DuckLake catalog's `metadataSchema` set to `schema`. */
+function withMetadataSchema(
+   connection: ApiConnection,
+   schema: string,
+): ApiConnection {
+   const ducklake = connection.ducklakeConnection!;
+   return {
+      ...connection,
+      ducklakeConnection: {
+         ...ducklake,
+         catalog: { ...ducklake.catalog!, metadataSchema: schema },
+      },
+   } as ApiConnection;
+}
+
+const declaredMetadataSchema = (connection: ApiConnection) =>
+   connection.ducklakeConnection?.catalog?.metadataSchema || "";
+
+/**
+ * {@link refuseListedDestinationSchema}, applied to the metadata schema each
+ * side resolves to rather than the one it declares. A DuckLake connection
+ * that leaves `metadataSchema` unset keeps its metadata in its catalog
+ * role's default schema, so a managed connection with none and a
+ * destination naming that schema (or the other way round) are one catalog,
+ * which comparing the declared names misses. For each such pair on one
+ * catalog database (only a connection a refusal can name: managed, or with
+ * `readableSchemas`), the unset side's default is read once (`read`), and
+ * the pair checked again with it: `main` resolved so fails as an explicit
+ * one does. A read that does not answer (the session broker turning it
+ * away, the catalog unreachable) leaves the pair unchecked, never refused:
+ * it is returned, for the caller to log, and checked again on the next load
+ * or update. Call it after the declared check, which it only adds to.
+ */
+export async function refuseResolvedDestinationSchema(
+   connections: readonly ApiConnection[],
+   destinations: readonly ApiConnection[],
+   read: CatalogDefaultSchemaReader,
+   isBrokerRefusal: (error: unknown) => boolean = () => false,
+): Promise<UnresolvedOverlap[]> {
+   const resolved = new Map<ApiConnection, Promise<string>>();
+   const resolve = (side: ApiConnection) => {
+      let answer = resolved.get(side);
+      if (!answer) {
+         answer = read(side);
+         resolved.set(side, answer);
+         // Read at most once; a failure is read by each pair that needs it.
+         answer.catch(() => undefined);
+      }
+      return answer;
+   };
+   const unresolved: UnresolvedOverlap[] = [];
+   for (const connection of connections) {
+      if (
+         connection.managed !== true &&
+         !normalizeReadableSchemas(
+            connection.ducklakeConnection?.readableSchemas,
+         )?.length
+      ) {
+         continue;
+      }
+      for (const destination of destinations) {
+         if (
+            !connection.ducklakeConnection?.catalog ||
+            !destination.ducklakeConnection?.catalog
+         ) {
+            continue;
+         }
+         const ownSchema = declaredMetadataSchema(connection);
+         const destinationSchema = declaredMetadataSchema(destination);
+         // Both named, or both unset: the declared check compared them.
+         if ((ownSchema === "") === (destinationSchema === "")) continue;
+         // One catalog database, whatever the metadata schemas say.
+         const probe = "\u0000";
+         if (
+            !overlapOf(
+               withMetadataSchema(connection, probe),
+               withMetadataSchema(destination, probe),
+            )?.sameCatalog
+         ) {
+            continue;
+         }
+         let schema: string;
+         try {
+            schema = await resolve(ownSchema === "" ? connection : destination);
+         } catch (error) {
+            unresolved.push({
+               connection: connection.name ?? "",
+               destination: destination.name ?? "",
+               brokerRefused: isBrokerRefusal(error),
+            });
+            continue;
+         }
+         refuseListedDestinationSchema(
+            connections.map((c) =>
+               c === connection && ownSchema === ""
+                  ? withMetadataSchema(c, schema)
+                  : c,
+            ),
+            [
+               destinationSchema === ""
+                  ? withMetadataSchema(destination, schema)
+                  : destination,
+            ],
+         );
+      }
+   }
+   return unresolved;
+}
