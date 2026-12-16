@@ -7123,7 +7123,7 @@ export class Environment {
       // A reload keeps the manifest the served copy binds now, read under
       // this lock: a PATCH that landed after the reload began is kept.
       const keptManifestLocation = options.reload
-         ? oldPackage?.getPackageMetadata().manifestLocation
+         ? oldPackage?.getManifestLocation()
          : undefined;
       const update = keptManifestLocation
          ? { ...options.update, manifestLocation: keptManifestLocation }
