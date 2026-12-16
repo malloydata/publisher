@@ -282,7 +282,7 @@ interface CompileContext extends CompileRequest {
    gateModel: Model | undefined;
    hasExactGateModel: boolean;
    boundManifestEntries: ReturnType<
-      PackageMaterialization["getBuildManifestEntries"]
+      PackageMaterialization["binding"]["getBuildManifestEntries"]
    >;
    runtime: Runtime;
    /** The text the compile reads at `url`, or undefined when it cannot. */
@@ -691,11 +691,13 @@ async function openCompileContext(
    // would show base-table SQL that diverges from what runs, or name a table
    // past its window that execution no longer reads. The package dry-run
    // keeps the bound entries, as the reload it mirrors does.
-   const boundManifestEntries = pkg.materialization().getBuildManifestEntries();
+   const boundManifestEntries = pkg
+      .materialization()
+      .binding.getBuildManifestEntries();
    // As Malloy reads them: each also under its compiler key.
    const freshManifestEntries = pkg
       .materialization()
-      .getFreshCompilerManifest();
+      .binding.getFreshCompilerManifest();
    const runtime = new Runtime({
       urlReader: interceptingReader,
       config: pkg.getMalloyConfig(),
@@ -853,7 +855,9 @@ async function resolveGateModel(
             modelName,
             pkg.getMalloyConfig(),
             {
-               buildManifest: pkg.materialization().getBuildManifestEntries(),
+               buildManifest: pkg
+                  .materialization()
+                  .binding.getBuildManifestEntries(),
                overlay: withTarget,
                // Built outside the Package to decide the text's gates; it
                // runs no query, and carries no Package curation.
@@ -886,7 +890,7 @@ async function resolveGateModel(
                {
                   buildManifest: pkg
                      .materialization()
-                     .getBuildManifestEntries(),
+                     .binding.getBuildManifestEntries(),
                   // Gates only, as for the overlay model above.
                   policy: ModelPolicy.standalone(),
                },

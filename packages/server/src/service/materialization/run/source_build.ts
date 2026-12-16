@@ -56,11 +56,10 @@ import {
    presentedSourceName,
    refuseInlinedUpstreams,
    strictMissSourceId,
-   upstreamEntryIsCurrent,
    refuseUnprovenUpstreams,
    upstreamReuseFromManifest,
-   wrongTierDetail,
 } from "./build_upstreams";
+import { pinBuild, type BuildPin } from "../domain/build_resolution";
 import {
    BuildQueryMetadata,
    connectionMetadataLayers,
@@ -287,6 +286,7 @@ function renderBuildSQL(
    planFacts: ChainedPlanFacts,
    reach: ReturnType<typeof persistedReach>,
    moved: MovedUpstreams,
+   pin: BuildPin,
 ) {
    // Warehouse-executed build SQL cannot see a table in a storage
    // destination, so such an entry is excluded from the build manifest, and
@@ -304,23 +304,26 @@ function renderBuildSQL(
    // the walk below finds nothing and the entry carries no
    // `upstreamReuse`: a visible gap, not a wrong answer.
    const { lift, reached, reachedIds } = reach;
-   // An upstream whose table moved since its build is left out too, so the
-   // render inlines it, and a build that reads it is refused
+   // The pin refuses an upstream whose table moved since its build too, so
+   // the render inlines it, and a build that reads it is refused
    // (refuseMovedRead).
-   const reducedManifest = withoutEntries(
-      manifestExcludingStorage(manifest, builtEntries, planFacts),
-      moved,
+   const reducedManifest = manifestExcludingStorage(
+      manifest,
+      builtEntries,
+      planFacts,
+      pin,
    );
    const buildManifest = manifestForCompiler(
       reducedManifest,
       planFacts,
       reachedIds,
    );
-   // Warehouse entries left out of the render only because they are not
-   // current for their upstream (upstreamEntryIsCurrent), by address.
-   const wrongTier = Object.entries(builtEntries).filter(([address, entry]) =>
-      suppliedAtWrongTier(address, entry, manifest, planFacts),
+   // Warehouse entries the pin refuses for their connection or tier, by
+   // address.
+   const wrongTier = Object.entries(builtEntries).filter(([address]) =>
+      suppliedAtWrongTier(address, manifest, pin),
    );
+
    // The not-current upstreams a strict render misses, by the name its
    // error quotes; a reference carries no sourceName, so the plan's names
    // for the address are tried too.
@@ -349,7 +352,7 @@ function renderBuildSQL(
          persistSource.name,
          stale.map((s) => ({
             name: s.name,
-            detail: wrongTierDetail(s.name, s.address, s.entry, planFacts),
+            detail: pin.unusable(s.name, s.address, s.entry),
          })),
       );
    };
@@ -433,9 +436,7 @@ function renderBuildSQL(
             stale.map((s) => s.name),
             `Failed to materialize source '${persistSource.name}': ` +
                stale
-                  .map((s) =>
-                     wrongTierDetail(s.name, s.address, s.entry, planFacts),
-                  )
+                  .map((s) => pin.unusable(s.name, s.address, s.entry))
                   .join("; ") +
                `, and strict upstreams forbid recomputing it from raw`,
          );
@@ -461,6 +462,7 @@ function renderBuildSQL(
       throw err;
    }
    return {
+      pin,
       reducedManifest,
       buildManifest,
       wrongTier,
@@ -572,6 +574,7 @@ function classifyStoredUpstreams(
    overStoredUpstreams = false,
 ) {
    const {
+      pin,
       reducedManifest,
       buildManifest,
       wrongTier,
@@ -649,7 +652,7 @@ function classifyStoredUpstreams(
          if (!entry || !reuse.inManifestOnly.includes(name)) continue;
          refused.push({
             name,
-            detail: wrongTierDetail(name, address!, entry, planFacts),
+            detail: pin.unusable(name, address!, entry),
          });
       }
       if (refused.length > 0) {
@@ -788,6 +791,8 @@ export async function buildSource(
       sourceID: persistSource.sourceID,
       ...(rollup ? { rollup } : {}),
    });
+   // Each upstream entry of the run resolved once, for this build.
+   const pin = pinBuild(builtEntries, planFacts, moved);
    // An upstream whose entry does not prove it was built on this source's
    // connection is never read: the build is refused, typed, for the host.
    refuseUnprovenUpstreams(
@@ -804,6 +809,7 @@ export async function buildSource(
          planFacts,
          reach,
          moved,
+         pin,
       ),
    );
    const { buildSQL } = rendered;
@@ -1018,21 +1024,22 @@ function reportingDrift<T>(environment: BuildEnvironment, render: () => T): T {
 }
 
 /**
- * Whether `entry`, at `address`, is a warehouse table supplied for its
- * upstream that is not current ({@link upstreamEntryIsCurrent}): in the build
- * manifest, labeled a warehouse table, and not current. A failed or refused
- * upstream has no entry, so its downstream fails as that upstream having
- * failed in this run (strictMissReason).
+ * Whether the entry at `address` is a warehouse table supplied for its
+ * upstream that `pin` refuses for its connection or tier: in the build
+ * manifest, naming no storage destination, and refused other than for a
+ * move. A failed or refused upstream has no entry, so its downstream fails
+ * as that upstream having failed in this run (strictMissReason).
  */
 function suppliedAtWrongTier(
    address: string,
-   entry: ManifestEntry,
    manifest: Manifest,
-   planFacts: ChainedPlanFacts,
+   pin: BuildPin,
 ): boolean {
+   const r = pin.resolve(address);
    return (
-      !entryDestination(entry) &&
-      address in manifest.buildManifest.entries &&
-      !upstreamEntryIsCurrent(address, entry, planFacts)
+      r?.state === "refused" &&
+      r.destination === undefined &&
+      r.code !== "upstream-moved" &&
+      address in manifest.buildManifest.entries
    );
 }

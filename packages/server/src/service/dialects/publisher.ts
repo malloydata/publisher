@@ -22,7 +22,7 @@ import type {
 } from "./types";
 import { COLLATION_READS, RELATION_KINDS, RELAYED_COLUMNS_CUT } from "./types";
 
-export const PUBLISHER: ConnectionDialect = Object.freeze({
+export const PUBLISHER: ConnectionDialect<"publisher"> = Object.freeze({
    type: "publisher",
    attributes: undefined,
    validateShape: validatePublisherShape,

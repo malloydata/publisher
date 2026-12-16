@@ -30,12 +30,18 @@
 import type { components } from "../../../api";
 import { SQLSERVER } from "../../dialects/sqlserver";
 import { quoteIdentifier } from "../../quoting";
-import {
-   extractTargetFormOf,
-   type ExtractColumn,
-   type PlannedExtract,
+import type {
+   ExtractColumn,
+   PlannedExtract,
 } from "../domain/extract_generation";
 import { subselectFor } from "../subselect";
+import {
+   BIGINT_MAX,
+   BIGINT_MIN,
+   checkColumn,
+   lostAt,
+   precisionLost,
+} from "./origin_read_checks";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
@@ -93,8 +99,7 @@ const NARROWED: readonly Narrowed[] = [
          const m = /^(?:decimal|numeric)\s*\(\s*(\d+)\s*,\s*0\s*\)$/.exec(t);
          return m !== null && Number(m[1]) > 18;
       },
-      lost: (e) =>
-         `(${e} > 9223372036854775807 OR ${e} < -9223372036854775808)`,
+      lost: (e) => `(${e} > ${BIGINT_MAX} OR ${e} < ${BIGINT_MIN})`,
       text: (e) => `CONVERT(nvarchar(64), ${e})`,
       nulled: true,
       says: "past the signed 64-bit range; the extract stores it as a BIGINT",
@@ -123,8 +128,8 @@ export function sqlserverOriginRead(
       })),
    );
    // By position, so a check never meets an output column's name.
-   const checkOf = (i: number) => `__publisher_check_${i}`;
-   const witnessOf = (i: number) => `__publisher_witness_${i}`;
+   const checkOf = (i: number) => checkColumn("check", i);
+   const witnessOf = (i: number) => checkColumn("witness", i);
    const select = [
       ...planned.columns.map((c) => {
          const base = baseOf(originType.get(c.name));
@@ -147,7 +152,6 @@ export function sqlserverOriginRead(
       const sub = subselectFor(SQLSERVER.type)(sql, "__o");
       return `${sub.with}SELECT ${select} ${sub.from}`;
    };
-   const label = planned.label ?? planned.queryName;
    return {
       wrap,
       checks: watched.map((_, i) => checkOf(i)),
@@ -155,24 +159,18 @@ export function sqlserverOriginRead(
          watched.map((_, i) => [checkOf(i), witnessOf(i)]),
       ),
       findings: (row) =>
-         watched.flatMap((w, i): ExtractFinding[] =>
-            // The least value of an empty read is NULL: no row, nothing lost.
-            Number(row[checkOf(i)] ?? 1) !== 0
-               ? []
-               : [
-                    {
-                       code: "extract-precision-lost",
-                       severity: "error",
-                       location: {
-                          file: planned.modelPath,
-                          line: planned.line,
-                          ...extractTargetFormOf(planned),
-                       },
-                       message: `${label}.${w.column.name} holds ${String(row[witnessOf(i)])} on ${planned.originConnection}, a ${originType.get(w.column.name)} ${w.kind.says}`,
+         watched.flatMap((w, i) =>
+            lostAt(row[checkOf(i)])
+               ? [
+                    precisionLost(planned, {
+                       column: w.column.name,
+                       value: row[witnessOf(i)],
+                       what: `a ${originType.get(w.column.name)} ${w.kind.says}`,
                        why: w.kind.why,
-                       fix: [],
-                    },
-                 ],
+                       locateColumn: false,
+                    }),
+                 ]
+               : [],
          ),
    };
 }

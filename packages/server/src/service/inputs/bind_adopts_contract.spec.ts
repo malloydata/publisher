@@ -409,7 +409,7 @@ describe("a manifest bind naming a contract location", () => {
          boundManifestUri: null,
       });
       expect(
-         bound.materialization().bindingState().manifestBindingStatus,
+         bound.materialization().binding.bindingState().manifestBindingStatus,
       ).not.toBe("bind_failed");
    });
 

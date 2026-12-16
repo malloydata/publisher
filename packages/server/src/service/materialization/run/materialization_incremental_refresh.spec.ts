@@ -106,7 +106,7 @@ describe("buildOneSource: incremental refresh", () => {
 
    function incrementalContext(overrides: {
       ledgerEntry?: typeof LEDGER_ROW | null;
-      forceRefresh?: boolean;
+      reseed?: boolean;
       /**
        * The caller-supplied ledger. Present (even `[]`) puts the run in
        * caller-ledger mode, replacing the local store; absent reads the store.
@@ -129,7 +129,7 @@ describe("buildOneSource: incremental refresh", () => {
          environmentId: "env-1",
          packageName: "pkg",
          materializationId: "run-1",
-         forceRefresh: overrides.forceRefresh ?? false,
+         reseed: overrides.reseed ?? false,
          // Its cap on a date mark (twelve hours back) is 2024-07-01.
          now: overrides.now ?? new Date("2024-07-02T00:00:00Z"),
          declarations: { orders: DECLARATION },
@@ -409,9 +409,9 @@ describe("buildOneSource: incremental refresh", () => {
       });
    });
 
-   it("routes forceRefresh to a full rebuild and resets the boundary", async () => {
+   it("routes a run-level reseed to a full rebuild and resets the boundary", async () => {
       const runSQL = probeAwareRunSQL();
-      const { context, remove } = incrementalContext({ forceRefresh: true });
+      const { context, remove } = incrementalContext({ reseed: true });
       await callBuildOneSource({ runSQL, context });
 
       const statements = runSQL.getCalls().map((c) => c.args[0] as string);

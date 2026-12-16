@@ -75,7 +75,6 @@ import {
    type DeltaTarget,
    type ExtensionParent,
    type IncrementalLineage,
-   type LedgerParent,
    type IncrementalStep,
    type RecordedBoundary,
    type SqlRunner,
@@ -86,8 +85,8 @@ import {
    coordinateWithParent,
    ledgerParentOf,
    type ParentStep,
-   type UnprovenGeneration,
 } from "./incremental_upstream";
+import type { LedgerParent, UnprovenGeneration } from "../domain/incremental";
 import {
    INCREMENTAL_LATE_ROWS_CODE,
    INCREMENTAL_MERGE_KEY_NOT_UNIQUE_CODE,
@@ -129,7 +128,12 @@ export interface IncrementalRunContext {
    environmentId: string;
    packageName: string;
    materializationId: string;
-   forceRefresh: boolean;
+   /**
+    * The run's `reseed`: every incremental source rebuilds in full. Not the
+    * run's `forceRefresh`, which every scheduled fire sets and which only
+    * defeats skip-if-unchanged: an incremental source still takes a delta.
+    */
+   reseed: boolean;
    now: Date;
    /** sourceID -> the source's resolved declaration. */
    declarations: Record<string, IncrementalDeclaration>;
@@ -448,14 +452,14 @@ export async function planSourceRefresh(params: {
    columns: string[];
    /**
     * This source's `BuildInstruction.reseed`, OR-ed with the run-level
-    * `forceRefresh`, so one source can rebuild while the rest advance by delta.
+    * `reseed`, so one source can rebuild while the rest advance by delta.
     */
    reseed?: boolean;
    /** The source's name, for what the run reports about it. */
    sourceName?: string;
 }): Promise<IncrementalStep> {
    const { context, lineage, target } = params;
-   const forceRefresh = context.forceRefresh || params.reseed === true;
+   const reseed = context.reseed || params.reseed === true;
 
    let ledgerEntry: RecordedBoundary | null = null;
    if (context.callerLedger) {
@@ -477,7 +481,7 @@ export async function planSourceRefresh(params: {
          context.malformedCallerLedger?.get(
             droppedEntryKey(undefined, lineage.physicalTableName),
          );
-      if (ledgerEntry === null && dropped !== undefined && !forceRefresh) {
+      if (ledgerEntry === null && dropped !== undefined && !reseed) {
          return dropped.reasonCode
             ? {
                  mode: "seed",
@@ -506,7 +510,7 @@ export async function planSourceRefresh(params: {
    }
    const unheld =
       ledgerEntry !== null &&
-      !forceRefresh &&
+      !reseed &&
       !context.callerLedger &&
       !heldForDelta(context, lineage);
    // Keyed on the TARGET dialect, because the version floor is about where the
@@ -556,7 +560,7 @@ export async function planSourceRefresh(params: {
             target,
             lineage,
             ledgerEntry,
-            forceRefresh,
+            forceRefresh: reseed,
             now: context.now,
             columns: params.columns,
             postgresVersionNum,
@@ -681,7 +685,7 @@ function recordedAdvancedBy(
  * for a delta or a rebuild; the recorded one, for a refresh that applied
  * nothing. Reported on the ledger entry (`advancedBy`).
  */
-export function advancedByOf(
+function advancedByOf(
    context: IncrementalRunContext,
    lineage: IncrementalLineage,
    did: "delta" | "full" | "none" | undefined,
@@ -1319,7 +1323,7 @@ async function reportLateRows(params: {
  * The manifest entry's `lateRows` field: what the late-row check found below
  * this run's delta, or nothing when it found nothing or did not run.
  */
-export function lateRowsFields(
+function lateRowsFields(
    lateRows: LateRows | undefined,
 ): { lateRows: LateRows } | Record<never, never> {
    return lateRows ? { lateRows } : {};
@@ -1333,7 +1337,7 @@ export function lateRowsFields(
  * a planned delta that fails is not counted and the delta:seed ratio does not
  * read high exactly when the feature is failing.
  */
-export function reportIncrementalStep(params: {
+function reportIncrementalStep(params: {
    step: Extract<IncrementalStep, { mode: "seed" | "skip" }>;
    sourceName: string;
    packageName: string;
@@ -1532,7 +1536,7 @@ function carriedLedgerExtensions(
       | undefined,
    reseed: boolean | undefined,
 ): Record<string, unknown> | undefined {
-   if (!refresh || reseed || refresh.context.forceRefresh) return undefined;
+   if (!refresh || reseed || refresh.context.reseed) return undefined;
    const carried = refresh.context.callerLedger?.get(
       recordedTableKey(refresh.lineage),
    )?.extensions;
@@ -1553,7 +1557,7 @@ export function incrementalRunContext(
       environmentId: string;
       packageName: string;
       materializationId: string;
-      forceRefresh: boolean;
+      reseed: boolean;
       now: Date;
       /**
        * The caller-supplied ledger. Undefined means the local store; present

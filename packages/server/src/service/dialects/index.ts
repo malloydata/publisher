@@ -43,9 +43,9 @@ export type {
 } from "./types";
 
 /** Every connection type's entry. */
-export const CONNECTION_DIALECTS: Readonly<
-   Record<ConnectionType, ConnectionDialect>
-> = Object.freeze({
+export const CONNECTION_DIALECTS: {
+   readonly [T in ConnectionType]: ConnectionDialect<T>;
+} = Object.freeze({
    postgres: POSTGRES,
    bigquery: BIGQUERY,
    snowflake: SNOWFLAKE,

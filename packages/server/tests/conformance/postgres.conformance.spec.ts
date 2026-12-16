@@ -43,16 +43,19 @@ import {
 import { POSTGRES_COLLATION } from "../../src/service/materialization/serve/collation/postgres";
 import { catalogIO } from "../../src/service/materialization/serve/collation/catalog_io";
 import {
-   relationProbeSql,
    tableCommentSql,
    transactionalSwapSql,
    ownedTableProbeSql,
 } from "../../src/service/materialization/run/warehouse_sql";
+import { sqlOf } from "../../src/service/dialects/sql";
 
 const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
 setDefaultTimeout(120_000);
 
 import { readTargetContainer } from "../../src/service/materialization/run/target_container_read";
+
+const relationProbeSql = (segments: string[], dialect: string) =>
+   sqlOf(dialect).relationProbe(segments, dialect);
 
 const CAN = CAPABILITIES.postgres;
 

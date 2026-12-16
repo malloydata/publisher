@@ -79,6 +79,14 @@ export function isPersistedResultSourceID(sourceID: string): boolean {
    );
 }
 
+/** A persisted view as its author names it: `<source> -> <view>`. */
+export function viewSubject(view: {
+   sourceName: string;
+   viewName: string;
+}): string {
+   return `${view.sourceName} -> ${view.viewName}`;
+}
+
 /**
  * Whether `sourceID` is a persisted named query's generated build source
  * (`<query>__query`), not a persisted view's: how it is reported, and its
@@ -976,7 +984,7 @@ interface TablePlanFacts {
    gate?: PersistSourceGateOutcome;
    /**
     * Each stored column that is a plain copy of one warehouse column, by its
-    * stored name: a `.table()` source's own columns. A `storage=` build
+    * stored name: a `.table()` source's own columns. An extract's build
     * records a destination double as gate-exact only over a binary64 one
     * (`deriveContract`). Held in memory with the plan, never on the wire.
     */

@@ -21,8 +21,10 @@ function fakePackage(connections: string[]) {
          stale.push([...changed]),
       refreshBuildPlan: async () => false,
       materialization: () => ({
-         planConnectionNames: () => connections,
-         lastBuildPlanRefreshFailedTransiently: () => false,
+         plan: {
+            connectionNames: () => connections,
+            lastRefreshFailedTransiently: () => false,
+         },
       }),
    };
    return { pkg, stale };

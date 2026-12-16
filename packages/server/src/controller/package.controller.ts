@@ -804,7 +804,7 @@ export class PackageController {
                readVersion: true,
                ...(contractInputs ? { inputs: contractInputs } : {}),
                describe: async (pkg, versionId) => {
-                  // What a publish would build and serve (#7090): the
+                  // What a publish would build and serve: the
                   // verdicts, views checked, and the plan they come from.
                   const mz = pkg.materialization();
                   const serveVerdicts = await mz.previewServeVerdicts();

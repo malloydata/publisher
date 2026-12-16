@@ -777,9 +777,9 @@ export function extractFindingsOf(error: unknown): {
  */
 function servesTablesFromItsSandbox(pkg: Package): boolean {
    const mz = pkg.materialization();
-   if (!mz.hasBoundTableNameManifest()) return false;
+   if (!mz.binding.hasBoundTableNameManifest()) return false;
    // Unknown connections are taken to include the sandbox.
-   const connections = mz.planConnectionNames();
+   const connections = mz.plan.connectionNames();
    return connections === null || connections.has(PACKAGE_SANDBOX_CONNECTION);
 }
 
@@ -1769,7 +1769,7 @@ export class Environment {
       changed: ReadonlySet<string> | undefined,
    ): boolean {
       if (changed === undefined) return true;
-      const names = _package.materialization().planConnectionNames();
+      const names = _package.materialization().plan.connectionNames();
       if (names === null) return true;
       for (const name of names) if (changed.has(name)) return true;
       return false;
@@ -1876,9 +1876,7 @@ export class Environment {
                   return;
                }
                if (
-                  !next
-                     .materialization()
-                     .lastBuildPlanRefreshFailedTransiently()
+                  !next.materialization().plan.lastRefreshFailedTransiently()
                ) {
                   // The plan compute itself failed (a model that no longer
                   // compiles, a connection that does not resolve): it fails
@@ -2520,7 +2518,7 @@ export class Environment {
                   this.schedulePlanRefresh(
                      _package,
                      changed ??
-                        _package.materialization().planConnectionNames() ??
+                        _package.materialization().plan.connectionNames() ??
                         [],
                   );
                }
@@ -3610,7 +3608,7 @@ export class Environment {
                database: tableNameManifest,
                observed: await pkg
                   .materialization()
-                  .readDatabaseColumns(tableNameManifest),
+                  .binding.readDatabaseColumns(tableNameManifest),
             });
          }
          if (Object.keys(extractEntries).length > 0) {
@@ -3654,7 +3652,7 @@ export class Environment {
                database,
                observed: await pkg
                   .materialization()
-                  .readDatabaseColumns(database),
+                  .binding.readDatabaseColumns(database),
             });
          }
          if (extracts.length > 0) {
@@ -3778,7 +3776,7 @@ export class Environment {
          );
          if (
             Object.keys(tableNameManifest).length > 0 ||
-            mz.hasBoundTableNameManifest()
+            mz.binding.hasBoundTableNameManifest()
          ) {
             await pkg.reloadAllModels(tableNameManifest);
          }
@@ -4558,8 +4556,9 @@ export class Environment {
             // location either: the manifest there may have been rewritten.
             // Undefined, not null, so a clear still clears what it names.
             boundManifestOf: (loaded) =>
-               loaded.materialization().bindingState().manifestBindingStatus ===
-                  "bind_failed" || this.boundFromLastBound.has(loaded)
+               loaded.materialization().binding.bindingState()
+                  .manifestBindingStatus === "bind_failed" ||
+               this.boundFromLastBound.has(loaded)
                   ? undefined
                   : (loaded.getManifestLocation() ?? null),
             shareManifestFetches: (fn, preread, named) =>
@@ -4927,7 +4926,7 @@ export class Environment {
             }
             // No room for a second copy (RSS between the governor's low- and
             // high-water marks): the copy served is taken out of service
-            // first, as before 0.25.1, and the version loads on its next
+            // first, and the version loads on its next
             // request if this load fails. A build of the version may still
             // be running on it: its connections are released once the build
             // settles.
@@ -7086,7 +7085,7 @@ export class Environment {
       let reloaded = false;
       if (
          Object.keys(tableNameManifest).length > 0 ||
-         pkg.materialization().hasBoundTableNameManifest()
+         pkg.materialization().binding.hasBoundTableNameManifest()
       ) {
          await pkg.reloadAllModels(tableNameManifest);
          reloaded = true;
@@ -7149,7 +7148,7 @@ export class Environment {
       }
       // Nothing bound now: the binding status still names the manifest that
       // was (an empty one, or one whose fetch failed), so say live.
-      pkg.materialization().markServingLive();
+      pkg.materialization().binding.markServingLive();
       if (!wasBound) return false;
       // Drop both tiers so nothing still routes to a materialized table.
       await pkg.reloadAllModels({});
@@ -7261,7 +7260,10 @@ export class Environment {
             await this.markHostOwned(loaded, true);
             if (loaded.getManifestLocation()) return;
             const mz = loaded.materialization();
-            if (mz.hasBoundTableNameManifest() || mz.hasBoundExtractEntries()) {
+            if (
+               mz.binding.hasBoundTableNameManifest() ||
+               mz.hasBoundExtractEntries()
+            ) {
                // Never fails the run before it commits: its tables would
                // go unrecorded. A copy that does not recompile keeps its
                // database tables until it next loads, live (host-owned).
@@ -7280,7 +7282,7 @@ export class Environment {
                await mz.bindCompiled({ extracts: {} });
                if (!tookLive) return;
             }
-            mz.markServingLive();
+            mz.binding.markServingLive();
          });
       await this.trackPackageLoad(packageName, markOwned, { versionId });
    }
@@ -7404,14 +7406,14 @@ export class Environment {
             () => this.bindLocalStoreOrLive(loaded, true),
             versionScope(loaded),
          );
-         loaded.materialization().markManifestBindFailed();
+         loaded.materialization().binding.markManifestBindFailed();
          return;
       }
       const wasBound =
-         loaded.materialization().hasBoundTableNameManifest() ||
+         loaded.materialization().binding.hasBoundTableNameManifest() ||
          loaded.materialization().hasBoundExtractEntries();
       const previous = loaded.getManifestLocation() ?? null;
-      const before = loaded.materialization().bindingState();
+      const before = loaded.materialization().binding.bindingState();
       loaded.updateStoredMetadata({ manifestLocation: manifestPath });
       try {
          if (manifestPath && options.refuseOnFailure) {
@@ -7487,7 +7489,7 @@ export class Environment {
       run: () => Promise<T>,
    ): Promise<T> {
       const mz = pkg.materialization();
-      mz.holdBindingState(mz.bindingState());
+      mz.binding.holdBindingState(mz.binding.bindingState());
       try {
          return await this.trackPackageLoad(
             pkg.getPackageName(),
@@ -7495,7 +7497,7 @@ export class Environment {
             versionScope(pkg),
          );
       } finally {
-         mz.releaseBindingState();
+         mz.binding.releaseBindingState();
       }
    }
 
@@ -7509,7 +7511,7 @@ export class Environment {
    private async restoreBinding(
       pkg: Package,
       before: ReturnType<
-         ReturnType<Package["materialization"]>["bindingState"]
+         ReturnType<Package["materialization"]>["binding"]["bindingState"]
       >,
    ): Promise<void> {
       try {
@@ -7549,12 +7551,12 @@ export class Environment {
                },
             );
             await this.bindLocalStoreOrLive(pkg, true);
-            pkg.materialization().markManifestBindFailed();
+            pkg.materialization().binding.markManifestBindFailed();
             return;
          }
          await this.bindLocalStoreOrLive(pkg, true);
          if (before.manifestBindingStatus === "bind_failed") {
-            pkg.materialization().markManifestBindFailed();
+            pkg.materialization().binding.markManifestBindFailed();
          }
       } catch (error) {
          logger.error(
@@ -8843,7 +8845,9 @@ export class Environment {
                      const has = Object.keys(manifest).length > 0;
                      if (
                         !has &&
-                        !pkg.materialization().hasBoundTableNameManifest()
+                        !pkg
+                           .materialization()
+                           .binding.hasBoundTableNameManifest()
                      )
                         return;
                      await pkg.reloadAllModels(manifest);
@@ -8862,7 +8866,9 @@ export class Environment {
                );
             }
             const has = Object.keys(manifest).length > 0;
-            const had = pkg.materialization().hasBoundTableNameManifest();
+            const had = pkg
+               .materialization()
+               .binding.hasBoundTableNameManifest();
             if (!has && !had) return;
             await pkg.reloadAllModels(manifest);
          }),
@@ -8958,7 +8964,10 @@ export class Environment {
          }
          try {
             const has = Object.keys(params.database).length > 0;
-            if (has || pkg.materialization().hasBoundTableNameManifest()) {
+            if (
+               has ||
+               pkg.materialization().binding.hasBoundTableNameManifest()
+            ) {
                await pkg.reloadAllModels(params.database);
             }
          } catch (err) {
@@ -9107,7 +9116,7 @@ export class Environment {
             await this.replanIfContainersAppeared(pkg, { bind: true });
             if (
                Object.keys(database).length > 0 ||
-               pkg.materialization().hasBoundTableNameManifest()
+               pkg.materialization().binding.hasBoundTableNameManifest()
             ) {
                await pkg.reloadAllModels(database);
             }
@@ -9254,7 +9263,7 @@ export class Environment {
          attemptKey = bindKey;
          rebindingBound =
             recompile === "if-changed" &&
-            pkg.materialization().boundManifestKey() === bindKey;
+            pkg.materialization().binding.boundManifestKey() === bindKey;
          if (
             recompile === "if-changed" &&
             pkg.manifestRebindUnchanged(bindKey)
@@ -9287,7 +9296,9 @@ export class Environment {
          // Database substitution is resolved at compile time, so it needs a
          // recompile, skipped when there is nothing to substitute or clear.
          const hasDatabase = Object.keys(tableNameManifest).length > 0;
-         const hadDatabase = pkg.materialization().hasBoundTableNameManifest();
+         const hadDatabase = pkg
+            .materialization()
+            .binding.hasBoundTableNameManifest();
 
          // A table at an address served from a stored table now, whose
          // columns a transient database error left unread, stops the bind
@@ -9300,7 +9311,7 @@ export class Environment {
          // way, and is read again. A restore never holds back.
          const keepServed = options.restoring
             ? new Set<string>()
-            : pkg.materialization().servedTableIds();
+            : pkg.materialization().binding.servedTableIds();
          // The database tier serving now, which an extract bind that fails
          // after the recompile puts back.
          const databaseBefore = pkg
@@ -9338,7 +9349,7 @@ export class Environment {
          // reporting `unbound` would be permanent drift to a caller that
          // rebinds on anything but `bound`. Entry counts distinguish empty.
          pkg.materialization().markManifestBound(manifestLocation, digest);
-         pkg.materialization().recordManifestBound(bindKey);
+         pkg.materialization().binding.recordManifestBound(bindKey);
          const retryKey = transientKey("bind", packageName, pkg.getVersionId());
          this.changeBindRecord(pkg, () => {
             this.transientRetries.succeeded(retryKey);
@@ -9409,7 +9420,7 @@ export class Environment {
                   error: errMessage(err.extractError),
                },
             );
-            pkg.materialization().markManifestBindFailed();
+            pkg.materialization().binding.markManifestBindFailed();
             this.retryManifestBindIfTransient(
                pkg,
                manifestLocation,
@@ -9501,7 +9512,7 @@ export class Environment {
                   : undefined,
             );
          }
-         pkg.materialization().markManifestBindFailed();
+         pkg.materialization().binding.markManifestBindFailed();
          this.retryManifestBindIfTransient(
             pkg,
             manifestLocation,
@@ -10377,7 +10388,7 @@ export class Environment {
       const manifestFileBefore = undoesOnFailure
          ? await this.readPackageManifestFile(packageName)
          : undefined;
-      const bindingBefore = _package.materialization().bindingState();
+      const bindingBefore = _package.materialization().binding.bindingState();
 
       // After the checks, so a refused PATCH leaves the name as it was.
       if (body.name) {
@@ -10470,7 +10481,7 @@ export class Environment {
          );
       } else if (clears) {
          const wasBound =
-            _package.materialization().hasBoundTableNameManifest() ||
+            _package.materialization().binding.hasBoundTableNameManifest() ||
             _package.materialization().hasBoundExtractEntries();
          // May recompile (which relints), so reported as loading.
          const recompiled = await this.trackPackageLoad(packageName, () =>
