@@ -38,9 +38,8 @@ class Passed(unittest.TestCase):
     def test_one_reading_of_a_verdict(self):
         import flip_table
         self.assertIs(flip_table.passed("match"), True)
-        for v in ("no_match", "wrong", "refused_wrongly"):
-            self.assertIs(flip_table.passed(v), False)
-        for v in ("near_match", "needs_human", None, "something new"):
+        self.assertIs(flip_table.passed("no_match"), False)
+        for v in ("near_match", "needs_human", None, "something new", "wrong"):
             self.assertIsNone(flip_table.passed(v))
 
 

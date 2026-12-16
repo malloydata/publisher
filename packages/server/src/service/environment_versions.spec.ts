@@ -390,6 +390,25 @@ describe("Environment loading of published versions", () => {
       expect(await repo.listVersions(ENV_ID, PKG)).toEqual([]);
    });
 
+   it("reads as being deleted for the whole delete, rows first, and not after", async () => {
+      const env = await newEnvironment();
+      await publish(env, source("1.0.0", 1));
+      expect(env.isDeletingPackage(PKG)).toBe(false);
+      let whileRemoving: boolean | undefined;
+      const deleting = env.deletePackage(PKG, {
+         removeRecords: async () => {
+            whileRemoving = env.isDeletingPackage(PKG);
+            const row = await repo.getPackageByName(ENV_ID, PKG);
+            return repo.deletePackage(row!.id);
+         },
+      });
+      expect(env.isDeletingPackage(PKG)).toBe(true);
+      await deleting;
+      expect(whileRemoving).toBe(true);
+      expect(env.isDeletingPackage(PKG)).toBe(false);
+      expect(env.isDeletingPackage("other")).toBe(false);
+   });
+
    it("keeps the folder of a package that is not versioned and failed to load", async () => {
       fs.mkdirSync(path.join(envPath, "broken"));
       fs.writeFileSync(path.join(envPath, "broken", "notes.txt"), "keep me");

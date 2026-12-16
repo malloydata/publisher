@@ -891,7 +891,7 @@
     },
     {
       "name": "eval-diagnose",
-      "description": "Diagnose why a scored answer failed and who owns the fix, then cluster the failures by shared root cause. Walk dataset, agent-call, get_context/model, get_context/retrieval, construction, then model-definition. Append issue events to the file ledger, linked by traceId, one per cluster. Use after eval-answer, when triaging a run, or before changing a model. Does not edit the model (eval-improve)."
+      "description": "Diagnose why a scored answer failed and who owns the fix, then cluster the failures by shared root cause. Walk dataset, agent-call, get_context/model, get_context/retrieval, construction, then model-definition. Write issue events to findings.jsonl in the run folder, linked by traceId, one per cluster. Use after eval-answer, when triaging a run, or before changing a model. Does not edit the model (eval-improve)."
     },
     {
       "name": "eval-import",
@@ -903,7 +903,7 @@
     },
     {
       "name": "eval-judge",
-      "description": "Decide whether ONE answer matches its golden, and say whether you believe the golden. Read this before emitting any verdict. Covers containment, column pairing, near_match, refusals, and the gold_status judgement. Use when scoring an attempt in an evaluation run; never to conduct a run (eval-loop), diagnose a failure (eval-diagnose) or edit a model (eval-improve)."
+      "description": "Decide whether ONE answer matches its golden, and say whether you believe the golden. Read this before emitting any verdict. Covers containment, column pairing, the tag on a wrong answer, the policy for an unclear question, refusals, and the judge_doubt judgement. Use when scoring an attempt in an evaluation run; never to conduct a run (eval-loop), diagnose a failure (eval-diagnose) or edit a model (eval-improve)."
     },
     {
       "name": "eval-loop",
@@ -915,7 +915,7 @@
     },
     {
       "name": "eval-transcript-review",
-      "description": "Review how an analytics agent behaved in a sample of chat transcripts, against a rubric, with no answer key. Checks that the answer is faithful to what the tools returned, that queries used what search returned, that no calls were wasted, that the agent recovered from errors and thin results, that it used the right package, and that it handled undefined terms and refusals the way malloy-analysis says. A script works out the countable facts first; one reviewer agent per transcript judges the rest and may re-run queries to check a claim. Use on real traffic samples or on any eval run, to find agent, model and search problems a pass rate hides. Never scores an answer against a key (eval-answer) or edits anything (eval-improve)."
+      "description": "Review how an analytics agent behaved in a sample of chat transcripts, against a rubric, with no golden. Checks that the answer is faithful to what the tools returned, that queries used what search returned, that no calls were wasted, that the agent recovered from errors and thin results, that it used the right package, and that it handled undefined terms and refusals the way malloy-analysis says. A script works out the countable facts first; one reviewer agent per transcript judges the rest and may re-run queries to check a claim. Use on real traffic samples or on any eval run, to find agent, model and search problems a pass rate hides. Never scores an answer against a golden (eval-answer) or edits anything (eval-improve)."
     },
     {
       "name": "intro-to-publisher",

@@ -1,0 +1,890 @@
+"""Decide's rules: the keep rule per instrument, its numbers, and its words. Stdlib only.
+
+The one home for what a decision is. Every caller (R decide and R measure
+--confirm in record.py, improve mode, the routine, optimize.py, the boxes'
+Decide, the flip table, the query replay and the history app) asks this
+module and keeps no copy. The rules here are applied in one place, the Decide
+box (boxes/decide.py), and every decision is stored by one writer
+(boxes/store.Store.write_decision). The history app is JavaScript and cannot import
+it: `app_rules()` writes the numbers and words it shows as data
+(templates/history-package/public/rules.json), and the app reads them.
+
+THREE RESULTS. A decision is kept, dropped or undecided, with a reason.
+Undecided is the one word for "no decision yet": more tries are needed, a
+measurement could not be trusted, or a person must act first. The record
+stores the three words and the reason code (decision.result and reason,
+candidate_event.event and reason), and nothing else.
+
+THE QUALITY KEEP RULE (the answer run) is boxes/keep_answer.py's `keep`, over
+Compare's tallies (boxes/compare_rules.py). Every caller, attended or not,
+makes its decision the same way: boxes/decide.decide over the pooled
+Comparison with decide.answer_rule (the rule, the triggers that ask for a
+written reason, and the flip trigger). With nobody there to write the reason,
+a trigger makes the result undecided, never kept. A measurement that is not
+valid, or a held-out golden read, is settled before the rule runs: R refuses,
+and the unattended routine records the edit undecided.
+
+THE CONFIRM CHECK (`confirm_quality`): the kept edits together, on every
+question. Edits kept at search are kept when it loses no question; any
+other edit when the score rises. Each condition it reads holds, fails or
+could not be read, and one that could not be read is never read as held:
+the result is then undecided, with what evidence is missing.
+
+THE LATENCY KEEP RULE (the replay) is `latency_keep`: kept only when its
+aimed queries were answered by a stored table, every answer was checked, no
+query got slower by more than the band, the floor and its measured noise,
+every query it was aimed at was measured in both replays, and one of them
+got faster by more than the band, the floor and its measured noise
+(`measured_gain`; with none named, the typical query the change could
+touch). With no measured gain it is undecided, never kept. A query the
+change cannot have touched (`untouched`) is never slower or faster, and is in
+no number the rule reads: its move is the confirm's noise.
+"""
+from __future__ import annotations
+
+from typing import Any, Iterable
+
+import config  # eval-answer/scripts, on the path through boxes/__init__.py
+from boxes import compare_rules
+
+OUTCOMES = ("kept", "dropped", "undecided")
+
+# ------------------------------------------------------------------ numbers
+# The latency band: a query moved only when its time changed by more than
+# this share. The default lives in the set's config (eval.toml [performance]
+# latency_band) and is read from there.
+LATENCY_BAND: float = config.BUILTIN[("performance", "latency_band")]
+# The latency floor: and by more than this many ms ([performance]
+# min_delta_ms). Below it a fast query's timed runs differ by noise alone.
+MIN_DELTA_MS: float = config.BUILTIN[("performance", "min_delta_ms")]
+
+# The latency keep rule's version, stored with each latency decision (the
+# replay rule's `version`, boxes/decide.py replay_rule). 2: a live query whose
+# SQL did not change is noise, never slower (the owner's ruling L5). 3: kept
+# only with a measured gain where it aimed; the same answers from a stored
+# table with nothing slower and nothing faster is undecided
+# (`no_measured_gain`). And a query counts as faster only beyond its measured
+# noise, whatever answered it (`query_move`). The owner's choice of 2026-12-14.
+# 4 (the second review, 2026-12-15): kept only when every query it aimed at
+# was measured in both replays (`aim_not_measured` otherwise: a replay
+# narrowed past an aimed query used to keep it on the rest). And a query the
+# change cannot have touched is in no number the rule reads: the typical
+# query, and its noise, are read over the queries the change could touch.
+LATENCY_RULE_VERSION = 4
+
+# Tries of each target on each side before the targets' rate is read, and
+# the same when the edit has a single target. Chosen by judgement.
+MIN_TRIES = 3
+MIN_TRIES_ONE_TARGET = 5
+# A ton of movement: lost is at least this many times net. At 1, +200/-199
+# fires and +100/-2 and +12/-4 do not.
+CHURN_LOST_PER_NET = 1
+# The flip trigger: an earlier kept edit gained the question and this one
+# fails it this many tries or more. The same bar as a regression.
+FLIP_FAILS = compare_rules.REGRESSION_FAILS
+# Reruns: each round runs the asked questions at most this many times on each
+# side it names, and a candidate gets at most this many rounds before it is
+# decided on what is there (then the rule runs as final).
+RERUNS = 3
+MAX_RERUN_ROUNDS = 2
+# A written reason a trigger asks for is a sentence, not a word.
+EXPLANATION_MIN_CHARS = 20
+
+# The numbers keep_answer.keep reads, as one value a rule written as data
+# carries (boxes/decide.py answer_rule).
+QUALITY_NUMBERS = {"min_attempts": MIN_TRIES, "min_attempts_one_target": MIN_TRIES_ONE_TARGET,
+                   "stable_base_tries": compare_rules.STABLE_BASE_TRIES,
+                   "regression_fails": compare_rules.REGRESSION_FAILS,
+                   "regression_attempts": compare_rules.REGRESSION_TRIES,
+                   "churn_lost_per_net": CHURN_LOST_PER_NET}
+
+
+def rerun_plan(want: dict[str, int]) -> list[list[str]]:
+    """One round of reruns on one side, the same for R decide and improve
+    mode: `want` is the keep rule's `rerunTries` for that side (each
+    question and how many more tries it needs). Run i reruns the questions
+    that need i or more, for at most RERUNS runs."""
+    return [[q for q, n in want.items() if n >= i]
+            for i in range(1, min(max(want.values(), default=0), RERUNS) + 1)]
+
+
+def band_of(cfg: Any = None) -> float:
+    """The latency band a set uses: its eval.toml [performance] latency_band,
+    else LATENCY_BAND."""
+    value = cfg.get("performance", "latency_band") if cfg is not None else None
+    return float(LATENCY_BAND if value is None else value)
+
+
+def min_delta_of(cfg: Any = None) -> float:
+    """The latency floor a set uses: [performance] min_delta_ms, else MIN_DELTA_MS."""
+    value = cfg.get("performance", "min_delta_ms") if cfg is not None else None
+    return float(MIN_DELTA_MS if value is None else value)
+
+
+def bounds_of(meta: dict[str, Any] | None, cfg: Any = None) -> tuple[float, float]:
+    """The band and floor a replay is decided by: the ones it compared times
+    by (its run.json `latencyBand` and `minDeltaMs`), else the set's
+    (band_of, min_delta_of). The same for R and the scheduled routine."""
+    band, floor = (meta or {}).get("latencyBand"), (meta or {}).get("minDeltaMs")
+    return (float(band) if band is not None else band_of(cfg),
+            float(floor) if floor is not None else min_delta_of(cfg))
+
+
+# How a query's typical time moved (speed).
+MOVES = ("faster", "slower", "within")
+
+
+def speed(before_ms: float, after_ms: float, band: float = LATENCY_BAND,
+          min_delta_ms: float = MIN_DELTA_MS, noise_ms: float = 0.0) -> str:
+    """`faster`, `slower` or `within`: a query's typical time moved by more
+    than `band` of the old time AND more than `min_delta_ms` AND more than
+    `noise_ms`, the query's measured noise (query_noise, noise_allowance). An old time of 0 has no share to move by, so the
+    floor and the noise decide alone."""
+    delta = after_ms - before_ms
+    if abs(delta) <= max(min_delta_ms, noise_ms or 0.0) or (
+            before_ms and abs(after_ms / before_ms - 1) <= band):
+        return "within"
+    return "faster" if delta < 0 else "slower"
+
+
+def spread(times: Iterable[float | None]) -> float | None:
+    """The range of a query's times (largest minus smallest), the statistic
+    every part of its noise uses; None with fewer than two times. A range,
+    not a robust statistic: a replay times each query two or three times and
+    a run replays the unchanged model two or three times, and a median
+    absolute deviation or a quartile of three values is not more stable than
+    their range. The noise is meant as the largest move seen with nothing
+    changed, which is what a range is."""
+    xs = [float(x) for x in times if x is not None]
+    return max(xs) - min(xs) if len(xs) > 1 else None
+
+
+def query_noise(across: float | None, base_calls: float | None, confirm_calls: float | None) -> float:
+    """A query's noise: the largest of three spreads (each `spread`), all
+    measured with nothing changed. `across`: of its typical time over every
+    replay of the unchanged model in the run. `base_calls` and
+    `confirm_calls`: of its timed calls within the base replay and within the
+    confirm replay; one replay holds one model, so its calls differ by noise
+    alone. A part with nothing measured (one timed call, or one replay) is
+    None and adds nothing; with nothing measured at all the noise is 0."""
+    return max((float(x) for x in (across, base_calls, confirm_calls) if x is not None), default=0.0)
+
+
+def noise_allowance(noise_ms: float | None, answered: str | None) -> float:
+    """The measured noise a query's move must pass (speed's `noise_ms`): its
+    query_noise (compare.noise), for a query answered live. A query a stored table answered, or one the
+    server did not say, gets none: that noise was measured on the live path
+    and says nothing of the table's, so the guard against a table making an
+    answered query slower reads the band and the floor alone."""
+    return float(noise_ms or 0.0) if answered == "live" else 0.0
+
+
+def query_move(before_ms: float, after_ms: float, band: float, min_delta_ms: float,
+               noise_ms: float | None, answered: str | None) -> tuple[str, float]:
+    """A timed query's move as the keep rule counts it (MOVES), and the noise
+    it was held to.
+
+      slower  beyond the band, the floor and, when it was answered live, its
+              measured noise (`noise_allowance`: a stored table gets no
+              allowance for being slower).
+      faster  beyond the band, the floor and its measured noise, whatever
+              answered it. A gain is a claim about the change, and a query
+              whose time moves that far with nothing changed has not shown
+              one.
+      within  otherwise.
+
+    The one place a replay's query is called faster or slower: the keep
+    rule's lists and the word each item stores both ask this."""
+    allow = noise_allowance(noise_ms, answered)
+    way = speed(before_ms, after_ms, band, min_delta_ms, allow)
+    if way != "faster":
+        return way, allow
+    full = float(noise_ms or 0.0)
+    return speed(before_ms, after_ms, band, min_delta_ms, full), full
+
+
+def measured_gain(cmp_: dict[str, Any], aimed: Iterable[str] = ()) -> list[str]:
+    """What got measurably faster where the change aimed, from a replay's
+    comparison (decide.replay_lists): the aimed queries in its `faster` list
+    (each beyond the band, the floor and its measured noise: `query_move`).
+    With no query named, the typical query the change could touch when it
+    got faster by more than the band, the floor and its own noise (the
+    comparison's `typical`, read over the timed queries that are not the
+    control: `untouched`), named TYPICAL. Empty when nothing did: the keep
+    rule then keeps nothing."""
+    aimed_ = set(aimed)
+    if aimed_:
+        return [s["qid"] for s in cmp_.get("faster") or [] if s.get("qid") in aimed_]
+    return [TYPICAL] if (cmp_.get("typical") or {}).get("move") == "faster" else []
+
+
+# What measured_gain names when the candidate named no query.
+TYPICAL = "the typical query the change could touch"
+
+
+def aims_not_measured(cmp_: dict[str, Any], aimed: Iterable[str]) -> list[str]:
+    """The aimed queries a replay's comparison holds no measurement of (decide.replay_lists' `measured`:
+    each query both replays ran whose answer was compared). A replay narrowed past one, a base that did
+    not run it, a text that changed, or an aim that names no query of the workload. Such a query is
+    unknown, and the keep rule never keeps a change on what it does not know. A comparison that does not
+    say what was measured measured nothing."""
+    have = set(cmp_.get("measured") or [])
+    return sorted(q for q in set(aimed) if q not in have)
+
+
+def untouched(base_answered: str | None, answered: str | None, sql_same: bool | None) -> bool:
+    """A query the change cannot have touched: answered live before and with
+    the change, and compiled to the same SQL on both sides (`sql_same`,
+    score_replay). It is the confirm's control: its move is the machine's
+    noise, so it is never counted slower or faster and cannot drop a
+    candidate (the owner's ruling L5). A side with no SQL recorded
+    (`sql_same` None) is not assumed unchanged: the query counts as any live
+    query does. Its root source being unedited is not enough, since an edit
+    to a joined source, an imported file or a dimension it reads changes its
+    SQL, and a replay row names only the root source."""
+    return base_answered == "live" and answered == "live" and sql_same is True
+
+
+def untouched_queries(totals: dict[str, Any]) -> list[str]:
+    """The queries `untouched` holds for, from a candidate replay Scorecard's
+    totals (score_replay: `base_answered`, `answered`, `sql_same`)."""
+    before, now = totals.get("base_answered") or {}, totals.get("answered") or {}
+    return sorted(q for q, same in (totals.get("sql_same") or {}).items()
+                  if untouched(before.get(q), now.get(q), same))
+
+
+def control_words(moves: dict[str, float]) -> str | None:
+    """The control in one sentence: how far the queries the change cannot have
+    touched moved (each its time with the change minus before, ms). None
+    with none."""
+    if not moves:
+        return None
+    n, top = len(moves), max(abs(float(x)) for x in moves.values())
+    return (f"{n} {'query' if n == 1 else 'queries'} the change cannot have touched moved by up to "
+            f"{top:,.0f} ms: the machine's noise")
+
+
+
+# Why a confirm left a query out of the time comparison: neither faster,
+# slower nor within. Keyed by the status its Comparison item stores
+# (score_replay.STATUS_OF), and `not_timed` for an answer that held with no
+# time on a side. The decision line and the app's change page say these.
+LEFT_OUT_WORDS = {
+    "unstable": "its rows differ from call to call: the query is not deterministic",
+    "data_moved": "its source's data moved between the replays",
+    "unverifiable": "its answer could not be checked",
+    "undecided": "its text changed, or it failed before the change, so its answer was not compared",
+    "not_timed": "it has no time on one side",
+}
+# The lists a replay comparison (decide.replay_lists) holds them in.
+LEFT_OUT_LISTS = {"unstable": "unstable", "set_aside": "data_moved", "rows_unverifiable": "unverifiable",
+                  "rows_capped_untouched": "unverifiable", "query_changed": "undecided", "fixed": "undecided",
+                  "not_timed": "not_timed"}
+
+
+def left_out(cmp_: dict[str, Any]) -> dict[str, str]:
+    """Each query a replay comparison left out of the time comparison, with
+    its LEFT_OUT_WORDS key."""
+    out: dict[str, str] = {}
+    for k, status in LEFT_OUT_LISTS.items():
+        for q in cmp_.get(k) or []:
+            out.setdefault(q, status)
+    return out
+
+
+def left_out_words(by: dict[str, str]) -> str | None:
+    """Every query left out, grouped by why, in one clause; None with none."""
+    if not by:
+        return None
+    groups: dict[str, list[str]] = {}
+    for q, status in sorted(by.items()):
+        groups.setdefault(status, []).append(q)
+    n = len(by)
+    return (f"{n} {'query' if n == 1 else 'queries'} left out of the comparison: "
+            + "; ".join(f"{', '.join(qs)} ({LEFT_OUT_WORDS[k]})" for k, qs in
+                        sorted(groups.items(), key=lambda g: list(LEFT_OUT_WORDS).index(g[0]))))
+
+def has_move(status: str | None) -> bool:
+    """Whether a replay Comparison item gets a move (faster, slower or
+    within). A query the comparison left out of its time comparison
+    (LEFT_OUT_WORDS: its rows differ from call to call, its source's data
+    moved, its answer could not be checked or was not compared) gets none:
+    its time was not compared, so no word may say how it moved."""
+    return status not in LEFT_OUT_WORDS
+
+
+# ------------------------------------------------------------------ words
+# Why a candidate ended as it did: one code per reason, its words, and which
+# of the three results it is. The record stores the code (candidate_event
+# reason, decision failed_rules); the app shows the words. No comma in a
+# label: the history model reads a comma as the gap between two codes. No
+# "query" either: a managed database refuses that word in SQL text, so a
+# workload query is a "call" here.
+REASONS: dict[str, tuple[str, str]] = {
+    # quality, dropped: accept.py's rules
+    "score_rises": ("dropped", "the working questions did not pass more often with it: net was 0 or less"),
+    "no_held_out_question_broke": ("dropped", "a held-out question that passed every try before failed with it"),
+    "twice": ("dropped", "fewer than two runs of the candidate"),
+    "both_splits": ("dropped", "the runs did not answer both working and holdout questions"),
+    "one_change": ("dropped", "something besides the model changed between the runs"),
+    "rows_held": ("dropped", "the replay returned different rows"),
+    "trade": ("dropped", "the agent running the loop judged that it only traded which questions pass"),
+    # quality, kept: every decision ends with a reason, a kept one too (KEPT_REASON)
+    "keep_rule_held": ("kept", "its targets passed and the working questions passed more often with it and no "
+                               "rule failed"),
+    "search_rule_held": ("kept", "kept at the search check: at least one question got a better search outcome "
+                                 "and none got a worse one"),
+    "confirm_held": ("kept", "with every kept edit the score rose on every question and no held-out question "
+                             "broke"),
+    # the confirm check of edits kept at search (confirm_quality)
+    "lost_at_confirm": ("dropped", "kept at search but its answer check lost a question that passed before"),
+    "search_gain_held": ("kept", "kept at search for what search gained and its answer check lost no question"),
+    "lost_with_search_edits": ("dropped", "its answer check also measured edits kept at search and lost a question "
+                                          "that passed before: nothing tells which edit lost it"),
+    # the confirm check, undecided: a condition it reads could not be read (confirm_quality)
+    "held_out_short": ("undecided", "a held-out question that passed every try before failed with the edits and "
+                                    "had too few tries before to say it always passed"),
+    "held_out_unmeasured": ("undecided", "a held-out question that passed every try before got no verdict on "
+                                         "any try with the edits"),
+    "score_unread": ("undecided", "the confirm check could not read whether the score rose"),
+    # quality, undecided
+    "more_runs": ("undecided", "more tries are needed before the keep rule can say"),
+    "targets_tried": ("undecided", "its targets had too few tries"),
+    "aimed_not_compared": ("undecided", "nothing it aimed at could be compared: each was set aside or held for "
+                                        "repair and no other rule failed"),
+    "aimed_unmeasured": ("undecided", "an aimed-at question could not be measured: it had no verdict on any try "
+                                      "with the edit so more runs were not asked and an agent reads why each was void"),
+    "regressions": ("undecided", "a question that passed every try before was not measured enough to tell"),
+    "doubted_golden": ("undecided", "the judge doubted the golden of a question the decision hinges on: a person must check that golden before the candidate can be decided"),
+    "needs_reason": ("undecided", "a trigger asked for a written reason and nobody was there to write it"),
+    "check_invalid": ("undecided", "a measurement it was decided on was not valid"),
+    "cannot_check": ("undecided", "the acceptance check could not read its runs"),
+    "golden_read": ("undecided", "not measured: the golden audit found a call that names a place a held-out golden is kept"),
+    "reruns_not_served": ("undecided", "nobody could serve each model for its reruns: set [optimize] serve or [model] repo in eval.toml"),
+    # quality, the search check: the search rule's conditions (boxes/decide.py SEARCH_RULE)
+    "every_item_judged": ("undecided", "search could not judge a question on both sides"),
+    "a_question_got_better": ("dropped", "no question got a better search outcome"),
+    # The search rule before version 4 dropped on this: a stored decision of an older run still carries it.
+    "aimed_items_improve": ("dropped", "search did not get better for the questions it was aimed at"),
+    "no_question_got_worse": ("dropped", "a question got its fields from search later than before or not at all"),
+    "search_undecided": ("undecided", "the search check could not decide it"),
+    # latency, dropped
+    "rows_changed": ("dropped", "a call returned other rows with its tables"),
+    "query_failed": ("dropped", "a call that answered before failed with its tables"),
+    "slower": ("dropped", "a call the change could touch was slower with its tables by more than the band and "
+                          "the floor and its own measured noise"),
+    "no_table_serves": ("dropped", "no table serves the calls"),
+    "worse_than_predicted": ("dropped", "the replay was slower than predicted"),
+    "serving_rule": ("dropped", "it stores a table where the [performance] serving setting does not allow"),
+    "constraint": ("dropped", "it broke a constraint"),
+    # latency, undecided
+    "answers_unchecked": ("undecided", "an answer could not be checked: a call was missing or cut off or hashed at another precision or answered by a stored table and never compared"),
+    "nothing_compared": ("undecided", "no call ran in both replays with the same text"),
+    "data_moved": ("undecided", "the data under a call it was aimed at moved since the baseline"),
+    "aborted": ("undecided", "most calls of its After replay failed"),
+    "none_from_storage": ("undecided", "no stored table answered the calls it was aimed at"),
+    "answerer_unknown": ("undecided", "the server did not say what answered the calls it was aimed at"),
+    "aim_not_measured": ("undecided", "a call it was aimed at was not measured in both replays so nothing shows "
+                                      "how it answered or moved"),
+    "simulated": ("undecided", "its After replay ran under simulated materialization which builds no table"),
+    "compare_unreadable": ("undecided", "there was no comparison with its baseline replay to read"),
+    "no_measured_gain": ("undecided", "a stored table answered the calls it was aimed at and every answer held "
+                                      "and nothing got slower but no call it was aimed at got faster beyond the "
+                                      "band and the floor and its own measured noise"),
+    # latency, kept: latency_keep's conditions, each held
+    "latency_rule_held": ("kept", "a stored table answered the calls it was aimed at and every answer held and a "
+                                  "call it was aimed at got faster and no call the change could touch got slower: "
+                                  "each beyond the band and the floor and its own measured noise"),
+    "other": ("dropped", "another reason (see the pull request or notes)"),
+}
+REASON_WORDS = {k: w for k, (_, w) in REASONS.items()}
+# The reason code a kept decision stores, by what kept it: the keep rule at an
+# answer check, the search rule at the search check, the confirm check of
+# every kept edit. (An edit kept at search and then covered by an answer check
+# is `search_gain_held`; a latency edit is `latency_rule_held`.)
+KEPT_REASON = {"answer": "keep_rule_held", "search": "search_rule_held", "confirm": "confirm_held"}
+
+# The reason codes the search check settles a quality candidate with:
+# kept there (and later covered by an answer check that lost no question),
+# dropped there, or left undecided there. Any other reason of a quality
+# candidate was reached at an answer check. The app says the two apart: a
+# candidate settled at search cost no answer run.
+SETTLED_AT_SEARCH = ("search_rule_held", "search_gain_held", "every_item_judged", "a_question_got_better", "aimed_items_improve",
+                     "no_question_got_worse", "search_undecided")
+SETTLED_WORDS = {"search": "at the search check, with no answer run paid for", "answer": "at its answer check"}
+
+# The triggers that ask for a written reason before a quality candidate is
+# kept (record.py EXPLAIN_TRIGGERS stores their codes), in words.
+TRIGGER_WORDS = {"movement": "a lot of movement: it lost at least as many questions as its net, so the reason "
+                             "defends each lost question by its id",
+                 "easy_lost": "it lost a question that passed every try before",
+                 "easy_neither": "a question that passed every try before was neither right nor wrong on two "
+                                 "or more tries with it",
+                 "critical_lost": "it lost a question tagged critical",
+                 "flip": "it undoes an earlier kept change"}
+
+# A question the base already passed only sometimes (compare_rules.counted):
+# the keep rule's score sets it aside, and the decision names it in these words.
+UNSTABLE_WORDS = ("unstable before the edit: the base passed it on some tries and not others, so it counts "
+                  "as neither gained nor lost unless it passes every try with the edit")
+
+# Each result, in the words a person reads.
+OUTCOME_WORDS = {"kept": "kept", "dropped": "tried, not kept", "undecided": "undecided"}
+# A latency change kept from a replay a stored table answered: its tables were
+# really built and the replay really run, as against a change kept on a forecast.
+KEPT_REPLAYED_WORDS = "kept, built and checked"
+# What a kept change was kept for, in the keep rule's words (the app's label
+# for it). A latency change: latency_keep, which keeps only a measured gain.
+KEPT_WORDS = {"latency": "a stored table answered the queries it was aimed at, every answer held, a query it "
+                         "was aimed at got faster, and no query the change could touch got slower: each beyond "
+                         "the band, the floor and its own measured noise"}
+# The reason code of a latency candidate kept by latency_keep.
+LATENCY_HELD = "latency_rule_held"
+
+
+def reason_missing(explain: dict[str, list[str]], explanation: str | None) -> str | None:
+    """What a written reason still lacks before a candidate a trigger fired on
+    is kept; None when it is enough. Every trigger asks for a sentence of
+    EXPLANATION_MIN_CHARS or more. A lot of movement (lost at least net) asks
+    for judgement, not a number: the reason defends each lost question,
+    named by its id (the owner's ruling Q1)."""
+    import re
+    text = (explanation or "").strip()
+    if len(text) < EXPLANATION_MIN_CHARS:
+        return f"a written reason of at least {EXPLANATION_MIN_CHARS} characters"
+    moved = list(explain.get("movement") or [])
+    unnamed = [q for q in moved if not re.search(rf"(?<![\w-]){re.escape(q)}(?![\w-])", text)]
+    if unnamed:
+        return (f"a reason that defends each question it lost (it lost at least as many as its net): name each "
+                f"lost question by its id: {', '.join(moved)}; not named: {', '.join(unnamed)}")
+    return None
+
+
+def words(result: str, reason: str | None = None) -> str:
+    """"kept", "tried, not kept: <why>", "undecided: <why>"."""
+    head = OUTCOME_WORDS[result]
+    why = REASON_WORDS.get(reason or "")
+    return f"{head}: {why}" if why else head
+
+
+def candidate_refusal(of: str, deciding: str) -> str | None:
+    """Why a Comparison that names the Candidate it is of (`of`: the one its candidate Scorecard was scored
+    for, or the one the workflow stored it for) does not decide candidate `deciding`; None when it names
+    none, or that one. Evidence made for one candidate says nothing of another: decided by it, a candidate
+    is kept or dropped on tables or an edit that are not its own."""
+    if not of or not deciding or of == deciding:
+        return None
+    return (f"Refused: this comparison is of candidate {of}, so it does not decide candidate {deciding}. Fix: "
+            f"compare the scorecard made for {deciding} (box.py score --instrument simulation --candidate "
+            f"{deciding}), then decide that comparison.")
+
+
+# ------------------------------------------------------------------ quality
+# The reasons confirm_quality drops the edits a confirm check measured.
+CONFIRM_DROPS = ("no_held_out_question_broke", "lost_at_confirm", "lost_with_search_edits", "score_rises")
+# The keep rule's rules a confirm check reads, by the name the rule gives each.
+CONFIRM_HOLDOUT, CONFIRM_SCORE, CONFIRM_REGRESSIONS = "no held-out question broke", "score rises", "regressions"
+
+
+def confirm_quality(r: dict[str, Any], *, search_kept: bool, aims: Iterable[str] = ()) -> dict[str, Any]:
+    """The confirm check of the kept edits, decided, attended or not.
+
+    `r` is the keep rule's result (keep_answer.keep, run with --final) on
+    every question against the baseline check. `search_kept` is True when
+    every edit it confirms was kept at its search check. `aims` are the
+    questions those edits aimed at.
+
+    An edit kept at search already showed its gain there: search found more
+    and lost nothing. Its answer check shows no harm, so it is kept when no
+    question was lost (score lost) and no held-out question broke. Every
+    other edit shows its gain here: the score rises (net above 0) and no
+    held-out question broke.
+
+    THREE VALUES. Each rule it reads holds (`ok` True), fails (False) or
+    could not be read (None, or the rule is not in the result). A rule that
+    failed drops the edits. One that could not be read never counts as held:
+    with none failed, the result is undecided, and the reason says what
+    evidence is missing:
+
+      held_out_short  a held-out question passed every try before and failed
+                      with the edits, with too few tries before to call it a
+                      stable pass. `rerun` names those questions and how many
+                      more tries of each on the model before the edits would
+                      settle it (the keep rule's `heldOutShort`): R decide
+                      runs them, inside the limit on rerun rounds.
+      aimed_unmeasured  a question the edits aimed at got no verdict on any
+                      try with them: every try was void, or the selection
+                      left it out. The evidence must hold what the edits
+                      aimed at, so nothing is confirmed without it. An aimed
+                      question set aside or held for repair is not aimed.
+      held_out_unmeasured  a held-out question passed every try before and
+                      got no verdict on any try with the edits (the keep
+                      rule's `heldOutUnmeasured`). The holdout rule reads
+                      fails, so it says "none failed": nothing says the
+                      question held. More of the same tries measure nothing,
+                      so none is asked: an agent reads why each was void.
+      doubted_golden  the holdout or the score hinges on a golden the judge
+                      doubted with the edits: a person repairs it first.
+      regressions     (edits kept at search) a question that passed every try
+                      before got no verdict with the edits, so whether it was
+                      lost is unknown.
+      score_unread    (any other edit) whether the score rose could not be
+                      read.
+
+    Returns {"result", "reason", "detail"}, and `rerun` when more tries would
+    settle it: {"baseline": {qid: tries}}."""
+    rules, score = r.get("rules") or {}, r.get("score") or {}
+    lost = list(score.get("lost") or [])
+
+    def read(name: str) -> tuple[bool | None, str]:
+        rule = rules.get(name)
+        if not isinstance(rule, dict):
+            return None, f"the keep rule's result holds no \"{name}\" rule"
+        return rule.get("ok"), str(rule.get("detail") or "")
+    (held, held_why), (rises, rises_why) = read(CONFIRM_HOLDOUT), read(CONFIRM_SCORE)
+    # A failed condition first: nothing unread can undo it.
+    if held is False:
+        return {"result": "dropped", "reason": "no_held_out_question_broke", "detail": held_why}
+    if search_kept and lost:
+        return {"result": "dropped", "reason": "lost_at_confirm", "detail": f"lost {', '.join(lost)}"}
+    if not search_kept and rises is False:
+        return {"result": "dropped", "reason": "score_rises", "detail": f"score rises: {rises_why}"}
+    # Then a condition that could not be read: undecided, with what is missing.
+    tried = {q.get("qid"): int(q.get("candidateAttempts") or 0) for q in r.get("questions") or []}
+    not_aimed = {*(r.get("setAside") or []), *(r.get("heldForRepair") or []), *(r.get("notDevTargets") or [])}
+    blind = sorted(q for q in set(aims) if q not in not_aimed and not tried.get(q))
+    if blind:
+        n = len(blind)
+        return {"result": "undecided", "reason": "aimed_unmeasured",
+                "detail": (f"{n} question{'' if n == 1 else 's'} the edits aimed at got no verdict on any try with "
+                           f"them, so nothing says how they answer {'it' if n == 1 else 'them'} "
+                           f"({', '.join(blind)}): an agent reads why each try was void or left out, then the "
+                           f"confirm check is measured again")}
+    doubted = bool(r.get("doubtedGoldens"))
+    void = sorted(r.get("heldOutUnmeasured") or [])
+    if void:
+        n = len(void)
+        return {"result": "undecided", "reason": "held_out_unmeasured",
+                "detail": (f"{n} held-out question{'' if n == 1 else 's'} passed every try before and got no verdict "
+                           f"on any try with the edits, so nothing says {'it' if n == 1 else 'they'} held "
+                           f"({', '.join(void)}): an agent reads why each try was void, then the confirm check is "
+                           f"measured again")}
+    if held is not True:
+        short = {q: int(n) for q, n in (r.get("heldOutShort") or {}).items()}
+        if doubted and not short:
+            return {"result": "undecided", "reason": "doubted_golden", "detail": r.get("haltWhy") or held_why}
+        n, tries = len(short), sum(short.values())
+        said = (f"{n} held-out question{'' if n == 1 else 's'} passed every try before and failed with the edits, "
+                f"and had too few tries before to say {'it' if n == 1 else 'they'} always passed: {tries} more "
+                f"{'try' if tries == 1 else 'tries'} of {'it' if n == 1 else 'them'} on the model before the edits "
+                f"would settle it ({', '.join(sorted(short))})" if short else held_why)
+        return {"result": "undecided", "reason": "held_out_short", "detail": said,
+                **({"rerun": {"baseline": short}} if short else {})}
+    if search_kept:
+        gone, gone_why = read(CONFIRM_REGRESSIONS)
+        if gone is None and CONFIRM_REGRESSIONS in rules:
+            return {"result": "undecided", "reason": "regressions", "detail": gone_why}
+        return {"result": "kept", "reason": "search_gain_held", "detail": "lost no question"}
+    if rises is not True:
+        return {"result": "undecided", "reason": "doubted_golden" if doubted else "score_unread",
+                "detail": (r.get("haltWhy") if doubted else "") or rises_why}
+    return {"result": "kept", "reason": KEPT_REASON["confirm"],
+            "detail": "the score rises and no held-out question broke"}
+
+
+def rule_code(name: str) -> str:
+    """accept.py's rule name as a reason code: "score rises" -> score_rises,
+    "no held-out question broke" -> no_held_out_question_broke."""
+    return "_".join(name.lower().replace("-", " ").split())
+
+
+# ------------------------------------------------------------------ latency
+# An answer that could not be checked: missing, hashed at another precision,
+# or answered by a stored table and never compared (decide.replay_lists).
+UNCHECKED = ("missing", "rows_unverifiable", "table_unchecked")
+
+
+def latency_keep(cmp_: dict[str, Any] | None, *, answered: dict[str, str | None] | None = None,
+                 aimed: Iterable[str] = (), aborted: bool = False, simulated: bool = False) -> tuple[str, str | None]:
+    """The latency keep rule over one replay's comparison with its baseline
+    (decide.replay_lists). Returns (result, reason code).
+
+    `answered` maps each query that ran without error to what answered it:
+    "table", "live", or None when the server did not say. `aimed` are the
+    queries the candidate was made for. A stored table must answer at least
+    one of them (with none named, at least one query), and the server must
+    say what answered every aimed query. Read in this order; the first that
+    applies decides:
+
+      undecided  aborted (too many calls failed: measure_rules.run_status),
+                 simulated (no table exists)
+      dropped    a query's rows changed (`rows_changed`), a query that
+                 answered before now fails (`query_failed`), whatever answered
+                 it and whatever its data did: a wrong or broken answer is
+                 wrong however it was served
+      undecided  the server says every aimed query was answered live
+                 (`none_from_storage`), no comparison (`compare_unreadable`)
+      dropped    a query got slower by more than the band (`slower`)
+      undecided  an answer could not be checked: missing, cut off by the row
+                 limit, hashed at another precision, or answered by a stored
+                 table and never compared (`answers_unchecked`);
+                 an aimed query was set aside because its data moved
+                 (`data_moved`); nothing was left to compare
+                 (`nothing_compared`); a query it was aimed at is not in the
+                 evidence (`aim_not_measured`, `aims_not_measured`: one
+                 replay did not run it, or its answer was not compared); the
+                 server did not say what answered (`answerer_unknown`)
+      undecided  nothing got measurably faster where it aimed
+                 (`no_measured_gain`, `measured_gain`): the same answers from
+                 a stored table, with nothing slower, show no harm and no
+                 gain, and a change is kept for a gain
+      kept       otherwise (`latency_rule_held`): every query it was aimed at
+                 was measured, and one got faster beyond the band, the floor
+                 and its measured noise (with none named, the typical query
+                 the change could touch did).
+
+    `slower` and `faster` are replay_lists': a query whose answer held and
+    whose time moved beyond the band, the floor and its measured noise
+    (`query_move`). A query the change cannot have touched (`untouched`) is
+    never in either, and never in the typical query.
+    """
+    if aborted:
+        return "undecided", "aborted"
+    if simulated:
+        return "undecided", "simulated"
+    if cmp_ and cmp_.get("rows_changed"):
+        return "dropped", "rows_changed"
+    if cmp_ and cmp_.get("broke"):
+        return "dropped", "query_failed"
+    aimed_ = set(aimed)
+    pool = {q: k for q, k in (answered or {}).items() if not aimed_ or q in aimed_}
+    if answered is not None and pool and all(k == "live" for k in pool.values()):
+        return "undecided", "none_from_storage"
+    if not cmp_:
+        return "undecided", "compare_unreadable"
+    if cmp_.get("slower"):
+        return "dropped", "slower"
+    if any(cmp_.get(k) for k in UNCHECKED) or cmp_.get("rows_capped"):
+        return "undecided", "answers_unchecked"
+    if aimed_ & set(cmp_.get("set_aside") or []):
+        return "undecided", "data_moved"
+    if not cmp_.get("compared"):
+        return "undecided", "nothing_compared"
+    if aims_not_measured(cmp_, aimed_):
+        return "undecided", "aim_not_measured"
+    if answered is not None:
+        shown = "table" in pool.values() and not (aimed_ and None in pool.values())
+        if not shown:
+            return "undecided", "answerer_unknown"
+    if not measured_gain(cmp_, aimed_):
+        return "undecided", "no_measured_gain"
+    return "kept", LATENCY_HELD
+
+
+# The scheduled routine confirms a latency edit against one replay of the
+# unchanged model (the night's), so no noise is measured across replays as R
+# measures it (two base replays). It replays the edit this many times instead.
+UNATTENDED_REPLAYS = 2
+
+
+def replays_agree(decided: Iterable[tuple[str, str | None]],
+                  needed: int = UNATTENDED_REPLAYS) -> tuple[str, str | None, int | None]:
+    """A latency edit over several replays of it, each already decided by the
+    keep rule (a stored Decision: decide.replay_rule). It reads those
+    Decisions and nothing else: no row, no time, no summary.
+
+      dropped    any replay's Decision dropped it
+      kept       at least `needed` replays were decided and every one kept it
+      undecided  otherwise
+
+    Returns (result, reason code, which replay gave the reason, counted from
+    1; None when no single replay did). The reason is that replay's own:
+    the first that dropped it, else the first that left it undecided. Every
+    replay kept and fewer than `needed` of them is `more_runs`."""
+    got = list(decided)
+    for want in ("dropped", "undecided"):
+        hit = next(((n, reason) for n, (result, reason) in enumerate(got, 1) if result == want), None)
+        if hit:
+            return want, hit[1], hit[0]
+    if len(got) < needed:
+        return "undecided", "more_runs", None
+    return "kept", LATENCY_HELD, None
+
+
+# ------------------------------------------------------------------ the app
+def _other_numbers(cfg: Any = None) -> dict[str, Any]:
+    """Numbers other boxes own that the app shows, read from their homes."""
+    from boxes import measure_rules, score_rules
+    return {"timed_repeats": measure_rules.repeats(cfg), "void_share_limit": measure_rules.VOID_SHARE_LIMIT,
+            "judge_mixed_max": score_rules.JUDGE_MIXED_MAX}
+
+
+def _latency_objective(cfg: Any = None) -> dict[str, Any]:
+    """What the simulator's `latency` objective lowers, in order, and the
+    time a run counts as slow over (simulate.py LATENCY_AIMS, where the
+    objective is)."""
+    import simulate  # here: simulate imports this module
+    slow = (cfg.get("performance", "slow_query_ms") if cfg is not None else None) or simulate.SLOW_QUERY_MS
+    return {"aims": list(simulate.LATENCY_AIMS), "slow_query_ms": slow}
+
+
+def _key_rules() -> dict[str, Any]:
+    """Golden's rules the app shows: the statuses a run scores, and why a golden
+    needs a review, in words (boxes/golden_rules.py)."""
+    from boxes import golden_rules
+    return {"scored": list(golden_rules.SCORED), "needs_review_because": dict(golden_rules.NEEDS_REVIEW_BECAUSE)}
+
+
+def _owner_words() -> dict[str, str]:
+    """Who fixes a finding, in words, for each of Diagnose's owners."""
+    from boxes import diagnose_rules
+    return {k: diagnose_rules.OWNER_WORDS[k] for k in diagnose_rules.OWNERS}
+
+
+def _gate_words() -> dict[str, str]:
+    """Each gate R candidate or R repair goes past with a reason, in words
+    (record.py GATE_WORDS, where the gates are)."""
+    import record  # here: record imports this module
+    return dict(record.GATE_WORDS)
+
+
+def _record_words(name: str) -> dict[str, str]:
+    """A code's words record.py keeps: why a check is not a quality number
+    (TEST_LABEL), a flip's class (FLIP_LABEL)."""
+    import record  # here: record imports this module
+    return dict(getattr(record, name))
+
+
+def _kinds() -> list[dict[str, Any]]:
+    """The kinds of work a run does, in the runs table's column order, with
+    their words and whether the runs table gives each a column (record.KINDS,
+    KIND_LABEL, KINDS_NO_COLUMN)."""
+    import record  # here: record imports this module
+    return [{"kind": k, "kind_label": record.KIND_LABEL[k], "ord": i, "is_column": k not in record.KINDS_NO_COLUMN}
+            for i, k in enumerate(record.KINDS)]
+
+
+def _loop_numbers() -> dict[str, Any]:
+    from boxes import loop_rules  # here: loop_rules imports this module
+    return {"max_candidates": loop_rules.MAX_CANDIDATES}
+
+
+def _search_rules() -> dict[str, Any]:
+    """The search check's rules the app shows: the bar, a gain big enough to be worth an answer check (the
+    search phase goes on while a search finding is open), its limits, which statuses count as found, and
+    each status in words; the parts of a run the app names; and which reason codes the search check settles a
+    candidate with, with the words for where a candidate was settled."""
+    from boxes import diagnose_rules, golden_rules, loop_rules, measure_rules, score_rules  # here: loop_rules imports this module
+    return {"bar": {k: loop_rules.SEARCH[k] for k in ("gain_points", "gain_items")},
+            # Why a first search fell short (diagnose_rules.SEARCH_CAUSES): each cause in words, who owns it,
+            # and its generic fix.
+            "causes": {k: {"words": v["words"], "owner": v["owner"], "fix": v["fix"]}
+                       for k, v in diagnose_rules.SEARCH_CAUSES.items()},
+            "max_candidates": loop_rules.SEARCH["max_candidates"],
+            "no_gain_in_a_row": loop_rules.SEARCH["no_gain_in_a_row"],
+            # Where a question the first search did not find stands (loop_rules.NOT_FOUND_FIRST_STATES).
+            "not_found_first_states": dict(loop_rules.NOT_FOUND_FIRST_STATES),
+            "found": list(score_rules.SEARCH_FOUND), "statuses": dict(score_rules.SEARCH_STATUS_WORDS),
+            # The one measure of search (score_rules, "the search outcome"): each search outcome in words, best first,
+            # the sentence a search number is said in, and how the searches were ranked.
+            "outcome_words": {k: dict(v) for k, v in score_rules.SEARCH_OUTCOME_WORDS.items()},
+            "outcome_order": list(score_rules.SEARCH_STATUSES),
+            "sentence": {"main": score_rules.SEARCH_SENTENCE, "undecided": score_rules.SEARCH_SENTENCE_UNDECIDED,
+                         "ranked": score_rules.SEARCH_SENTENCE_RANKED, "never": score_rules.SEARCH_SENTENCE_NEVER,
+                         "never_named": score_rules.SEARCH_SENTENCE_NEVER_NAMED,
+                         "converted": score_rules.SEARCH_CONVERTED},
+            # Who picked the fields of the answers, said after how they were ranked.
+            "picked": dict(score_rules.SEARCH_PICKED_WORDS),
+            # Why a candidate of the server's trace was not served (measure_rules.CUT_WORDS).
+            "cut": dict(measure_rules.CUT_WORDS),
+            "attested": golden_rules.ATTESTED_LABEL,
+            "ranked": dict(score_rules.SEARCH_RANKED_WORDS),
+            "phases": {k: dict(v) for k, v in loop_rules.APP_PHASES.items()},
+            "settled_at_search": list(SETTLED_AT_SEARCH), "settled": dict(SETTLED_WORDS)}
+
+
+def _framework_words() -> dict[str, Any]:
+    """The framework's lists in the words a reader sees (reference/framework.md), each from its box's home."""
+    import itertools
+    from boxes import compare_rules, diagnose_rules, golden_rules, propose_rules, score_rules
+    named = lambda d: {v["name"]: v["words"] for v in d.values()}  # noqa: E731
+    return {"authorities": named(golden_rules.AUTHORITIES),
+            "unclear_policies": dict(golden_rules.UNCLEAR_POLICIES),
+            "default_unclear_policy": golden_rules.DEFAULT_UNCLEAR_POLICY,
+            "signers": dict(golden_rules.SIGNERS),
+            "try_outcomes": named(score_rules.TRY_OUTCOMES), "right_outcomes": list(score_rules.RIGHT_OUTCOMES),
+            "wrong_tags": dict(score_rules.WRONG_TAGS),
+            "series": {k: v["words"] for k, v in compare_rules.SERIES_READINGS.items()},
+            "series_failures": [k for k, v in compare_rules.SERIES_READINGS.items() if v["failure"]],
+            "overfit": dict(compare_rules.OVERFIT_WORDS),
+            "awaiting_signoff": compare_rules.AWAITING_SIGNOFF,
+            # The reading of a question's tries, by the outcomes they had (their names sorted, joined by "+"):
+            # compare_rules.series_reading for every set of outcomes, so the app looks a reading up and holds
+            # no copy of the rule. The reading depends only on which outcomes occurred (a test holds that).
+            # A try the judges left for a person is a try too (compare_rules.UNSURE_TRY).
+            "series_of": {"+".join(sorted(c)): compare_rules.series_reading(c)
+                          for n in range(1, len(score_rules.TRY_OUTCOMES) + 2)
+                          for c in itertools.combinations(
+                              [o["name"] for o in score_rules.TRY_OUTCOMES.values()] + [compare_rules.UNSURE_TRY], n)
+                          if compare_rules.series_reading(c) is not None},
+            "unsure_try": compare_rules.UNSURE_TRY,
+            "route_checks": dict(score_rules.ROUTE_CHECKS),
+            "route_states": dict(golden_rules.ROUTE_STATES),
+            "route_state_order": list(golden_rules.ROUTE_STATE_ORDER),
+            "answer_search": {k: dict(v) for k, v in score_rules.ANSWER_SEARCH_WORDS.items()},
+            "rests_on": dict(golden_rules.RESTS_ON_WORDS),
+            "failure_groups": {k: diagnose_rules.FAILURE_GROUPS[k]["words"] for k in diagnose_rules.GROUP_ORDER},
+            "kinds_of_edit": named(propose_rules.KINDS_OF_EDIT),
+            # A define edit that names no attested source: the gate on its row, and what a reader is told.
+            "unattested": {"gate": propose_rules.UNATTESTED_GATE, "words": propose_rules.UNATTESTED_WORDS}}
+
+
+def _score_line() -> dict[str, Any]:
+    from boxes import score_rules
+    return {"parts": list(score_rules.SCORE_LINE), "none_decided": score_rules.NONE_DECIDED,
+            "tries": score_rules.SCORE_TRIES}
+
+
+APP_RULES_FILE = "rules.json"
+
+
+def app_rules(cfg: Any = None) -> dict[str, Any]:
+    """What the history app shows of the rules, as data: rules.json beside
+    the app (history_model.place_app writes it; the template keeps a copy
+    that a test holds equal to this with no set). The app reads it and
+    retypes no number or word. A number another box owns is added in
+    _other_numbers. `cfg` is the set's config (config.load): a number a set
+    may change (the band, the floor, the timed repeats) is written as that
+    set uses it, else the built-in."""
+    return {
+        "outcomes": {k: OUTCOME_WORDS[k] for k in OUTCOMES},
+        "kept_words": dict(KEPT_WORDS),
+        "reasons": {k: {"result": r, "words": w} for k, (r, w) in REASONS.items()},
+        "triggers": dict(TRIGGER_WORDS),
+        "unstable_at_base": UNSTABLE_WORDS,
+        "left_out": dict(LEFT_OUT_WORDS),
+        "latency_objective": _latency_objective(cfg),
+        "keys": _key_rules(),
+        "owners": _owner_words(),
+        "gates": _gate_words(),
+        "check_tests": _record_words("TEST_LABEL"),
+        "flip_classes": _record_words("FLIP_LABEL"),
+        "kinds": _kinds(),
+        "score_line": _score_line(),
+        "search": _search_rules(),
+        "framework": _framework_words(),
+        "numbers": {"latency_band": band_of(cfg), "min_delta_ms": min_delta_of(cfg),
+                    "min_tries": MIN_TRIES, "min_tries_one_target": MIN_TRIES_ONE_TARGET,
+                    "stable_base_tries": compare_rules.STABLE_BASE_TRIES,
+                    "regression_fails": compare_rules.REGRESSION_FAILS,
+                    "regression_tries": compare_rules.REGRESSION_TRIES,
+                    "churn_lost_per_net": CHURN_LOST_PER_NET, "reruns": RERUNS,
+                    "max_rerun_rounds": MAX_RERUN_ROUNDS,
+                    "explanation_min_chars": EXPLANATION_MIN_CHARS, **_other_numbers(cfg),
+                    **_loop_numbers()},
+    }
+
+
+def app_rules_text(cfg: Any = None) -> str:
+    import json
+    return json.dumps(app_rules(cfg), indent=1, sort_keys=True) + "\n"

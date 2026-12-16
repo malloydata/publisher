@@ -5,7 +5,11 @@ import { describe, expect, it } from "bun:test";
 import { KeyedLock } from "./keyed_lock";
 import { TableClaims } from "./table_claims";
 import { InstructedBuild } from "./instructed_build";
-import { LockOrderError, withOwnedNameLock } from "./table_ownership";
+import {
+   LockOrderError,
+   withOwnedNameLock,
+   withOwnedNameLockOrRefuse,
+} from "./table_ownership";
 
 /** Whether `promise` has settled by the time pending callbacks have run. */
 async function settled(promise: Promise<unknown>): Promise<boolean> {
@@ -19,6 +23,17 @@ async function settled(promise: Promise<unknown>): Promise<boolean> {
 }
 
 describe("KeyedLock", () => {
+   it("tryAcquire takes a free key and refuses one held or waited for", async () => {
+      const lock = new KeyedLock();
+      const release = await lock.tryAcquire("k")!;
+      expect(lock.tryAcquire("k")).toBeUndefined();
+      const other = await lock.tryAcquire("other")!;
+      other();
+      release();
+      expect(lock.size).toBe(0);
+      expect(lock.tryAcquire("k")).toBeDefined();
+   });
+
    it("serializes holders of one key and lets other keys through", async () => {
       const lock = new KeyedLock();
       const release = await lock.acquire("k");
@@ -89,6 +104,32 @@ describe("the owned-name lock", () => {
          release();
          await waiting;
       }
+   });
+
+   it("is refused, not waited for, by a caller drop while a build holds a spelling of the name; a build after the drop waits for it", async () => {
+      const busy = () => new Error("busy");
+      const release = await holdOwnedName('analytics."Summary"');
+      const refused = withOwnedNameLockOrRefuse(
+         "other.summary",
+         busy,
+         async () => "dropped",
+      );
+      expect(await settled(refused)).toBe(true);
+      await expect(refused).rejects.toThrow("busy");
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // Free: the drop takes it, and a build that arrives meanwhile waits behind it.
+      let finish!: () => void;
+      const finished = new Promise<void>((resolve) => (finish = resolve));
+      const drop = withOwnedNameLockOrRefuse("summary", busy, async () => {
+         await finished;
+         return "dropped";
+      });
+      const build = withOwnedNameLock("analytics.summary", async () => "built");
+      expect(await settled(build)).toBe(false);
+      finish();
+      expect(await drop).toBe("dropped");
+      expect(await build).toBe("built");
    });
 
    it("lets builds at different names through", async () => {

@@ -6,6 +6,7 @@ this run's own rows are added on top.
 import csv
 import io
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -79,10 +80,17 @@ class PullTest(unittest.TestCase):
         self.stored = record.SCHEMA and pull_set.set_store.rows_from_set(self.tmp / "src", "t", "w", "x")
         for t, rs in self.stored.items():
             for r in rs:
+                # In place: each row then carries `key`, as a row read through the model does (FakeModel
+                # pages by it). A write takes a row without one (`unkeyed`).
                 record.check_row(t, r)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def unkeyed(self, table: str) -> list[dict]:
+        """The stored rows of `table` as a writer gives them to record.write: without `key`, which the
+        write fills itself and refuses in a row wherever R_REFUSE_UNKNOWN_COLUMNS is 1."""
+        return [{k: v for k, v in r.items() if k != "key"} for r in self.stored[table]]
 
     def main(self, *argv):
         out = io.StringIO()
@@ -96,7 +104,7 @@ class PullTest(unittest.TestCase):
     def test_through_the_model_with_this_runs_rows_on_top(self):
         model = FakeModel(self.stored)
         local = self.tmp / "opt"
-        # This run stored a new case and a new revision of a key, not yet in
+        # This run stored a new case and a new revision of a golden, not yet in
         # the published model.
         new = {"case": [{"target": "t", "qid": "t-new", "revision": 1, "question": "New?", "split": "test",
                          "state": "selected"}],
@@ -121,7 +129,7 @@ class PullTest(unittest.TestCase):
         model = FakeModel({**self.stored, "case": many})
         rows = pull_set.from_model(model, "t")
         self.assertEqual(len(rows["case"]), 1203)
-        self.assertEqual(len([q for q in model.queries if q.startswith("run: questions")]), 3)
+        self.assertEqual(len([q for q in model.queries if q.startswith("run: stored_case ")]), 3)
 
     def test_revisions_at_a_page_edge_are_all_read(self):
         # Two revisions of each question: the page edge falls between a
@@ -139,10 +147,19 @@ class PullTest(unittest.TestCase):
             pull_set.from_model(FakeModel({**self.stored, "case": one}), "t")
         self.assertIn("share qid", str(e.exception))
 
+    def test_its_rows_are_written_where_an_unknown_column_is_refused(self):
+        # setUp leaves `key` on each row, and a write refuses `key` wherever R_REFUSE_UNKNOWN_COLUMNS is 1.
+        # The offline test wrote those rows as they were. record_test.py set the switch for the whole
+        # process, so this file failed when both were loaded in one, and whenever a person set the switch.
+        with mock.patch.dict(os.environ, {record.REFUSE_UNKNOWN_COLUMNS: "1"}):
+            for t in self.stored:
+                record.write(self.tmp / "strict", t, "t_seed", self.unkeyed(t))
+        self.assertEqual(len(record.read_rows(self.tmp / "strict", "case")), 4)
+
     def test_offline_from_csv(self):
         d = self.tmp / "csv"
-        for t, rs in self.stored.items():
-            record.write(d, t, "t_seed", rs)
+        for t in self.stored:
+            record.write(d, t, "t_seed", self.unkeyed(t))
         with redirect_stdout(io.StringIO()):
             rc, counts = self.main("--target", "t", "--out", str(self.tmp / "set"), "--csv", str(d),
                                    "--local", str(self.tmp / "none"))
@@ -154,17 +171,21 @@ class PullTest(unittest.TestCase):
             pull_set.from_model(FakeModel({}), "t' or 1=1 --")
 
     def test_answers_come_back_as_record_csvs(self):
-        answers = [{"key": f"r1|q{i}|0", "run_id": "q-w-1a", "workflow_run_id": "w", "target": "t", "qid": f"q{i}",
-                    "attempt": 0, "split": "dev", "verdict": "match", "passed": True, "doubted": False,
-                    "no_golden": False} for i in range(3)]
-        model = FakeModel({"answers": answers})
+        base = {"workflow_run_id": "w", "target": "t", "instrument": "answer"}
+        verdicts = [{**base, "key": f"sc-1|q{i}", "scorecard_id": "sc-1", "measurement_id": "ms-1", "qid": f"q{i}",
+                     "seq": i, "status": "pass", "score": 1.0, "flags": "",
+                     "detail_json": json.dumps({"verdict": "match", "outcome": "pass", "counts": True,
+                                                "split": "dev", "judge": {}})} for i in range(3)]
+        model = FakeModel({"stored_measurement": [{**base, "key": "q-w-1a", "run_id": "q-w-1a", "measurement_id": "ms-1",
+                                             "kind": "quality"}],
+                           "stored_scorecard": [{**base, "key": "sc-1", "scorecard_id": "sc-1", "measurement_id": "ms-1",
+                                           "statuses_json": "[]", "totals_json": "{}", "at": "2026-12-01"}],
+                           "stored_verdict": verdicts})
         n = pull_set.write_answers(model, "t", "w", self.tmp / "rows")
         self.assertEqual(n, 3)
-        with (self.tmp / "rows" / "opt_answer__q_w_1a.csv").open() as f:
-            rows = list(csv.DictReader(f))
-        self.assertEqual(list(rows[0]), record.columns("answer"))
-        self.assertEqual(rows[0]["passed"], "true")
-        q = record.stored_summary(self.tmp / "rows", "q-w-1a")
+        with (self.tmp / "rows" / "opt_verdict__w.csv").open() as f:
+            self.assertEqual(list(next(csv.DictReader(f))), record.columns("verdict"))
+        q = record.stored_summary(record.stored_answers(self.tmp / "rows", "q-w-1a"))
         self.assertEqual((q["passed"], q["scored"]), (3, 3))
 
     def test_the_eval_toml_version_pins_every_read(self):
@@ -193,7 +214,7 @@ class PullTest(unittest.TestCase):
         def boom(*a, **k):
             raise urllib.error.HTTPError("u", 404, "nf", {}, io.BytesIO(b'{"message":"No source questions"}'))
         with mock.patch.object(publisher_rest, "query", boom), self.assertRaises(SystemExit) as e:
-            pull_set.rest_runner("https://d", "demo", "t-opt", "history.malloy")("run: questions -> {}")
+            pull_set.rest_runner("https://d", "demo", "t-opt", "history.malloy")("run: stored_case -> {}")
         self.assertIn("its latest version", str(e.exception))
         self.assertIn("version = ", str(e.exception))
 
