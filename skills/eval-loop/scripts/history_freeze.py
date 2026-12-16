@@ -96,6 +96,7 @@ REPO = SKILLS.parent
 TEMPLATE = HERE.parent / "templates" / "history-package"
 APP_JS = TEMPLATE / "public" / "app.js"
 MODEL = "history.malloy"
+COST_MODEL = "cost.malloy"   # the package's second model: dollar views over the same sources
 FORMAT = 1
 # A list the app shows is a page of 25 rows; a query that lists ids for this tool sets its own limit, because
 # Publisher cuts a query with none at 1,000 rows.
@@ -726,13 +727,14 @@ class Freeze:
 
 
 def model_files(home: pathlib.Path) -> pathlib.Path:
-    """The history model's .malloy files in `home`, as history_model.py lays them down over a local record:
-    the generated history.malloy, record.malloy and the template's static files. No rows and no app, so it
-    needs no DuckDB."""
+    """The package's .malloy files in `home`, as history_model.py lays them down over a local record: the
+    generated history.malloy, record.malloy, the template's static files, and cost.malloy, the package's
+    second model. No rows and no app, so it needs no DuckDB."""
     import history_model
     home.mkdir(parents=True, exist_ok=True)
     (home / MODEL).write_text(history_model.build("local"))
     history_model.place_models(home, "local")
+    (home / COST_MODEL).write_text((history_model.PACKAGE_TEMPLATE / f"{COST_MODEL}.tmpl").read_text())
     return home
 
 
@@ -935,7 +937,8 @@ def laid_down(home: pathlib.Path) -> pathlib.Path:
 def text_size(package: pathlib.Path) -> dict:
     """The model's size as its text says it: every count here is read from the .malloy files and from
     record.SCHEMA, with nothing compiled. A source is counted when history.malloy declares it, imports it,
-    or is built on it; cost.malloy is a model of its own and is counted apart."""
+    or is built on it. cost.malloy is a model of its own: its sources are counted apart, and what only they
+    read is said so."""
     import record
     model = ModelText(package)
     names = model.names()
@@ -949,11 +952,15 @@ def text_size(package: pathlib.Path) -> dict:
     for example in doc_examples():
         docs |= model.named(example)
     under = model.reaches(app | script | docs)
-    by_reader = {"the app": 0, "a script, not the app": 0, "a document only": 0, "only another source": 0, "nothing": 0}
+    cost = {s.id for s in model.sources.values() if s.file == COST_MODEL}
+    under_cost = model.reaches(cost)
+    by_reader = {"the app": 0, "a script, not the app": 0, "a document only": 0, "only another source": 0,
+                 "only cost.malloy": 0, "nothing": 0}
     by_kind: dict[str, int] = {}
     for sid in in_model:
         who = ("the app" if sid in app else "a script, not the app" if sid in script else "a document only"
-               if sid in docs else "only another source" if sid in under else "nothing")
+               if sid in docs else "only another source" if sid in under else "only cost.malloy"
+               if sid in under_cost else "nothing")
         by_reader[who] += 1
         kind = model.sources[sid].kind
         by_kind[kind] = by_kind.get(kind, 0) + 1
@@ -967,18 +974,19 @@ def text_size(package: pathlib.Path) -> dict:
         "stored_tables": len(record.SCHEMA),
         "stored_columns": sum(len(v[1]) for v in record.SCHEMA.values()),
         "sources": len(in_model),
-        "sources_outside_the_model": sorted(s.id for s in model.sources.values() if s.id not in in_model),
+        "sources_of_cost_malloy": sorted(s.name for s in model.sources.values() if s.id in cost),
+        "sources_outside_both_models": sorted(s.id for s in model.sources.values() if s.id not in in_model | cost),
         "sources_by_kind": dict(sorted(by_kind.items())),
         "sources_by_reader": by_reader,
-        "sources_nothing_reaches": sorted(name(sid) for sid in in_model if sid not in under),
+        "sources_nothing_reaches": sorted(name(sid) for sid in in_model if sid not in under | under_cost),
         "names_imported_under_another_name": len(model.renamed.get(MODEL, {})),
         "joins": sum(len(model.sources[sid].joins) for sid in in_model),
         "deepest_base_chain": base[deepest_base], "deepest_base_chain_source": name(deepest_base),
         "deepest_chain_with_joins": joined[deepest_joined], "deepest_chain_with_joins_source": name(deepest_joined),
         "app_queries": len(app_queries()),
         "app_sources": len(app),
-        "malloy_files": len(list(package.glob("*.malloy"))),
-        "malloy_lines": sum(len(f.read_text().splitlines()) for f in package.glob("*.malloy")),
+        "malloy_files": len([f for f in package.glob("*.malloy") if f.name != COST_MODEL]),
+        "malloy_lines": sum(len(f.read_text().splitlines()) for f in package.glob("*.malloy") if f.name != COST_MODEL),
     }
 
 

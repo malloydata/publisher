@@ -184,7 +184,9 @@ class ModelSize(unittest.TestCase):
         self.assertEqual(sum(size["sources_by_kind"].values()), size["sources"])
         self.assertEqual(sum(size["sources_by_reader"].values()), size["sources"])
         self.assertEqual(size["sources_by_reader"]["nothing"], len(size["sources_nothing_reaches"]))
-        self.assertEqual(size["sources_outside_the_model"], [])
+        # cost.malloy is the package's second model: its three sources are counted apart, and no other is left out.
+        self.assertEqual(size["sources_of_cost_malloy"], ["domain_costs", "option_costs", "timing_costs"])
+        self.assertEqual(size["sources_outside_both_models"], [])
 
 
 class _Upstream:
