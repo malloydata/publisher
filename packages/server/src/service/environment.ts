@@ -303,15 +303,23 @@ async function moveDeletedDuckDBFiles(
 ): Promise<void> {
    await fs.promises.mkdir(retiredDir, { recursive: true });
    const marker = safeJoinUnderRoot(retiredDir, PENDING_DUCKDB_MOVE);
-   // Written aside and renamed over the record, so a stop mid-write (a
-   // retry's included) never leaves a record the next start cannot read.
+   // Written aside, flushed, and renamed over the record, so a stop
+   // mid-write (a retry's included) or a power loss never leaves a record
+   // the next start cannot read.
    const written = safeJoinUnderRoot(
       retiredDir,
       `${PENDING_DUCKDB_MOVE}.${crypto.randomUUID()}.tmp`,
    );
    try {
-      await fs.promises.writeFile(written, JSON.stringify({ files }), "utf-8");
+      const handle = await fs.promises.open(written, "w");
+      try {
+         await handle.writeFile(JSON.stringify({ files }), "utf-8");
+         await handle.sync();
+      } finally {
+         await handle.close();
+      }
       await fs.promises.rename(written, marker);
+      await syncDirectory(retiredDir);
    } catch (error) {
       await fs.promises.rm(written, { force: true }).catch(() => {});
       throw error;
@@ -329,6 +337,22 @@ async function moveDeletedDuckDBFiles(
       }
    }
    await fs.promises.rm(marker, { force: true });
+}
+
+/**
+ * Flush a directory's entries (a rename into it) to disk. Best-effort: a
+ * platform that cannot open a directory (Windows) skips it.
+ */
+async function syncDirectory(dir: string): Promise<void> {
+   let handle: fs.promises.FileHandle | undefined;
+   try {
+      handle = await fs.promises.open(dir, "r");
+      await handle.sync();
+   } catch {
+      // Not supported here; the rename itself is still atomic.
+   } finally {
+      await handle?.close().catch(() => {});
+   }
 }
 
 /** The file names a pending-move record lists: plain names, never a path. */
