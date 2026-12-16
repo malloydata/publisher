@@ -1545,7 +1545,7 @@ The Python client (`packages/python-client`) is a stub: only `__init__.py` is ch
 
 #### 2. The domain model
 
-These are findings about the model the API and the docs expose, and they stand as written. The server's internal model, its aggregates, identities and locks, is a separate design of record, [design/server-domain.md](design/server-domain.md); none of its planned phases removes or merges a representation listed here, so none of these findings is fixed by it. Where the two meet, the design's `PackageNode` and `VersionSlot` are the internal homes of the package and version this table names, and its `StatusProjection` (planned, P7) builds `/status` and `…/packages/{pkg}/status` from one internal place without changing the four wire homes.
+These are findings about the model the API and the docs expose, and they stand as written. The server's internal model, its aggregates, identities and locks, is a separate design of record, [design/server-domain.md](design/server-domain.md); none of its planned phases removes or merges a representation listed here, so none of these findings is fixed by it. Where the two meet, the design's `PackageNode` and `VersionSlot` are the internal homes of the package and version this table names, and its `StatusProjection` (planned, SD-P7) builds `/status` and `…/packages/{pkg}/status` from one internal place without changing the four wire homes.
 
 **Twelve concepts have more than one name or representation.**
 

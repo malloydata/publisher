@@ -220,7 +220,7 @@ table and owned-name locks. Two rules hold today and are kept by the design:
   0.27.0: `PUT …/versions/{v}/manifest` on a cold version, which holds the version lock across the load, and a lazy
   load's restore, which holds the files lock.
 - **Runs settle before locks.** A package delete and a version reclaim abort and wait for the target's runs with no
-  lock held, then take their locks. An environment delete does not settle its packages' runs yet; that is F7,
+  lock held, then take their locks. An environment delete does not settle its packages' runs yet; that is SD-F7,
   planned for 0.27.0.
 
 These locks are maps keyed by name, and the order is enforced by review, comments and one test-only check (the table
