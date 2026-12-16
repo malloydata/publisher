@@ -7,7 +7,7 @@
  * on every failure (#1390), so nothing is left in `.staging/` for a restart to
  * sweep. Behaviour matrix row cor-zip.
  */
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -17,6 +17,7 @@ import {
    PayloadTooLargeError,
 } from "../../errors";
 import { misdeclaredZip, storedZip } from "../../test_helpers/stored_zip";
+import { logger } from "../../logger";
 import { downloadAndUnzip, extractZipInto } from "./zip";
 
 const FIXTURE_ZIP = path.join(
@@ -236,17 +237,155 @@ describe("extractZipInto settles on an entry that lies about its size", () => {
       await failure(misdeclaredZip(10, 100_000));
    });
 
-   it("refuses an entry that writes more than it declares, whatever the cap", async () => {
+   it("refuses an entry that writes more than it declares, whatever the cap, before any of the excess reaches the file", async () => {
       const archive = path.join(dir, "a.zip");
       fs.writeFileSync(archive, misdeclaredZip(100_000, 10));
-      const error = await extractZipInto(archive, path.join(dir, "out"), {
-         limits: { maxBytes: 50, maxEntries: 10 },
-      }).then(
-         () => undefined,
-         (e: Error) => e,
-      );
-      // Over its declaration first; either refusal ends the extract.
-      expect(error).toBeInstanceOf(Error);
+      // Counts what the extract forwards to the file, which the cleanup then removes.
+      let forwarded = 0;
+      const create = fs.createWriteStream;
+      const spy = spyOn(fs, "createWriteStream").mockImplementation(((
+         ...args: Parameters<typeof fs.createWriteStream>
+      ) => {
+         const out = create(...args);
+         const write = out.write.bind(out) as (...a: unknown[]) => boolean;
+         out.write = ((chunk: Buffer, ...rest: unknown[]) => {
+            forwarded += chunk.length;
+            return write(chunk, ...rest);
+         }) as typeof out.write;
+         return out;
+      }) as never);
+      let error: Error | undefined;
+      try {
+         error = await extractZipInto(archive, path.join(dir, "out"), {
+            limits: { maxBytes: 50, maxEntries: 10 },
+         }).then(
+            () => undefined,
+            (e: Error) => e,
+         );
+      } finally {
+         spy.mockRestore();
+      }
+      expect(error).toBeInstanceOf(PackageArchiveInvalidError);
+      expect(forwarded).toBeLessThanOrEqual(10);
       expect(fs.existsSync(path.join(dir, "out"))).toBe(false);
+   });
+});
+
+describe("extractZipInto reads what an entry is by its attributes as well as its name", () => {
+   let dir: string;
+   beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "zip-dirs-"));
+   });
+   afterEach(() => {
+      fs.rmSync(dir, { recursive: true, force: true });
+   });
+
+   it.each([
+      ["a unix directory mode", { name: "data", mode: 0o040755 }],
+      ["the DOS directory attribute", { name: "data", dosDirectory: true }],
+      ["a trailing slash", { name: "data/" }],
+   ])(
+      "makes a directory of an entry marked by %s, so a file under it extracts",
+      async (_label, directory) => {
+         const archive = path.join(dir, "a.zip");
+         fs.writeFileSync(
+            archive,
+            storedZip([directory, { name: "data/file.csv", content: "a,b" }]),
+         );
+         const target = path.join(dir, "out");
+         await extractZipInto(archive, target);
+         expect(fs.statSync(path.join(target, "data")).isDirectory()).toBe(
+            true,
+         );
+         expect(
+            fs.readFileSync(path.join(target, "data/file.csv"), "utf-8"),
+         ).toBe("a,b");
+      },
+   );
+
+   it("still refuses a symbolic link, whatever else its attributes say", async () => {
+      const archive = path.join(dir, "a.zip");
+      fs.writeFileSync(
+         archive,
+         storedZip([{ name: "data", content: "/etc", mode: 0o120777 }]),
+      );
+      await expect(
+         extractZipInto(archive, path.join(dir, "out")),
+      ).rejects.toBeInstanceOf(PackageArchiveInvalidError);
+   });
+});
+
+describe("extractZipInto logs a refused archive by a code, never the library's text", () => {
+   it("keeps yauzl's message, which can name the archive, out of the log", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zip-log-"));
+      const warn = spyOn(logger, "warn").mockImplementation(
+         (() => logger) as never,
+      );
+      try {
+         const archive = path.join(dir, "a.zip");
+         fs.writeFileSync(archive, "not a zip archive at all");
+         await extractZipInto(archive, path.join(dir, "out")).catch(() => {});
+         const logged = JSON.stringify(warn.mock.calls);
+         expect(logged).toContain("not a readable zip archive");
+         expect(logged).not.toMatch(/end of central directory/i);
+      } finally {
+         warn.mockRestore();
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+});
+
+describe("extractZipInto stops when its signal aborts", () => {
+   let dir: string;
+   beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "zip-abort-"));
+   });
+   afterEach(() => {
+      fs.rmSync(dir, { recursive: true, force: true });
+   });
+
+   it("rejects with the signal's reason and removes the partial extract, writing no entry past the abort", async () => {
+      const archive = path.join(dir, "a.zip");
+      fs.writeFileSync(
+         archive,
+         storedZip(
+            [1, 2, 3, 4, 5].map((n) => ({ name: `f${n}`, content: "x" })),
+         ),
+      );
+      const controller = new AbortController();
+      const reason = new Error("load abandoned");
+      let created = 0;
+      const create = fs.createWriteStream;
+      const spy = spyOn(fs, "createWriteStream").mockImplementation(((
+         ...args: Parameters<typeof fs.createWriteStream>
+      ) => {
+         created += 1;
+         if (created === 2) controller.abort(reason);
+         return create(...args);
+      }) as never);
+      try {
+         const error = await extractZipInto(archive, path.join(dir, "out"), {
+            signal: controller.signal,
+         }).then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expect(error).toBe(reason);
+         expect(created).toBe(2);
+         expect(fs.existsSync(path.join(dir, "out"))).toBe(false);
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
+   it("refuses at once when the signal is already aborted", async () => {
+      const archive = path.join(dir, "a.zip");
+      fs.writeFileSync(archive, storedZip([{ name: "f", content: "x" }]));
+      const reason = new Error("already gone");
+      await expect(
+         extractZipInto(archive, path.join(dir, "out"), {
+            signal: AbortSignal.abort(reason),
+         }),
+      ).rejects.toBe(reason);
    });
 });

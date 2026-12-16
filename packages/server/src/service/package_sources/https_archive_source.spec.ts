@@ -656,6 +656,35 @@ describe("an https .zip location", () => {
       expect(fs.existsSync(`${target}.zip`)).toBe(false);
    });
 
+   it("stops an extract the load abandons, and leaves no archive or tree behind", async () => {
+      const controller = new AbortController();
+      const target = path.join(root, "extracting", "pkg");
+      const create = fs.createWriteStream;
+      // Only the extract writes through createWriteStream: the download writes through fs.promises.
+      const spy = spyOn(fs, "createWriteStream").mockImplementation(((
+         ...args: Parameters<typeof fs.createWriteStream>
+      ) => {
+         controller.abort(new Error("load abandoned"));
+         return create(...args);
+      }) as never);
+      try {
+         const error = await failure(
+            sources().fetchForPublish(
+               "env",
+               "sales",
+               `${ORIGIN}/sales.zip?sig=${SECRET}`,
+               target,
+               controller.signal,
+            ),
+         );
+         expect(error.message).toBe("load abandoned");
+      } finally {
+         spy.mockRestore();
+      }
+      expect(fs.existsSync(target)).toBe(false);
+      expect(fs.existsSync(`${target}.zip`)).toBe(false);
+   });
+
    it("refuses an archive over its size limit with a 413, and leaves nothing behind", async () => {
       const small = new PackageSources(
          { fetch: server.fetch },

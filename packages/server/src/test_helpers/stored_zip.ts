@@ -8,6 +8,8 @@ export interface StoredZipEntry {
    content?: string;
    /** The entry's unix mode, as an archiver writes a symbolic link (`0o120777`). */
    mode?: number;
+   /** Written as a DOS tool marks a directory: made by DOS (0), attribute 0x10, no unix mode. */
+   dosDirectory?: boolean;
 }
 
 /** A zip of `entries`, each stored without compression, for tests that need an archive of a chosen shape. */
@@ -15,7 +17,7 @@ export function storedZip(entries: StoredZipEntry[]): Buffer {
    const locals: Buffer[] = [];
    const centrals: Buffer[] = [];
    let offset = 0;
-   for (const { name, content = "", mode } of entries) {
+   for (const { name, content = "", mode, dosDirectory } of entries) {
       const fileName = Buffer.from(name);
       const data = Buffer.from(content);
       const local = Buffer.alloc(30);
@@ -27,13 +29,16 @@ export function storedZip(entries: StoredZipEntry[]): Buffer {
       local.writeUInt16LE(fileName.length, 26);
       const central = Buffer.alloc(46);
       central.writeUInt32LE(0x02014b50, 0);
-      central.writeUInt16LE(0x031e, 4);
+      central.writeUInt16LE(dosDirectory ? 0x001e : 0x031e, 4);
       central.writeUInt16LE(20, 6);
       central.writeUInt32LE(crc32(data), 16);
       central.writeUInt32LE(data.length, 20);
       central.writeUInt32LE(data.length, 24);
       central.writeUInt16LE(fileName.length, 28);
-      central.writeUInt32LE(((mode ?? 0o100644) << 16) >>> 0, 38);
+      central.writeUInt32LE(
+         dosDirectory ? 0x10 : ((mode ?? 0o100644) << 16) >>> 0,
+         38,
+      );
       central.writeUInt32LE(offset, 42);
       locals.push(local, fileName, data);
       centrals.push(central, fileName);

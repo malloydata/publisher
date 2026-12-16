@@ -11,6 +11,7 @@ import {
    PackageArchiveInvalidError,
    PayloadTooLargeError,
 } from "../../errors";
+import { errorCodeOf } from "../../error_code";
 import { formatDuration, logger } from "../../logger";
 import { assertSafeEnvironmentPath } from "../../path_safety";
 
@@ -41,10 +42,12 @@ export async function downloadAndUnzip(
    download: () => Promise<void>,
    /** What a refusal names the archive as: its redacted location, never this server's path. */
    label?: string,
+   /** Stops the extract, as it stops the download. */
+   signal?: AbortSignal,
 ): Promise<string> {
    try {
       await download();
-      return await unzipEnvironment(archivePath, label);
+      return await unzipEnvironment(archivePath, label, signal);
    } finally {
       await fs.promises.rm(archivePath, { force: true }).catch((error) =>
          logger.warn("Could not remove a downloaded package archive", {
@@ -95,6 +98,7 @@ export async function writeBody(
 export async function unzipEnvironment(
    absoluteEnvironmentPath: string,
    label?: string,
+   signal?: AbortSignal,
 ) {
    assertSafeEnvironmentPath(absoluteEnvironmentPath);
    // Extracts to a sibling directory named for the archive. The check is in
@@ -112,6 +116,7 @@ export async function unzipEnvironment(
    }
    await extractZipInto(absoluteEnvironmentPath, unzippedEnvironmentPath, {
       label,
+      signal,
    });
    return unzippedEnvironmentPath;
 }
@@ -129,8 +134,10 @@ export async function extractZipInto(
    {
       limits = EXTRACT_LIMITS,
       label = path.basename(archivePath),
-   }: { limits?: ExtractLimits; label?: string } = {},
+      signal,
+   }: { limits?: ExtractLimits; label?: string; signal?: AbortSignal } = {},
 ) {
+   signal?.throwIfAborted();
    const startedAt = Date.now();
    logger.info(`Detected zip file at "${archivePath}". Unzipping...`);
    await fs.promises.rm(targetDir, {
@@ -160,6 +167,7 @@ export async function extractZipInto(
          label,
          limits,
          written,
+         signal,
       );
    } catch (error) {
       // Leave no partial extract behind for a later load to pick up.
@@ -167,6 +175,8 @@ export async function extractZipInto(
          recursive: true,
          force: true,
       });
+      // A cancelled load's own reason, as the downloads pass it.
+      if (signal?.aborted) throw signal.reason ?? error;
       throw archiveFailure(error, archivePath, label);
    } finally {
       zipfile?.close();
@@ -203,7 +213,7 @@ function archiveFailure(
    // The library's text and this server's path stay in the log and the cause.
    logger.warn(`Refused to unzip ${label}: not a readable zip archive`, {
       archivePath,
-      error: error.message,
+      code: errorCodeOf(error),
    });
    return new PackageArchiveInvalidError(
       `Refusing to unzip ${label}: it is not a readable zip archive`,
@@ -218,6 +228,7 @@ function extractEntries(
    label: string,
    limits: ExtractLimits,
    written: { entries: number; declared: number; bytes: number },
+   signal?: AbortSignal,
 ): Promise<void> {
    return new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -230,7 +241,15 @@ function extractEntries(
       zipfile.on("error", settle);
       zipfile.on("end", () => settle());
       zipfile.on("entry", (entry: yauzl.Entry) => {
-         extractEntry(zipfile, entry, root, label, limits, written).then(() => {
+         extractEntry(
+            zipfile,
+            entry,
+            root,
+            label,
+            limits,
+            written,
+            signal,
+         ).then(() => {
             if (!settled) zipfile.readEntry();
          }, settle);
       });
@@ -245,7 +264,9 @@ async function extractEntry(
    label: string,
    limits: ExtractLimits,
    written: { entries: number; declared: number; bytes: number },
+   signal?: AbortSignal,
 ): Promise<void> {
+   signal?.throwIfAborted();
    // The server never writes outside `root`: a name that resolves out of it, or is absolute, is refused.
    const target = path.resolve(root, entry.fileName);
    if (
@@ -277,7 +298,13 @@ async function extractEntry(
          `Refusing to unzip ${label}: it expands past ${limits.maxBytes} bytes (a fixed limit).`,
       );
    }
-   if (entry.fileName.endsWith("/")) {
+   // A directory is marked by its name, its unix mode, or (made by DOS) its attribute, as extract-zip read it.
+   if (
+      entry.fileName.endsWith("/") ||
+      (mode & 0o170000) === 0o040000 ||
+      (entry.versionMadeBy >>> 8 === 0 &&
+         (entry.externalFileAttributes & 0x10) !== 0)
+   ) {
       await fs.promises.mkdir(target, { recursive: true, mode: 0o755 });
       return;
    }
@@ -325,11 +352,16 @@ async function extractEntry(
          out.destroy();
          reject(error);
       };
+      const abort = () => fail(signal?.reason);
       source.on("error", fail);
       counted.on("error", fail);
       out.on("error", fail);
       out.on("finish", () => (finished = true));
-      out.on("close", () => finished && resolve());
+      out.on("close", () => {
+         signal?.removeEventListener("abort", abort);
+         if (finished) resolve();
+      });
+      signal?.addEventListener("abort", abort, { once: true });
       source.pipe(counted).pipe(out);
    });
 }

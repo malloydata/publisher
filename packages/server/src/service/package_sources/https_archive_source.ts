@@ -75,6 +75,7 @@ export class HttpsArchivePackageSource implements PackageSource {
             await assertZip(named, archivePath);
          },
          named,
+         signal,
       );
       logger.info(`Downloaded package archive ${named} to ${absoluteDirPath}`);
    }
