@@ -193,7 +193,7 @@ describe("a package compiles once per thing a compile reads", () => {
          (once.getPackageMetadata().warnings ?? []).filter(
             (w) => w.code !== "load-contract-absent",
          ),
-      ).toEqual(before.getPackageMetadata().warnings ?? []);
+      ).toEqual([...(before.getPackageMetadata().warnings ?? [])]);
       expect(
          once
             .getPackageMetadata()
