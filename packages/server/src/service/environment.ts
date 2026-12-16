@@ -4776,7 +4776,16 @@ export class Environment {
       // One re-check of a version at a time: a second joins it.
       const key = versionInputsKey(packageName, versionId);
       const running = this.rechecks.get(key);
-      if (running) return running;
+      if (running) {
+         if (scheduledFor !== undefined) return running;
+         // A timed re-check it joined may find its copy gone and check
+         // nothing: that is no answer to this caller, which then runs its
+         // own (or joins the one started since).
+         return running.catch((error: unknown) => {
+            if (!(error instanceof StaleRecheckError)) throw error;
+            return this.recheckVersion(packageName, versionId, trigger);
+         });
+      }
       const started = this.recheckVersionOnce(
          packageName,
          versionId,
