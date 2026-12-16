@@ -39,7 +39,10 @@ import {
    ServerConfigurationError,
 } from "../../../errors";
 import { managedSearchPathSql } from "../../dialects/ducklake";
-import { managedCatalogRefusal } from "../../managed_catalog_scope";
+import {
+   managedCatalogRefusal,
+   moveTableReferences,
+} from "../../managed_catalog_scope";
 import { runInternalSQL } from "../../duckdb_lockdown";
 import { duckdbLiteral, quoteIdentifier, TablePath } from "../../quoting";
 import { fileOutsideScope } from "../../same_catalog_tables";
@@ -212,9 +215,15 @@ export async function withManagedBuildSession<T>(
       managedScope?: () => Promise<readonly string[] | undefined>;
       /** The environment's storage destinations, whose credentials it may write with ({@link managedWriteConnection}). */
       destinations?: readonly ApiConnection[];
+      /**
+       * The catalog's name on the storage destination's session, when the
+       * build SQL was compiled on a package's extract-bound view, which names
+       * the catalog so ({@link renameDestinationCatalog}).
+       */
+      compiledAs?: string;
       signal?: AbortSignal;
    },
-   fn: (session: IsolatedSessionConnection) => Promise<T>,
+   fn: (session: IsolatedSessionConnection, buildSQL: string) => Promise<T>,
 ): Promise<T> {
    const { connection } = args;
    const name = connection.name ?? "";
@@ -250,15 +259,60 @@ export async function withManagedBuildSession<T>(
          ...(args.signal ? { signal: args.signal } : {}),
       },
       async (session) => {
-         await refuseOutOfScopeReads(session, args.buildSQL, {
+         const buildSQL = await renameDestinationCatalog(
+            args.buildSQL,
+            args.compiledAs,
+            name,
+            args.sourceName,
+         );
+         await refuseOutOfScopeReads(session, buildSQL, {
             alias: name,
             readable,
             sourceName: args.sourceName,
             managedScope: args.managedScope,
          });
-         return fn(session);
+         return fn(session, buildSQL);
       },
    );
+}
+
+/**
+ * `buildSQL` with each table it names in catalog `compiledAs` named in catalog
+ * `alias` instead: one catalog, two names. A package's extract-bound view
+ * compiles a managed connection's tables at the storage destination's name
+ * for its catalog (`<destination>.<schema>.<t>`), its extracts' readers
+ * included, but the build runs on a session that attaches the catalog under
+ * the connection's own name. Any other reference stays as written, for
+ * {@link refuseOutOfScopeReads} to judge. As given when the names match or
+ * there is no destination.
+ */
+export async function renameDestinationCatalog(
+   buildSQL: string,
+   compiledAs: string | undefined,
+   alias: string,
+   sourceName: string,
+): Promise<string> {
+   if (!compiledAs || compiledAs.toLowerCase() === alias.toLowerCase()) {
+      return buildSQL;
+   }
+   const from = compiledAs.toLowerCase();
+   const moved = await moveTableReferences(buildSQL, (parts) =>
+      parts.length === 3 && parts[0] === from
+         ? {
+              to: [alias, parts[1], parts[2]]
+                 .map((p) => quoteIdentifier(p, STORAGE_DIALECT))
+                 .join("."),
+           }
+         : { keep: true },
+   );
+   if ("refused" in moved) {
+      throw new BadRequestError(
+         `Cannot materialize source '${sourceName}' on managed connection ` +
+            `'${alias}': its build reads ${moved.refused}, and a build on a ` +
+            `managed catalog reads only the base tables the connection itself reads.`,
+      );
+   }
+   return moved.sql;
 }
 
 /**
