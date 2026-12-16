@@ -69,7 +69,7 @@ source: daily_public is daily -> { select: * } include {
 }
 ```
 
-## Publish
+## Publish (known-red=upstreams)
 
 expect binding: daily -> orders_pg
 expect binding: rollup -> orders_pg
@@ -93,14 +93,14 @@ Expect:
 | ------------ | --------------- | ---------- |
 | 99           | 2026-01-03      | 1000       |
 
-## Build (orchestrated, pkg=cim)
+## Build (orchestrated, pkg=cim, known-red=upstreams)
 
 - rollup -> cim_rollup__g2 (reused)
   reference: daily
 
 ## Bind cim
 
-## Query rollup (again)
+## Query rollup (again, known-red)
 
 Stale ⇒ read from `daily`'s stored table through the imported intermediate.
 
@@ -119,5 +119,6 @@ Expect:
 > over the parent's table, and strict does not refuse it. The docs promise the
 > parent's table is read (materialization-migration.md "What builds the same";
 > materialization.md "Every build is strict"), so the checks here assert that
-> rule unchanged. Retire this tag when #2635 is fixed and the scenario reports
+> rule unchanged; only the steps marked `(known-red)` may fail. Retire the tag
+> and the marks when #2635 is fixed and the scenario reports
 > FIXED.

@@ -58,7 +58,7 @@ source: rollup is daily_wide -> {
 }
 ```
 
-## Publish
+## Publish (known-red=upstreams)
 
 Both materialize, and `rollup` is built from `daily`'s stored table — through
 `daily_wide`, which the build carries.
@@ -85,7 +85,7 @@ Expect:
 | ------------ | --------------- | ---------- |
 | 99           | 2026-01-03      | 1000       |
 
-## Build (orchestrated, pkg=cti)
+## Build (orchestrated, pkg=cti, known-red=upstreams)
 
 Rebuild `rollup` alone, reusing the `daily` already built, under strict. The
 entry must say the upstream was reused: a recompute would have read the
@@ -96,7 +96,7 @@ warehouse, where a 1000 now sits.
 
 ## Bind cti
 
-## Query rollup (again)
+## Query rollup (again, known-red)
 
 Still 375: computed from `daily`'s stored rows, which predate the mutation.
 
@@ -115,5 +115,6 @@ Expect:
 > over the parent's table, and strict does not refuse it. The docs promise the
 > parent's table is read (materialization-migration.md "What builds the same";
 > materialization.md "Every build is strict"), so the checks here assert that
-> rule unchanged. Retire this tag when #2635 is fixed and the scenario reports
+> rule unchanged; only the steps marked `(known-red)` may fail. Retire the tag
+> and the marks when #2635 is fixed and the scenario reports
 > FIXED.

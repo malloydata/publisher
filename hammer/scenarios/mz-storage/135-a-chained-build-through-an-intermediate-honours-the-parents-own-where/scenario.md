@@ -58,7 +58,7 @@ source: rollup_wide is daily_wide -> {
 }
 ```
 
-## Publish
+## Publish (known-red=upstreams)
 
 expect binding: daily -> orders_pg
 expect binding: rollup_wide -> orders_pg
@@ -96,7 +96,7 @@ Expect:
 | ------------ | --------------- | ---------- |
 | 99           | 2026-01-03      | 1000       |
 
-## Build (orchestrated, pkg=powi)
+## Build (orchestrated, pkg=powi, known-red=upstreams)
 
 `rollup_wide` alone, over the stored `daily`.
 
@@ -105,7 +105,7 @@ Expect:
 
 ## Bind powi
 
-## Query rollup_wide (again)
+## Query rollup_wide (again, known-red)
 
 Still 350: the stored `daily` rows, filtered.
 
@@ -124,5 +124,6 @@ Expect:
 > over the parent's table, and strict does not refuse it. The docs promise the
 > parent's table is read (materialization-migration.md "What builds the same";
 > materialization.md "Every build is strict"), so the checks here assert that
-> rule unchanged. Retire this tag when #2635 is fixed and the scenario reports
+> rule unchanged; only the steps marked `(known-red)` may fail. Retire the tag
+> and the marks when #2635 is fixed and the scenario reports
 > FIXED.

@@ -54,7 +54,7 @@ source: rollup is daily_wide -> {
 }
 ```
 
-## Build refused (orchestrated, pkg=snb)
+## Build refused (orchestrated, pkg=snb, known-red=build refused)
 
 `daily` is a persisted upstream of `rollup`, reached through `daily_wide`, and
 nothing in this build provides it. The build refuses rather than recomputing
@@ -76,5 +76,6 @@ cites: its persisted upstream 'daily' (snb.malloy) has no table this build can r
 > over the parent's table, and strict does not refuse it. The docs promise the
 > parent's table is read (materialization-migration.md "What builds the same";
 > materialization.md "Every build is strict"), so the checks here assert that
-> rule unchanged. Retire this tag when #2635 is fixed and the scenario reports
+> rule unchanged; only the steps marked `(known-red)` may fail. Retire the tag
+> and the marks when #2635 is fixed and the scenario reports
 > FIXED.

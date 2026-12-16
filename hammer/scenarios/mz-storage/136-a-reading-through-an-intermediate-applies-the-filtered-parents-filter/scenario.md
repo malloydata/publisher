@@ -49,7 +49,7 @@ source: deals_wide is deals -> { select: * }
 source: w is deals_wide -> { aggregate: total is amount.sum() }
 ```
 
-## Publish
+## Publish (known-red=upstreams)
 
 expect binding: deals -> orders_pg
 expect upstreams: w -> reused
@@ -90,5 +90,6 @@ Expect:
 > over the parent's table, and strict does not refuse it. The docs promise the
 > parent's table is read (materialization-migration.md "What builds the same";
 > materialization.md "Every build is strict"), so the checks here assert that
-> rule unchanged. Retire this tag when #2635 is fixed and the scenario reports
+> rule unchanged; only the steps marked `(known-red)` may fail. Retire the tag
+> and the marks when #2635 is fixed and the scenario reports
 > FIXED.

@@ -77,7 +77,7 @@ Expect:
 | --------------- | ---------- |
 | 350             | 3          |
 
-## Build refused (orchestrated, pkg=dcr)
+## Build refused (orchestrated, pkg=dcr, known-red=build refused)
 
 `daily` by reference, `counts` by nothing: the build would inline `counts`.
 
@@ -86,7 +86,7 @@ Expect:
 
 cites: counts
 
-## Build refused (orchestrated, pkg=dcr)
+## Build refused (orchestrated, pkg=dcr, known-red=build refused)
 
 Without strict: the same instruction is refused the same way.
 
@@ -103,5 +103,5 @@ cites: counts
 > instead of reading its table, so the build succeeds where strict must refuse
 > an upstream never built. The docs promise every build is strict
 > (materialization.md "Every build is strict"), so the checks here assert that
-> rule unchanged. Retire this tag when #2637 is fixed and the scenario reports
-> FIXED.
+> rule unchanged; only the steps marked `(known-red)` may fail. Retire the tag
+> and the marks when #2637 is fixed and the scenario reports FIXED.

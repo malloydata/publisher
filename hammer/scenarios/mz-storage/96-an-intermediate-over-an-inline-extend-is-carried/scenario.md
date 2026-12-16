@@ -73,7 +73,7 @@ source: rollup is hits -> {
 }
 ```
 
-## Publish
+## Publish (known-red=upstreams)
 
 expect binding: daily -> orders_pg
 expect binding: regions_kept -> orders_pg
@@ -99,7 +99,7 @@ Expect:
 | ------------ | ------------- | ---------- |
 | 99           | 10            | 1000       |
 
-## Build (orchestrated, pkg=iie)
+## Build (orchestrated, pkg=iie, known-red=upstreams)
 
 Strict: `rollup` alone over the two stored tables, through the inline extend.
 
@@ -109,7 +109,7 @@ Strict: `rollup` alone over the two stored tables, through the inline extend.
 
 ## Bind iie
 
-## Query rollup (again)
+## Query rollup (again, known-red)
 
 East still 300: read from `daily`'s table.
 
@@ -125,5 +125,6 @@ Expect:
 > known-red, tracked by issue #2635: a build that reads its stored parent
 > through a named, non-stored intermediate (here `hits` over `daily_j`)
 > recomputes the parent from the warehouse instead of reading its table. The
-> checks assert the documented rule unchanged; retire this tag when #2635's fix
-> lands and the scenario reports FIXED.
+> checks assert the documented rule unchanged; only the steps marked
+> `(known-red)` may fail. Retire the tag and the marks when #2635's fix lands and
+> the scenario reports FIXED.

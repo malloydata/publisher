@@ -41,23 +41,38 @@ export interface HammerReport {
 
 export interface ResultLike {
    scenario: { id: string; title: string; tags: string[] };
-   assert: { checks: { name: string; ok: boolean; detail?: string }[] };
+   assert: {
+      checks: {
+         name: string;
+         ok: boolean;
+         detail?: string;
+         knownRed?: boolean;
+      }[];
+   };
    error?: string;
    skipped?: string;
    ms?: number;
 }
 
 /**
- * The same verdict `summarize` prints: a known-red passing is a failure, and so
- * is a known-red that threw, since the tag covers failing checks, not a
- * scenario that never reached them.
+ * The verdict for one scenario, which the console summary and the report share.
+ * In a `known-red` scenario only the checks its `(known-red)` steps recorded may
+ * fail: any other failing check, or a throw (the tag covers failing checks, not
+ * a scenario that never reached them), is a FAIL. When none of its known-red
+ * checks fails either, the rule now holds and it is FIXED, which also fails.
  */
 export function statusOf(r: ResultLike, knownRedTag: string): ScenarioStatus {
    if (r.skipped) return "skip";
-   const bad = r.assert.checks.some((c) => !c.ok);
-   if (r.scenario.tags.includes(knownRedTag) && !r.error)
-      return bad ? "known-red" : "fixed";
-   return bad ? "fail" : "pass";
+   const failed = r.assert.checks.filter((c) => !c.ok);
+   if (!r.scenario.tags.includes(knownRedTag))
+      return failed.length ? "fail" : "pass";
+   if (r.error || failed.some((c) => !c.knownRed)) return "fail";
+   return failed.length ? "known-red" : "fixed";
+}
+
+/** Whether a scenario of this status fails the run. */
+export function failsRun(status: ScenarioStatus): boolean {
+   return status === "fail" || status === "fixed";
 }
 
 export function buildReport(opts: {
