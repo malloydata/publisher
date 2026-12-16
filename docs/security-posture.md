@@ -162,9 +162,10 @@ Concretely:
   over plain http sends neither header and its `Host` is a name. The main API and MCP have no Host check, so a
   rebinding page can still reach them. A proxy that rewrites `Host` owns the host check, and a
   browser behind one is refused ([ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api)).
-- **A publish can make the server fetch an https URL.** A package `location` or `manifestLocation` that is
-  an `https://` URL makes the server download from any host the caller names, so a caller who can publish
-  can reach whatever the server's network can. Link-local addresses (169.254.0.0/16, fe80::/10) and the
+- **A publish can make the server fetch an https URL.** A package `location` that is an `https://` URL of
+  a `.zip`, or a `manifestLocation` that is an `https://` URL, makes the server download from any host the
+  caller names, so a caller who can publish can reach whatever the server's network can. (A GitHub
+  `https://` location is cloned by git instead, which none of what follows applies to.) Link-local addresses (169.254.0.0/16, fe80::/10) and the
   cloud metadata names and addresses are refused where the host is resolved, on the first request and on
   every redirect hop, and the connection goes to the address checked. Private and loopback ranges are
   allowed, since operators host packages on internal servers, so the egress policy of the network the
@@ -372,7 +373,10 @@ is why the custom JSX dashboard sandbox was cut after it was built and working â
 ## A package location's fetch
 
 A package location, and a signed `manifestLocation`, is a URL the server fetches (an https `.zip`, a
-`gs://` or `s3://` prefix). Who names it, and what the fetch refuses:
+`gs://` or `s3://` prefix). Who names it, and what the fetch refuses. Everything below about addresses,
+connection pinning and `HTTPS_PROXY` is the guarded downloader's, which reads an https `.zip` and an https
+build manifest; a GitHub `https://` location is cloned by git (`GitPackageSource`), which has none of those
+guards and is as exposed as git is to the network it runs in.
 
 - **The URL comes from an admin route.** A publish, a configured package and a manifest bind are made by
   the gateway's operator or by the host it authenticates, never by a tenant's model, so the caller is
@@ -390,9 +394,11 @@ A package location, and a signed `manifestLocation`, is a URL the server fetches
   authored by tenants in their own connection config, where a private address is an attack on the network
   the server sits in, while this URL is supplied by the admin who runs the server. A deployment that
   cannot trust the callers of the admin routes does not expose them.
-- **The answer names no upstream status.** A refused or unreachable location is answered with its class
-  (`PACKAGE_FETCH_FAILED`, 424 or 502) and never the status, errno or response body the host gave, so the
-  route is no probe of what an internal host answers; the server log keeps the detail.
+- **The answer names no upstream status.** A refused or unreachable package archive is answered with its
+  class (`PACKAGE_FETCH_FAILED`, 424 or 502), and a refused or unreachable build manifest with
+  `MANIFEST_UNAVAILABLE` (400 or 503 with `Retry-After: 5`), and neither names the status, errno or
+  response body the host gave, so the route is no probe of what an internal host answers; the server log
+  keeps the detail.
 
 ## Row-level access: rows are protected, the schema is not
 

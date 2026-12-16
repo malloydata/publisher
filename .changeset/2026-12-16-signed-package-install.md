@@ -13,10 +13,10 @@ An existing deployment may notice three changes. [docs/upgrading-to-0.27.md](doc
 | ----------------------------------------------------------------------------- | ------ | ------------------------- |
 | The location refused: an expired link, a missing object, an unresolvable host | `424`  | `PACKAGE_FETCH_FAILED`    |
 | The location couldn't be reached: a 5xx, a 429, a timeout, a reset            | `502`  | `PACKAGE_FETCH_FAILED`    |
-| What was served isn't a package: not a zip, corrupt, no `publisher.json`      | `400`  | `PACKAGE_ARCHIVE_INVALID` |
+| What was served isn't a package: not a zip, corrupt                           | `400`  | `PACKAGE_ARCHIVE_INVALID` |
 | Too large: past 2 GiB to download, or 8 GiB or 100,000 files to extract       | `413`  |                           |
 
-A manifest read keeps the answers it has had since 0.23: `MANIFEST_UNAVAILABLE` with `400`, `503` or `422`. A missing local path answers `424` the same way, and a local tree with no `publisher.json` answers `400`, where both answered a `404`. [docs/security-posture.md](docs/security-posture.md) says what the download defends against.
+A manifest read keeps the answers it has had since 0.23: `MANIFEST_UNAVAILABLE` with `400`, `503` or `422`. A missing local path answers `424` the same way, and a local tree with no `publisher.json` answers `400 PACKAGE_ARCHIVE_INVALID` on an install with no versions, where both answered a `404`; a versioned publish of such a tree answers `400 PACKAGE_VERSION_MISSING`, as before. [docs/security-posture.md](docs/security-posture.md) says what the download defends against.
 
 - **A GitHub location with a `?` query is refused** with `400`. It used to be cloned at the default branch, with a warning. Write the branch or tag in the path, as `…/tree/<ref>`.
 - **A relative `manifestLocation` on an unversioned `PATCH` is refused** with `400`. It used to be read from the server's working directory. Send an absolute path or a URI.

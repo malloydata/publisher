@@ -483,7 +483,8 @@ follow from how an install is recorded:
 - A `PATCH` whose `location` equals the recorded one is a metadata update. Nothing is fetched or
   recompiled beyond what a new `manifestLocation` requires. A `PATCH` with a different `location`
   is refused (409 `PACKAGE_NOT_VERSIONED`), so a `PATCH` never changes the recorded location. To
-  fetch the same location again, reload the package.
+  fetch the same location again, reload the package; a package installed from an https `.zip` URL
+  is refused that reload, since its recorded location holds no signature: publish it again with a fresh URL.
 - A `PATCH` naming a `manifestLocation` that cannot be fetched or bound is refused with `reason`
   `MANIFEST_UNAVAILABLE`: 400 when nothing is at it or the location refused the read (an
   expired signed URL, say), 422 when what is there is not a build manifest, 503 when the location
