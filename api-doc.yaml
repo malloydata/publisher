@@ -8343,9 +8343,9 @@ components:
             published versions whenever they still satisfy freshness. `version`
             = version-scoped: each artifact is owned by one published version.
             There is no per-source/per-dimension scope. A
-            `materialization.schedule` cron is legal only when `scope: version`
-            (a package-scoped lineage is reused across versions, so a single
-            per-version cadence is meaningless). Emitted whenever the package is
+            `materialization.schedule` cron holds in either scope: under
+            `package` it fires once, for the newest active version, since the
+            versions share their tables. Emitted whenever the package is
             loaded; defaults to `package` when the manifest omits it.
         explores:
           type: array
@@ -9988,13 +9988,13 @@ components:
             re-materializes this package's published versions. Null = no
             scheduled re-materialization declared in the manifest (publish /
             on-demand only). A cron is the power tier of artifact-anchored
-            scheduling and is package-root-only: it is valid only when the
-            package declares `scope: version` (a package-scoped lineage is
-            reused across versions, so a single per-version cadence is
-            meaningless), and it is mutually exclusive with freshness — declare
-            either a `schedule` (power tier) or `freshness` (objective tier),
-            never both. A schedule on a `scope: package` package, or alongside
-            any freshness, is rejected at publish.
+            scheduling and is package-root-only. It holds in either scope:
+            under `scope: package` it fires once, for the newest active
+            version, since the versions share their tables. It may sit beside
+            `freshness.fallback` or `freshness.max` (under a schedule `max` is
+            optional, with no default bound), but not beside a freshness
+            window: a schedule alongside a window, the package default's or one
+            on a source, is rejected at publish.
         freshness:
           oneOf:
             - $ref: "#/components/schemas/Freshness"
