@@ -8,6 +8,7 @@ import path from "path";
 import type { AsyncLocalStorage } from "async_hooks";
 import { Environment } from "./environment";
 import type { FetchedManifest, ManifestPreread } from "./materialization";
+import { MANIFEST_HTTPS_FOR_TESTS } from "./materialization/run/manifest_loader";
 
 /**
  * A request's manifest-fetch scope holds the read of a signed URL only while
@@ -24,8 +25,10 @@ type Internals = {
    shareManifestFetches<T>(
       fn: () => Promise<T>,
       preread?: ManifestPreread,
+      named?: string | null,
    ): Promise<T>;
    sharedManifestFetches: AsyncLocalStorage<Scope>;
+   fetchManifestEntriesWithTimeout(location: string): Promise<FetchedManifest>;
 };
 
 const preread = (location: string): ManifestPreread => ({
@@ -71,5 +74,61 @@ describe("a request's manifest-fetch scope", () => {
          expect(scope.prereads.size).toBe(0);
       });
       expect(scope.prereads.size).toBe(0);
+   });
+   describe("a fetch of a location made before the request's read is armed", () => {
+      const LOCATION = "https://h.test/m.json";
+      let bare: string[];
+      const original = MANIFEST_HTTPS_FOR_TESTS.fetch;
+
+      beforeEach(() => {
+         bare = [];
+         // The bare URL serves an ordinary manifest, whatever reads it.
+         MANIFEST_HTTPS_FOR_TESTS.fetch = async (url) => {
+            bare.push(url);
+            return Response.json({ entries: {} });
+         };
+      });
+      afterEach(() => {
+         MANIFEST_HTTPS_FOR_TESTS.fetch = original;
+      });
+
+      it("never stands in for the signed read the request then arms for that location", async () => {
+         const signed: ManifestPreread = {
+            location: LOCATION,
+            read: async () => ({
+               tableNameManifest: {},
+               extractEntries: {},
+               digest: "signed",
+            }),
+         };
+         await internals().shareManifestFetches(async () => {
+            // The check's load, before the read is armed.
+            const first =
+               await internals().fetchManifestEntriesWithTimeout(LOCATION);
+            expect(first.digest).not.toBe("signed");
+            await internals().shareManifestFetches(async () => {
+               const bound =
+                  await internals().fetchManifestEntriesWithTimeout(LOCATION);
+               expect(bound.digest).toBe("signed");
+               expect(bound.credentialed).toBe(true);
+            }, signed);
+         });
+      });
+
+      it("is read again for a location the request names, and a fetch made while it was armed is its own", async () => {
+         await internals().shareManifestFetches(async () => {
+            await internals().fetchManifestEntriesWithTimeout(LOCATION);
+            await internals().shareManifestFetches(
+               async () => {
+                  await internals().fetchManifestEntriesWithTimeout(LOCATION);
+                  await internals().fetchManifestEntriesWithTimeout(LOCATION);
+               },
+               undefined,
+               LOCATION,
+            );
+         });
+         // One before the request named it, one after, shared by the two reads inside.
+         expect(bare).toEqual([LOCATION, LOCATION]);
+      });
    });
 });

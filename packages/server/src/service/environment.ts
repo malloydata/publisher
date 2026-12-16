@@ -9746,6 +9746,9 @@ export class Environment {
          if (!preread && !named) return fn();
          if (preread) open.prereads.set(preread.location, preread.read);
          if (named) open.named.add(named);
+         // A fetch made before the request named the location read something else (its bare URL, say): the request's own read must win.
+         if (preread) open.fetches.delete(preread.location);
+         if (named) open.fetches.delete(named);
          try {
             return await fn();
          } finally {
