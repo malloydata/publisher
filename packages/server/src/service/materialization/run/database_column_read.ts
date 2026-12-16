@@ -69,6 +69,8 @@ export async function observedDatabaseColumns(args: {
    /** The connection each entry's table lives on, by sourceEntityId. */
    connectionNameOf: (sourceEntityId: string) => string | undefined;
    connection: (connectionName: string) => Promise<ReadConnection>;
+   /** See {@link readTableColumns}'s. */
+   connectionConfig?: (connectionName: string) => object | undefined;
    /** Overrides {@link BIND_READ_TIMEOUT_MS} (a test's). */
    timeoutMs?: number;
 }): Promise<Map<string, ObservedColumns>> {
@@ -83,16 +85,21 @@ export async function observedDatabaseColumns(args: {
    const columns = await readTableColumns({
       tables,
       connection: args.connection,
+      ...(args.connectionConfig
+         ? { connectionConfig: args.connectionConfig }
+         : {}),
       ...timeout,
    });
    const refused = new Set<string>();
+   const transient = new Set<string>();
    const collations = await readTableCollations({
       tables,
       connection: args.connection,
       ...timeout,
       brokerRefused: refused,
+      transient,
    });
-   return withCollations(tables, columns, collations, refused);
+   return withCollations(tables, columns, collations, refused, transient);
 }
 
 /**
@@ -107,6 +114,8 @@ export function withCollations(
    collations: Map<string, TableCollations>,
    /** The keys whose collation read the session broker turned away. */
    brokerRefused: ReadonlySet<string> = new Set(),
+   /** The keys whose collation read timed out, was never sent, or failed transiently. */
+   transient: ReadonlySet<string> = new Set(),
 ): Map<string, ObservedColumns> {
    const out = new Map<string, ObservedColumns>();
    for (const t of tables) {
@@ -124,7 +133,9 @@ export function withCollations(
             detail: "its column collations did not read",
             ...(brokerRefused.has(t.key)
                ? { transient: true as const, brokerRefused: true as const }
-               : {}),
+               : transient.has(t.key)
+                 ? { transient: true as const }
+                 : {}),
          });
       } else {
          out.set(t.key, read);
@@ -184,6 +195,11 @@ export async function readTableColumns(args: {
    }[];
    connection: (connectionName: string) => Promise<ReadConnection>;
    /**
+    * The configuration of connection `connectionName`, when known: a
+    * connection that does not open is redacted against it.
+    */
+   connectionConfig?: (connectionName: string) => object | undefined;
+   /**
     * The names are a model's (`connection.table('...')`), which the
     * warehouse resolves as SQL: each unquoted part is folded as the dialect
     * folds it ({@link TablePath.foldedParts}; Postgres lower-cases, Snowflake
@@ -237,7 +253,11 @@ export async function readTableColumns(args: {
       try {
          connection = await args.connection(name);
       } catch (err) {
-         const detail = redactConnectionSecrets(errMessage(err));
+         // No connection opened: redacted against its configuration.
+         const detail = redactConnectionSecrets(
+            errMessage(err),
+            args.connectionConfig?.(name),
+         );
          const transient = isTransientDatabaseError(err)
             ? { transient: true as const }
             : {};
@@ -336,6 +356,12 @@ export async function readTableCollations(args: {
     * turned away until its retries ran out ({@link isBrokerRefusedRead}).
     */
    brokerRefused?: Set<string>;
+   /**
+    * Filled with the keys whose collation read timed out, was never sent
+    * for want of time, or failed on a transient database error: reading
+    * again may succeed, so the bind's retries keep reading them.
+    */
+   transient?: Set<string>;
 }): Promise<Map<string, TableCollations>> {
    const out = new Map<string, TableCollations>();
    const byConnection = new Map<string, typeof args.tables>();
@@ -366,7 +392,10 @@ export async function readTableCollations(args: {
                args.timeoutMs ?? BIND_READ_TIMEOUT_MS,
                args.deadline,
             );
-            if (timeoutMs === undefined) return;
+            if (timeoutMs === undefined) {
+               for (const t of batch.keys) args.transient?.add(t);
+               return;
+            }
             const boundMs = args.timeoutMs ?? BIND_READ_TIMEOUT_MS;
             const until = brokerRetryUntil(boundMs, args.deadline);
             for (let bound = timeoutMs; ; ) {
@@ -397,6 +426,13 @@ export async function readTableCollations(args: {
                      // A failure of its own after a refusal: no longer one
                      // the broker alone turned away.
                      for (const t of batch.keys) args.brokerRefused?.delete(t);
+                     if (
+                        err instanceof CatalogReadTimeout ||
+                        isStatementTimeout(err) ||
+                        isTransientDatabaseError(err)
+                     ) {
+                        for (const t of batch.keys) args.transient?.add(t);
+                     }
                      return;
                   }
                   for (const t of batch.keys) args.brokerRefused?.add(t);
@@ -675,9 +711,15 @@ async function readBatch(
 ): Promise<void> {
    let rows: Record<string, unknown>[];
    try {
+      // Publisher's own catalog read, as the collation read is: a locked
+      // DuckDB instance's statement gate admits it.
       const result = await withTimeout(
          () =>
-            connection.runSQL(batch.sql, { rowLimit: NATIVE_SCHEMA_ROW_LIMIT }),
+            runAsInternalStatement(batch.sql, () =>
+               connection.runSQL(batch.sql, {
+                  rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+               }),
+            ),
          timeoutMs,
       );
       rows = result.rows as Record<string, unknown>[];

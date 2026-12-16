@@ -1620,8 +1620,13 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
          );
          // A reclaim that a crash cut short is finished once the environments have
          // loaded: nothing else would start it again.
+         // (main_server.ts spawns it with trackBackgroundWorkAfter, which
+         // returns nothing to await; this is the same spawn, kept awaitable.)
          sweep = environmentStore.finishedInitialization.then(
-            () => materializationService.reclaimer.reclaimArchivedVersions(),
+            () =>
+               trackBackgroundWork(() =>
+                  materializationService.reclaimer.reclaimArchivedVersions(),
+               ),
             () => undefined,
          );
       }
@@ -2339,20 +2344,17 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
          );`),
       );
       expect(server).toContain(
-         squash(`environmentStore.finishedInitialization.then(
-            () => materializationService.reclaimer.reclaimArchivedVersions(),
-            () => undefined,
+         squash(`trackBackgroundWorkAfter(environmentStore.finishedInitialization, () =>
+            materializationService.reclaimer.reclaimArchivedVersions(),
          );`),
       );
       // Each load derives the package's plan: its swept runs' tables go.
       expect(server).toContain(
-         squash(`void environmentStore.finishedInitialization.then(
-            () =>
-               materializationService.reclaimSweptRunTables(
-                  environmentName,
-                  pkg.getPackageName(),
-               ),
-            () => undefined,
+         squash(`trackBackgroundWorkAfter(environmentStore.finishedInitialization, () =>
+            materializationService.reclaimSweptRunTables(
+               environmentName,
+               pkg.getPackageName(),
+            ),
          );`),
       );
    });

@@ -249,6 +249,45 @@ export function connectionConfigOf(
    return connection ? configs.get(connection) : undefined;
 }
 
+/** Each config's connection configurations, by name ({@link connectionConfigNamed}). */
+const configsByName = new WeakMap<
+   object,
+   (connectionName: string) => object | undefined
+>();
+
+/** Record the configuration of each of `malloyConfig`'s connections, by name. */
+export function recordConnectionConfigs(
+   malloyConfig: object,
+   configOf: (connectionName: string) => object | undefined,
+): void {
+   configsByName.set(malloyConfig, configOf);
+}
+
+/** `child` (a package's config) answers as `parent` (its environment's). */
+export function inheritConnectionConfigs(
+   child: object,
+   parent: () => object,
+): void {
+   configsByName.set(child, (name) => connectionConfigNamed(parent(), name));
+}
+
+/**
+ * The configuration connection `connectionName` of `malloyConfig` is
+ * resolved from, when one was recorded: what an error that named no
+ * connection object is redacted against (a connection that did not open).
+ */
+export function connectionConfigNamed(
+   malloyConfig: object | undefined,
+   connectionName: string,
+): object | undefined {
+   if (!malloyConfig) return undefined;
+   try {
+      return configsByName.get(malloyConfig)?.(connectionName);
+   } catch {
+      return undefined;
+   }
+}
+
 /**
  * The schemas of `connection`, a managed connection, that storage
  * destinations over its catalog write into (`HeldConnection.extractSchemas`),
@@ -372,6 +411,21 @@ export function isExtractBound(connection: object): boolean {
  */
 export function identityOf(connection: object): object {
    return identities.get(connection) ?? connection;
+}
+
+/**
+ * The connection Publisher's own catalog reads of a bound table run on: the
+ * managed connection of a package's extract-bound one
+ * ({@link identityOf}), where a database-tier table on a managed connection
+ * is built and read, never the bound view, whose statements are the
+ * model's, held to the model's scope, which refuses Publisher's own
+ * `DESCRIBE` and collation reads (`catalog_query_failed`). Any other
+ * connection is itself.
+ */
+export async function catalogConnection<C extends object>(
+   connection: Promise<C>,
+): Promise<C> {
+   return identityOf(await connection) as C;
 }
 
 /** The type recorded for `connection`, or undefined when none was. */

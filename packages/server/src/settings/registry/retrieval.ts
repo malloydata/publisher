@@ -12,6 +12,7 @@ import {
    DEFAULT_LLM_MAX_CALLS_PER_SYNC,
    DEFAULT_LLM_TIMEOUT_MS,
    DIMENSION_VALUE_DEFAULTS,
+   EMBEDDING_BATCH_TIMEOUT_MS,
 } from "../../retrieval/defaults";
 import { setting } from "../setting";
 import { boolean, integer, number, oneOf, string, structured } from "../types";
@@ -136,6 +137,15 @@ export const retrieval = [
          "Text put before indexed text, as written; a change re-embeds every package.",
       defaultText: "empty",
       aliases: { file: ["retrieval.embedding.documentPrefix"] },
+   }),
+   setting({
+      key: "retrieval.embedding.timeoutMs",
+      type: integer({ min: 1 }),
+      description:
+         "Milliseconds one bulk embedding request may take, in the package and connection-schema indexes; a search query's embedding keeps its 5 s limit.",
+      notes: "Per-attempt deadline of one bulk embedding request of up to 256 rows, for the package index and the connection-schema index. Raise it for a slow or shared embedding server, such as a local model on CPU. The connection-schema index embeds inside the first `search_database_schema` call for a schema (and again after a schema change or a restart), without retries, so a higher value also lets that call wait longer before it ranks lexically. A search query's embedding keeps its 5 s limit.",
+      // malloy-text: a number shown in the settings reference, never compiled
+      defaultText: `\`${EMBEDDING_BATCH_TIMEOUT_MS}\``,
    }),
    setting({
       key: "retrieval.dimensionValues.enabled",

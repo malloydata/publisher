@@ -28,6 +28,7 @@
  * Effects: none of its own beyond its collaborators'.
  */
 
+import { connectionConfigNamed } from "../connection_type";
 import { UPSTREAM_CHECK_INCOMPLETE } from "./domain/omitted_sources";
 import { mkSourceID, parseSourceID } from "../source_identity";
 import type { WidenedTable } from "./serve/bind";
@@ -283,6 +284,8 @@ export class PackageMaterialization {
          columns: warehouseColumns({
             plan: this.plan,
             connection: (name) => owner.connection(name),
+            connectionConfig: (name) =>
+               connectionConfigNamed(owner.malloyConfig?.(), name),
          }),
       });
       this.verdicts = new ServeVerdicts({
