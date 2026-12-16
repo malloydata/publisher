@@ -65,6 +65,7 @@ import {
 } from "./materialization/run/storage_admin";
 import { parseS3Endpoint } from "./gcs_s3_utils";
 import { canonicalSha } from "./package_revision";
+import { errorCodeOf } from "../error_code";
 import { redactSecrets } from "../redaction";
 import { errMessage } from "../utils";
 import { quoteIdentifier, sqlString } from "./quoting";
@@ -306,6 +307,10 @@ const FENCE_WAIT_MILLIS = 3_000;
 /** A table's lock name: the folded table name under the catalog as given. */
 const tableLockName = (catalog: string, schema: string, table: string) =>
    `${catalog}.${foldedTableName(schema, table)}`;
+
+/** A schema's lock name, which no table's lock name can spell: every table write holds it shared, a schema DELETE exclusive. */
+const schemaLockName = (catalog: string, schema: string) =>
+   `schema:${catalog}.${schema.toLowerCase()}`;
 
 export interface CatalogAdminConfig {
    /** A libpq connection string (keyword or URI form) for the catalog database. */
@@ -760,17 +765,29 @@ export class CatalogAdmin {
       return { schema: { name: schema }, created };
    }
 
-   /** Drops a schema and every table in it. A schema that does not exist is not an error. */
+   /**
+    * Drops a schema and every table in it. A schema that does not exist is not
+    * an error. Holds the schema's lock exclusive across the drop, which every
+    * table write holds shared ({@link withTableLock}): a write running is
+    * refused here, and one starting is refused there (503 `LOAD_BUSY`), so the
+    * CASCADE never drops a table a write is creating.
+    */
    async deleteSchema(name: string, schema: string): Promise<void> {
       refuseUnderSimulation("deleting a catalog schema");
       identifier(schema, "schema");
       refuseReserved(schema);
       this.refuseDestinationSchema(name, schema);
-      await this.withAttached(name, "write", async (s) => {
-         await s.runSQL(
-            `DROP SCHEMA IF EXISTS ${q(name)}.${q(schema)} CASCADE`,
-         );
-      });
+      await this.withSchemaLock(name, schema, (assertHeld) =>
+         this.withAttached(name, "write", async (s) => {
+            // A session lock dies with its connection: checked last, right
+            // before the statement it guards, as a load checks its table lock
+            // before its commit.
+            await assertHeld();
+            await s.runSQL(
+               `DROP SCHEMA IF EXISTS ${q(name)}.${q(schema)} CASCADE`,
+            );
+         }),
+      );
       logger.info("Dropped a schema from a DuckLake catalog", {
          catalog: name,
          schema,
@@ -1111,7 +1128,11 @@ export class CatalogAdmin {
       };
    }
 
-   /** Drops a table. A table that does not exist is not an error. */
+   /**
+    * Drops a table. A table that does not exist is not an error. A table in a
+    * storage destination's build schema is refused, as a schema DELETE of it
+    * is: Publisher built it, and may be serving it.
+    */
    async deleteTable(
       name: string,
       schema: string,
@@ -1121,6 +1142,7 @@ export class CatalogAdmin {
       attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
+      this.refuseDestinationSchema(name, schema);
       const owner = await this.withCatalogDatabase(async (pg) => {
          await this.requireCatalog(pg, name);
          return this.schemaOwner(pg, name);
@@ -1214,6 +1236,78 @@ export class CatalogAdmin {
          };
       } catch (error) {
          throw this.redacted(error);
+      }
+   }
+
+   /**
+    * Runs `fn` holding schema `schema`'s lock exclusive, in the catalog
+    * database, on a connection of its own. Held by a table write (shared), it
+    * is refused (503 `LOAD_BUSY`), never waited on.
+    */
+   private async withSchemaLock<T>(
+      catalog: string,
+      schema: string,
+      fn: (assertHeld: () => Promise<void>) => Promise<T>,
+   ): Promise<T> {
+      const key = schemaLockName(catalog, schema);
+      // The lock dies with its connection: losing it, or a query on it
+      // getting no answer, is a lost lock.
+      let lost = false;
+      let client: Client;
+      try {
+         client = await connectPgClient(
+            "The catalog database",
+            this.config.catalogDatabase,
+            () => {
+               lost = true;
+            },
+            this.config.lockQueryTimeoutMillis,
+         );
+      } catch (error) {
+         throw this.redacted(error);
+      }
+      const gone = () =>
+         loadBusy(
+            "lost",
+            `The lock on schema '${schema}' was lost; retry the delete.`,
+         );
+      try {
+         const taken = await client
+            .query(`SELECT pg_try_advisory_lock(${TABLE_LOCK_KEY}) AS locked`, [
+               key,
+            ])
+            .catch((error: unknown) => {
+               lost = true;
+               logger.warn("Could not take a schema's lock", {
+                  schema: key,
+                  code: errorCodeOf(error),
+               });
+               throw loadBusy(
+                  "lost",
+                  `The lock on schema '${schema}' could not be taken; retry the delete.`,
+               );
+            });
+         if (taken.rows[0]?.locked !== true) {
+            throw loadBusy(
+               "lock",
+               `A write to a table of schema '${schema}' is running; retry the delete once it finishes.`,
+            );
+         }
+         return await fn(async () => {
+            if (lost) throw gone();
+            try {
+               await client.query("SELECT 1");
+            } catch {
+               lost = true;
+               throw gone();
+            }
+            if (lost) throw gone();
+         });
+      } finally {
+         // Ending the session frees its lock. end() on a connection that
+         // stopped answering never settles: its socket is destroyed instead.
+         if (lost) destroyConnection(client);
+         else await client.end().catch(() => destroyConnection(client));
       }
    }
 
@@ -1319,9 +1413,14 @@ export class CatalogAdmin {
          locked = true;
       };
       const lockTable = async () => {
+         // Both in one statement, the schema's shared: a schema DELETE holds
+         // it exclusive across its CASCADE, so no table is written while that
+         // drop runs, and neither waits on the other. A lock taken here when
+         // the other is refused goes with the connection, which a refusal
+         // ends.
          const taken = await query(
-            `SELECT pg_try_advisory_lock(${TABLE_LOCK_KEY}) AS locked`,
-            [key],
+            `SELECT pg_try_advisory_lock_shared(${TABLE_LOCK_KEY}) AS schema_free, pg_try_advisory_lock(hashtextextended($2, 0)) AS locked`,
+            [schemaLockName(catalog, schema), key],
          ).catch((error: unknown) => {
             lost = true;
             logger.warn("Could not take a table load lock", {
@@ -1333,10 +1432,19 @@ export class CatalogAdmin {
                `The lock on '${key}' could not be taken; retry the write.`,
             );
          });
+         // Either one taken is released with the rest.
+         if (taken[0]?.schema_free === true || taken[0]?.locked === true) {
+            locked = true;
+         }
+         if (taken[0]?.schema_free !== true) {
+            throw loadBusy(
+               "lock",
+               `Schema '${schema}' of catalog '${catalog}' is being deleted; retry the write once that finishes.`,
+            );
+         }
          if (taken[0]?.locked !== true) {
             throw loadBusy("lock", `A write to '${key}' is already running.`);
          }
-         locked = true;
       };
       let released = false;
       /** Frees both locks and the connection, once. */

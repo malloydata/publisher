@@ -99,7 +99,7 @@ import {
    markedFor,
    tableExistsAt,
    type TableHolder,
-   withOwnedNameLock,
+   withOwnedNameLockOrRefuse,
 } from "./table_ownership";
 import { ownedTableProbeSql } from "./warehouse_sql";
 import { dependedOn } from "./database_build_strategy";
@@ -587,6 +587,16 @@ async function dropStorageTable(
       });
       return false;
    }
+}
+
+/** The tables every active run among `listed` but `writer` records it writes. */
+function activeWrites(listed: Materialization[], writer?: string): string[] {
+   return listed
+      .filter((m) => m.id !== writer && isActiveRun(m.status))
+      .flatMap((m) => [
+         ...tableNamesIn(m.metadata, WRITES_TABLES_KEY),
+         ...writeTargetsIn(m.metadata ?? null).map((t) => t.physicalTableName),
+      ]);
 }
 
 /**
@@ -1079,6 +1089,18 @@ export class Reclaimer {
             environmentId: string,
             packageName: string,
             fn: () => Promise<T>,
+         ) => Promise<T>;
+         /**
+          * A version reclaim's decision and drops (TableClaims.withDropClaims):
+          * `decide` under the package's table lock, its tables then claimed
+          * for the drop so no run claims them, and `drop` with no lock held.
+          * Absent (a spec's): `decide` under {@link withTableLock}, no claims.
+          */
+         withDropClaims?: <D, T>(
+            environmentId: string,
+            packageName: string,
+            decide: () => Promise<{ tables: readonly string[]; decided: D }>,
+            drop: (decided: D) => Promise<T>,
          ) => Promise<T>;
          /**
           * How long a reclaim of swept runs may go on starting drops
@@ -1666,6 +1688,9 @@ export class Reclaimer {
     * and the table dropped under the package's run lock and its table lock
     * (so no run of any version starts) and then the name's owned-name lock
     * (so no `name=` build claims it), in the run lock order (run/README.md),
+    * the last taken only when free: while a build (of any package) holds it,
+    * the drop is refused at once (`MaterializationConflictError`), so it
+    * never holds the package's locks for the length of that build,
     * from a fresh read of the package's runs. It refuses rather than skips,
     * and says why: unlike a reclaim, nothing in Publisher's records asked
     * for this drop.
@@ -1732,28 +1757,37 @@ export class Reclaimer {
          undefined,
          () =>
             withTableLock(environmentId, packageName, () =>
-               withOwnedNameLock(physicalTableName, async () => {
-                  const runs =
-                     (await readRunHistory(
-                        this.repository,
-                        environmentId,
-                        packageName,
-                     )) ?? [];
-                  const evidence = await this.assertDroppable(
-                     request,
-                     site,
-                     runs,
-                  );
-                  // A loaded copy's binding: read after the records, under the
-                  // lock no run's start or commit passes.
-                  await this.assertNotBound(request, site);
-                  await this.assertNoRegisteredManifest(
-                     request,
-                     site,
-                     manifests,
-                  );
-                  return site.drop(evidence);
-               }),
+               // Refused, never waited for, while a build holds the name:
+               // a wait here would hold the package's locks for that build.
+               withOwnedNameLockOrRefuse(
+                  physicalTableName,
+                  () =>
+                     new MaterializationConflictError(
+                        `A build of a table named ${leafKey(physicalTableName)} is running; drop the table once it settles.`,
+                     ),
+                  async () => {
+                     const runs =
+                        (await readRunHistory(
+                           this.repository,
+                           environmentId,
+                           packageName,
+                        )) ?? [];
+                     const evidence = await this.assertDroppable(
+                        request,
+                        site,
+                        runs,
+                     );
+                     // A loaded copy's binding: read after the records, under the
+                     // lock no run's start or commit passes.
+                     await this.assertNotBound(request, site);
+                     await this.assertNoRegisteredManifest(
+                        request,
+                        site,
+                        manifests,
+                     );
+                     return site.drop(evidence);
+                  },
+               ),
             ),
       );
    }
@@ -2196,14 +2230,7 @@ export class Reclaimer {
          ? tablesStillReferenced(listed, options.references)
          : new Set<string>();
       for (const table of [
-         ...listed
-            .filter((m) => m.id !== options.writer && isActiveRun(m.status))
-            .flatMap((m) => [
-               ...tableNamesIn(m.metadata, WRITES_TABLES_KEY),
-               ...writeTargetsIn(m.metadata ?? null).map(
-                  (t) => t.physicalTableName,
-               ),
-            ]),
+         ...activeWrites(listed, options.writer),
          ...(options.inFlight ?? []),
       ]) {
          keep.add(leafReferenceKey(table));
@@ -3565,9 +3592,8 @@ export class Reclaimer {
    /**
     * {@link reclaimVersionTables}; with `retry` (retryVetoedReclaims, a
     * retry of tables a binding kept), decided and dropped under the
-    * package's lock as well, then the version's and the table lock, as a
-    * caller's drop holds them, so the bindings it reads are the ones at the
-    * drop.
+    * package's lock as well, then the version's, so the bindings it reads
+    * are the ones at the drop.
     */
    private async reclaimVersion(
       environmentName: string,
@@ -3615,8 +3641,9 @@ export class Reclaimer {
                   );
                   return;
                }
-               // The package's lock, then the version's and the table lock,
-               // in the run lock order (run/README.md).
+               // The package's lock, then the version's, in the run lock
+               // order (run/README.md); the reclaim takes the table lock to
+               // decide only, never across its DROPs (reclaimOwnedRuns).
                const withRunLock =
                   this.deps.withRunLock ??
                   (<T>(
@@ -3632,13 +3659,7 @@ export class Reclaimer {
                   packageName,
                   undefined,
                   () =>
-                     withRunLock(
-                        environment,
-                        environmentId,
-                        packageName,
-                        versionId,
-                        reclaim,
-                     ),
+                     versions.withVersionLock(packageName, versionId, reclaim),
                );
             } catch (err) {
                logger.warn("Failed to reclaim a version's tables", {
@@ -3963,26 +3984,29 @@ export class Reclaimer {
        */
       keepVetoed: boolean,
    ): Promise<void> {
-      // Read once, the references with the runs they exclude: the version is
-      // out of service, so it starts no run, and its tables carry its name,
-      // so no other version's run writes them.
-      const listed =
+      // A first read, outside the table lock, for what the bindings and the
+      // registered manifests keep (keepSet reads them over the network). The
+      // version is out of service, so it starts no run; another version's
+      // host run may name its tables, which the decision under the lock
+      // reads again.
+      const firstRead =
          (await readRunHistory(this.repository, environmentId, packageName)) ??
          [];
-      const runs = listed.filter(
-         (m) =>
-            m.version === versionId &&
-            isVersionOwnedRun(m) &&
-            m.metadata?.mode === "auto" &&
-            !isActiveRun(m.status),
-      );
-      if (runs.length === 0) return;
-      const reclaimed = new Set(runs.map((m) => m.id));
+      const ownedRuns = (listed: Materialization[]) =>
+         listed.filter(
+            (m) =>
+               m.version === versionId &&
+               isVersionOwnedRun(m) &&
+               m.metadata?.mode === "auto" &&
+               !isActiveRun(m.status),
+         );
+      if (ownedRuns(firstRead).length === 0) return;
+      const firstReclaimed = new Set(ownedRuns(firstRead).map((m) => m.id));
       // A table another run references or writes, or a loaded copy is
       // bound to (a host's manifest, an extract generation it serves), is
       // kept.
-      const kept = await this.keepSet(environment, environmentId, listed, {
-         references: (other) => !reclaimed.has(other.id),
+      const kept = await this.keepSet(environment, environmentId, firstRead, {
+         references: (other) => !firstReclaimed.has(other.id),
       });
       if ("unknownCopy" in kept) {
          // Which tables it serves cannot be told: nothing is reclaimed.
@@ -3992,7 +4016,6 @@ export class Reclaimer {
          );
          return;
       }
-      const stillReferenced = kept.keep;
       // Never through getPackage: the version is out of service, and its
       // package-local duckdb went with its unload.
       const connectionFor = await this.connectionResolverFor(
@@ -4000,6 +4023,99 @@ export class Reclaimer {
          packageName,
          versionId,
       );
+      const withDropClaims =
+         this.deps.withDropClaims ??
+         (async <D, T>(
+            environmentId: string,
+            packageName: string,
+            decide: () => Promise<{ tables: readonly string[]; decided: D }>,
+            drop: (decided: D) => Promise<T>,
+         ): Promise<T> => {
+            const withTableLock =
+               this.deps.withTableLock ??
+               (<U>(_i: string, _p: string, fn: () => Promise<U>) => fn());
+            const { decided } = await withTableLock(
+               environmentId,
+               packageName,
+               decide,
+            );
+            return drop(decided);
+         });
+      // Decided under the package's table lock, from the runs as they stand
+      // then: what another run claims is kept, and each table it will drop
+      // is claimed for the drop, so no run's claim takes it from here until
+      // the drops settle. No lock is held across the DROPs (F5).
+      return withDropClaims(
+         environmentId,
+         packageName,
+         async () => {
+            const listed =
+               (await readRunHistory(
+                  this.repository,
+                  environmentId,
+                  packageName,
+               )) ?? [];
+            const runs = ownedRuns(listed);
+            const reclaimed = new Set(runs.map((m) => m.id));
+            const stillReferenced = new Set([
+               ...kept.keep,
+               ...tablesStillReferenced(listed, (o) => !reclaimed.has(o.id)),
+               ...activeWrites(listed).map(leafReferenceKey),
+            ]);
+            const tables = runs
+               .flatMap((m) => reclaimableEntries(m))
+               .map((e) => e.physicalTableName)
+               .filter((t) => t && !stillReferenced.has(leafReferenceKey(t)));
+            return {
+               tables,
+               decided: { listed, runs, reclaimed, stillReferenced },
+            };
+         },
+         ({ listed, runs, reclaimed, stillReferenced }) =>
+            this.dropOwnedRuns(
+               environment,
+               environmentName,
+               packageName,
+               versionId,
+               ended,
+               keepVetoed,
+               {
+                  listed,
+                  runs,
+                  reclaimed,
+                  stillReferenced,
+                  kept,
+                  connectionFor,
+               },
+            ),
+      );
+   }
+
+   /** The drops and run deletions of {@link reclaimOwnedRuns}, as it decided them; no lock held. */
+   private async dropOwnedRuns(
+      environment: MaterializationEnvironment,
+      environmentName: string,
+      packageName: string,
+      versionId: string,
+      ended: "archived" | "deleted",
+      keepVetoed: boolean,
+      {
+         listed,
+         runs,
+         reclaimed,
+         stillReferenced,
+         kept,
+         connectionFor,
+      }: {
+         listed: Materialization[];
+         runs: Materialization[];
+         reclaimed: Set<string>;
+         stillReferenced: Set<string>;
+         kept: { keep: Set<string>; boundOnly: Set<string> };
+         connectionFor: Awaited<ReturnType<Reclaimer["connectionResolverFor"]>>;
+      },
+   ): Promise<void> {
+      if (runs.length === 0) return;
       const droppedGenerations: ManifestEntry[] = [];
       for (const m of runs) {
          const skipped: ManifestEntry[] = [];

@@ -36,6 +36,16 @@ export class KeyedLock {
       };
    }
 
+   /**
+    * Take the lock on `key` only if nobody holds or waits for it: its
+    * release, or undefined. Taken synchronously, so a later `acquire` of the
+    * key waits behind it.
+    */
+   tryAcquire(key: string): Promise<() => void> | undefined {
+      if (this.locks.has(key)) return undefined;
+      return this.acquire(key);
+   }
+
    async withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
       const release = await this.acquire(key);
       try {
