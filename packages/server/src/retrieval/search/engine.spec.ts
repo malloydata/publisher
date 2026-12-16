@@ -58,7 +58,8 @@ import type {
 import type { Environment } from "../../service/environment";
 import type { IndexValueFetcher } from "../index/values_index";
 import type { Package } from "../../service/package";
-import type { ChatModel } from "../llm/types";
+import type { ChatModel, EmbeddingModel } from "../llm/types";
+import { syncVectors, type VectorRow } from "../index/vectors";
 
 let harness: SemanticHarness;
 beforeAll(async () => {
@@ -907,6 +908,142 @@ describe("a package removed while its index builds", () => {
          );
          expect([table, rows.length]).toEqual([table, 0]);
       }
+   });
+});
+
+describe("a package replaced while its index builds", () => {
+   // Reads an earlier spec stored would be reused, not read.
+   beforeEach(() => deleteEngineRows(harness.db, "env", "fixture"));
+   afterAll(() => (harness.registry.valueFetcherOverride = fcjValueFetcher));
+
+   /** Rows per engine table for the fixture package. */
+   async function rowCounts(): Promise<Record<string, number>> {
+      const out: Record<string, number> = {};
+      for (const table of ENGINE_TABLES) {
+         const rows = await harness.db.all(
+            `SELECT 1 FROM ${table} WHERE environment_name = 'env' AND package_name = 'fixture'`,
+         );
+         out[table] = rows.length;
+      }
+      return out;
+   }
+
+   it("leaves the stored rows the replacement shares, and the replacement reuses them", async () => {
+      const first = await compileFcjFixture();
+      const second = await compileFcjFixture();
+      const third = await compileFcjFixture();
+      let served: unknown = first.pkg;
+      const environment = {
+         getPackage: async () => served,
+         peekPackage: () => served,
+         getStaleCompileErrors: () => new Map(),
+         listApiConnections: () => [],
+      };
+      const store: PackageLookup & EnvironmentPeek = {
+         getEnvironment: async () => environment as unknown as Environment,
+         peekEnvironment: () => environment as unknown as Environment,
+      };
+      const kick = (pkg: unknown) =>
+         kickFcjBuild({
+            registry: harness.registry,
+            environmentStore: store,
+            catalog: { getDuckDbConnection: () => harness.db },
+            environmentName: "env",
+            packageName: "fixture",
+            pkg: pkg as Package,
+         });
+      const ready = (pkg: unknown) =>
+         pollUntil(
+            () =>
+               fcjStateOf(harness.registry, pkg as Package)?.status === "ready",
+            10_000,
+         );
+
+      // A first build stores the package's rows.
+      kick(first.pkg);
+      expect(await ready(first.pkg)).toBe(true);
+      const stored = await rowCounts();
+      expect(stored.catalog_embeddings).toBeGreaterThan(0);
+
+      // A save replaces the package while the next build reads values: the
+      // same package name, a new package object. Forget the reads so the
+      // build reads again, which is where it is replaced.
+      await harness.db.run(
+         "DELETE FROM dimension_value_reads WHERE environment_name = 'env' AND package_name = 'fixture'",
+      );
+      served = second.pkg;
+      harness.registry.valueFetcherOverride = async (req) => {
+         served = third.pkg;
+         return fcjValueFetcher(req);
+      };
+      kick(second.pkg);
+      expect(
+         await pollUntil(
+            () =>
+               fcjStateOf(harness.registry, second.pkg as Package) ===
+               undefined,
+            10_000,
+         ),
+      ).toBe(true);
+      harness.registry.valueFetcherOverride = fcjValueFetcher;
+      // What the index-time steps stored is still there.
+      const after = await rowCounts();
+      for (const table of [
+         "doc_parts",
+         "node_questions",
+         "catalog_embeddings",
+      ]) {
+         expect([table, after[table]]).toEqual([table, stored[table]]);
+      }
+
+      // The replacement's build reuses every stored vector and embeds none.
+      kick(third.pkg);
+      expect(await ready(third.pkg)).toBe(true);
+      const state = fcjStateOf(harness.registry, third.pkg as Package);
+      const report = state?.status === "ready" ? state.index.report : undefined;
+      expect(report?.vectors.embedded).toBe(0);
+      expect(report?.vectors.reused).toBe(stored.catalog_embeddings);
+   });
+});
+
+describe("a vector sync that stops", () => {
+   const provider = {
+      provider: "openai",
+      model: "stub",
+      dimensions: 3,
+      maxBatch: 16,
+      minSimilarity: 0,
+      queryPrefix: "",
+      documentPrefix: "",
+      embed: async (texts: string[]) => texts.map(() => [1, 0, 0]),
+      embedBatch: async (texts: string[]) => texts.map(() => [1, 0, 0]),
+   } as unknown as EmbeddingModel;
+   const sync = (rows: VectorRow[], shouldStop?: () => boolean) =>
+      syncVectors({
+         db: harness.db,
+         provider,
+         environmentName: "env",
+         packageName: "vector-stop",
+         rows,
+         ...(shouldStop ? { shouldStop } : {}),
+      });
+   const facets = async () =>
+      (
+         await harness.db.all<{ facet: string }>(
+            "SELECT facet FROM catalog_embeddings WHERE environment_name = 'env' AND package_name = 'vector-stop' ORDER BY facet",
+         )
+      ).map((r) => r.facet);
+   afterAll(() => deleteEngineRows(harness.db, "env", "vector-stop"));
+
+   it("deletes no stored row it does not want, and a finished one does", async () => {
+      const derived = { node: "a", facet: "derived", text: "alpha" };
+      await sync([derived, { node: "a", facet: "q1", text: "what is alpha" }]);
+      expect(await facets()).toEqual(["derived", "q1"]);
+      // A stopped build lacked the questions: it must not delete their rows.
+      await sync([derived], () => true);
+      expect(await facets()).toEqual(["derived", "q1"]);
+      await sync([derived]);
+      expect(await facets()).toEqual(["derived"]);
    });
 });
 
