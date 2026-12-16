@@ -77,6 +77,23 @@ inputs have not changed is skipped, and when a live-source `#(index)` is read ag
 | --- | --- | --- | --- |
 | An extract that reads both another extract and a stored table | Planned; every build of it then failed | **Stricter:** refused alone at plan time, `extract-upstream-refused`, naming both inputs; its readers answer `409 SOURCE_REFUSED` | Read the stored table through an extract of its own ([extracts](extracts.md)) |
 
+### A joined query-shaped source's own stages are judged
+
+A query answered from a stored table that joins a query-shaped source that is not stored itself
+(`join_one: q is picks -> { group_by: id, region } on id = q.id`) runs that source's query when the
+table is read. The check of what a result orders and groups by now judges that query's stages as it
+judges any other stage: its `group_by:`, its ordering and its conditions. Before, it read only the
+columns the query passed through, so a string the joined source groups, orders or compares inside
+its own stages was never judged. Answers do not change. Such a query is answered from the stored
+table only when its stored tables compare those strings as their sources do, and otherwise live,
+which costs more warehouse compute.
+
+| Written | 0.25.x | 0.26.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| A stored source joined to a query-shaped source that is not stored, whose stages group, order or compare a string | Served from the stored table without judging the joined source's stages | Served from the stored table only when those strings compare as the source's do; otherwise answered live, with the same answer | Nothing. To serve it from a table, materialize the joined source too, or keep strings out of its stages | #2606 |
+| The same join, whose stages compare no string | Served from the stored table | Unchanged | Nothing | #2606 |
+| An `#(extract)` whose query reads such a join over a stored table, and whose stages group, order or compare a string the stored table does not compare as its source does | Built from the stored table | Its build fails, as one no leg answers ([extracts.md](extracts.md)); an extract never reads its origin instead. Under a host's run, the generation already bound keeps serving until it expires. Under a standalone run, its manifest has no entry for the extract, so once the run commits the extract awaits a build: its readers get 409 `SOURCE_REFUSED` (`load-table-unbuilt`) until a build succeeds | Materialize the joined source too, or keep strings out of its stages | #2606 |
+
 ## 2. API clients and hosts
 
 ### HTTP statuses and request shapes
@@ -122,7 +139,25 @@ inputs have not changed is skipped, and when a live-source `#(index)` is read ag
 | `loadErrors` for a version's rebind or manifest bind a transient error stopped | Merged into the package's one stale entry; the version named only in `message`; dropped once the version's copy was gone | **Breaking:** one entry per version, with `versionId`; kept without `stale` after the version stops serving, until it loads or binds again                                     | Join on `versionId`, not on `message`                                                                                                                                                                                                                                                      |
 | A held version missing from `environments`                                     | Could mean its rows were not read yet, or that describing it threw                                                       | `versionsUnread` names the environment or package whose rows are not read; an entry that threw is listed with `describeError`                                                  | Treat a version missing where `versionsUnread` names it as unknown, not deleted                                                                                                                                                                                                            |
 
-### Freshness fields (#2548)
+### HTTP statuses and request shapes
+
+| Request                                                                                                                                                                          | 0.25.x                                                                                                          | 0.26.0                                                                                                                                                                                                                          | What to do                                                                                                                                                                              | PR    |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| A query (REST, MCP `execute_query`, a report tile) whose text names a source or query the model does not export in a join, or as the base of a source or query the text declares | `404`, `Query target is not queryable.` (a model with no gate: a `404` that says the source is off the surface) | Exactly the answer the same text gets naming a name the model does not declare: for a join, usually `400` with the compiler's `problems` (`Reference to undefined object '…'`). A `run:` target off the surface keeps its `404` | A client that read that `404` as "hidden" reads the answer for a missing name; the fix is the same, query what the model publishes ([discovery-and-access.md](discovery-and-access.md)) | #2558 |
+| A query whose text declares a source, query, join, field or output column under the name of a source or query the model does not export                                          | `400 Cannot redefine`, or a `404` or `403`                                                                      | Answered: the name is the text's own                                                                                                                                                                                            | Nothing                                                                                                                                                                                 | #2558 |
+| `/compile` and MCP `compile_model` at `append` scope naming a source or query the model does not export                                                                          | Compiled against it (its schema, and with `includeSql` its SQL), or a `404` when a gate refused the caller      | The compile result a name the model does not declare gets: `problems` with `Reference to undefined object '…'`, and no SQL. Scopes `file` and `package` are unchanged                                                           | Compile a hidden source at scope `file` or `package`                                                                                                                                    | #2558 |
+| A placement (publish), manifest bind, reload or dry run naming a `contractLocation` that holds a contract in a later format (`formatVersion` above this release's) | `400 CONTRACT_UNREADABLE`; nothing placed | Placed, compiled live and unchecked, with the warning `load-contract-unreadable`; the location is recorded | Nothing to unblock; alert on `load-contract-unreadable` in `/status` `inputFindings` to catch a contract a worker cannot read | #2608 |
+| The same, when only some inputs cannot be decoded (a field or kind from a later release, a malformed entry, an input named twice) | `400 CONTRACT_UNREADABLE` | Those inputs compile live and unchecked; every other input is held to the contract. One `load-contract-unreadable` warning whose detail names each input left out | As above | #2608 |
+| A `contractLocation` with nothing there, a directory or other non-file, over the size limit, not UTF-8 JSON, JSON that is not a contract (a build manifest, `{}`), or a declared type the check cannot declare | `400 CONTRACT_UNREADABLE` | Unchanged | Nothing | #2608 |
+| Any request answered `503` because a part of the server is unavailable for now (the package-load worker pool failed, the theme store is still initializing) | `503` `reason: ADMISSION_REFUSED`, `Retry-After: 5`, and over MCP the advice to raise the server's memory or concurrency limit | **Breaking:** `503` `reason: UNAVAILABLE`, no `Retry-After`; the message names what is unavailable. `ADMISSION_REFUSED` now means only that the server has no room for the request (its memory limit, query concurrency cap, dry-run slots, live-reload streams or the package-load memory governor) | A client that retries `ADMISSION_REFUSED` also retries `UNAVAILABLE`, after a short wait of its own | #2598 |
+| A query that reads an extract past its freshness bound | `409` `SOURCE_REFUSED`, `finding.code` `load-table-expired`, a generic `Source … is refused` message, no `extract` object, not counted | The same status, `reason` and `finding`, now with the `extract` object (v1 `details`, `ExtractUnavailableDetails`) and the contract's `EXTRACT_EXPIRED: …` message; counted in `publisher_extract_refusals_total{reason="expired"}` | Nothing | #2598 |
+| A binding-record push (`PUT …/versions/{v}/inputs`) of the record already applied, at its generation (a retry) | `409 INPUTS_GENERATION_STALE` | `200`, nothing applied again. The same generation with another record, or a lower one, is still a 409 | Treat the 200 as the retry's answer | #2609 |
+| A load that newer binding records superseded while it compiled, three times in a row | `409` with no `reason` | `409 COMPILE_SUPERSEDED` | Retry on that reason | #2609 |
+| A `contractLocation` outside the package storage and every `contractLocationRoots` root, or with a `.`/`..` segment, percent-encoding or a control character | `400` with no `reason` | `400 CONTRACT_LOCATION_NOT_ALLOWED` | Branch on the reason; name a location under an allowed root | #2609 |
+| A `contractLocation` read that times out, loses its connection, or meets an object store's 408, 429 or 5xx (a placement, bind, reload or dry run) | `500` at once | Tried again with backoff (up to 3 tries within the read's 30 s); `500` only if every try fails | Keep a host retry for the 500, which is now rarer | #2609 |
+| `includeHiddenFilesAndSources=true` on `GET …/models`, `GET …/models/{path}`, `GET …/entities` or `POST …/models/{path}/query` | Answered from every file and source, whoever sent it | `400`, its message naming `rest.includeHiddenFilesAndSources`, unless the server runs with that setting on. `false` or no value is answered from the surface, as before. `/status` reports the setting as `includeHiddenFilesAndSources` | A host that sends the flag (a gateway that passes it for a package's editors, an indexer reading `…/entities`) sets `PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true` on every server it reaches **before taking 0.26.0**, or those requests answer `400`; it keeps passing the flag only for the callers allowed to send it. A workspace scaffolded by 0.26.0 or later has `npm start` turn it on; one scaffolded earlier needs the flag added ([section 3](#configuration-and-startup)) | #2601 |
+
+### Freshness fields
 
 | Field | 0.25.x | 0.26.0 | What to do |
 | --- | --- | --- | --- |
@@ -186,12 +221,12 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | A placement or manifest bind with a `bindingRecord`, for a version with no contract | A placement used its own capture; a bind of a host-owned version with none answered 400 | Passed over, its generation not applied, with the warning `load-binding-record-passed-over` on `/status` `inputFindings`, reported again on each later load (a reload, an eviction; not a restart) until a record applies; the placement or bind goes on | Send `contractLocation` beside the record |
 | A stored table whose column reads now as a synonym of its recorded type (`INT8` for `BIGINT`) or a lossless widening of it (not an integer read as a float), or, off Postgres, its collation in another case | `incompatible` (`column_retyped` or `collation_changed`): withdrawn, answered live or refused `load-table-withdrawn`, and rebuilt | Holds as built and keeps serving; a widening is reported as the warning `load-type-field-widened` on `/status` | Nothing |
 
-### Version reclaim and unarchive (#2546, #2551)
+### Manifest entries: `builtAddress`
 
-| Situation | 0.25.x | 0.26.0 | What to do |
-| --- | --- | --- | --- |
-| A version unarchived after a host dropped a storage-destination table its runs name (a destination drop does not count an archived version's runs as holders) | Bound the dropped table | Each such table is probed first; one that is gone is not built here: an extract on it answers `409 SOURCE_REFUSED` (`load-table-unbuilt`) and a stored table follows its fallback, until a build replaces it. A table the probe cannot read stays as recorded | Run a build of the version to serve from a table again |
-| A version archived or deleted while a loaded copy was bound to one of its own auto-run tables (a host's manifest, an extract generation it serves) | The table was kept, its run record deleted, and it was never dropped | Its run record is kept, naming only that table, marked superseded, so a version unarchived meanwhile does not bind it (as above). The drop is tried again after each later auto-run of the package commits, and at the next start, and succeeds once nothing binds it | Nothing; expect such tables to be dropped later |
+| Field | 0.25.x | 0.26.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| `builtAddress` on a stored `ManifestEntry` (a stored source's, a persisted view's or query's, a rollup's) | Absent | Every build writes it: the content address the table was built at. A bind declines an entry whose `builtAddress` is not its `sourceEntityId` (`address_moved`), so the source is unbound and follows its declared fallback (live, or `409 SOURCE_REFUSED` under `freshness.fallback=refuse`); an entry without it binds as before. An extract's entry has none | A host that stores manifests keeps `builtAddress` as written and echoes it unchanged, and never files an entry under another `sourceEntityId` | #2605 |
+| `builtAddress` on a `ManifestReference` (`buildInstructions.referenceManifest`) | Not read | Optional: the upstream entry's `builtAddress`, echoed. A reference whose `builtAddress` is not its `sourceEntityId` seeds no build and is not carried (logged `address_moved`); a build that reads it fails as one whose upstream is missing. A non-string other than `null` is a 400. A reference without it behaves as before | Echo each upstream entry's `builtAddress` on its reference | #2605 |
 
 ## 3. Operators
 
@@ -215,6 +250,26 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | "Rejected client-supplied given" | The package under `environmentName` | `packageName` | A log query that read `environmentName` reads `packageName` | #2598 |
 | "Row-level authorize attach failed; denying" | `debug` | `warn` | Alert on it: every query of that gate is denied until it attaches | #2598 |
 
+### Extract storage and reclaim
+
+| Configured | 0.25.x | 0.26.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| A standalone (`auto` mode) package with an `#(extract)` that builds in full on each run (any extract without `refresh="incremental"`, and since 0.25.1 every chained one), such as one on `materialization.schedule` | Every generation table, with its snapshots, kept until the version is archived or deleted; an unversioned package's never | Once a run commits and binds, each extract keeps its bound generation and the one before it. Older generation tables of the same serving line are dropped and their snapshots expired, unless a committed run off that serving line (another version's own, or an orchestrated run), an active run, a loaded copy or a registered manifest names them; an older run on the same line does not keep its generation. An incremental extract's old table goes too, once a full rebuild has superseded its chain. A host-owned version, and a slot bound to a host manifest, are unchanged: their superseded generations are logged for the host to drop | Roll back by deleting only the newest run: deleting more names a generation that may be gone, and a loaded copy keeps serving the newer one it served last until the next run builds again. When a run reclaims a generation (one superseded longer ago than the longest query timeout, at least an hour), expect `publisher_materialization_drop_tables_total{tier="extract",occasion="reclaim"}` (one per table) and the `Reclaimed a superseded extract generation` log line (one per generation); a run with nothing past that delay emits neither. A `Could not expire dropped extract generations' snapshots` warning means those snapshots stay until expired in the catalog. Run the storage file cleanup to free the files ([docs/extracts.md](extracts.md#manifest-entries)) | #2604 |
+
+### Configuration and startup
+
+- **`rest.includeHiddenFilesAndSources`** (`PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES`,
+  `--rest-include-hidden-files-and-sources`, default off) is new. It decides whether the REST API
+  accepts `includeHiddenFilesAndSources=true`, which lists, reads and queries what a package's
+  `index.malloy` hides. Turn it on for an authoring server, or behind a gateway that admits the flag
+  only for a package's editors. A workspace scaffolded by 0.26.0 or later has `npm start` and
+  `reset` turn it on (`--rest-include-hidden-files-and-sources`). One scaffolded earlier keeps its
+  scripts, and a rerun without `--force` leaves them as they are: add the flag to both scripts in
+  its `package.json`, or set `PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true`, or its Console
+  stops listing hidden files. The Console offers a hidden file's Code view, in the
+  environment the server watches, only when it is on. See
+  [discovery-and-access.md](discovery-and-access.md).
+
 ## 4. Check before you upgrade
 
 1. If a client or test matches `Query target is not queryable.` on a query that joins a source,
@@ -235,31 +290,11 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 8. Look for `metadata.deprecations` on a host's runs, or `publisher_deprecated_usage_total` with
    `feature` `build_instruction_destination`, `extract_generation` or `extract_generation_entry`
    above zero, and make the change each names
-   ([section 2](#deprecated-in-0260-refusal-planned-for-0270-2599)).
-9. If two stored sources build the same SQL under different `name=` (or one of them is refused),
-   give them one `name=`, or expect `409 SOURCE_REFUSED` (`load-table-key-conflict`) on a query
-   that reads one through the other ([section 2](#http-statuses-and-request-shapes)).
-10. Read `status.loading` per version, and join `loadErrors` to versions on `versionId`, not on
-    `message` ([section 2](#status-per-version-2555)).
-11. Before dropping a table a version's manifest names, delete that version or rebind it to a
-    manifest without the table (archiving it is enough only for a storage destination's table);
-    retry a drop refused because a manifest could not be read on the same server
-    ([section 2](#materialized-table-drops-2549-2603), #2603).
-12. **Find storage destinations that share a catalog with a managed connection and set no
-    `destinationSchema`, or set it to `main`** ([section 3](#configuration-that-fails-the-load)):
-    every one logs `destination-builds-into-main` on 0.25.1. On 0.26.0 the environment fails to
-    load. Create a schema of the destination's own, set it, and rebuild that destination's
-    extracts on 0.25.x first: its extracts in `main` answer 409 until a build writes them into the
-    new schema (#2610).
-13. **Send `contractLocation` on every placement of a host-owned version.** A placement naming a
-    `manifestLocation` and no `contractLocation` no longer captures a contract, and a contract
-    this server stored for a host's version is no longer read: the version compiles live,
-    unchecked, and `/status` reports `load-contract-absent` (`no_location` or
-    `capture_set_aside`). Run the capture load once and send its contract as `contractLocation`
-    ([section 2](#input-contracts-and-stored-tables-2609), #2609).
-14. Handle the new answers of #2609: `200` for a binding-record push already applied (a retry),
-    `409 COMPILE_SUPERSEDED`, and `400 CONTRACT_LOCATION_NOT_ALLOWED`
-    ([section 2](#http-statuses-and-request-shapes)).
-15. Update log queries that read `query` on "Query parsing error" or "Query execution error" to
-    `queryLength`, and `environmentName` on "Rejected client-supplied given" to `packageName`
-    ([section 3](#logs), #2598).
+   ([section 2](#deprecated-in-0260-refusal-planned-for-0270)).
+9. **Find standalone packages that roll back extracts by deleting runs** (section 3): a rollback
+   now reaches back one generation; further back, the copy keeps serving the newer generation it
+   served last. Keep the run you would roll back to as the newest but one, or rebuild.
+10. **Find callers that send `includeHiddenFilesAndSources=true`** over REST (an editor's Code view
+    behind a gateway, an indexer reading `…/entities`), and set
+    `PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true` on every server they reach before taking
+    0.26.0, or they answer `400`.

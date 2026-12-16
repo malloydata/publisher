@@ -244,6 +244,7 @@ export const UNVERSIONED_ENVIRONMENT = {
    // Nothing configured is refused, and nothing is stale.
    publishRefusedConfiguredPackage: async () => undefined,
    getRefusedReloads: () => new Map<string, unknown>(),
+   getBuildRefusingReloads: () => new Set<string>(),
    // Every package a spec names is loaded.
    hasLoadedPackage: () => true,
 };

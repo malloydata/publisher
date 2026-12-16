@@ -29,6 +29,13 @@ export interface StaleCompileError {
    failedAt: string;
    /** The `#(extract)` declaration findings the reload failed on, if any. */
    extractFindings?: readonly ExtractDeclarationFinding[];
+   /**
+    * The reload only ran out of time (`package-load-timeout`), and no earlier
+    * reload refused the files: `/status` reports it, and a plan derived from
+    * the files still counts it stale, but builds are not refused for it
+    * (Environment.getBuildRefusingReloads).
+    */
+   timedOutOnly?: true;
 }
 
 /**

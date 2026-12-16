@@ -8,10 +8,12 @@
  * every serve verdict and materialization summary item of a planned table.
  *
  * The window is the plan entry's resolved `freshness.window`.
- * `freshnessOrigin` reads `table` when the table's own declaration writes a
- * window (or, for a rollup that follows a stored base, the base's does), and
- * `package` when the window is the package default's: where the planner
- * resolved it from (`FreshnessFacts.declared`), not a comparison of values.
+ * `freshnessOrigin` reads `package` only when no declaration of the table
+ * (or, for a rollup that follows a stored base, of the base) writes a window
+ * (`FreshnessFacts.declared`) and the window is the package default's; it
+ * reads `table` otherwise. The window must match too: a deprecated
+ * extension's keys fold into its base's table (build_plan.ts) without a
+ * declaration of the base's own.
  *
  * Pure: the caller passes the instant.
  */
@@ -59,6 +61,12 @@ export interface TableFreshnessInput {
 
 const cron = new CronEvaluator();
 
+/** Whether two windows are one duration (`24h` and `1d`). */
+function sameWindow(a: string, b: string): boolean {
+   const x = freshnessWindowSeconds(a);
+   return x !== undefined && x === freshnessWindowSeconds(b);
+}
+
 /** One table's freshness status. */
 export function tableFreshnessStatus(
    input: TableFreshnessInput,
@@ -68,7 +76,11 @@ export function tableFreshnessStatus(
    if (window) {
       out.freshnessWindow = window;
       out.freshnessOrigin =
-         !input.ownWindow && input.packageWindow ? "package" : "table";
+         !input.ownWindow &&
+         input.packageWindow &&
+         sameWindow(window, input.packageWindow)
+            ? "package"
+            : "table";
    }
    if (input.bound) out.freshnessState = freshnessOf(input.bound, input.now);
    const nextDue = nextDueOf(input, window);

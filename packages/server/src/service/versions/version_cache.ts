@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { PackageLoadTimeoutError } from "../../errors";
 import {
    outsideAnyLoad,
    waitUnlessAborted,
@@ -46,6 +47,16 @@ export interface VersionCacheHooks<T> {
     * a load whose result was released instead.
     */
    loaded?(packageName: string, versionId: string, value: T): void;
+   /**
+    * What a load the deadline refused after it produced `value` wrote that
+    * stays (its captured contract, stored), in the words of the timeout's
+    * message; undefined when it wrote nothing that stays.
+    */
+   retainedOnRefusal?(
+      packageName: string,
+      versionId: string,
+      value: T,
+   ): string | undefined;
    /**
     * Whether a failed load says something about the version, so it is kept
     * as its {@link NotLoadedCause}. Every failure is, when absent.
@@ -127,9 +138,32 @@ export class VersionCache<T> {
                   return loaded;
                },
                { startedAt: performance.now() },
-            ).catch((error: unknown) => {
+            ).catch((caught: unknown) => {
+               let error = caught;
                if (produced) {
+                  // A write the load made before the deadline refused it is
+                  // not undone by the release, so the timeout says it stays.
+                  const retained =
+                     error instanceof PackageLoadTimeoutError &&
+                     error.retained === undefined &&
+                     error.rolledBack === undefined
+                        ? this.hooks.retainedOnRefusal?.(
+                             packageName,
+                             versionId,
+                             produced.value,
+                          )
+                        : undefined;
                   this.hooks.release(packageName, versionId, produced.value);
+                  if (retained !== undefined) {
+                     const timeout = error as PackageLoadTimeoutError;
+                     error = new PackageLoadTimeoutError(
+                        timeout.packageName,
+                        timeout.phase,
+                        timeout.setting,
+                        timeout.limitMs,
+                        retained,
+                     );
+                  }
                }
                // Only a load still current speaks for the version: an evict
                // overtook any other, and says why itself.

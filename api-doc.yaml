@@ -2225,7 +2225,9 @@ paths:
             nothing committed: a reloaded package keeps serving the model it
             served before. A reload that timed out while it
             recompiled reports
-            the package stale in `/status` `loadErrors`; one that timed out
+            the package stale in `/status` `loadErrors`, but refuses nothing
+            (a standalone build of the package still runs, unless an earlier
+            reload refused its files); one that timed out
             before (fetching from its location, waiting for the package's
             lock) reports nothing there. The message names the phase it was
             in. A client that disconnects from
@@ -2932,7 +2934,8 @@ paths:
             it was not loaded, or the copy a bind naming another contract
             location loads in place of the one served, each counted from that
             load's own start; or the recompile the manifest needed of the copy
-            served, counted from when a package-load worker takes its job. The
+            served, counted from when a package-load worker takes its job (or,
+            for a rebind that compiles nothing, from its own start). The
             manifest row and the contract location are put back, and a copy
             loaded before keeps serving.
           content:
@@ -6145,6 +6148,15 @@ components:
             builds queries. "viewer" shows a page that builds no query,
             and takes the Explorer out of the legacy notebook too. Absent from
             a server that predates the setting, which reads as "explorer".
+        includeHiddenFilesAndSources:
+          type: boolean
+          readOnly: true
+          description: >-
+            The `rest.includeHiddenFilesAndSources` setting this server runs
+            with. When false, a request that sends
+            `includeHiddenFilesAndSources=true` answers 400; the Console
+            offers a hidden file's Code view only when this is true. Absent
+            from a server that predates the setting, which reads as false.
         emptyReason:
           type: string
           readOnly: true
@@ -13841,8 +13853,10 @@ components:
             package-load worker job stopped, a cancel sent to the database
             for each of its Postgres statements, which can fail to arrive; a
             GCS download is only no longer waited on, and a statement on a
-            database other than Postgres runs to its end) and nothing was committed: the package serves
-            what it served before. The message
+            database other than Postgres runs to its end) and nothing was committed, save what the
+            message names (a same-version publish's new manifest location, or the input contract a
+            published version's first load captured and stored before the deadline passed): the
+            package serves what it served before. The message
             names the phase the load was in and the setting, and ends
             `[package-load-timeout]`. Do not retry at once in a loop: the same
             load usually meets the same bound. A retry later can succeed when
@@ -16199,6 +16213,21 @@ components:
             The upstream entry's `builtAt`, sent back as it came, so a
             downstream's `builtFrom` names which build of the table it read.
             Optional and additive.
+        builtAddress:
+          type: [string, "null"]
+          description: >-
+            From 0.26.0: the upstream entry's `builtAddress`, sent back as
+            it came: the content address its table was built at. A reference whose
+            `builtAddress` is not its `sourceEntityId` names a table built for
+            another definition, so it neither seeds this run's builds nor is
+            carried onto its manifest, and nothing else (the bound manifest,
+            this worker's own store) stands in for it; it is logged with
+            reason `address_moved`, and a build that reads it fails as one
+            whose upstream is missing. A bound manifest entry whose
+            `builtAddress` is not its key is not read as a build's upstream
+            either. A reference without it (or with `null`) behaves as
+            before; any other value that is not a string is a 400. Optional
+            and additive.
         contract:
           allOf:
             - $ref: "#/components/schemas/ColumnContract"
@@ -17200,6 +17229,23 @@ components:
             A host that stores entries keeps it as written, so a downstream's
             `builtFrom` can name the build of each table it read. Absent on an
             entry written before 0.17.2, and on a reference.
+        builtAddress:
+          type: string
+          description: >-
+            From 0.26.0: the content address (`sourceEntityId`) the table
+            was built at, written by every build of a stored table, a persisted view or
+            query, and a rollup. A host stores it and echoes it unchanged,
+            never computing or editing it, and never re-files an entry under
+            another `sourceEntityId`. A bind declines an entry whose
+            `builtAddress` is not its `sourceEntityId`: its table was built
+            for another definition (a source's pre-edit table filed under the
+            source's new address), so the source is unbound and follows
+            its declared fallback (live, or `409 SOURCE_REFUSED` under
+            `freshness.fallback=refuse`), and the decline is logged and counted on
+            `publisher_served_copy_bind_total` with reason `address_moved`.
+            An entry without it (one written before 0.26.0) binds as before.
+            Absent on an extract's entry, whose generation is matched to its
+            address by `extract.address`.
         builtFrom:
           type: array
           description: >-
@@ -18619,19 +18665,26 @@ components:
         file does not publish. That text can include `#(authorize)`
         expressions, `given:` defaults, connection names and raw SQL.
 
-        Only the models list, the model GET and the query route read it, plus
-        the MCP `execute_query` tool's argument of the same name, which runs a
-        query the way this route does. MCP offers that argument only when
+        Only the models list, the model GET, the entities GET and the query
+        route read it. The server accepts `true` only when it runs with the
+        `rest.includeHiddenFilesAndSources` setting
+        (`PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true`), off by
+        default; otherwise `true` is refused with 400 naming the setting, and
+        `false` or no value is answered from the surface. `/status` reports the
+        setting as `includeHiddenFilesAndSources`.
+
+        The MCP `execute_query` tool's argument of the same name runs a query
+        the way this route does. MCP offers that argument only when
         `publisher.config.json` sets `"mcp": { "includeHiddenFilesAndSources":
         true }`, which is for authoring servers. Without it the argument is not
         in the tool's schema and is ignored if sent, so an agent answering
-        questions stays on the curated surface.
-        This route is not affected by that setting. The other MCP tools and the
-        legacy `/projects/...` aliases of these routes ignore it.
+        questions stays on the curated surface. Each switch governs only its
+        own surface. The other MCP tools and the legacy `/projects/...` aliases
+        of these routes ignore the parameter.
 
         Like every route on this server, it is unauthenticated. A deployment
-        that authenticates in front of Publisher decides who may send it, and
-        should pass it only for callers allowed to work with a package's hidden
+        that turns the setting on and authenticates in front of Publisher
+        decides who may send it, and should pass it only for callers allowed to work with a package's hidden
         files, such as its authors. A deployment that exposes the MCP port has
         to make the same decision for the `execute_query` argument.
 

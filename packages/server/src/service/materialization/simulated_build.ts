@@ -752,6 +752,7 @@ export async function simulateTable(
       queryCostBytes: null,
       contract,
       builtAt,
+      builtAddress: planned.address,
       mode: "simulated",
    };
    return { ...base, keys, facts, contract, entry };
