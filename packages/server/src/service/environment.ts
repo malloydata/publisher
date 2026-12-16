@@ -866,9 +866,13 @@ export class Environment {
     * service's cache, keyed by (package, version).
     */
    private versionService: VersionService<Package> | null = null;
-   // Lock ordering: connectionMutex (environment) MUST be acquired before any
-   // packageMutex, since connection updates can force package reloads. Never
-   // acquire connectionMutex while holding a packageMutex (AB/BA deadlock).
+   // Lock order, outermost first: the environment store's environment
+   // mutex, this environment's connectionMutex, a packageMutex, then a
+   // version's locks (VersionService.withVersionLock, in version order when
+   // several are held). Never take one while holding a later one (AB/BA
+   // deadlock). No connection edit takes a packageMutex today (the plan
+   // refresh an edit starts runs under neither); the order is what any path
+   // that holds both must follow.
    private packageMutexes = new Map<string, Mutex>();
    /**
     * Each package's phase and the problems it carries (load and mount
