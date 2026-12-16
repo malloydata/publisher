@@ -1188,7 +1188,8 @@ class SearchFamily(Served):
             where = f"{field} = '{ids.get(field, 'none')}'" if field else ""
             got = self.run_view("done", source, view, where)
             # The fixture's server sent no trace of its ranking, so its record holds no candidates: the view runs.
-            if source.startswith("search_") and source != "search_candidates":
+            # And this record has no held-out question, so the count of those at the newest check has no row.
+            if source.startswith("search_") and source != "search_candidates" and view != "held_out_current":
                 self.assertTrue(got, f"{source} -> {view} by {field}")
 
     def test_the_statuses_of_a_check_add_up_to_its_questions(self):
@@ -1694,7 +1695,7 @@ async function read(hash) {
   const errors = []
   page.on('pageerror', (e) => errors.push(`page error: ${e.message}`))
   try {
-    await page.goto(`${base}#/${hash}`, { waitUntil: 'load', timeout: 60000 })
+    await page.goto(`${base}#/${hash}`, { waitUntil: 'load', timeout: 180000 })
     await page.waitForFunction(() => document.body.dataset.check, null, { timeout: 120000 })
     await page.evaluate(() => document.querySelectorAll('details').forEach((d) => { d.open = true }))
     out[hash || '(how it works)'] = { text: await page.evaluate(() => document.querySelector('#main').innerText), errors }
@@ -1787,7 +1788,15 @@ def page_browser() -> tuple[str, str]:
     """(the Playwright module, the browser to run or "" for Playwright's own) for the tests that draw pages.
     HISTORY_PLAYWRIGHT names the module (default: this repository's node_modules); HISTORY_BROWSER names the
     browser, else the newest headless shell in Playwright's own cache is run. Skips with no node, no module or
-    no browser, unless HISTORY_BROWSER_REQUIRED=1."""
+    no browser, unless HISTORY_BROWSER_REQUIRED=1.
+
+    These tests are asked for: HISTORY_PAGES=1 (or HISTORY_BROWSER_REQUIRED=1). A browser draws every page,
+    which takes about ten minutes alone and times out when six test files run beside it. Unasked, they skip
+    and say how to run them: the loader finds them either way, so a skip is printed, never silent."""
+    if os.environ.get("HISTORY_PAGES") != "1" and os.environ.get("HISTORY_BROWSER_REQUIRED") != "1":
+        raise unittest.SkipTest("the page tests draw every page in a headless browser (about ten minutes): run "
+                                "them alone with HISTORY_PAGES=1")
+
     def missing(what: str):
         if os.environ.get("HISTORY_BROWSER_REQUIRED") == "1":
             raise AssertionError(f"{what}. Fix: bun install, then `bunx playwright install chromium-headless-shell`, "
@@ -1956,7 +1965,7 @@ for (const guide of ['quality', 'latency']) {
   const steps = []
   let ended = false
   try {
-    await page.goto(`${base}&guide=${guide}#/overview`, { waitUntil: 'load', timeout: 60000 })
+    await page.goto(`${base}&guide=${guide}#/overview`, { waitUntil: 'load', timeout: 180000 })
     let before = ''
     for (let i = 0; i < 20; i += 1) {
       // The next bubble: shown, beside its ring, not the one before, and the same for a second. None within the
