@@ -84,6 +84,8 @@ inputs have not changed is skipped, and when a live-source `#(index)` is read ag
 | A placement (publish), manifest bind, reload or dry run naming a `contractLocation` that holds a contract in a later format (`formatVersion` above this release's) | `400 CONTRACT_UNREADABLE`; nothing placed | Placed, compiled live and unchecked, with the warning `load-contract-unreadable`; the location is recorded | Nothing to unblock; alert on `load-contract-unreadable` in `/status` `inputFindings` to catch a contract a worker cannot read | #2608 |
 | The same, when only some inputs cannot be decoded (a field or kind from a later release, a malformed entry, an input named twice) | `400 CONTRACT_UNREADABLE` | Those inputs compile live and unchecked; every other input is held to the contract. One `load-contract-unreadable` warning whose detail names each input left out | As above | #2608 |
 | A `contractLocation` with nothing there, a directory or other non-file, over the size limit, not UTF-8 JSON, JSON that is not a contract (a build manifest, `{}`), or a declared type the check cannot declare | `400 CONTRACT_UNREADABLE` | Unchanged | Nothing | #2608 |
+| Any request answered `503` because a part of the server is unavailable for now (the package-load worker pool failed, the theme store is still initializing) | `503` `reason: ADMISSION_REFUSED`, `Retry-After: 5`, and over MCP the advice to raise the server's memory or concurrency limit | **Breaking:** `503` `reason: UNAVAILABLE`, no `Retry-After`; the message names what is unavailable. `ADMISSION_REFUSED` now means only that the server has no room for the request (its memory limit, query concurrency cap, dry-run slots, live-reload streams or the package-load memory governor) | A client that retries `ADMISSION_REFUSED` also retries `UNAVAILABLE`, after a short wait of its own | #2598 |
+| A query that reads an extract past its freshness bound | `409` `SOURCE_REFUSED`, `finding.code` `load-table-expired`, a generic `Source … is refused` message, no `extract` object, not counted | The same status, `reason` and `finding`, now with the `extract` object (v1 `details`, `ExtractUnavailableDetails`) and the contract's `EXTRACT_EXPIRED: …` message; counted in `publisher_extract_refusals_total{reason="expired"}` | Nothing | #2598 |
 | A connection or storage-destination create or update that leaves a destination with no `destinationSchema`, an empty one, or `main` on the catalog of a managed connection | 200, with the warning `destination-builds-into-main` logged | **Breaking:** `400`, naming the destination and the connection | Send the destination with a `destinationSchema` of its own ([section 3](#configuration-that-fails-the-load)) | #2610 |
 | A create (`POST …/materializations`) whose `buildInstructions.ledger` holds a stale entry: one naming a table the run does not instruct, a source that does not declare `refresh="incremental"`, or a source whose `sourceEntityId` moved (after a publish or rollback that changed it) | `400 BUILD_INSTRUCTIONS_INVALID`; nothing in the run built | The entry is dropped with a logged warning and the run goes on. A source whose entry was measured under another definition seeds, under the reason `lineage_changed`. Two entries for one table are still a 400 | Nothing; stop deleting the entry or setting `reseed` to get past the 400 | #2557 |
 | A request to a server whose drain window after SIGTERM has passed (anything but `/health*` and `/metrics`, which still answer; a request over the rate limit gets its 429 first) | `503 {"message", "details"}`, no `reason` | `503` with `code: 503` and `reason: SERVER_DRAINING` beside the same fields | Retry on another replica; branch on the reason, not the message | #2557 |
@@ -177,6 +179,14 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | --- | --- | --- | --- | --- |
 | A storage destination with no `destinationSchema`, an empty one, or `destinationSchema: "main"`, on the catalog of a managed connection | Loads, and warns `destination-builds-into-main` at load and on each connection or destination update: its tables in `main` (extracts and stored tables) are not protected from other packages' model text | **Stricter:** the environment fails to load, and a destination or connection update that would make that pair answers 400, naming both | Before upgrading, on 0.25.x: create a schema (`PUT /catalogs/{catalog}/schemas/{schema}`), set it as the destination's `destinationSchema`, then run a build of each extract that destination holds. Nothing moves the tables already in `main`: until a build writes a generation into the new schema, a query that reads one of those extracts answers 409 `SOURCE_REFUSED` (`load-table-unbuilt`), so expect that window for each affected package's callers, and change the setting when they can take it. The environment keeps loading on 0.25.x throughout; upgrade once the builds have bound | #2610 |
 
+### Logs
+
+| Log line | 0.25.x | 0.26.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| "Query parsing error" (warn), "Query execution error" (error) | The caller's whole query as `query` | `queryLength`; no query text | A log query that read `query` reads `queryLength` | #2598 |
+| "Rejected client-supplied given" | The package under `environmentName` | `packageName` | A log query that read `environmentName` reads `packageName` | #2598 |
+| "Row-level authorize attach failed; denying" | `debug` | `warn` | Alert on it: every query of that gate is denied until it attaches | #2598 |
+
 ## 4. Check before you upgrade
 
 1. If a client or test matches `Query target is not queryable.` on a query that joins a source,
@@ -190,24 +200,26 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
    0.27.0, where they fail the load.
 5. Search clients for `legacyReason` (and `errorLegacyReason`): branch on `finding.code` and the
    `extract` object instead ([section 2](#extract-refusals-detaillegacyreason-removed-2597)).
-6. If two stored sources build the same SQL under different `name=` (or one of them is refused),
+6. **Find clients that branch on `ADMISSION_REFUSED`** and make them treat `UNAVAILABLE` the same
+   way ([section 2](#http-statuses-and-request-shapes)).
+7. **Check that every manifest a host binds carries `dataAsOf`** on each stored entry whose source
+   declares a freshness window or max ([section 2](#manifest-binds-2557-2600)).
+8. Look for `metadata.deprecations` on a host's runs, or `publisher_deprecated_usage_total` with
+   `feature` `build_instruction_destination`, `extract_generation` or `extract_generation_entry`
+   above zero, and make the change each names
+   ([section 2](#deprecated-in-0260-refusal-planned-for-0270-2599)).
+9. If two stored sources build the same SQL under different `name=` (or one of them is refused),
    give them one `name=`, or expect `409 SOURCE_REFUSED` (`load-table-key-conflict`) on a query
    that reads one through the other ([section 2](#http-statuses-and-request-shapes)).
-7. Read `status.loading` per version, and join `loadErrors` to versions on `versionId`, not on
-   `message` ([section 2](#status-per-version-2555)).
-8. Before dropping a table a version's manifest names, delete that version or rebind it to a
-   manifest without the table (archiving it is enough only for a storage destination's table);
-   retry a drop refused because a manifest could not be read on the same server
-   ([section 2](#materialized-table-drops-2549-2603), #2603).
-9. **Find storage destinations that share a catalog with a managed connection and set no
-   `destinationSchema`, or set it to `main`** ([section 3](#configuration-that-fails-the-load)):
-   every one logs `destination-builds-into-main` on 0.25.1. On 0.26.0 the environment fails to
-   load. Create a schema of the destination's own, set it, and rebuild that destination's
-   extracts on 0.25.x first: its extracts in `main` answer 409 until a build writes them into the
-   new schema (#2610).
-10. **Check that every manifest a host binds carries `dataAsOf`** on each stored entry whose
-    source declares a freshness window or max ([section 2](#manifest-binds-2557-2600), #2600).
-11. Look for `metadata.deprecations` on a host's runs, or `publisher_deprecated_usage_total` with
-    `feature` `build_instruction_destination`, `extract_generation` or `extract_generation_entry`
-    above zero, and make the change each names
-    ([section 2](#deprecated-in-0260-refusal-planned-for-0270-2599), #2599).
+10. Read `status.loading` per version, and join `loadErrors` to versions on `versionId`, not on
+    `message` ([section 2](#status-per-version-2555)).
+11. Before dropping a table a version's manifest names, delete that version or rebind it to a
+    manifest without the table (archiving it is enough only for a storage destination's table);
+    retry a drop refused because a manifest could not be read on the same server
+    ([section 2](#materialized-table-drops-2549-2603), #2603).
+12. **Find storage destinations that share a catalog with a managed connection and set no
+    `destinationSchema`, or set it to `main`** ([section 3](#configuration-that-fails-the-load)):
+    every one logs `destination-builds-into-main` on 0.25.1. On 0.26.0 the environment fails to
+    load. Create a schema of the destination's own, set it, and rebuild that destination's
+    extracts on 0.25.x first: its extracts in `main` answer 409 until a build writes them into the
+    new schema (#2610).

@@ -80,6 +80,7 @@ import {
    InputsGenerationStaleError,
    InputsRefusedError,
    InvalidModelPathError,
+   AdmissionRefusedError,
    ManifestBindFailedError,
    PackageAdmissionRefusedError,
    PackageNotFoundError,
@@ -3205,7 +3206,7 @@ export class Environment {
       getQueryAdmissionRejectionsCounter().add(1, {
          environment: this.environmentName,
       });
-      throw new ServiceUnavailableError(
+      throw new AdmissionRefusedError(
          `Publisher is under memory pressure and cannot accept new queries (environment "${this.environmentName}"). Retry after the server's memory usage drops below the low-water mark (PUBLISHER_MEMORY_LOW_WATER_FRACTION of PUBLISHER_MEMORY_MAX_BYTES), or raise PUBLISHER_MEMORY_MAX_BYTES if you have headroom.`,
       );
    }
@@ -7830,6 +7831,7 @@ export class Environment {
                   return {
                      loaded: false,
                      step: "bind",
+                     hostOwned: true,
                      error:
                         "a host owns this version (it is bound to a host " +
                         "manifest, or was bound or built by a host): it " +
@@ -7851,6 +7853,7 @@ export class Environment {
             return {
                loaded: false,
                step: "bind",
+               hostOwned: true,
                error:
                   `bound to a host manifest (${manifestLocation}) while the ` +
                   `run built: its tables are served from that manifest, so ` +
@@ -7863,6 +7866,7 @@ export class Environment {
             return {
                loaded: false,
                step: "bind",
+               hostOwned: true,
                error:
                   `bound by a host while the run built: a version a host ` +
                   `has bound serves the host's manifest or live, so this ` +

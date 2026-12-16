@@ -13781,6 +13781,12 @@ components:
             or the package-load memory governor. The request is fine; retry
             it later, here or on another server.
 
+            UNAVAILABLE, on a 503 with no `Retry-After`, means a part
+            of this server is unavailable for now, and the message says which:
+            the package-load worker pool failed, or the theme store is still
+            initializing. It is not a limit, so there is nothing to raise;
+            retry shortly, and if it persists the server's log says why.
+
             CONNECTION_POOL_EXHAUSTED, on a 503 with `Retry-After: 5`, means
             every session this server may open to one connection's database
             was busy for the whole wait. The message names the connection;
@@ -14135,7 +14141,7 @@ components:
             CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
-            STORED_DATA_MISSING, ADMISSION_REFUSED,
+            STORED_DATA_MISSING, ADMISSION_REFUSED, UNAVAILABLE,
             CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY,
             PACKAGE_LOAD_TIMEOUT, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
@@ -18480,8 +18486,8 @@ components:
       type: object
       description: >-
         What a 409 `SOURCE_REFUSED` for an extract's reader (whose
-        `finding` is `load-table-unbuilt` or the extract's own `extract-*`
-        code), or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
+        `finding` is `load-table-unbuilt`, `load-table-expired` or the extract's
+        own `extract-*` code), or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
         writes it and the target's declaration (a query, a view or a
         source), never a physical table. A `SOURCE_REFUSED` is not retried on
@@ -18501,7 +18507,8 @@ components:
         answer: <phrase>[ (<detail>)]. Its readers are
         answered only from its own table, never from its origin or from
         another table of <connection>.`, where `<phrase>` is "it has no built
-        table here yet", "it was refused when the package loaded", "a refinement of it cannot
+        table here yet", "it was refused when the package loaded", "its bound
+        generation is past its freshness bound", "a refinement of it cannot
         be answered from its stored copy" or "a timezone: query reads a
         stored truncation its copy holds in the build's zone"; `<what>` is `query <queryName>`,
         `view <sourceName>.<viewName>` or `source <sourceName>`; and
