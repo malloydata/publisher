@@ -1,0 +1,169 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "all_rollup@<hammer>/hbi/hbi.malloy": [],
+          "scoped_rollup@<hammer>/hbi/hbi.malloy": []
+        },
+        "order": [
+          "all_rollup@<hammer>/hbi/hbi.malloy",
+          "scoped_rollup@<hammer>/hbi/hbi.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "all_rollup@<hammer>/hbi/hbi.malloy": "materialize",
+      "scoped_rollup@<hammer>/hbi/hbi.malloy": "materialize"
+    },
+    "materializePlans": {
+      "all_rollup@<hammer>/hbi/hbi.malloy": {
+        "buildSourceName": "all_rollup__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "t",
+            "computed": false,
+            "dimension": "t"
+          }
+        ],
+        "persist": {
+          "name": "hbi_all"
+        },
+        "sourceID": "all_rollup@<hammer>/hbi/hbi.malloy",
+        "sourceName": "all_rollup",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "t",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "scoped_rollup@<hammer>/hbi/hbi.malloy": {
+        "buildSourceName": "scoped_rollup__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "t",
+            "computed": false,
+            "dimension": "t"
+          }
+        ],
+        "persist": {
+          "name": "hbi_scoped"
+        },
+        "sourceID": "scoped_rollup@<hammer>/hbi/hbi.malloy",
+        "sourceName": "scoped_rollup",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "t",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "all_rollup@<hammer>/hbi/hbi.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "scoped_rollup@<hammer>/hbi/hbi.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "all_rollup@<hammer>/hbi/hbi.malloy": "hbi.malloy",
+      "scoped_rollup@<hammer>/hbi/hbi.malloy": "hbi.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "all_rollup@<hammer>/hbi/hbi.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "scoped_rollup@<hammer>/hbi/hbi.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {
+      "scoped_rollup@<hammer>/hbi/hbi.malloy": {
+        "message": "Source 'scoped_rollup' cannot be materialized (database): its persisted query references a given. A given the persisted query is built with is substituted at BUILD time, so the table would hold the default's rows and serve them to every caller, ignoring the value each one supplies. Keep the given OUT of the persisted query and apply it when the source is read — a `where:` in the source's extend block, or a dimension, measure or join declared there — where it binds per caller over the materialized rows. Otherwise stop persisting this source.",
+        "modelPath": "hbi.malloy",
+        "name": "scoped_rollup",
+        "origin": "materialize",
+        "reason": "reads_given",
+        "sourceID": "scoped_rollup@<hammer>/hbi/hbi.malloy",
+        "tier": "database"
+      }
+    },
+    "sources": {
+      "all_rollup@<hammer>/hbi/hbi.malloy": {
+        "annotationFields": {
+          "name": "hbi_all"
+        },
+        "columns": [
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "t",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "hbi.malloy",
+        "name": "all_rollup",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.hbi_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "cbed3369576da6cadf4546fc351f36a0090a791c1f5c40c0c34d9de18353e0cb",
+        "sourceID": "all_rollup@<hammer>/hbi/hbi.malloy",
+        "sql": "sha256:1578c472c72de331"
+      }
+    }
+  }
+}

@@ -12,7 +12,8 @@ SPDX-License-Identifier: MIT
 
 A persist source's build SQL is the persisted relation alone: an extend-block
 `where:` on the source is not in its table and refines the relation when it
-is read — which is why the serve shape re-emits it. `daily` is declared with
+is read — which is why the served copy keeps it: a re-root replaces only the
+declaration's base and keeps its `extend` blocks as written. `daily` is declared with
 `extend { where: total_amount > 100 }`, so its stored table holds every day,
 and reading `daily` means reading the filtered rows.
 
@@ -23,8 +24,6 @@ stored answer is wrong in a way nothing reports. The right answer is 350:
 2026-01-01 (150) and 2026-01-02 (200); 2026-01-03 (50) is excluded.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.pow_orders
 
@@ -42,7 +41,7 @@ stored answer is wrong in a way nothing reports. The right answer is 350:
 
 source: orders is orders_pg.table('public.pow_orders')
 
-#@ persist name="pow_daily" storage=lake
+#@ persist name="pow_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -52,12 +51,12 @@ source: daily is orders -> {
 
 source: daily_wide is daily -> { select: * }
 
-#@ persist name="pow_rollup" storage=lake
+#@ persist name="pow_rollup"
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="pow_rollup_wide" storage=lake
+#@ persist name="pow_rollup_wide"
 source: rollup_wide is daily_wide -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -65,9 +64,9 @@ source: rollup_wide is daily_wide -> {
 
 ## Publish
 
-expect binding: daily -> lake
-expect binding: rollup -> lake
-expect binding: rollup_wide -> lake
+expect binding: daily -> orders_pg
+expect binding: rollup -> orders_pg
+expect binding: rollup_wide -> orders_pg
 expect upstreams: rollup -> reused
 expect upstreams: rollup_wide -> reused
 
@@ -115,12 +114,12 @@ Expect:
 | ------------ | --------------- | ---------- |
 | 99           | 2026-01-03      | 1000       |
 
-## Build (orchestrated, strict, pkg=pow)
+## Build (orchestrated, pkg=pow)
 
 Both rollups alone, over the stored `daily`.
 
-- rollup -> pow_rollup__g2 @ lake (reused)
-- rollup_wide -> pow_rollup_wide__g2 @ lake (reused)
+- rollup -> pow_rollup__g2 (reused)
+- rollup_wide -> pow_rollup_wide__g2 (reused)
   reference: daily
 
 ## Bind pow

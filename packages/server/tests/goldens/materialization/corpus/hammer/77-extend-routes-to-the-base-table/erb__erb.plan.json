@@ -1,0 +1,129 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/erb/erb.malloy": []
+        },
+        "order": [
+          "daily@<hammer>/erb/erb.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "daily@<hammer>/erb/erb.malloy": "materialize"
+    },
+    "materializePlans": {
+      "daily@<hammer>/erb/erb.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          },
+          {
+            "column": "num_orders",
+            "computed": false,
+            "dimension": "num_orders"
+          }
+        ],
+        "persist": {
+          "name": "erb_daily"
+        },
+        "sourceID": "daily@<hammer>/erb/erb.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "num_orders",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "daily@<hammer>/erb/erb.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "daily@<hammer>/erb/erb.malloy": "erb.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/erb/erb.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "daily@<hammer>/erb/erb.malloy": {
+        "annotationFields": {
+          "name": "erb_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          },
+          {
+            "name": "num_orders",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "erb.malloy",
+        "name": "daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.erb_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "c4ac01f183fc3444b6124bb865eddbf8ffdd78d4c2ab2558384a24c25a03fc81",
+        "sourceID": "daily@<hammer>/erb/erb.malloy",
+        "sql": "sha256:ab4f5432da21299d"
+      }
+    }
+  }
+}

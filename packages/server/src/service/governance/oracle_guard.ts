@@ -13,16 +13,19 @@
  * unconditionally. Removing a check here may leak schema through compile
  * errors; it must never change which rows a query can read.
  *
- * Moved verbatim from `Model.runQueryResults`, `Model.runNotebookCell` and
+ * Moved verbatim from `Model.runQueryResults` and
  * `Model.assertAuthorizedForText`; the checks themselves stay on
  * `QueryGovernor`, which hands them in as {@link OracleChecks}.
  */
 
-import type { GivenValue, QueryMaterializer } from "@malloydata/malloy";
+import type { GivenValue } from "@malloydata/malloy";
 import { hasCallerAuthorizeAnnotation } from "../authorize";
 import type { CallerRegion } from "../caller_joins";
 import type { GraftScope } from "../gate_classification";
-import { extractRunTargetSourceName } from "../query_text";
+import {
+   buildDerivationBaseMap,
+   extractRunTargetSourceName,
+} from "../query_text";
 
 /** The checks an {@link OracleGuard} sequences; `QueryGovernor` supplies them. */
 export interface OracleChecks {
@@ -32,20 +35,23 @@ export interface OracleChecks {
       givens: Record<string, GivenValue>,
       bypassAuthorize?: boolean,
       graftScope?: GraftScope,
+      /** `sourceName` is the model's own, reached through one of its queries. */
+      wholeModel?: boolean,
    ): Promise<void>;
+   /** Whether caller text cannot name `name`: a model source or query off the surface. */
+   offSurface(name: string): boolean;
    assertCallerJoinBasesEarly(
       query: string,
       givens: Record<string, GivenValue>,
-      phase: "boundary" | "locks",
       decided?: Set<string>,
-      includeHiddenFilesAndSources?: boolean,
    ): Promise<void>;
    assertLocksOnAppearingNames(
       text: string,
       givens: Record<string, GivenValue>,
       bypassAuthorize: boolean,
       decided: Set<string>,
-      includeHiddenFilesAndSources?: boolean,
+      /** A run target already admitted: its declared joins' paths are not re-decided. */
+      admittedRunTarget?: string,
    ): Promise<void>;
    assertLocksOnRequestDeclaredBases(
       entryPoint: string,
@@ -53,11 +59,6 @@ export interface OracleChecks {
       givens: Record<string, GivenValue>,
       bypassAuthorize?: boolean,
    ): Promise<void>;
-   probeEntryPointGates(
-      runnable: QueryMaterializer,
-      givens: Record<string, GivenValue>,
-      graftScope: GraftScope | undefined,
-   ): Promise<unknown>;
    /** The model's declared sources and queries, by name. */
    sources(): ReadonlyArray<{ name?: string }> | undefined;
    queries(): ReadonlyArray<{ name?: string; sourceName?: string }> | undefined;
@@ -80,7 +81,6 @@ export class OracleGuard {
       query?: string;
       givens: Record<string, GivenValue> | undefined;
       bypassAuthorize: boolean;
-      includeHiddenFilesAndSources: boolean;
       /** Where caller text sits (ad-hoc text only). */
       callerRegion: CallerRegion | undefined;
    }): Promise<{ earlySource: string | undefined }> {
@@ -90,45 +90,35 @@ export class OracleGuard {
          query,
          givens,
          bypassAuthorize,
-         includeHiddenFilesAndSources,
          callerRegion,
       } = request;
       // Text carrying an annotation is left to the forgery rejecter.
       const readCallerJoinText =
          !!callerRegion && !hasCallerAuthorizeAnnotation(callerRegion.text);
-      // Under `includeHiddenFilesAndSources` there is no boundary to check a join against.
-      if (readCallerJoinText && !includeHiddenFilesAndSources) {
-         await this.checks.assertCallerJoinBasesEarly(
-            callerRegion.text,
-            givens ?? {},
-            "boundary",
-         );
-      }
 
       // Early authorize gate from surface syntax, BEFORE compilation, so a
       // denied caller cannot learn a gated source's columns from "field not
       // found" errors. The authoritative compiled-source gate still runs.
       const surfaceName = extractRunTargetSourceName(query);
+      // A name caller text cannot name has no lock to decide before it fails
+      // to compile; the source an exported query reads has its model's.
+      const written = sourceName || queryName || surfaceName;
       const earlySource =
-         sourceName ||
-         (queryName
-            ? this.checks.queries()?.find((q) => q.name === queryName)
-                 ?.sourceName
-            : undefined) ||
-         // A run target can be a declared QUERY (`run: locked_q + { … }`):
-         // resolve it to its source, or nothing gates it early and the
-         // refinement's compile errors leak the source.
-         (surfaceName &&
-         !this.checks.sources()?.some((s) => s.name === surfaceName)
-            ? this.checks.queries()?.find((q) => q.name === surfaceName)
-                 ?.sourceName
-            : undefined) ||
-         surfaceName;
+         written !== undefined && this.checks.offSurface(written)
+            ? undefined
+            : sourceName ||
+              (queryName
+                 ? this.checks.queries()?.find((q) => q.name === queryName)
+                      ?.sourceName
+                 : undefined) ||
+              this.sourceOfRunTarget(surfaceName);
       if (earlySource) {
          await this.checks.assertAuthorized(
             earlySource,
             givens ?? {},
             bypassAuthorize,
+            undefined,
+            earlySource !== written,
          );
       }
       // Each lock is decided (and booked) once before compile.
@@ -138,9 +128,7 @@ export class OracleGuard {
          await this.checks.assertCallerJoinBasesEarly(
             callerRegion.text,
             givens ?? {},
-            "locks",
             decided,
-            includeHiddenFilesAndSources,
          );
       }
       // Every other locked name the text mentions, wherever it sits.
@@ -150,7 +138,7 @@ export class OracleGuard {
             givens ?? {},
             bypassAuthorize,
             decided,
-            includeHiddenFilesAndSources,
+            earlySource,
          );
       }
       return { earlySource };
@@ -176,7 +164,31 @@ export class OracleGuard {
       options?: { wholeFile?: boolean },
    ): Promise<void> {
       const target = extractRunTargetSourceName(text);
-      await this.checks.assertAuthorized(target, givens);
+      // As on the query route: no lock on a name caller text cannot name, and
+      // the model's on the source an exported query reads.
+      const hidden =
+         !options?.wholeFile &&
+         target !== undefined &&
+         this.checks.offSurface(target);
+      if (!hidden) await this.checks.assertAuthorized(target, givens);
+      // A declared query's source, decided as `/query` decides it, so the
+      // scan below exempts the same joins on both routes. A file that
+      // redeclares the target replaces the saved declaration, so the saved
+      // one is not read for it; the derivation walk below checks the text's.
+      const redeclared =
+         options?.wholeFile &&
+         target !== undefined &&
+         buildDerivationBaseMap(text).has(target);
+      const entry = redeclared ? target : this.sourceOfRunTarget(target);
+      if (entry !== target && !hidden) {
+         await this.checks.assertAuthorized(
+            entry,
+            givens,
+            false,
+            undefined,
+            true,
+         );
+      }
       // Text carrying an annotation is left to the forgery rejecter, whose
       // refusal is the specific one.
       if (hasCallerAuthorizeAnnotation(text)) return;
@@ -192,33 +204,28 @@ export class OracleGuard {
          return;
       }
       // Locks only: `/compile` is exempt from the query boundary.
-      const decided = new Set(target ? [target] : []);
-      await this.checks.assertCallerJoinBasesEarly(
-         text,
-         givens,
-         "locks",
-         decided,
-      );
+      const decided = new Set([target, entry].filter((n): n is string => !!n));
+      await this.checks.assertCallerJoinBasesEarly(text, givens, decided);
       await this.checks.assertLocksOnAppearingNames(
          text,
          givens,
          false,
          decided,
+         entry,
       );
    }
 
    /**
-    * A notebook cell's gate on its UNREFINED runnable, before a `#(filter)`
-    * refinement rebuilds it, so a denied caller gets the 403 rather than a
-    * 400 from a broken refinement or bad `filterParams`. Locks and rejected
-    * gates throw; row-level gates are left to `govern` on the refined
-    * runnable.
+    * A run target's source: itself when it names a declared source, the
+    * source a declared query reads (`run: locked_q + { … }`) otherwise, or
+    * itself when it names neither. Resolving the query matters: else nothing
+    * gates it early and a refinement's compile errors describe the source.
     */
-   public async beforeCellRefinement(
-      runnable: QueryMaterializer,
-      givens: Record<string, GivenValue>,
-      graftScope: GraftScope | undefined,
-   ): Promise<void> {
-      await this.checks.probeEntryPointGates(runnable, givens, graftScope);
+   private sourceOfRunTarget(name: string | undefined): string | undefined {
+      if (!name || this.checks.sources()?.some((s) => s.name === name))
+         return name;
+      return (
+         this.checks.queries()?.find((q) => q.name === name)?.sourceName ?? name
+      );
    }
 }

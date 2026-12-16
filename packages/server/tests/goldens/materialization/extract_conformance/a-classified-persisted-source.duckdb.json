@@ -1,0 +1,98 @@
+{
+  "extracts": [
+    {
+      "target": "credible.classified",
+      "targetKind": "source",
+      "queryName": "classified",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "customer_id",
+          "type": "number"
+        },
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "total",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "a none-classed column",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "t": 885
+          },
+          {
+            "region": "north",
+            "t": 1316
+          },
+          {
+            "region": "south",
+            "t": 1257.5
+          },
+          {
+            "region": "west",
+            "t": 1112.5
+          },
+          {
+            "region": null,
+            "t": 71.5
+          }
+        ]
+      },
+      {
+        "query": "a pii-classed column",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "customer_id": "1n",
+            "t": 641.75
+          },
+          {
+            "customer_id": "2n",
+            "t": 700.5
+          },
+          {
+            "customer_id": "3n",
+            "t": 759.25
+          },
+          {
+            "customer_id": "4n",
+            "t": 619
+          },
+          {
+            "customer_id": "5n",
+            "t": 634
+          },
+          {
+            "customer_id": "6n",
+            "t": 434.25
+          },
+          {
+            "customer_id": "7n",
+            "t": 538
+          },
+          {
+            "customer_id": "9n",
+            "t": 139.75
+          },
+          {
+            "customer_id": null,
+            "t": 176
+          }
+        ]
+      }
+    ]
+  ]
+}

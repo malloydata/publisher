@@ -3,22 +3,21 @@
 
 /**
  * The property this whole split exists for: a storage destination is
- * reachable from the serve path and from nowhere a tenant can author.
+ * reachable from nowhere a tenant can author.
  *
  * Driven through a REAL Package (the worker-pool harness the other package
  * integration specs use) loaded against a REAL Environment, wired exactly as
  * `Environment.loadPackage` wires it — the package resolves connections through
- * `getEnvironmentMalloyConfig`, and the serve shape through the destination
- * config. A stub of either side would prove nothing here, because the bug being
- * defended against is precisely those two being the same thing.
+ * `getEnvironmentMalloyConfig`, and the destinations are a separate config. A
+ * stub of either side would prove nothing here, because the bug being defended
+ * against is precisely those two being the same thing.
  *
  * How a name in scope is told apart from one that is not, with no live warehouse:
  * Malloy answers an unknown name with `No connection named "…" found in config`
  * before any I/O, while a name it does hold gets past resolution and fails trying
  * to reach the warehouse. The destinations here point at a catalog that does not
  * exist, so "resolved, then could not connect" is the observable proof that a name
- * IS in a namespace. The end-to-end pair — a real catalog, a real materialized
- * table, a real routed query — lives in the hammer scenarios.
+ * IS in a namespace.
  */
 import { unrecordedAudit } from "./access_record";
 import {
@@ -29,14 +28,12 @@ import {
    describe,
    expect,
    it,
-   spyOn,
 } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 
 import { components } from "../api";
-import { ConnectionNotFoundError } from "../errors";
 import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
@@ -46,19 +43,10 @@ import {
    type ClosingListener,
 } from "../test_helpers/closing_listener";
 import { installSettings } from "../test_helpers/settings_env";
-import {
-   buildEnvironmentMalloyConfig,
-   restrictMalloyConfigToConnections,
-} from "./connection";
+import { buildEnvironmentMalloyConfig } from "./connection";
 import { Environment } from "./environment";
-import { Model } from "./model";
-import { StorageServeShape } from "./materialization/serve/model_serve_shape";
 import { Package } from "./package";
-import {
-   writeTempPackage,
-   writePackageFiles,
-} from "../test_helpers/temp_package";
-import { parsePackageName } from "./identity";
+import { writeTempPackage } from "../test_helpers/temp_package";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -216,11 +204,12 @@ describe("a storage destination is not in the namespace a tenant authors in", ()
 
       const why = await whyItFails(environment, "names_destination.malloy");
 
-      // A `table()` reference dies in the schema fetch, which reports the
-      // unresolvable connection as an import-reference failure rather than
-      // repeating Malloy's config message — so this one pins the refusal and the
-      // line it refused, and the `sql()` form below pins the reason.
-      expect(why).toContain("import reference failure");
+      // A `table()` reference reports the lookup's own refusal at the line it
+      // refused, and the connections it lists are the tenant's, not the
+      // destination.
+      expect(why).toContain(
+         `No connection named "${DESTINATION_NAME}" found in config; the connections configured here are "${SHARED_NAME}", and each package's own "duckdb"`,
+      );
       expect(why).toContain(
          `${DESTINATION_NAME}.table('org_abc.orders__g000')`,
       );
@@ -286,121 +275,6 @@ describe("a storage destination is not in the namespace a tenant authors in", ()
       ).rejects.toThrow();
    });
 
-   it("compiles the serve shape against the destinations, not the package's own connections", async () => {
-      // What the Environment EXPOSES being disjoint is not the same claim as the
-      // serve path being wired to the right one of the two. Without this, handing
-      // `getEnvironmentMalloyConfig()` to the serve path — the whole bug — passes
-      // every other test in this file.
-      //
-      // Told apart by which failure comes back for a binding onto the
-      // destination: wired correctly, the name resolves and the unreachable
-      // catalog is what fails; wired to the package's connections, the name is not
-      // there at all.
-      const environment = makeEnvironment();
-      const packageDir = path.join(envDir, "pkg");
-      writePackageFiles(packageDir, {
-         "plain.malloy": `source: nums is duckdb.sql("SELECT 1 AS a")`,
-      });
-
-      // Observed at the Model's public seams, so nothing reaches a private: the
-      // provider the load hands `setServeDestinationConfig`, and the
-      // `StorageServeShape` collaborator a routed query compiles through.
-      const configured = spyOn(Model.prototype, "setServeDestinationConfig");
-      const shapes = spyOn(StorageServeShape.prototype, "loadServeShapeQuery");
-      let restoreMode: (() => void) | undefined;
-      const providerOf = (target: Model) => {
-         const call = configured.mock.contexts.lastIndexOf(target);
-         return call < 0 ? undefined : configured.mock.calls[call][0];
-      };
-      try {
-         // The real production wiring: the environment's own load path is what
-         // attaches the serve config.
-         const pkg = await environment.getPackage(parsePackageName("pkg"));
-         const model = pkg.getModel("plain.malloy")!;
-         model.setServeBindings([
-            {
-               sourceName: "nums",
-               destinationName: DESTINATION_NAME,
-               virtualHandle: "h",
-               tablePath: `${DESTINATION_NAME}.mz_nums`,
-               schema: [{ name: "a", type: "BIGINT" }],
-            },
-         ]);
-
-         // The load handed the model a provider, and it yields the DESTINATION
-         // config — not the one the package's own models fall through to.
-         // Asserted by identity because that is the actual question: Malloy
-         // reports an unresolvable connection and an unreachable one with the
-         // same "cannot determine dialect" text, so no error message can tell
-         // these two wirings apart.
-         const serveProvider = providerOf(model);
-         expect(serveProvider).toBeDefined();
-         expect(serveProvider!()).toBe(
-            environment.getStorageDestinationMalloyConfig(),
-         );
-         expect(serveProvider!()).not.toBe(
-            environment.getEnvironmentMalloyConfig(),
-         );
-
-         // And it is live wiring, not a captured snapshot: replacing the
-         // destination list is reflected without reloading the package.
-         const before = serveProvider!();
-         environment.setStorageDestinations([
-            ducklakeDestination(DESTINATION_NAME),
-         ]);
-         expect(serveProvider!()).not.toBe(before);
-         expect(serveProvider!()).toBe(
-            environment.getStorageDestinationMalloyConfig(),
-         );
-
-         // Behaviourally, a routed query's shape does reach for the destination:
-         // it gets as far as needing that connection's dialect, which it can only
-         // ask for after the name has resolved. The catalog is unreachable, so
-         // the query itself falls back to live and still answers.
-         restoreMode = installSettings({
-            env: { ...BASE_ENV, PERSIST_STORAGE_MODE: "on" },
-         }).restore;
-         const answered = await model.runQuery(unrecordedAudit(), {
-            query: "run: nums -> { select: a }",
-         });
-         expect(answered.compactResult).toEqual([{ a: 1 }]);
-         expect(shapes).toHaveBeenCalledTimes(1);
-         await expect(shapes.mock.results[0].value).rejects.toThrow(
-            `Cannot determine dialect for connection '${DESTINATION_NAME}'`,
-         );
-
-         // A memoized serve shape holds the connections of the generation it
-         // compiled against. Replacing the destination list retires those, so
-         // the memo has to be dropped — its key is the BINDING set, which a
-         // destination change does not touch, so nothing else would invalidate
-         // it and every routed query for this package would fail over to live
-         // until the package reloaded.
-         const shape = shapes.mock.contexts[0] as StorageServeShape;
-         expect(shape.serveShapeCache).toBeDefined();
-         environment.setStorageDestinations([
-            ducklakeDestination(DESTINATION_NAME),
-            ducklakeDestination(SHARED_NAME),
-            ducklakeDestination("added_later"),
-         ]);
-         expect(shape.serveShapeCache).toBeUndefined();
-
-         // A reload rebuilds every model, so it has to re-apply the wiring — or
-         // serve routing would quietly stop at the first reload.
-         await pkg.reloadAllModels({});
-         const reloaded = pkg.getModel("plain.malloy")!;
-         expect(reloaded).not.toBe(model);
-         const reloadedProvider = providerOf(reloaded);
-         expect(reloadedProvider).toBeDefined();
-         expect(reloadedProvider!()).toBe(
-            environment.getStorageDestinationMalloyConfig(),
-         );
-      } finally {
-         configured.mockRestore();
-         shapes.mockRestore();
-         restoreMode?.();
-      }
-   });
-
    it("keeps the two compiles' connection namespaces disjoint", async () => {
       // The guard against a green suite that means nothing: if the serve config
       // and the config a package falls through to were the same object, the tests
@@ -436,33 +310,6 @@ describe("a storage destination is not in the namespace a tenant authors in", ()
          serveSide = String((error as Error).message);
       }
       expect(serveSide).not.toContain(NOT_IN_CONFIG);
-   });
-
-   it("lets a serve shape reach only the destinations its own bindings name", async () => {
-      // The narrowing is derived from the binding set rather than handing over the
-      // whole destination list, so a shape cannot reach a sibling destination it
-      // has no binding for — including one belonging to another package.
-      const environment = makeEnvironment();
-      const destinations = environment.getStorageDestinationMalloyConfig();
-      const narrowed = restrictMalloyConfigToConnections(
-         destinations,
-         new Set([DESTINATION_NAME]),
-      );
-
-      let boundError = "";
-      try {
-         await narrowed.connections.lookupConnection(DESTINATION_NAME);
-      } catch (error) {
-         boundError = String((error as Error).message);
-      }
-      // Delegated: the failure is the unreachable catalog, not the narrowing.
-      expect(boundError).not.toContain("not available to a materialization");
-
-      // The sibling destination is configured on this environment and still out of
-      // reach, because no binding named it.
-      await expect(
-         narrowed.connections.lookupConnection(SHARED_NAME),
-      ).rejects.toThrow(ConnectionNotFoundError);
    });
 
    it("keeps a user connection resolvable under a name a destination also holds", async () => {

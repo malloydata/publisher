@@ -1,0 +1,225 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "sbh.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"sbh_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "sbh.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"sbh_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/sbh/sbh.malloy": [],
+          "rollup@<hammer>/sbh/sbh.malloy": [
+            "daily@<hammer>/sbh/sbh.malloy"
+          ]
+        },
+        "order": [
+          "daily@<hammer>/sbh/sbh.malloy",
+          "rollup@<hammer>/sbh/sbh.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "daily@<hammer>/sbh/sbh.malloy": "materialize",
+      "rollup@<hammer>/sbh/sbh.malloy": "materialize"
+    },
+    "materializePlans": {
+      "daily@<hammer>/sbh/sbh.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "sbh_daily"
+        },
+        "persistSynonym": true,
+        "sourceID": "daily@<hammer>/sbh/sbh.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/sbh/sbh.malloy": {
+        "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/sbh/sbh.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "daily@<hammer>/sbh/sbh.malloy",
+          "sourceName": "daily"
+        },
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "sbh_rollup"
+        },
+        "persistSynonym": true,
+        "sourceID": "rollup@<hammer>/sbh/sbh.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "daily@<hammer>/sbh/sbh.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "rollup@<hammer>/sbh/sbh.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "daily@<hammer>/sbh/sbh.malloy": "sbh.malloy",
+      "rollup@<hammer>/sbh/sbh.malloy": "sbh.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/sbh/sbh.malloy"
+            },
+            {
+              "dependsOn": [
+                "daily@<hammer>/sbh/sbh.malloy"
+              ],
+              "sourceID": "rollup@<hammer>/sbh/sbh.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "daily@<hammer>/sbh/sbh.malloy": {
+        "annotationFields": {
+          "name": "sbh_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "sbh.malloy",
+        "name": "daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.sbh_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "7c769a2988ad1793356217858a2327168a9e194d6910cc598174fc4ce0273b93",
+        "sourceID": "daily@<hammer>/sbh/sbh.malloy",
+        "sql": "sha256:9bb88a06f4ce84f4"
+      },
+      "rollup@<hammer>/sbh/sbh.malloy": {
+        "annotationFields": {
+          "name": "sbh_rollup"
+        },
+        "columns": [
+          {
+            "name": "grand_total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "sbh.malloy",
+        "name": "rollup",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.sbh_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "c632e21d38920afa8a6eca2dfc9c690dd369087a28e1c7d670f80bb4b1a33148",
+        "sourceID": "rollup@<hammer>/sbh/sbh.malloy",
+        "sql": "sha256:9f8935d20ab80fd8"
+      }
+    }
+  }
+}

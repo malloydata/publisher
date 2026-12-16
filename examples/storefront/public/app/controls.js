@@ -17,8 +17,8 @@
 // renders, the value rides the URL, the server accepts it because the given IS
 // declared, and not one row is filtered. Skip the control tag and nothing
 // renders at all: see the end of `buildControls`, which leaves a given it has
-// no widget for alone. The tags drawn here are `control=select`,
-// `control=multiselect`, a `range_min`/`range_max` pair on a `filter<number>`
+// no widget for alone. The tags drawn here are `control="select"`,
+// `control="multiselect"`, a `range_min`/`range_max` pair on a `filter<number>`
 // given, and type `date`. Note the type: this page sends `>= n` filter syntax,
 // so the bounds alone do not draw a slider on a plain `number` given, which is
 // narrower than the rule `api-doc.yaml` states for the contract itself.
@@ -323,7 +323,7 @@ function singleSelect(
 }
 
 /**
- * A checkbox popover, because `control=multiselect` means more than one value
+ * A checkbox popover, because `control="multiselect"` means more than one value
  * and a native multiple select is unusable in a filter row.
  */
 function multiSelect(

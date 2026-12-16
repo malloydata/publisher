@@ -1,0 +1,258 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"customers_hidden\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "chained_hidden.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"customers_hidden\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "customers_hidden"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"west_spend\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "chained_hidden.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"west_spend\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "west_spend"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "duckdb",
+        "dependsOn": {
+          "customers_hidden@<pkg>/chained_hidden.malloy": [],
+          "west_spend@<pkg>/chained_hidden.malloy": []
+        },
+        "order": [
+          "customers_hidden@<pkg>/chained_hidden.malloy",
+          "west_spend@<pkg>/chained_hidden.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "customers_hidden@<pkg>/chained_hidden.malloy": "materialize",
+      "west_spend@<pkg>/chained_hidden.malloy": "materialize"
+    },
+    "materializePlans": {
+      "customers_hidden@<pkg>/chained_hidden.malloy": {
+        "buildSourceName": "customers_hidden__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "segment",
+            "computed": false,
+            "dimension": "segment"
+          },
+          {
+            "access": "internal",
+            "column": "home_region",
+            "computed": false,
+            "dimension": "home_region"
+          },
+          {
+            "column": "spend",
+            "computed": false,
+            "dimension": "spend"
+          }
+        ],
+        "declaration": {
+          "range": {
+            "end": {
+              "character": 46,
+              "line": 17
+            },
+            "start": {
+              "character": 8,
+              "line": 13
+            }
+          },
+          "url": "<pkg>/chained_hidden.malloy"
+        },
+        "persist": {
+          "name": "customers_hidden"
+        },
+        "persistSynonym": true,
+        "sourceID": "customers_hidden@<pkg>/chained_hidden.malloy",
+        "sourceName": "customers_hidden",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "BIGINT"
+          },
+          {
+            "name": "segment",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "home_region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "spend",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "west_spend@<pkg>/chained_hidden.malloy": {
+        "buildSourceName": "west_spend__mat",
+        "columns": [
+          {
+            "column": "segment",
+            "computed": false,
+            "dimension": "segment"
+          },
+          {
+            "column": "west_total",
+            "computed": false,
+            "dimension": "west_total"
+          }
+        ],
+        "persist": {
+          "name": "west_spend"
+        },
+        "persistSynonym": true,
+        "sourceID": "west_spend@<pkg>/chained_hidden.malloy",
+        "sourceName": "west_spend",
+        "storedColumns": [
+          {
+            "name": "segment",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "west_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "customers_hidden@<pkg>/chained_hidden.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "west_spend@<pkg>/chained_hidden.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "customers_hidden@<pkg>/chained_hidden.malloy": "chained_hidden.malloy",
+      "west_spend@<pkg>/chained_hidden.malloy": "chained_hidden.malloy"
+    }
+  },
+  "loadWarnings": [
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"customers_hidden\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"customers_hidden\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "chained_hidden.malloy",
+      "severity": "warn",
+      "subject": "customers_hidden"
+    },
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"west_spend\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release; write `#(materialize) name=\"west_spend\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "chained_hidden.malloy",
+      "severity": "warn",
+      "subject": "west_spend"
+    }
+  ],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "duckdb",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "customers_hidden@<pkg>/chained_hidden.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "west_spend@<pkg>/chained_hidden.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "customers_hidden@<pkg>/chained_hidden.malloy": {
+        "annotationFields": {
+          "name": "customers_hidden"
+        },
+        "columns": [
+          {
+            "name": "id",
+            "type": "number"
+          },
+          {
+            "name": "segment",
+            "type": "string"
+          },
+          {
+            "name": "home_region",
+            "type": "string"
+          },
+          {
+            "name": "spend",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "chained_hidden.malloy",
+        "name": "customers_hidden",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "e201ceaf6812d2eb1a1fd36a43cee466300f3540098013c0d0eb24d60a75f064",
+        "sourceID": "customers_hidden@<pkg>/chained_hidden.malloy",
+        "sql": "sha256:f8fc3b178b70beaa"
+      },
+      "west_spend@<pkg>/chained_hidden.malloy": {
+        "annotationFields": {
+          "name": "west_spend"
+        },
+        "columns": [
+          {
+            "name": "segment",
+            "type": "string"
+          },
+          {
+            "name": "west_total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "chained_hidden.malloy",
+        "name": "west_spend",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "f00b9c12fbf1334a5f57a674598c3026223c7009fb28793e4a1b12e121aa4572",
+        "sourceID": "west_spend@<pkg>/chained_hidden.malloy",
+        "sql": "sha256:7e134eecb7e475cf"
+      }
+    }
+  }
+}

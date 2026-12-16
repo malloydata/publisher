@@ -1,0 +1,59 @@
+##! experimental { persistence givens access_modifiers }
+source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b") extend {
+  measure: n is count()
+}
+#(doc) a source
+source: s is raw extend {
+  #(classification) "pii"
+  dimension: x is a, y is b
+  #(doc) one
+  dimension: z is a
+  #(doc) two lines
+  dimension:
+    x2 is a
+    y2 is b
+  dimension:
+    #(index) own
+    w is a
+    #(index) own2
+    w2 is b
+  #(doc) j
+  join_one: j1 is raw on j1.a = a, j2 is raw on j2.a = a
+  #(doc) J
+  join_one: j3 is raw on j3.a = a
+  #(doc) views
+  view: v1 is { group_by: a }, v2 is { group_by: b }
+  #(doc) a view
+  view: v3 is {
+    #(column) compare="exact"
+    select: a, b
+  }
+  view: v4 is {
+    #(doc) agg
+    aggregate: n, t is sum(a)
+    #(doc) g1
+    group_by: a
+    #(doc) nests
+    nest: q1 is { group_by: a }, q2 is { group_by: b }
+  }
+  #(doc) m
+  measure: m1 is count(), m2 is sum(a)
+}
+source: qs is raw -> {
+  #(classification) "pii"
+  group_by: a, b
+}
+query: q is raw -> {
+  #(doc) qg
+  group_by: a, b
+}
+source: t is s include {
+  #(doc) inc
+  public: x, z
+  #(doc) one inc
+  internal: w
+}
+source: r is raw extend {
+  #(doc) ren
+  rename: aa is a, bb is b
+}

@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { Annotations, type ModelDef } from "@malloydata/malloy";
+import { Annotations, routeOf, type ModelDef } from "@malloydata/malloy";
 
 /**
  * The raw IR annotation bundle. Workaround: `@malloydata/malloy` exports the
@@ -23,14 +23,21 @@ export type AnnotationNote = NonNullable<AnnotationsDef["blockNotes"]>[number];
 
 /**
  * True if a route belongs to Malloy's own reserved namespace rather than an
- * application. Malloy claims the empty route (`''` — MOTLY tags / render
- * config) and the whole punctuation-sigil namespace (`!` `@` `"` `:`, and
- * any punct-only route). Everything else is a bracketed app route
- * (`#(doc)`, `#<label>`, …). Belongs in `@malloydata/malloy` core beside
- * `parsePrefix`; core does not export an equivalent.
+ * application: the empty route (`''`, MOTLY tags and render config) or a
+ * punctuation sigil (`!` `@` `"` `:`, and any other punct-only route).
+ * Everything else is a bracketed app route (`#(doc)`, `#<label>`, `#(_)`, …).
+ *
+ * Malloy's `routeOf` classifies it: written bare after `#|` (the sigil after
+ * which the routing is exactly `route`), a reserved route routes to itself,
+ * while an app route's name is a malformed prefix there (`#|doc`, `#|_`).
+ * Given only the name, `#(-)` reads as the sigil route `-`.
  */
 export function isReservedRoute(route: string): boolean {
-   return route === "" || !/[\p{L}\p{N}]/u.test(route);
+   // MALLOY-GAP(unfiled): a routeKind (MOTLY, sigil or app) for a note, from Malloy's parsePrefix
+   return (
+      routeOf({ value: `#|${route}` } as Parameters<typeof routeOf>[0]) ===
+      route
+   );
 }
 
 /**
@@ -47,10 +54,17 @@ export function isReservedRoute(route: string): boolean {
  * only for a policy gate that must survive being imported.
  */
 export function ownModelAnnotations(modelDef: ModelDef): AnnotationsDef {
-   return foldModelAnnotations(
-      modelDef,
-      (id) => id === modelDef.modelID || id.startsWith("internal://"),
-   );
+   return foldModelAnnotations(modelDef, (id) => isOwnDocument(modelDef, id));
+}
+
+/**
+ * Whether a model id or a note's `at.url` names the document `modelDef` was
+ * compiled from: its own `modelID`, or one of Malloy's URL-less compiles (a
+ * `.malloynb`'s cells). Every import resolves to a real URL and is excluded;
+ * a renamed internal scheme fails safe, as "not this document".
+ */
+export function isOwnDocument(modelDef: ModelDef, url: string): boolean {
+   return url === modelDef.modelID || url.startsWith("internal://");
 }
 
 /**
@@ -59,15 +73,25 @@ export function ownModelAnnotations(modelDef: ModelDef): AnnotationsDef {
  * (`dist/model/annotation_utils.js`): a cycle-safe post-order DFS over
  * `inheritsFrom`, folded so the local model sits at the top of `inherits`.
  *
- * A model with no `##` of its own adds no link, so `.notes` returns the nearest
- * ancestor that has notes. That matters because `source_extraction.ts` refuses
- * a file-level `##(authorize)` from this, and the refusal must fire for one in
- * an imported model too — otherwise the stray tag fails open. Only
- * `notes`/`blockNotes` are copied, so `ownNotes.inherits` cannot leak in.
- * Use this only for a policy gate that must survive being imported.
+ * A model with no `##` of its own adds no link. Read it through
+ * `new Annotations(...).texts()`, which walks every level: `source_extraction.ts`
+ * refuses a file-level `##(authorize)` from this, and the refusal must fire
+ * for one in an imported model whatever `##` notes the importer declares,
+ * or the stray tag fails open. Only `notes`/`blockNotes` are copied, so
+ * `ownNotes.inherits` cannot leak in. Use this only for a policy gate that
+ * must survive being imported.
  */
 export function modelAnnotations(modelDef: ModelDef): AnnotationsDef {
    return foldModelAnnotations(modelDef, () => true);
+}
+
+/**
+ * The texts of a model's `##` notes at every level of its import lineage,
+ * what `Model.modelAnnotations.texts()` returns. Read that getter where a
+ * compiled `Model` is in hand; this serves a bare `ModelDef`.
+ */
+export function modelNoteTexts(modelDef: ModelDef): string[] {
+   return annotationTexts(modelAnnotations(modelDef)) ?? [];
 }
 
 /**
@@ -78,6 +102,7 @@ function foldModelAnnotations(
    modelDef: ModelDef,
    admits: (id: string) => boolean,
 ): AnnotationsDef {
+   // MALLOY-GAP(unfiled): getModelAnnotations export
    const registry = modelDef.modelAnnotations ?? {};
    const visited = new Set<string>();
    const order: string[] = [];
@@ -135,8 +160,7 @@ export function ownModelNoteObjects(modelDef: ModelDef): AnnotationNote[] {
    // `modelID` would find nothing on a notebook. This is an allowlist: every
    // import resolves to a real URL and is excluded, and a renamed internal
    // scheme (malloy's `isInternalURL`) fails safe — tags dropped, not folded in.
-   const isSameDocument = (id: string) =>
-      id === modelDef.modelID || id.startsWith("internal://");
+   const isSameDocument = (id: string) => isOwnDocument(modelDef, id);
 
    const seen = new Set<string>();
    const notes: AnnotationNote[] = [];

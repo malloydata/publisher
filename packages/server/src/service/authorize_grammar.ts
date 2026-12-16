@@ -48,15 +48,11 @@
  * `where: (true)`, keeping every row).
  */
 
-import { routeOf } from "@malloydata/malloy";
 import { ParseUtil } from "@malloydata/malloy-tag";
+import { routeOfNote } from "./annotation_reader";
 import { ModelCompilationError } from "../errors";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
-
-/** Malloy's own routing for ONE note — see `authorize.ts`'s identical helper. */
-function noteRoute(text: string): string | undefined {
-   return routeOf({ value: text.trimStart() } as Parameters<typeof routeOf>[0]);
-}
+import { renderedGivenTypeIsList } from "./given_type";
 
 /** Every way an `#(authorize)` body is refused by the grammar, named so a
  *  caller can branch on which rule fired. `fanout_path` is raised by
@@ -415,15 +411,14 @@ function parseTerm(
    }
    const given = givenMatch[1];
 
-   // Declared types render as in `malloyGivenToApi`: `number[]`/`string[]`, or
+   // Declared types render as in `renderGivenType`: `number[]`/`string[]`, or
    // bare `array` when the element type could not be rendered. Both list
    // spellings must count, or every `#(secure)` set-valued given refuses `in`
    // and fails the load. A given absent from the map skips the check rather
    // than guessing.
    const declaredType = givenDeclaredTypes.get(given);
    if (declaredType !== undefined) {
-      const isListType =
-         declaredType === "array" || declaredType.endsWith("[]");
+      const isListType = renderedGivenTypeIsList(declaredType);
       if (operator === "=" && isListType) {
          reject(
             sourceName,
@@ -566,6 +561,28 @@ export function assertAuthorizeGrammarTermsCoherent(
 }
 
 /**
+ * The givens a gate body's grammar terms read, deduped in first-seen order,
+ * on either route: `[]` for a sentinel, `undefined` when the body is not
+ * grammar text. Read from the parsed terms, so a `$NAME` inside a string
+ * literal or a backticked field name is not a given.
+ */
+export function grammarGivenNames(body: string): string[] | undefined {
+   const trimmed = body.trim();
+   const sentinel = trimmed.toLowerCase();
+   if (sentinel === "false" || sentinel === "true") return [];
+   try {
+      const { terms, compoundTokens } = splitTerms(trimmed);
+      if (compoundTokens.length > 0) return undefined;
+      const names = terms.map(
+         (term) => parseTerm("", trimmed, term, new Map()).given,
+      );
+      return [...new Set(names)];
+   } catch {
+      return undefined;
+   }
+}
+
+/**
  * Parse and validate one note body against the grammar, throwing
  * {@link AuthorizeGrammarError} on any violation and returning the parsed
  * terms for the caller's struct-aware fan-out check.
@@ -684,7 +701,7 @@ export const RETIRED_ROUTES = ["partition"] as const;
  */
 export function containsRetiredRouteTag(texts: string[]): string | undefined {
    for (const text of texts) {
-      const route = noteRoute(text);
+      const route = routeOfNote(text);
       if (
          route !== undefined &&
          (RETIRED_ROUTES as readonly string[]).includes(route)

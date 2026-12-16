@@ -1,0 +1,202 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "tsp.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"tsp_orders_t\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "orders"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "orders@<hammer>/tsp/tsp.malloy": []
+        },
+        "order": [
+          "orders@<hammer>/tsp/tsp.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "orders@<hammer>/tsp/tsp.malloy": "materialize"
+    },
+    "materializePlans": {
+      "orders@<hammer>/tsp/tsp.malloy": {
+        "buildSourceName": "orders__mat",
+        "columns": [
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "org_id",
+            "computed": false,
+            "dimension": "org_id"
+          }
+        ],
+        "declaration": {
+          "range": {
+            "end": {
+              "character": 1,
+              "line": 11
+            },
+            "start": {
+              "character": 8,
+              "line": 9
+            }
+          },
+          "url": "<hammer>/tsp/tsp.malloy"
+        },
+        "givenDeclarations": [
+          {
+            "name": "ORG_ID",
+            "url": "<hammer>/tsp/tsp.malloy"
+          }
+        ],
+        "persist": {
+          "name": "tsp_orders_t"
+        },
+        "persistSynonym": true,
+        "readTimeTerms": [
+          {
+            "at": [
+              {
+                "range": {
+                  "end": {
+                    "character": 15,
+                    "line": 10
+                  },
+                  "start": {
+                    "character": 9,
+                    "line": 10
+                  }
+                },
+                "url": "<hammer>/tsp/tsp.malloy"
+              },
+              {
+                "range": {
+                  "end": {
+                    "character": 25,
+                    "line": 10
+                  },
+                  "start": {
+                    "character": 18,
+                    "line": 10
+                  }
+                },
+                "url": "<hammer>/tsp/tsp.malloy"
+              }
+            ],
+            "code": "org_id = $ORG_ID",
+            "columns": [
+              "org_id"
+            ],
+            "givens": [
+              "ORG_ID"
+            ],
+            "kind": "given"
+          }
+        ],
+        "sourceID": "orders@<hammer>/tsp/tsp.malloy",
+        "sourceName": "orders",
+        "storedColumns": [
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "org_id",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "orders@<hammer>/tsp/tsp.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "orders@<hammer>/tsp/tsp.malloy": "tsp.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "orders@<hammer>/tsp/tsp.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "orders@<hammer>/tsp/tsp.malloy": {
+        "annotationFields": {
+          "name": "tsp_orders_t"
+        },
+        "columns": [
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "order_id",
+            "type": "number"
+          },
+          {
+            "name": "org_id",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "tsp.malloy",
+        "name": "orders",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "b70997a611486d9e251b1e3bf78bf04e973b4429213e5933e3a99c2cd7c2ab56",
+        "sourceID": "orders@<hammer>/tsp/tsp.malloy",
+        "sql": "sha256:f3b1330a0aa4163e",
+        "strippedTerms": [
+          {
+            "code": "org_id = $ORG_ID",
+            "givens": [
+              "ORG_ID"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

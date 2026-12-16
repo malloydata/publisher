@@ -10,7 +10,7 @@ import {
    Typography,
 } from "@mui/material";
 import { useState } from "react";
-import type { PackageWarningsInner } from "../../client";
+import type { PackageWarning } from "../../client";
 import { MONO_FONT_FAMILY } from "../styles";
 
 /**
@@ -26,11 +26,12 @@ import { MONO_FONT_FAMILY } from "../styles";
 export function PackageProblems({
    warnings,
 }: {
-   warnings: PackageWarningsInner[] | undefined;
+   warnings: PackageWarning[] | undefined;
 }) {
    const [showNotes, setShowNotes] = useState(false);
-   const errors = (warnings ?? []).filter((w) => w.severity === "error");
-   const notes = (warnings ?? []).filter((w) => w.severity !== "error");
+   const shown = warnings ?? [];
+   const errors = shown.filter((w) => w.severity === "error");
+   const notes = shown.filter((w) => w.severity !== "error");
    if (errors.length === 0 && notes.length === 0) return null;
    return (
       <Stack sx={{ gap: 1, mb: 4 }}>
@@ -66,7 +67,7 @@ export function PackageProblems({
    );
 }
 
-function FindingList({ findings }: { findings: PackageWarningsInner[] }) {
+function FindingList({ findings }: { findings: PackageWarning[] }) {
    return (
       <Stack component="ul" sx={{ m: 0, p: 0, listStyle: "none", gap: 0.75 }}>
          {findings.map((finding, index) => (

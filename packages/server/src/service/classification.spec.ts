@@ -5,7 +5,7 @@
  * `#(classification) <class>` on a field, and the two package warnings it
  * drives: `classification-coverage` on a published source with unclassified
  * fields once any field in the package carries a class, and
- * `classification-malformed` on an annotation that names no single class.
+ * `classification-unread` on an annotation that names no single class.
  * Drives `Package.create` on the worker path, as the other warnings specs do.
  */
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -26,11 +26,11 @@ import {
    PackageLoadPool,
    __setPackageLoadPoolForTests,
 } from "../package_load/package_load_pool";
-import { BadRequestError } from "../errors";
+import { BadRequestError, internalErrorToHttpError } from "../errors";
 import {
    CLASSIFICATION_COVERAGE,
    CLASSIFICATION_DOWNGRADE,
-   CLASSIFICATION_MALFORMED,
+   CLASSIFICATION_UNREAD,
    isClassificationLine,
    readCarries,
    readClassification,
@@ -45,6 +45,27 @@ import { Package } from "./package";
 import { writeTempPackage } from "../test_helpers/temp_package";
 
 describe("readClassification", () => {
+   it("reads a block-form note, as Malloy routes it (the regex it replaced did not)", () => {
+      // A compiled block note: dedented, no closer.
+      expect(
+         readClassification(['#|(classification)\n["phi.direct_identifier"]']),
+      ).toEqual({ values: ["phi.direct_identifier"] });
+   });
+
+   it("says a malformed prefix declares nothing, as Malloy does", () => {
+      expect(readClassification(['#(classification "phi.x")'])).toEqual({
+         values: [],
+      });
+   });
+
+   it("still reads a prefix glued to its payload, as the regex it replaced did", () => {
+      expect(
+         readClassification(['#(classification)"phi.direct_identifier"']),
+      ).toEqual({
+         values: ["phi.direct_identifier"],
+      });
+   });
+
    it("reads one quoted class, or a quoted list, from a string or a {value} note", () => {
       expect(
          readClassification(['#(classification) "phi.direct_identifier"']),
@@ -228,6 +249,44 @@ source: visits is duckdb.sql("select 1 as id, 1 as person_id") extend {
 
 const ROWS = `duckdb.sql("select * from (values (1,'east','999-11-2222',10),(2,'west','999-33-4444',20)) as t(id, region, ssn, amount)")`;
 
+describe("readSourceClassifications over a record literal", () => {
+   // A record literal's parts are each their own element, so each reads what
+   // its element reads, not the whole record's union (an inlined join_one's
+   // served copy is one such record, over its stored columns). A record built
+   // any other way still hands its parts the record's class.
+   const MODEL = `
+source: r is duckdb.sql("select 'a' as n, 'b' as m") extend {
+  #(classification) "pii"
+  dimension: name_col is n
+  #(classification) "none"
+  dimension: misc_col is m
+  dimension: rec is { nick is name_col, other is upper(misc_col) }
+}
+`;
+   it("classifies each part by its own element", async () => {
+      const { modelDefs } = await compileModelFiles({ "m.malloy": MODEL });
+      const md = modelDefs["m.malloy"] as ModelDef;
+      const lineage = readSourceClassifications(
+         (md.contents.r as { fields?: unknown[] }).fields as never,
+      );
+      expect(lineage.get("rec.nick")).toMatchObject({
+         classifications: ["pii"],
+         inputs: [{ field: "name_col", classifications: ["pii"] }],
+         passthrough: true,
+      });
+      expect(lineage.get("rec.other")).toMatchObject({
+         classifications: ["none"],
+         inputs: [{ field: "misc_col", classifications: ["none"] }],
+         passthrough: false,
+      });
+      // The record as one value still carries both.
+      expect(lineage.get("rec")?.classifications.sort()).toEqual([
+         "none",
+         "pii",
+      ]);
+   });
+});
+
 describe("classification warnings on package load", () => {
    let tempDir: string;
    let pool: PackageLoadPool;
@@ -333,7 +392,7 @@ source: totals is ${ROWS} extend {
       const found = await warnings();
       expect(found).toHaveLength(1);
       expect(found[0]).toMatchObject({
-         code: CLASSIFICATION_MALFORMED,
+         code: CLASSIFICATION_UNREAD,
          model: "orders.malloy",
          subject: "orders",
          severity: "warn",
@@ -356,7 +415,7 @@ source: totals is ${ROWS} extend {
       const found = await warnings();
       expect(found).toHaveLength(1);
       expect(found[0]).toMatchObject({
-         code: CLASSIFICATION_MALFORMED,
+         code: CLASSIFICATION_UNREAD,
          subject: "orders",
       });
       expect(found[0].message).toContain("2 malformed");
@@ -428,6 +487,11 @@ source: orders is ${ROWS} include { internal: id, region, ssn, amount } extend {
          await warnings();
       } catch (error) {
          expect(error).toBeInstanceOf(BadRequestError);
+         // A load check's refusal, not a compile error: publish and reload
+         // answer 400 (docs/classification.md), where a compile error is 424.
+         expect(
+            internalErrorToHttpError(error as Error, { log: false }).status,
+         ).toBe(400);
          return (error as Error).message;
       }
       throw new Error(
@@ -468,6 +532,33 @@ export { research }
       );
       expect(message).not.toContain("exposes spend");
       expect(message).not.toContain("exposes area");
+   });
+
+   it("enforces #(carries) over a class, or a list, written in a spaced or cased spelling", async () => {
+      for (const [classified, carries] of [
+         ['#( classification ) "pii.direct_identifier"', '#(carries) ["none"]'],
+         ['#(Classification) "pii.direct_identifier"', '#(carries) ["none"]'],
+         ['#(classification) "pii.direct_identifier"', '#( carries ) ["none"]'],
+      ]) {
+         write(
+            "orders.malloy",
+            `##! experimental.access_modifiers
+${carries}
+source: orders is ${ROWS} include { internal: id, region, ssn, amount } extend {
+   ${classified}
+   dimension: social is ssn
+}
+`,
+         );
+         const message = await loadError();
+         expect({ classified, carries, refused: message }).toMatchObject({
+            classified,
+            carries,
+            refused: expect.stringContaining(
+               "carries [none] but exposes social, classified pii.direct_identifier",
+            ),
+         });
+      }
    });
 
    it("refuses the load when a #(carries) surface exposes an unclassified field", async () => {
@@ -1479,7 +1570,7 @@ ${extra}
       ).toEqual([]);
    });
 
-   it("runs the leak gate and the join-bypass warning over a source the surface hides under queryableSources all", async () => {
+   it("runs the leak gate over a source the surface hides under queryableSources all, and the join-bypass warning over it always", async () => {
       write("base.malloy", PEOPLE);
       write(
          "index.malloy",
@@ -1505,10 +1596,16 @@ source: bridge is ${ROWS} extend { join_one: locked is vault on locked.id = id }
       manifest({ explores: ["index.malloy"] });
       hidden(leak);
       expect(await warnings()).toEqual([]);
+      // The join-bypass warning judges every source a request can enter,
+      // hidden ones included, whatever the listing.
       hidden(bypass);
-      expect(
-         (await allWarnings()).filter((w) => w.code === "join-bypass"),
-      ).toEqual([]);
+      const hiddenBypasses = (await allWarnings()).filter(
+         (w) => w.code === "join-bypass",
+      );
+      expect(hiddenBypasses).toHaveLength(1);
+      expect(hiddenBypasses[0].message).toContain(
+         "source bridge (hidden.malloy)",
+      );
       manifest({ queryableSources: "all" });
       hidden(leak);
       expect(await loadError()).toContain(
@@ -1561,7 +1658,7 @@ export { s0 }
 `,
       );
       expect(
-         (await warnings()).filter((w) => w.code === CLASSIFICATION_MALFORMED),
+         (await warnings()).filter((w) => w.code === CLASSIFICATION_UNREAD),
       ).toEqual([]);
    });
 
@@ -1669,6 +1766,19 @@ describe("the join walk's bounds", () => {
       expect(readSourceClassifications(fields)).toBe(
          readSourceClassifications(fields),
       );
+   });
+
+   // A glued `#(carries)` that read as undeclared would skip the leak check:
+   // the fail-open the annotation reader's glued-prefix rule exists to prevent.
+   it("declares a #(carries) glued to its list, so its leak check still runs", () => {
+      const node = {
+         notes: [{ text: '#(carries)["phi.clinical","none"]' }],
+      } as unknown as AnnotationsDef;
+      expect(readCarries(node)).toMatchObject({ declared: true });
+      expect([...readCarries(node).classes].sort()).toEqual([
+         "none",
+         "phi.clinical",
+      ]);
    });
 
    it("refuses an annotation chain past the hop bound instead of reading none", () => {

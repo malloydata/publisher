@@ -1,0 +1,116 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/shadow/persisted.malloy": []
+        },
+        "order": [
+          "daily@<hammer>/shadow/persisted.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "daily@<hammer>/shadow/persisted.malloy": "materialize"
+    },
+    "materializePlans": {
+      "daily@<hammer>/shadow/persisted.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "shadow_daily"
+        },
+        "sourceID": "daily@<hammer>/shadow/persisted.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "daily@<hammer>/shadow/persisted.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "daily@<hammer>/shadow/persisted.malloy": "persisted.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/shadow/persisted.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "daily@<hammer>/shadow/persisted.malloy": {
+        "annotationFields": {
+          "name": "shadow_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "persisted.malloy",
+        "name": "daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.shadow_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "159525739251daa6d4585183c6928c9a20bbfbeb827bfe3f9d035ce0cce366c2",
+        "sourceID": "daily@<hammer>/shadow/persisted.malloy",
+        "sql": "sha256:b08b645dcd7f0eb5"
+      }
+    }
+  }
+}

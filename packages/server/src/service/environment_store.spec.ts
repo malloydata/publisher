@@ -18,7 +18,11 @@ import { components } from "../api";
 import { TEMP_DIR_PATH } from "../constants";
 import { BadRequestError, EnvironmentNotFoundError } from "../errors";
 import { withSettings, type SettingsInput } from "../test_helpers/settings_env";
-import { stubStorageManager } from "../test_helpers/storage_manager_stub";
+import {
+   emptyRepository,
+   stubStorageManager,
+} from "../test_helpers/storage_manager_stub";
+import { inMemoryVersionRegistry } from "../test_helpers/in_memory_version_registry";
 import { RetrievalService } from "../retrieval/service";
 import { Environment } from "./environment";
 import { EnvironmentStore, formatReadinessLine } from "./environment_store";
@@ -36,6 +40,7 @@ import {
    type EnvironmentName,
 } from "./identity";
 import { startedStore } from "../test_helpers/started_store";
+import type { simpleGit } from "simple-git";
 
 type MockData = Record<string, unknown>;
 
@@ -83,23 +88,33 @@ function managedDestination(name = "managed"): Connection {
 }
 
 // Recorder for the embeddings-cleanup wiring tests: every SQL statement
-// the store's cleanup path issues lands here. When `blocks` is true the
-// statements never resolve, which pins that the delete APIs do not await
-// the cleanup (it can queue for minutes behind a bulk embed).
+// the store's cleanup path issues lands here.
 const embeddingCleanupRuns: Array<{ sql: string; params: unknown[] }> = [];
-let embeddingCleanupBlocks = false;
+
+// The package rows and version registry the mock database holds. A configured
+// package is published as a version at boot, so the store records it here.
+// Fresh for every test (the file-level beforeEach below); two stores in one
+// test share it, as a restart shares publisher.db.
+let versionRegistry = inMemoryVersionRegistry();
+beforeEach(() => {
+   versionRegistry = inMemoryVersionRegistry();
+});
 
 const storageManager = stubStorageManager({
-   getDuckDbConnection: () => ({
-      run: (sql: string, params?: unknown[]) => {
-         embeddingCleanupRuns.push({ sql, params: params ?? [] });
-         return embeddingCleanupBlocks
-            ? new Promise<void>(() => {})
-            : Promise.resolve();
-      },
-      all: async () => [],
-      get: async () => null,
-   }),
+   getDuckDbConnection: () => {
+      const queries = {
+         run: async (sql: string, params?: unknown[]) => {
+            embeddingCleanupRuns.push({ sql, params: params ?? [] });
+         },
+         all: async () => [],
+         get: async () => null,
+      };
+      return {
+         ...queries,
+         transaction: <T>(fn: (tx: typeof queries) => Promise<T>) =>
+            fn(queries),
+      };
+   },
 
    getRepository: () => ({
       // ===== PROJECT METHODS =====
@@ -162,40 +177,8 @@ const storageManager = stubStorageManager({
          updatedAt: new Date(),
       }),
 
-      getPackageByName: async (
-         _environmentId: string,
-         _name: string,
-      ): Promise<MockData | null> => null,
-
-      // ===== VERSION METHODS: no package here has versions =====
-      listVersions: async (): Promise<unknown[]> => [],
-      listVersionsByEnvironment: async (): Promise<unknown[]> => [],
-      hasVersions: async (): Promise<boolean> => false,
-      getVersion: async (): Promise<null> => null,
-
-      createPackage: async (data: MockData): Promise<MockData> => ({
-         id: "test-package-id",
-         environmentId: data.environmentId,
-         name: data.name,
-         description: data.description,
-         manifestPath: data.manifestPath,
-         metadata: data.metadata,
-         createdAt: new Date(),
-         updatedAt: new Date(),
-      }),
-
-      updatePackage: async (id: string, data: MockData): Promise<MockData> => ({
-         id,
-         environmentId: "test-project-id",
-         name: "test-package",
-         description: data.description,
-         manifestPath: "/test/manifest.json",
-         metadata: data.metadata || {},
-         createdAt: new Date(),
-         updatedAt: new Date(),
-      }),
-
-      deletePackage: async (_id: string): Promise<void> => {},
+      // ===== PACKAGE ROWS AND VERSIONS: an in-memory registry =====
+      ...versionRegistry,
 
       // ===== CONNECTION METHODS =====
       listConnections: async (_environmentId: string): Promise<unknown[]> => [],
@@ -239,6 +222,7 @@ const storageManager = stubStorageManager({
       }),
 
       deleteConnection: async (_id: string): Promise<void> => {},
+      deleteConnections: async (_ids: string[]): Promise<void> => {},
 
       // ===== STORAGE DESTINATION METHODS =====
       // Backed by `mockDbDestinations` rather than stubbed out, so a
@@ -287,12 +271,53 @@ const storageManager = stubStorageManager({
          mockDbDestinations = mockDbDestinations.filter((row) => row.id !== id);
       },
 
+      deleteStorageDestinations: async (ids: string[]): Promise<void> => {
+         mockDbDestinations = mockDbDestinations.filter(
+            (row) => !ids.includes(row.id),
+         );
+      },
+
       deleteStorageDestinationsByEnvironmentId: async (
          environmentId: string,
       ): Promise<void> => {
          mockDbDestinations = mockDbDestinations.filter(
             (row) => row.environmentId !== environmentId,
          );
+      },
+
+      // A request's change: a destination list carried is its desired state
+      // (or, unpruned, entries to write), as the repository's transaction
+      // applies it.
+      applyEnvironmentChange: async (
+         environmentId: string,
+         change: {
+            storageDestinations?: {
+               name: string;
+               type: string;
+               config: Record<string, unknown>;
+            }[];
+            prune?: { storageDestinations?: boolean };
+         },
+      ): Promise<void> => {
+         if (!change.storageDestinations) return;
+         // Unpruned, a list writes its entries over rows of the same name
+         // and deletes none.
+         const prune = change.prune?.storageDestinations ?? true;
+         const listed = new Set(change.storageDestinations.map((e) => e.name));
+         mockDbDestinations = [
+            ...mockDbDestinations.filter(
+               (row) =>
+                  row.environmentId !== environmentId ||
+                  (!prune && !listed.has(row.name)),
+            ),
+            ...change.storageDestinations.map((entry) => ({
+               id: `${environmentId}-${entry.name}`,
+               environmentId,
+               name: entry.name,
+               type: entry.type,
+               config: entry.config,
+            })),
+         ];
       },
    }),
 });
@@ -365,6 +390,7 @@ describe("EnvironmentStore Service", () => {
          writeFileSync(
             path.join(projectPath, "publisher.json"),
             JSON.stringify({
+               version: "1.0.0",
                name: projectName,
                description: "Test package",
             }),
@@ -491,6 +517,7 @@ describe("EnvironmentStore Service", () => {
       writeFileSync(
          path.join(validProjectPath, "publisher.json"),
          JSON.stringify({
+            version: "1.0.0",
             name: validProjectName,
             description: "Valid project",
          }),
@@ -498,6 +525,7 @@ describe("EnvironmentStore Service", () => {
       writeFileSync(
          path.join(invalidProjectPath, "publisher.json"),
          JSON.stringify({
+            version: "1.0.0",
             name: invalidProjectName,
             description: "Invalid project",
          }),
@@ -576,7 +604,11 @@ describe("EnvironmentStore Service", () => {
       mkdirSync(projectPath, { recursive: true });
       writeFileSync(
          path.join(projectPath, "publisher.json"),
-         JSON.stringify({ name: projectName, description: "Test package" }),
+         JSON.stringify({
+            version: "1.0.0",
+            name: projectName,
+            description: "Test package",
+         }),
       );
       writeFileSync(
          path.join(serverRootPath, "publisher.config.json"),
@@ -618,7 +650,7 @@ describe("EnvironmentStore Service", () => {
          mkdirSync(dir, { recursive: true });
          writeFileSync(
             path.join(dir, "publisher.json"),
-            JSON.stringify({ name: path.basename(dir) }),
+            JSON.stringify({ version: "1.0.0", name: path.basename(dir) }),
          );
       }
       writeFileSync(
@@ -658,11 +690,18 @@ describe("EnvironmentStore Service", () => {
       expect(status.loadErrors).toHaveLength(1);
       expect(status.loadErrors?.[0]?.environment).toBe(projectName);
       expect(status.loadErrors?.[0]?.package).toBe("bad");
-      // The message has to name the location that is actually wrong. The
+      // The message has to say the configured location is what is wrong. The
       // un-mounted package also fails its lazy load on the manifest that was
       // never copied, and reporting that instead points the reader at
-      // publisher_data/ for what is really a typo in the config.
-      expect(status.loadErrors?.[0]?.message).toContain("/non/existent/path");
+      // publisher_data/ for what is really a typo in the config. It names the
+      // package, not the server path, which a caller must not learn.
+      expect(status.loadErrors?.[0]?.message).toContain(
+         "Package bad for environment",
+      );
+      expect(status.loadErrors?.[0]?.message).toContain(
+         "not found at its configured location",
+      );
+      expect(status.loadErrors?.[0]?.message).not.toContain("/non/existent");
       expect(status.loadErrors?.[0]?.message).not.toContain("publisher_data");
    });
 
@@ -676,7 +715,7 @@ describe("EnvironmentStore Service", () => {
       mkdirSync(source, { recursive: true });
       writeFileSync(
          path.join(source, "publisher.json"),
-         JSON.stringify({ name: "zipped" }),
+         JSON.stringify({ version: "1.0.0", name: "zipped" }),
       );
       const mount = path.join(serverRootPath, "mount");
       mkdirSync(mount, { recursive: true });
@@ -730,7 +769,7 @@ describe("EnvironmentStore Service", () => {
       mkdirSync(projectPath, { recursive: true });
       writeFileSync(
          path.join(projectPath, "publisher.json"),
-         JSON.stringify({ name: projectName }),
+         JSON.stringify({ version: "1.0.0", name: projectName }),
       );
       writeFileSync(
          path.join(projectPath, "model.malloy"),
@@ -750,22 +789,17 @@ describe("EnvironmentStore Service", () => {
          }),
       );
 
-      const store = startedStore(
-         new EnvironmentStore(serverRootPath, { storageManager }),
-      );
+      // A reload recompiles a package mounted in place (a watched
+      // environment's); a published version is immutable and answers a
+      // reload unchanged. So the environment is mounted in place, and the
+      // break lands in the package's own source.
+      const store = new EnvironmentStore(serverRootPath, { storageManager });
+      store.markInPlace(projectName);
+      startedStore(store);
       await store.finishedInitialization;
       expect((await store.getStatus()).loadErrors).toBeUndefined();
 
-      // Without a watch env the package is served from its copy under
-      // publisher_data, and that copy is what a reload recompiles, so the
-      // break has to land there.
-      const servedModel = path.join(
-         serverRootPath,
-         "publisher_data",
-         projectName,
-         projectName,
-         "model.malloy",
-      );
+      const servedModel = path.join(projectPath, "model.malloy");
       writeFileSync(servedModel, "source: s1 is duckdb.sql(\n"); // parse error
 
       const environment = await store.getEnvironment(
@@ -807,7 +841,7 @@ describe("EnvironmentStore Service", () => {
       mkdirSync(projectPath, { recursive: true });
       writeFileSync(
          path.join(projectPath, "publisher.json"),
-         JSON.stringify({ name: projectName }),
+         JSON.stringify({ version: "1.0.0", name: projectName }),
       );
       writeFileSync(
          path.join(projectPath, "model.malloy"),
@@ -830,9 +864,11 @@ describe("EnvironmentStore Service", () => {
       const loaded: Array<{ environmentName: string; packageName: string }> =
          [];
       const instances: unknown[] = [];
-      const store = startedStore(
-         new EnvironmentStore(serverRootPath, { storageManager }),
-      );
+      // Mounted in place, as a watched environment is: only such a package
+      // recompiles on a reload (a published version answers it unchanged).
+      const store = new EnvironmentStore(serverRootPath, { storageManager });
+      store.markInPlace(projectName);
+      startedStore(store);
       store.setPackageLoadedHook((environmentName, pkg) => {
          loaded.push({ environmentName, packageName: pkg.getPackageName() });
          instances.push(pkg);
@@ -860,12 +896,12 @@ describe("EnvironmentStore Service", () => {
       expect(instances[1]).not.toBe(instances[0]);
    });
 
-   it("forwards the version hooks to every environment, naming it, and detaches them with null", async () => {
+   it("forwards the version and package-retiring hooks to every environment, naming it, and detaches them with null", async () => {
       const projectPath = path.join(serverRootPath, projectName);
       mkdirSync(projectPath, { recursive: true });
       writeFileSync(
          path.join(projectPath, "publisher.json"),
-         JSON.stringify({ name: projectName }),
+         JSON.stringify({ version: "1.0.0", name: projectName }),
       );
       writeFileSync(
          path.join(serverRootPath, "publisher.config.json"),
@@ -894,21 +930,35 @@ describe("EnvironmentStore Service", () => {
       store.setVersionArchivedHook((...args) => void calls.push(args));
       store.setVersionDeletedHook((...args) => void calls.push(args));
       store.setOwedReclaimHook(async (...args) => void calls.push(args));
+      store.setVersionUnarchivedHook(async (...args) => void calls.push(args));
+      store.setPackageRetiringHook(async (...args) => void calls.push(args));
       forwarded("versionArchivedHook")?.("pkg", "1.0.0");
       forwarded("versionDeletedHook")?.("pkg", "1.0.1");
       await forwarded("owedReclaimHook")?.("pkg", "1.0.2");
+      await forwarded("versionUnarchivedHook")?.("pkg", "1.0.3");
+      await (
+         forwarded("packageRetiringHook") as
+            | ((packageName: string) => Promise<void>)
+            | null
+      )?.("pkg");
       expect(calls).toEqual([
          [projectName, "pkg", "1.0.0"],
          [projectName, "pkg", "1.0.1"],
          [environment, "pkg", "1.0.2"],
+         [environment, "pkg", "1.0.3"],
+         [projectName, "pkg"],
       ]);
 
       store.setVersionArchivedHook(null);
       store.setVersionDeletedHook(null);
       store.setOwedReclaimHook(null);
+      store.setVersionUnarchivedHook(null);
+      store.setPackageRetiringHook(null);
       expect(forwarded("versionArchivedHook")).toBeNull();
       expect(forwarded("versionDeletedHook")).toBeNull();
       expect(forwarded("owedReclaimHook")).toBeNull();
+      expect(forwarded("versionUnarchivedHook")).toBeNull();
+      expect(forwarded("packageRetiringHook")).toBeNull();
    });
 
    it("keeps sibling packages serving when one sharing their location fails to extract", async () => {
@@ -917,12 +967,26 @@ describe("EnvironmentStore Service", () => {
       // siblings queued behind it: the group-level catch used to wrap the whole
       // loop, so with three packages from one repo a throw on the second meant
       // the third was never copied even though nothing was wrong with it.
-      const shared = path.join(serverRootPath, "shared-src");
-      mkdirSync(shared, { recursive: true });
-      writeFileSync(
-         path.join(shared, "publisher.json"),
-         JSON.stringify({ name: "shared" }),
-      );
+      // A repository, because a local location is published without the
+      // shared download (publishConfiguredPackages).
+      const packageNames = ["first", "middle", "last"];
+      const fakeGit = (() => ({
+         clone: (
+            _repoUrl: string,
+            dir: string,
+            _opts: unknown,
+            cb: (err: Error | null) => void,
+         ) => {
+            for (const name of packageNames) {
+               mkdirSync(path.join(dir, name), { recursive: true });
+               writeFileSync(
+                  path.join(dir, name, "publisher.json"),
+                  JSON.stringify({ version: "1.0.0", name }),
+               );
+            }
+            cb(null);
+         },
+      })) as unknown as typeof simpleGit;
 
       writeFileSync(
          path.join(serverRootPath, "publisher.config.json"),
@@ -930,21 +994,20 @@ describe("EnvironmentStore Service", () => {
             environments: [
                {
                   name: projectName,
-                  packages: [
-                     { name: "first", location: shared },
-                     { name: "middle", location: shared },
-                     { name: "last", location: shared },
-                  ],
+                  packages: packageNames.map((name) => ({
+                     name,
+                     location: `https://github.com/example/repo/tree/main/${name}`,
+                  })),
                   connections: [],
                },
             ],
          }),
       );
 
-      // Fail exactly one package's copy. Everything reachable from config is
-      // shared across the group (same location, hence the same source path), so
-      // the copy is the only per-package step that can realistically fail on
-      // its own — the same shape as a GitHub subdirectory that isn't there.
+      // Fail exactly one package's copy. Everything before it is shared across
+      // the group (one clone), so the copy is the only per-package step that
+      // can realistically fail on its own — the same shape as a GitHub
+      // subdirectory that isn't there.
       const realCp = fsPromises.cp;
       const cpStub = sinon.stub(fsPromises, "cp").callsFake((async (
          src: Parameters<typeof realCp>[0],
@@ -961,6 +1024,7 @@ describe("EnvironmentStore Service", () => {
          const newEnvironmentStore = startedStore(
             new EnvironmentStore(serverRootPath, {
                storageManager,
+               simpleGit: fakeGit,
             }),
          );
          await newEnvironmentStore.finishedInitialization;
@@ -994,7 +1058,7 @@ describe("EnvironmentStore Service", () => {
       mkdirSync(good, { recursive: true });
       writeFileSync(
          path.join(good, "publisher.json"),
-         JSON.stringify({ name: "good" }),
+         JSON.stringify({ version: "1.0.0", name: "good" }),
       );
 
       writeFileSync(
@@ -1013,11 +1077,14 @@ describe("EnvironmentStore Service", () => {
          }),
       );
 
-      const newEnvironmentStore = startedStore(
-         new EnvironmentStore(serverRootPath, {
-            storageManager,
-         }),
-      );
+      // Mounted in place, as a watched environment is: the one mount whose
+      // root is the environment directory itself. Elsewhere a local package is
+      // published without a mount, and a remote one mounts into `.staging`.
+      const newEnvironmentStore = new EnvironmentStore(serverRootPath, {
+         storageManager,
+      });
+      newEnvironmentStore.markInPlace(projectName);
+      startedStore(newEnvironmentStore);
       await newEnvironmentStore.finishedInitialization;
 
       // Boot pre-validates the names and skips the environment, so reach the
@@ -1041,7 +1108,7 @@ describe("EnvironmentStore Service", () => {
       mkdirSync(projectPath, { recursive: true });
       writeFileSync(
          path.join(projectPath, "publisher.json"),
-         JSON.stringify({ name: projectName }),
+         JSON.stringify({ version: "1.0.0", name: projectName }),
       );
       writeFileSync(
          path.join(serverRootPath, "publisher.config.json"),
@@ -1060,7 +1127,7 @@ describe("EnvironmentStore Service", () => {
       // Stub the prototype before constructing: the constructor starts
       // initialize() immediately, so stubbing the instance would race it.
       sandbox
-         .stub(EnvironmentStore.prototype, "addEnvironmentToDatabase")
+         .stub(EnvironmentStore.prototype, "writeEnvironmentRows")
          .rejects(new Error("database write failed"));
 
       const newEnvironmentStore = startedStore(
@@ -1138,7 +1205,7 @@ describe("EnvironmentStore Service", () => {
       mkdirSync(envPath, { recursive: true });
       writeFileSync(
          path.join(envPath, "publisher.json"),
-         JSON.stringify({ name: projectName }),
+         JSON.stringify({ version: "1.0.0", name: projectName }),
       );
 
       writeFileSync(
@@ -1200,7 +1267,7 @@ describe("EnvironmentStore Service", () => {
       mkdirSync(envPath, { recursive: true });
       writeFileSync(
          path.join(envPath, "publisher.json"),
-         JSON.stringify({ name: projectName }),
+         JSON.stringify({ version: "1.0.0", name: projectName }),
       );
       writeFileSync(
          path.join(serverRootPath, "publisher.config.json"),
@@ -1274,7 +1341,7 @@ describe("EnvironmentStore Service", () => {
       mkdirSync(envPath, { recursive: true });
       writeFileSync(
          path.join(envPath, "publisher.json"),
-         JSON.stringify({ name: projectName }),
+         JSON.stringify({ version: "1.0.0", name: projectName }),
       );
       writeFileSync(
          path.join(serverRootPath, "publisher.config.json"),
@@ -1299,7 +1366,7 @@ describe("EnvironmentStore Service", () => {
       await newEnvironmentStore.finishedInitialization;
       expect(mockDbDestinations.map((row) => row.name)).toEqual(["managed"]);
 
-      await newEnvironmentStore.updateEnvironment({
+      await newEnvironmentStore.updateEnvironment(projectName, {
          name: projectName,
          storageDestinations: [managedDestination("replacement")],
       });
@@ -1320,7 +1387,7 @@ describe("EnvironmentStore Service", () => {
       mkdirSync(envPath, { recursive: true });
       writeFileSync(
          path.join(envPath, "publisher.json"),
-         JSON.stringify({ name: projectName }),
+         JSON.stringify({ version: "1.0.0", name: projectName }),
       );
       writeFileSync(
          path.join(serverRootPath, "publisher.config.json"),
@@ -1389,7 +1456,7 @@ describe("EnvironmentStore Service", () => {
       mkdirSync(envPath, { recursive: true });
       writeFileSync(
          path.join(envPath, "publisher.json"),
-         JSON.stringify({ name: projectName }),
+         JSON.stringify({ version: "1.0.0", name: projectName }),
       );
       // Config declares nothing, so the fallback on a failed read is an empty list.
       writeFileSync(
@@ -1437,7 +1504,7 @@ describe("EnvironmentStore Service", () => {
       await newEnvironmentStore.finishedInitialization;
 
       // An ordinary environment write — a readme edit is enough to reach the sync.
-      await newEnvironmentStore.updateEnvironment({
+      await newEnvironmentStore.updateEnvironment(projectName, {
          name: projectName,
          readme: "touched",
       });
@@ -1452,7 +1519,7 @@ describe("EnvironmentStore Service", () => {
       mkdirSync(envPath, { recursive: true });
       writeFileSync(
          path.join(envPath, "publisher.json"),
-         JSON.stringify({ name: projectName }),
+         JSON.stringify({ version: "1.0.0", name: projectName }),
       );
       writeFileSync(
          path.join(serverRootPath, "publisher.config.json"),
@@ -1477,7 +1544,7 @@ describe("EnvironmentStore Service", () => {
       await newEnvironmentStore.finishedInitialization;
       expect(mockDbDestinations.map((row) => row.name)).toEqual(["managed"]);
 
-      await newEnvironmentStore.updateEnvironment({
+      await newEnvironmentStore.updateEnvironment(projectName, {
          name: projectName,
          storageDestinations: [],
       });
@@ -1493,7 +1560,7 @@ describe("EnvironmentStore Service", () => {
       mkdirSync(envPath, { recursive: true });
       writeFileSync(
          path.join(envPath, "publisher.json"),
-         JSON.stringify({ name: projectName }),
+         JSON.stringify({ version: "1.0.0", name: projectName }),
       );
       writeFileSync(
          path.join(serverRootPath, "publisher.config.json"),
@@ -1542,7 +1609,7 @@ describe("EnvironmentStore Service", () => {
       mkdirSync(goodPackagePath, { recursive: true });
       writeFileSync(
          path.join(goodPackagePath, "publisher.json"),
-         JSON.stringify({ name: goodPackageName }),
+         JSON.stringify({ version: "1.0.0", name: goodPackageName }),
       );
       // The directory exists, so the environment mounts; the package inside it
       // has no manifest, so only that package fails. This is the second, and
@@ -1597,7 +1664,7 @@ describe("EnvironmentStore Service", () => {
       mkdirSync(goodPackagePath, { recursive: true });
       writeFileSync(
          path.join(goodPackagePath, "publisher.json"),
-         JSON.stringify({ name: goodPackageName }),
+         JSON.stringify({ version: "1.0.0", name: goodPackageName }),
       );
       mkdirSync(badPackagePath, { recursive: true });
 
@@ -1670,11 +1737,14 @@ describe("EnvironmentStore Service", () => {
          }),
       );
 
-      const newEnvironmentStore = startedStore(
-         new EnvironmentStore(serverRootPath, {
-            storageManager,
-         }),
-      );
+      // Mounted in place, as a watched environment is: only such a package
+      // is fixed where it is served and re-added (a published version is
+      // immutable; it is fixed by publishing another).
+      const newEnvironmentStore = new EnvironmentStore(serverRootPath, {
+         storageManager,
+      });
+      newEnvironmentStore.markInPlace(projectName);
+      startedStore(newEnvironmentStore);
       await newEnvironmentStore.finishedInitialization;
 
       const environment = await newEnvironmentStore.getEnvironment(
@@ -1712,6 +1782,7 @@ describe("EnvironmentStore Service", () => {
       writeFileSync(
          path.join(projectPath, "publisher.json"),
          JSON.stringify({
+            version: "1.0.0",
             name: projectName,
             description: "Test package",
          }),
@@ -1774,6 +1845,7 @@ describe("EnvironmentStore Service", () => {
          writeFileSync(
             path.join(projectPath, "publisher.json"),
             JSON.stringify({
+               version: "1.0.0",
                name: projectName,
                description: "Test package",
             }),
@@ -1939,6 +2011,26 @@ describe("EnvironmentStore Service", () => {
       );
    });
 
+   it("reports whether REST accepts includeHiddenFilesAndSources, off by default", async () => {
+      await environmentStore.finishedInitialization;
+      await withSettings({ cwd: serverRootPath }, async () =>
+         expect(
+            (await environmentStore.getStatus()).includeHiddenFilesAndSources,
+         ).toBe(false),
+      );
+      await withSettings(
+         {
+            cwd: serverRootPath,
+            env: { PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true" },
+         },
+         async () =>
+            expect(
+               (await environmentStore.getStatus())
+                  .includeHiddenFilesAndSources,
+            ).toBe(true),
+      );
+   });
+
    it("should handle invalid field names in publisher config without crashing", async () => {
       // Create publisher config with invalid field names (ramen instead of name, papa instead of packages)
       const publisherConfigPath = path.join(
@@ -1997,6 +2089,7 @@ describe("EnvironmentStore Service", () => {
       writeFileSync(
          path.join(validProjectPath, "publisher.json"),
          JSON.stringify({
+            version: "1.0.0",
             name: "valid-project",
             description: "Valid project",
          }),
@@ -2076,6 +2169,7 @@ describe("EnvironmentStore Service", () => {
          writeFileSync(
             path.join(projectPath, "publisher.json"),
             JSON.stringify({
+               version: "1.0.0",
                name: projectName,
                description: "Test package",
             }),
@@ -2225,6 +2319,7 @@ describe("Project Service Error Recovery", () => {
             writeFileSync(
                path.join(projectPath, "publisher.json"),
                JSON.stringify({
+                  version: "1.0.0",
                   name: projectName,
                   description: "Test package",
                }),
@@ -2282,6 +2377,7 @@ describe("Project Service Error Recovery", () => {
             writeFileSync(
                path.join(projectPath, "publisher.json"),
                JSON.stringify({
+                  version: "1.0.0",
                   name: projectName,
                   description: "Test package",
                }),
@@ -2409,12 +2505,111 @@ describe("EnvironmentStore path-injection guards", () => {
       );
    });
 
+   describe("attachedDatabases[].name", () => {
+      const environment = {
+         name: "ok-env",
+         connections: [
+            {
+               name: "lake",
+               type: "duckdb",
+               duckdbConnection: {
+                  attachedDatabases: [
+                     { name: 'evil"; SELECT 1 --', type: "postgres" },
+                  ],
+               },
+            },
+         ],
+      };
+
+      it("is a 400 when an environment is created", async () => {
+         const refused = environmentStore.addEnvironment(
+            environment as never,
+            true,
+         );
+         await expect(refused).rejects.toBeInstanceOf(BadRequestError);
+         await expect(refused).rejects.toThrow("attachedDatabases[0].name");
+      });
+
+      it("is a 400 for a catalog name DuckDB reserves when a request creates an environment", async () => {
+         const refused = environmentStore.addEnvironment(
+            {
+               name: "ok-env",
+               connections: [
+                  {
+                     name: "lake",
+                     type: "duckdb",
+                     duckdbConnection: {
+                        attachedDatabases: [{ name: "Temp", type: "postgres" }],
+                     },
+                  },
+               ],
+            } as never,
+            true,
+            { syncPath: "request" },
+         );
+         await expect(refused).rejects.toBeInstanceOf(BadRequestError);
+         await expect(refused).rejects.toThrow(/DuckDB reserves/);
+      });
+
+      it("is a 400 for an S3 region off its shape when an environment is created", async () => {
+         await expect(
+            environmentStore.addEnvironment(
+               {
+                  name: "ok-env",
+                  connections: [
+                     {
+                        name: "lake",
+                        type: "duckdb",
+                        duckdbConnection: {
+                           attachedDatabases: [
+                              {
+                                 name: "bucket",
+                                 type: "s3",
+                                 s3Connection: { region: "x'y" },
+                              },
+                           ],
+                        },
+                     },
+                  ],
+               } as never,
+               true,
+            ),
+         ).rejects.toBeInstanceOf(BadRequestError);
+      });
+
+      it("is a 400 for a DuckLake storage region off its shape when an environment is created", async () => {
+         await expect(
+            environmentStore.addEnvironment(
+               {
+                  name: "ok-env",
+                  connections: [
+                     {
+                        name: "lake",
+                        type: "ducklake",
+                        ducklakeConnection: {
+                           storage: { s3Connection: { region: "x'y" } },
+                        },
+                     },
+                  ],
+               } as never,
+               true,
+            ),
+         ).rejects.toThrow("ducklakeConnection.storage.s3Connection.region");
+      });
+
+      it("is a 400 when an environment is updated", async () => {
+         await expect(
+            environmentStore.updateEnvironment("ok-env", environment as never),
+         ).rejects.toBeInstanceOf(BadRequestError);
+      });
+   });
+
    describe("updateEnvironment", () => {
       it.each(TRAVERSAL_NAMES)(
          "rejects %s as environment.name (%p)",
          async (_label, name) => {
             await expect(
-               environmentStore.updateEnvironment({ name } as never),
+               environmentStore.updateEnvironment(name as never, {} as never),
             ).rejects.toBeInstanceOf(BadRequestError);
          },
       );
@@ -2848,7 +3043,10 @@ describe("readiness line emission", () => {
    const writePackage = (name: string) => {
       const dir = path.join(readinessRoot, "src-packages", name);
       mkdirSync(dir, { recursive: true });
-      writeFileSync(path.join(dir, "publisher.json"), JSON.stringify({ name }));
+      writeFileSync(
+         path.join(dir, "publisher.json"),
+         JSON.stringify({ version: "1.0.0", name }),
+      );
       return dir;
    };
 
@@ -3138,28 +3336,22 @@ describe("EnvironmentStore embeddings cleanup wiring", () => {
       mockDbDestinations = [];
       failNextDestinationReads = 0;
       embeddingCleanupRuns.length = 0;
-      embeddingCleanupBlocks = false;
    });
 
    afterEach(() => {
-      embeddingCleanupBlocks = false;
       if (existsSync(serverRootPath)) {
          rmSync(serverRootPath, { recursive: true, force: true });
       }
    });
 
-   it("deletePackageFromDatabase fires cleanup without awaiting it, even with no metadata row", async () => {
+   it("deletePackageFromDatabase runs the cleanup, even with no metadata row", async () => {
       const store = storeWithCleanupHooks();
       await store.finishedInitialization;
 
-      // The cleanup's SQL never resolves: were the store awaiting it,
-      // this call would hang past the test timeout. The mock repository
-      // reports no environment row, so resolving promptly ALSO pins
-      // that the cleanup runs before the missing-row early return.
-      embeddingCleanupBlocks = true;
+      // The mock repository reports no environment row, so there is no row to
+      // delete: the cleanup still runs, and has run when the call returns.
       await store.deletePackageFromDatabase("wiring-env", "wiring-pkg");
 
-      // The first statement of the cleanup; it never resolves, so it is the only one.
       const deletes = embeddingCleanupRuns.filter((r) =>
          r.sql.includes("DELETE FROM catalog_nodes"),
       );
@@ -3167,11 +3359,10 @@ describe("EnvironmentStore embeddings cleanup wiring", () => {
       expect(deletes[0].params).toEqual(["wiring-env", "wiring-pkg"]);
    });
 
-   it("deleteEnvironmentFromDatabase fires the env-wide cleanup without awaiting it", async () => {
+   it("deleteEnvironmentFromDatabase runs the env-wide cleanup, even with no metadata row", async () => {
       const store = storeWithCleanupHooks();
       await store.finishedInitialization;
 
-      embeddingCleanupBlocks = true;
       await store.deleteEnvironmentFromDatabase("wiring-env");
 
       const deletes = embeddingCleanupRuns.filter((r) =>
@@ -3179,5 +3370,125 @@ describe("EnvironmentStore embeddings cleanup wiring", () => {
       );
       expect(deletes.length).toBe(1);
       expect(deletes[0].params).toEqual(["wiring-env"]);
+   });
+});
+
+describe("EnvironmentStore deletes a package's row and retrieval's rows together", () => {
+   const serverRootPath = path.join(TEMP_DIR_PATH, "purge-order-tests");
+   const FAKE_TX = {
+      run: async () => {},
+      all: async () => [],
+      get: async () => null,
+   };
+
+   /** A store whose repository holds one package, and records what runs in what order. */
+   function storeWithPackage(
+      events: string[],
+      deletePackage: (
+         id: string,
+         within?: (tx: never) => Promise<void>,
+      ) => Promise<string[]>,
+      purge: (tx?: unknown) => Promise<void>,
+      catalogIsEmbedded = true,
+   ): EnvironmentStore {
+      const repository = emptyRepository({
+         getEnvironmentByName: async () => ({ id: "env-id", name: "e" }),
+         getPackageByName: async () => ({ id: "pkg-id", name: "p" }),
+         deletePackage,
+      });
+      const store = startedStore(
+         new EnvironmentStore(serverRootPath, {
+            storageManager: stubStorageManager({
+               getRepository: () => repository,
+               getDuckDbConnection: () => ({}),
+               catalogIsEmbedded: () => catalogIsEmbedded,
+            }),
+         }),
+      );
+      store.setPackageDeletedHook(async (_env, _pkg, tx) => {
+         events.push(tx ? "purge in the row's transaction" : "purge alone");
+         await purge(tx);
+      });
+      return store;
+   }
+
+   beforeEach(() => {
+      mkdirSync(serverRootPath, { recursive: true });
+   });
+   afterEach(() => {
+      rmSync(serverRootPath, { recursive: true, force: true });
+   });
+
+   it("does not run the purge when the package row's delete fails", async () => {
+      const events: string[] = [];
+      const store = storeWithPackage(
+         events,
+         async () => {
+            events.push("row delete fails");
+            throw new Error("row delete failed");
+         },
+         async () => {},
+      );
+      await store.finishedInitialization;
+      await expect(store.deletePackageFromDatabase("e", "p")).rejects.toThrow(
+         "row delete failed",
+      );
+      // The purge was never started, alone or on a transaction that held the row.
+      expect(events).toEqual(["row delete fails"]);
+   });
+
+   it("hands the purge to the transaction that deletes the row, and awaits both", async () => {
+      const events: string[] = [];
+      const store = storeWithPackage(
+         events,
+         async (_id, within) => {
+            await within?.(FAKE_TX as never);
+            events.push("row deleted");
+            return ["v1"];
+         },
+         async () => {},
+      );
+      await store.finishedInitialization;
+      expect(await store.deletePackageFromDatabase("e", "p")).toEqual(["v1"]);
+      expect(events).toEqual(["purge in the row's transaction", "row deleted"]);
+   });
+
+   it("on a Postgres catalog, purges publisher.db apart and then deletes the row on its own", async () => {
+      const events: string[] = [];
+      const store = storeWithPackage(
+         events,
+         async (_id, within) => {
+            // No transaction of the catalog's can hold retrieval's rows.
+            expect(within).toBeUndefined();
+            events.push("row deleted");
+            return ["v1"];
+         },
+         async () => {},
+         false,
+      );
+      await store.finishedInitialization;
+      expect(await store.deletePackageFromDatabase("e", "p")).toEqual(["v1"]);
+      expect(events).toEqual(["purge alone", "row deleted"]);
+   });
+
+   it("a purge that fails is counted and logged, and the delete still goes through", async () => {
+      const events: string[] = [];
+      let attempts = 0;
+      const store = storeWithPackage(
+         events,
+         async (_id, within) => {
+            attempts++;
+            await within?.(FAKE_TX as never);
+            return ["v1"];
+         },
+         async () => {
+            throw new Error("purge failed");
+         },
+      );
+      await store.finishedInitialization;
+      expect(await store.deletePackageFromDatabase("e", "p")).toEqual(["v1"]);
+      // Once with the purge (it threw, rolling the delete back), once without.
+      expect(attempts).toBe(2);
+      expect(events).toEqual(["purge in the row's transaction"]);
    });
 });

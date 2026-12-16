@@ -12,13 +12,16 @@
  * Bundled separately by `build.ts` as `dist/package_load_worker.mjs` so
  * `new Worker(...)` does not load the whole server module graph.
  */
+import { compileFacts } from "../service/compile_facts";
 import {
+   type CacheManager,
    contextOverlay,
    type BuildManifestEntry,
    type Connection,
    type FetchSchemaOptions,
    type LookupConnection,
    MalloyConfig,
+   type ModelDef,
    type ModelMaterializer,
    Runtime,
    type SQLSourceDef,
@@ -28,14 +31,16 @@ import {
 import * as Malloy from "@malloydata/malloy-interfaces";
 import { parseMalloynb } from "../service/deprecated/malloynb";
 import {
+   agentsNotReadFindings,
    declaredDeprecatedManifestKeys,
    type DeprecatedManifestKey,
 } from "../service/deprecated/manifest_keys";
+import type { ApiPackageWarning } from "../service/classification";
 import * as fs from "fs";
 import * as path from "path";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import { parentPort, threadId, workerData } from "node:worker_threads";
-import recursive from "recursive-readdir";
 import { fileURLToPath, pathToFileURL } from "url";
 
 import {
@@ -43,26 +48,45 @@ import {
    NOTEBOOK_FILE_SUFFIX,
    installRecordPath,
    normalizeModelPath,
-   PACKAGE_MANIFEST_NAME,
 } from "../constants";
 import { isReportEligiblePath, readReportTagOfText } from "../service/report";
 import { HackyDataStylesAccumulator } from "../data_styles";
-import { PackageManifestError } from "../errors";
+import { overlayKey } from "../service/overlay_key";
+import { ModelCompilationError, PackageManifestError } from "../errors";
 import { deserializeError, serializeError } from "./error_wire";
+import { workerLoadRefusal } from "./load_refusal";
+import {
+   compileOrder,
+   dataStylesForModel,
+   fileTextDigests,
+   jobFiles,
+   ModelCacheView,
+   modelFileTexts,
+   urlKey,
+   type JobFiles,
+} from "./job_files";
 import { translatorMalloyError } from "../service/translator_error";
+import { explainUnresolvedTables } from "../service/unresolved_table_problem";
 import { extractCheckedModel } from "../service/model_load_checks";
 import { modelInfoOf } from "../service/model_info";
 import { compileNotebookCells } from "../service/model_notebook_cell";
-import { boundedManifestValue } from "../service/package_revision";
+import { boundedDeclaration } from "../service/package_revision";
+import {
+   readPackageWorkflows,
+   workflowsToWire,
+} from "../service/skills/package_workflows";
+import { servedContentSha, type Walked } from "./served_content_sha";
 import {
    PackageMaterializationConfig,
    PackageScope,
    materializationWithQueryMetadata,
    parsePackageMaterialization,
+   materializationKeyFindings,
    queryBoundaryActive,
-   queryMetadataParseWarnings,
+   assertQueryMetadataStrings,
    resolveExplores,
    resolvePackageQueryMetadata,
+   readPackageManifest,
    resolvePackageScope,
 } from "../service/package_manifest";
 import {
@@ -74,33 +98,56 @@ import {
    ignoredRetrievalWarnings,
    readPackageRetrieval,
 } from "../service/package_retrieval_settings";
-import { errMessage, ignoreDotfiles } from "../utils";
+import {
+   confinedPackagePath,
+   errMessage,
+   ImportOutsidePackageError,
+   importOutsidePackageProblem,
+   listPackageTree,
+   packageRelativePath,
+   readPackageURL,
+} from "../utils";
+import {
+   declaresExtract,
+   hasSyntaxError,
+   extractTextDigest,
+   unboundExtractMessage,
+} from "../service/extracts/extract_scan";
 import { RpcWaitAccountant } from "./rpc_wait_accountant";
 import { acceptBundledExperimentalDialects } from "../service/experimental_dialects";
-import {
-   setEligibilityRefusalSink,
-   type EligibilityRefusalReason,
-} from "../materialization_metrics";
 import { logger } from "../logger";
+import { installProcessSafetyHandlers } from "../process_safety";
+import type { SynthesizedRuntimeFactory } from "../service/materialization";
 import {
-   tryCompileSynthesizedPreaggregation,
-   type SynthesizedPreaggregation,
-   type SynthesizedRuntimeFactory,
-} from "../service/materialization/plan/preaggregation_compile";
-import { type InFlightAnswer, SchemaCache } from "./schema_cache";
+   DeferredForgets,
+   type InFlightAnswer,
+   SchemaCache,
+} from "./schema_cache";
 import { plainLogEntry } from "./worker_log";
 import { renderTagTargets } from "../service/render_tag_targets";
+import { modelAnnotationFindings } from "../service/model_annotation_findings";
+import { authorSqlInventory } from "../service/author_sql_inventory";
+import { physicalTableReads } from "../service/physical_table_reads";
+import { governsAccess } from "../service/governance/ir/array_query";
+import { recordConnectionType } from "../service/connection_type";
+import type { EligibilityRefusals } from "../service/materialization/domain/package_plan";
+import type { PlanDiagnostic } from "../service/materialization/domain/plan_diagnostic";
 import {
    collectModelBuildPlan,
-   deriveBuildPlanOutcome,
+   modelPlanArgs,
+   collectPlanDiagnostics,
+   derivePackagePlan,
    emptyBuildPlanParts,
+   finishPackagePlan,
    mergeBuildPlanParts,
-   resolveConnectionDigests,
-   resolvePackageConnections,
+   newCrossFileCompanions,
    type BuildPlanParts,
+   type CrossFileCompanions,
    type WirePackageMaterialization,
 } from "../service/materialization/plan/build_plan";
 import type {
+   CompileServedCopyRequest,
+   CompileServedCopyResult,
    ConnectionMetadata,
    ConnectionMetadataRequest,
    ConnectionMetadataResponse,
@@ -112,14 +159,77 @@ import type {
    ReadUrlResponse,
    SchemaForSqlRequest,
    SchemaForSqlResponse,
+   UpstreamSchemasRequest,
+   UpstreamSchemasResponse,
+   TargetContainersRequest,
+   TargetContainersResponse,
    SchemaForTablesRequest,
    SchemaForTablesResponse,
    SerializedModel,
    SerializedNotebookCell,
    WorkerBuildPlan,
    WorkerLogMessage,
+   WorkerPlanFindingsMessage,
+   WorkerUnhandledRejectionMessage,
+   WorkflowsRead,
 } from "./protocol";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
+import {
+   ColumnReads,
+   inputKey,
+   readKey,
+   type ColumnReadOptions,
+} from "../service/governance/ir/column_reads";
+import {
+   buildContract,
+   ContractTypeUncheckedError,
+   decodeContract,
+   nativeTypeOf,
+} from "../service/inputs/contract";
+import { getDialect } from "@malloydata/malloy";
+import { errorCodeOf } from "../error_code";
+import { ContractSchemas } from "../service/inputs/contract_schemas";
+import { currentRelease } from "../service/inputs/release";
+
+/** The `contractLargeColumns` default, for a job that names none. */
+const DEFAULT_CONTRACT_LARGE_COLUMNS = 5000;
+import {
+   affirmativeUnreadCode,
+   checkIncomplete,
+   checkReadInput,
+   inputTypeUnchecked,
+   virtualTypeConflict,
+   contractLarge,
+   type FindingDraft,
+   type LiveRelation,
+} from "../service/inputs/binding_check";
+import type {
+   InputContract,
+   VersionContract,
+} from "../service/inputs/contract";
+import { upstreamTableKey } from "../service/materialization/domain/upstream_schemas";
+import {
+   applyNativeReadings,
+   beforeDeadline,
+   declaredFindings,
+   LATE,
+   thrownCheckProblems,
+   unreadForNow,
+   confirmMissing,
+} from "./check_reads";
+// Not the barrel, which would load package_materialization and with it
+// db-duckdb, which a worker thread must never open
+// (duckdb_instance_sharing.spec.ts).
+import {
+   computeRootReaches,
+   declaredSourceIn,
+   planStoresNothing,
+} from "../service/materialization/plan/index_upstreams";
+import type { WorkerIndexReach } from "../service/materialization/domain/index_upstreams";
+import {
+   indexFreshnessFactsOf,
+   modelAnnotationFactsOf,
+} from "../service/annotation_facts";
 
 if (!parentPort) {
    throw new Error(
@@ -131,6 +241,16 @@ if (!parentPort) {
 acceptBundledExperimentalDialects();
 
 const port = parentPort;
+
+// An unhandled rejection in a worker would otherwise end the thread. The main
+// thread logs and counts it (see WorkerUnhandledRejectionMessage).
+installProcessSafetyHandlers((report) => {
+   const msg: WorkerUnhandledRejectionMessage = {
+      type: "unhandled-rejection",
+      ...report,
+   };
+   port.postMessage(msg);
+});
 
 // ──────────────────────────────────────────────────────────────────────
 // RPC plumbing for worker → main calls
@@ -165,6 +285,8 @@ function dispatchMainResponse(message: MainToWorkerMessage): void {
    if (
       message.type === "schema-for-tables-response" ||
       message.type === "schema-for-sql-response" ||
+      message.type === "upstream-schemas-response" ||
+      message.type === "target-containers-response" ||
       message.type === "read-url-response" ||
       message.type === "connection-metadata-response"
    ) {
@@ -198,17 +320,27 @@ const schemaCache = new SchemaCache<CachedSchema>(
    (workerData as { schemaCacheBytes?: number } | null)?.schemaCacheBytes ?? 0,
 );
 
+/** What other workers refetched, forgotten here between jobs. */
+const deferredForgets = new DeferredForgets(schemaCache);
+
+/**
+ * A refreshing load's refresh (see LoadPackageRequest.refreshTimestamp): its
+ * stamp, and the cache keys it has refetched so far. Each key is refetched
+ * once per load; later asks in the load share that fetch or its entry.
+ */
+interface SchemaRefresh {
+   timestamp: number;
+   refetched: Set<string>;
+}
+
 /** What a job carries while it runs in this worker (see runJob). */
 interface JobContext {
    jobId: string;
    packagePath: string;
-   refusals: Partial<Record<EligibilityRefusalReason, number>>;
 }
 
-/** The running job, carried across awaits so jobs' logs and refusals never mix. */
+/** The running job, carried across awaits so jobs' logs never mix. */
 const jobContext = new AsyncLocalStorage<JobContext>();
-
-setEligibilityRefusalSink(() => jobContext.getStore()?.refusals);
 
 // OpenTelemetry log export exists only on the main thread, so a job's log
 // entries are intercepted at `write` (where every call arrives as winston's
@@ -235,6 +367,119 @@ const writeEntry = logger.write.bind(logger) as (entry: unknown) => boolean;
    return true;
 };
 
+/**
+ * A load's input contracts (docs/inputs.md, §2): the schemas this load's
+ * compile was answered with, recorded as the connections answer them, and
+ * the columns each compiled model reads. A capture builds the version's
+ * contract from both once every model has compiled.
+ */
+/** A version's contract as a load's connections answer from it, and how. */
+interface ContractAnswers {
+   schemas: ContractSchemas;
+   /** `observe`: a held read is fetched and answered live, the contract only compared against; `enforce`: answered from the contract. */
+   mode: "observe" | "enforce";
+}
+
+class JobInputs {
+   private readonly tables = new Map<string, unknown>();
+   private readonly sql = new Map<string, unknown>();
+   readonly reads = new ColumnReads();
+   /** Why a model's reads could not be walked; the contract then is not captured. */
+   readError?: string;
+
+   /** Add one compiled model's reads; a failure is recorded, never thrown. */
+   addModel(...args: Parameters<ColumnReads["addModel"]>): void {
+      try {
+         this.reads.addModel(...args);
+      } catch (error) {
+         this.readError ??= errMessage(error);
+         logger.warn("A model's column reads could not be walked", {
+            code: errorCodeOf(error),
+         });
+      }
+   }
+   /**
+    * What the compile read live of each contract-held input, by
+    * {@link inputKey} of its connection and the path or SQL the compile
+    * asked for: the binding check's reading of it, in observe mode.
+    */
+   readonly live = new Map<string, LiveRelation>();
+
+   /**
+    * The table paths a connection answered for another path than the one
+    * asked for (an extract's target, answered at its address): the
+    * extract binder's reads, whose state it owns. Their schema is kept, so a
+    * version's contract holds what its readers compiled against (F-58), but
+    * the binding check does not read them.
+    */
+   private readonly answeredElsewhere = new Set<string>();
+
+   recordTables(
+      connectionName: string,
+      requested: Record<string, string>,
+      schemas: Record<string, TableSourceDef>,
+   ): void {
+      for (const [key, schema] of Object.entries(schemas)) {
+         const tablePath = requested[key];
+         if (tablePath !== undefined) {
+            // A copy: the compile may annotate the object it was answered.
+            this.tables.set(
+               inputKey(connectionName, tablePath),
+               structuredClone(schema),
+            );
+         }
+      }
+      this.noteAnsweredElsewhere(connectionName, requested, schemas);
+   }
+
+   /** Note each table `schemas` answers at another path than `requested` asked. */
+   noteAnsweredElsewhere(
+      connectionName: string,
+      requested: Record<string, string>,
+      schemas: Record<string, TableSourceDef>,
+   ): void {
+      for (const [key, schema] of Object.entries(schemas)) {
+         const asked = requested[key];
+         const answered = schema?.tablePath;
+         // An extract's target is answered at its address under the name
+         // its reader wrote (`<connection>:<path>`); a table a managed
+         // connection moves to its destination is named for where it is
+         // read, and is not an extract's.
+         if (
+            asked !== undefined &&
+            typeof answered === "string" &&
+            answered !== asked &&
+            schema?.name === `${connectionName}:${asked}`
+         ) {
+            const k = inputKey(connectionName, answered);
+            this.answeredElsewhere.add(k);
+            if (!this.tables.has(k))
+               this.tables.set(k, structuredClone(schema));
+         }
+      }
+   }
+
+   /** Whether `tablePath` on `connectionName` was answered for another path asked. */
+   isAnsweredElsewhere(connectionName: string, tablePath: string): boolean {
+      return this.answeredElsewhere.has(inputKey(connectionName, tablePath));
+   }
+
+   recordSql(connectionName: string, structDef: SQLSourceDef): void {
+      this.sql.set(
+         inputKey(connectionName, structDef.name),
+         structuredClone(structDef),
+      );
+   }
+
+   table(connectionName: string, tablePath: string): unknown {
+      return this.tables.get(inputKey(connectionName, tablePath));
+   }
+
+   sqlSchema(connectionName: string, name: string): unknown {
+      return this.sql.get(inputKey(connectionName, name));
+   }
+}
+
 class ProxyConnection {
    public readonly name: string;
    public readonly dialectName: string;
@@ -242,16 +487,31 @@ class ProxyConnection {
    private readonly jobId: string;
    /** Prefix of this connection's schema-cache keys. */
    private readonly cacheScope: string;
+   private readonly refresh: SchemaRefresh | undefined;
+   /** The job's input capture, when it captures a contract (see JobInputs). */
+   private readonly inputs: JobInputs | undefined;
+   /** The version's stored contract, which answers the reads it holds (see ContractSchemas). */
+   private readonly contract: ContractAnswers | undefined;
+   /** Every read is the binding check's: never the load's refusal. */
+   private readonly diagnostic: boolean;
 
    constructor(
       metadata: ConnectionMetadata,
       jobId: string,
       environmentScope: string,
+      refresh?: SchemaRefresh,
+      inputs?: JobInputs,
+      contract?: ContractAnswers,
+      diagnostic = false,
    ) {
+      this.inputs = inputs;
+      this.contract = contract;
+      this.diagnostic = diagnostic;
       this.name = metadata.name;
       this.dialectName = metadata.dialectName;
       this.digest = metadata.digest;
       this.jobId = jobId;
+      this.refresh = refresh;
       // The environment is in the key because a digest can be a configured
       // fingerprint, and two environments must never share what one can see.
       // The generation retires entries when the connection is replaced.
@@ -274,12 +534,109 @@ class ProxyConnection {
       schemas: Record<string, TableSourceDef>;
       errors: Record<string, string>;
    }> {
+      const contract = this.contract;
+      if (!contract) {
+         const answer = await this.fetchTables(tables, options);
+         this.inputs?.recordTables(this.name, tables, answer.schemas);
+         return answer;
+      }
+      // A read the version's contract holds: under enforce answered from it
+      // and never fetched; under observe fetched and answered live, exactly
+      // as before contracts, the live read kept for the binding check. The
+      // stored schema is only compared against, never answered.
+      const held = Object.entries(tables).filter(([, path]) =>
+         contract.schemas.holdsTable(this.name, path),
+      );
+      if (contract.mode === "observe") {
+         const answer = await this.fetchTables(tables, options);
+         this.inputs?.noteAnsweredElsewhere(this.name, tables, answer.schemas);
+         for (const [key, path] of held) {
+            const live = answer.schemas[key];
+            this.inputs?.live.set(inputKey(this.name, path), {
+               ...(live ? { schema: structuredClone(live) } : {}),
+               ...(answer.errors[key] ? { error: answer.errors[key] } : {}),
+            });
+         }
+         return answer;
+      }
+      const heldKeys = new Set(held.map(([key]) => key));
+      const toFetch = Object.fromEntries(
+         Object.entries(tables).filter(([key]) => !heldKeys.has(key)),
+      );
+      const answer =
+         Object.keys(toFetch).length > 0
+            ? await this.fetchTables(toFetch, options)
+            : { schemas: {}, errors: {} };
+      this.inputs?.noteAnsweredElsewhere(this.name, toFetch, answer.schemas);
+      const schemas: Record<string, TableSourceDef> = { ...answer.schemas };
+      const errors: Record<string, string> = { ...answer.errors };
+      for (const [key, path] of held) {
+         const stored = contract.schemas.answerTable(
+            this.name,
+            this.dialectName,
+            path,
+         );
+         if (!stored) continue;
+         if ("refused" in stored) errors[key] = stored.refused;
+         else schemas[key] = stored.schema;
+      }
+      return { schemas, errors };
+   }
+
+   /**
+    * `tables`' live schemas, past every cache and the version's contract:
+    * the binding check's read of what the tables hold now.
+    */
+   async fetchLiveTables(tables: Record<string, string>): Promise<{
+      schemas: Record<string, TableSourceDef>;
+      errors: Record<string, string>;
+   }> {
+      return this.fetchSchemaForTablesFromMain(
+         tables,
+         { refreshTimestamp: Date.now() },
+         true,
+      );
+   }
+
+   /** {@link fetchLiveTables} for an `.sql()` source's output. */
+   async fetchLiveSql(
+      sentence: SQLSourceRequest,
+   ): Promise<
+      | { structDef: SQLSourceDef; error?: undefined }
+      | { error: string; structDef?: undefined }
+   > {
+      return this.fetchSchemaForSQLStructFromMain(
+         sentence,
+         { refreshTimestamp: Date.now() },
+         true,
+      );
+   }
+
+   private async fetchTables(
+      tables: Record<string, string>,
+      options: FetchSchemaOptions,
+   ): Promise<{
+      schemas: Record<string, TableSourceDef>;
+      errors: Record<string, string>;
+   }> {
+      // The binding check's reads (the check file's compile of a declared
+      // input) are live: never answered from this worker's schema cache,
+      // which a compile before the warehouse changed filled, and never
+      // written to it (docs/inputs.md, §4).
+      if (this.diagnostic) {
+         return this.fetchSchemaForTablesFromMain(
+            tables,
+            { ...options, refreshTimestamp: Date.now() },
+            true,
+         );
+      }
       // A refresh is the main thread's to decide, since only its cache knows
       // when each schema was fetched. Its answer replaces the entries.
       if (options.refreshTimestamp !== undefined) {
          const refreshed = await this.fetchSchemaForTablesFromMain(
             tables,
             options,
+            this.diagnostic,
          );
          this.cacheTableSchemas(tables, refreshed.schemas);
          return refreshed;
@@ -288,8 +645,13 @@ class ProxyConnection {
       const errors: Record<string, string> = {};
       const joined: [string, Promise<InFlightAnswer<CachedSchema>>][] = [];
       const missing: Record<string, string> = {};
+      const refetch: Record<string, string> = {};
       for (const [key, tablePath] of Object.entries(tables)) {
          const cacheKey = this.tableCacheKey(tablePath);
+         if (this.claimRefetch(cacheKey)) {
+            refetch[key] = tablePath;
+            continue;
+         }
          const hit = schemaCache.get(cacheKey);
          const pending =
             hit === undefined ? schemaCache.joinInFlight(cacheKey) : undefined;
@@ -301,19 +663,16 @@ class ProxyConnection {
             missing[key] = tablePath;
          }
       }
-      if (Object.keys(missing).length > 0) {
-         const request = this.fetchSchemaForTablesFromMain(missing, options);
-         for (const [key, tablePath] of Object.entries(missing)) {
-            schemaCache.trackInFlight(
-               this.tableCacheKey(tablePath),
-               request.then((r) => ({
-                  value: r.schemas[key],
-                  error: r.errors[key],
-               })),
-            );
-         }
-         const fetched = await request;
-         this.cacheTableSchemas(missing, fetched.schemas);
+      const fetches = [this.fetchAndCacheTables(missing, options)];
+      if (this.refresh && Object.keys(refetch).length > 0) {
+         fetches.push(
+            this.fetchAndCacheTables(refetch, {
+               ...options,
+               refreshTimestamp: this.refresh.timestamp,
+            }),
+         );
+      }
+      for (const fetched of await Promise.all(fetches)) {
          Object.assign(schemas, fetched.schemas);
          Object.assign(errors, fetched.errors);
       }
@@ -329,6 +688,51 @@ class ProxyConnection {
          }
       }
       return { schemas, errors };
+   }
+
+   /**
+    * Fetch `tables` through the main thread, recorded as under way so
+    * concurrent asks share the fetch, and cache what comes back.
+    */
+   private async fetchAndCacheTables(
+      tables: Record<string, string>,
+      options: FetchSchemaOptions,
+   ): Promise<{
+      schemas: Record<string, TableSourceDef>;
+      errors: Record<string, string>;
+   }> {
+      if (Object.keys(tables).length === 0) return { schemas: {}, errors: {} };
+      const request = this.fetchSchemaForTablesFromMain(
+         tables,
+         options,
+         this.diagnostic,
+      );
+      for (const [key, tablePath] of Object.entries(tables)) {
+         schemaCache.trackInFlight(
+            this.tableCacheKey(tablePath),
+            request.then((r) => ({
+               value: r.schemas[key],
+               error: r.errors[key],
+            })),
+         );
+      }
+      const fetched = await request;
+      this.cacheTableSchemas(tables, fetched.schemas);
+      return fetched;
+   }
+
+   /**
+    * Whether a refreshing load must refetch `cacheKey`: true the first time
+    * the load asks for it, when its cached entry is dropped so the load's
+    * later asks wait on the refetch rather than read the old entry. Another
+    * fetch already under way is not joined, since it may answer from the
+    * main thread's cache.
+    */
+   private claimRefetch(cacheKey: string): boolean {
+      if (!this.refresh || this.refresh.refetched.has(cacheKey)) return false;
+      this.refresh.refetched.add(cacheKey);
+      schemaCache.forget(cacheKey);
+      return true;
    }
 
    private cacheTableSchemas(
@@ -350,6 +754,8 @@ class ProxyConnection {
    private async fetchSchemaForTablesFromMain(
       tables: Record<string, string>,
       options: FetchSchemaOptions,
+      /** The binding check's read: never the load's refusal. */
+      diagnostic = false,
    ): Promise<{
       schemas: Record<string, TableSourceDef>;
       errors: Record<string, string>;
@@ -365,6 +771,7 @@ class ProxyConnection {
                   connectionName: this.name,
                   tables,
                   options: serializeFetchOptions(options),
+                  ...(diagnostic ? { diagnostic: true as const } : {}),
                };
                port.postMessage(req);
             },
@@ -382,21 +789,60 @@ class ProxyConnection {
       | { structDef: SQLSourceDef; error?: undefined }
       | { error: string; structDef?: undefined }
    > {
+      const contract = this.contract;
+      if (!contract?.schemas.holdsSql(this.name, sentence.selectStr)) {
+         const answer = await this.fetchSql(sentence, options);
+         if (answer.structDef) {
+            this.inputs?.recordSql(this.name, answer.structDef);
+         }
+         return answer;
+      }
+      // As fetchSchemaForTables, for the SQL the compile asks for: under
+      // observe answered live, under enforce from the contract.
+      if (contract.mode === "observe") {
+         const live = await this.fetchSql(sentence, options);
+         this.inputs?.live.set(inputKey(this.name, sentence.selectStr), {
+            ...(live.structDef
+               ? { schema: structuredClone(live.structDef) }
+               : {}),
+            ...(live.error !== undefined ? { error: live.error } : {}),
+         });
+         return live;
+      }
+      const stored = contract.schemas.answerSql(
+         this.name,
+         this.dialectName,
+         sentence.selectStr,
+      );
+      if (!stored) return { error: "No schema returned for the SQL" };
+      if ("refused" in stored) return { error: stored.refused };
+      return { structDef: stored.schema };
+   }
+
+   private async fetchSql(
+      sentence: SQLSourceRequest,
+      options: FetchSchemaOptions,
+   ): Promise<
+      | { structDef: SQLSourceDef; error?: undefined }
+      | { error: string; structDef?: undefined }
+   > {
       const cacheKey = `${this.cacheScope}\0sql\0${sentence.connection}\0${sentence.selectStr}`;
       // See fetchSchemaForTables: a refresh is the main thread's to decide.
       if (options.refreshTimestamp !== undefined) {
          const refreshed = await this.fetchSchemaForSQLStructFromMain(
             sentence,
             options,
+            this.diagnostic,
          );
          if (refreshed.structDef !== undefined) {
             schemaCache.set(cacheKey, refreshed.structDef);
          }
          return refreshed;
       }
-      const hit = schemaCache.get(cacheKey);
+      const refetch = this.claimRefetch(cacheKey);
+      const hit = refetch ? undefined : schemaCache.get(cacheKey);
       if (hit) return { structDef: hit as SQLSourceDef };
-      const pending = schemaCache.joinInFlight(cacheKey);
+      const pending = refetch ? undefined : schemaCache.joinInFlight(cacheKey);
       if (pending) {
          const answer = await pending;
          if (answer.value) {
@@ -405,7 +851,13 @@ class ProxyConnection {
          }
          return { error: answer.error ?? "No schema returned for the SQL" };
       }
-      const request = this.fetchSchemaForSQLStructFromMain(sentence, options);
+      const request = this.fetchSchemaForSQLStructFromMain(
+         sentence,
+         refetch && this.refresh
+            ? { ...options, refreshTimestamp: this.refresh.timestamp }
+            : options,
+         this.diagnostic,
+      );
       schemaCache.trackInFlight(
          cacheKey,
          request.then((r) => ({ value: r.structDef, error: r.error })),
@@ -420,6 +872,7 @@ class ProxyConnection {
    private async fetchSchemaForSQLStructFromMain(
       sentence: SQLSourceRequest,
       options: FetchSchemaOptions,
+      diagnostic = false,
    ): Promise<
       | { structDef: SQLSourceDef; error?: undefined }
       | { error: string; structDef?: undefined }
@@ -435,6 +888,7 @@ class ProxyConnection {
                connectionName: this.name,
                sentence: sentence as unknown,
                options: serializeFetchOptions(options),
+               ...(diagnostic ? { diagnostic: true as const } : {}),
             };
             port.postMessage(req);
          });
@@ -495,10 +949,74 @@ function serializeFetchOptions(options: FetchSchemaOptions): {
 }
 
 // ──────────────────────────────────────────────────────────────────────
-// URLReader: file:// → fs; everything else proxies to main thread
+// URLReader: file:// → fs, inside the package only; everything else proxies
+// to the main thread
 // ──────────────────────────────────────────────────────────────────────
 
-function makeWorkerUrlReader(job: LoadPackageRequest): {
+function makeWorkerUrlReader(
+   job: Pick<
+      LoadPackageRequest,
+      | "packagePath"
+      | "requestId"
+      | "overlay"
+      | "replacement"
+      | "rewrites"
+      | "extractBound"
+   >,
+): {
+   readURL: (url: URL) => Promise<string>;
+   /** The text `url` was read as before a rewrite: what a load records. */
+   original?: (url: URL) => string | undefined;
+} {
+   const rewrites = new Map<string, string>();
+   for (const file of job.rewrites ?? [])
+      rewrites.set(file.modelPath, file.source);
+   const bound = job.extractBound
+      ? new Map(job.extractBound.map((f) => [f.modelPath, f.sha256]))
+      : undefined;
+   const originals = new Map<string, string>();
+   const inner = makeUnrewrittenReader(job);
+   if (rewrites.size === 0 && !bound) return inner;
+   return {
+      readURL: async (url: URL): Promise<string> => {
+         const contents = await inner.readURL(url);
+         if (url.protocol !== "file:") return contents;
+         // However the compile named the file: as spelled, or through the
+         // package's realpath, which its reader also accepts.
+         const modelPath = packageRelativePath(
+            job.packagePath,
+            fileURLToPath(url),
+         );
+         if (modelPath === undefined) return contents;
+         // The text the load scanned, which alone its rewrite was made from.
+         const scanned =
+            !bound || bound.get(modelPath) === extractTextDigest(contents);
+         // A declaration the load did not bind is never compiled, whatever
+         // way the compile reached its file: refused as a compile error,
+         // or, in text that does not parse, left to its own syntax errors.
+         if (!scanned && declaresExtract(contents)) {
+            if (hasSyntaxError(contents)) return contents;
+            throw new ModelCompilationError({
+               message: unboundExtractMessage(modelPath),
+            });
+         }
+         const rewritten = rewrites.get(modelPath);
+         // Text changed since the scan compiles as itself, never as the
+         // rewrite of the text it replaced.
+         if (rewritten === undefined || !scanned) return contents;
+         originals.set(url.toString(), contents);
+         return rewritten;
+      },
+      original: (url: URL) => originals.get(url.toString()),
+   };
+}
+
+function makeUnrewrittenReader(
+   job: Pick<
+      LoadPackageRequest,
+      "packagePath" | "requestId" | "overlay" | "replacement"
+   >,
+): {
    readURL: (url: URL) => Promise<string>;
 } {
    // The replacement and the overlay, by resolved path; the replacement wins.
@@ -518,7 +1036,7 @@ function makeWorkerUrlReader(job: LoadPackageRequest): {
             const filePath = fileURLToPath(url);
             const held = inMemory.get(path.resolve(filePath));
             if (held !== undefined) return held;
-            return fs.promises.readFile(filePath, "utf8");
+            return readPackageURL(job.packagePath, url);
          }
          const response = await callMain<ReadUrlResponse>((requestId) => {
             const req: ReadUrlRequest = {
@@ -544,7 +1062,17 @@ function makeWorkerUrlReader(job: LoadPackageRequest): {
  * lookups of one name share one metadata RPC, since a compile fans out many
  * lookups before any resolves.
  */
-function buildWorkerMalloyConfig(job: LoadPackageRequest): MalloyConfig {
+function buildWorkerMalloyConfig(
+   job: Pick<
+      LoadPackageRequest,
+      "packagePath" | "requestId" | "defaultConnectionName" | "environmentName"
+   >,
+   refresh?: SchemaRefresh,
+   inputs?: JobInputs,
+   contract?: ContractAnswers,
+   /** Every read this config makes is the binding check's (diagnostic). */
+   diagnostic = false,
+): MalloyConfig {
    const proxies = new Map<string, ProxyConnection>();
    const inflight = new Map<string, Promise<ProxyConnection>>();
 
@@ -568,14 +1096,34 @@ function buildWorkerMalloyConfig(job: LoadPackageRequest): MalloyConfig {
                            requestId,
                            jobId: job.requestId,
                            connectionName: effectiveName,
+                           // The first lookup of a name sends the one request: it says what opened the connection.
+                           ...(name ? {} : { defaulted: true as const }),
                         };
                         port.postMessage(req);
                      },
                   );
-                  const proxy = new ProxyConnection(
-                     response.metadata,
-                     job.requestId,
-                     job.environmentName,
+                  const proxy = recordConnectionType(
+                     new ProxyConnection(
+                        response.metadata,
+                        job.requestId,
+                        job.environmentName,
+                        refresh,
+                        inputs,
+                        contract,
+                        diagnostic,
+                     ),
+                     response.metadata.connectionType,
+                     {
+                        ...(response.metadata.managedSchemas
+                           ? {
+                                managed: true,
+                                schemas: new Set(
+                                   response.metadata.managedSchemas,
+                                ),
+                             }
+                           : {}),
+                        remoteType: response.metadata.remoteConnectionType,
+                     },
                   );
                   proxies.set(effectiveName, proxy);
                   inflight.delete(effectiveName);
@@ -636,9 +1184,9 @@ async function declaredReportPaths(
       const modelPath = normalizeModelPath(entry);
       if (!known.has(modelPath) || !isReportEligiblePath(modelPath)) continue;
       try {
-         const text = await fs.promises.readFile(
-            path.join(packagePath, modelPath),
-            "utf8",
+         const text = await readPackageURL(
+            packagePath,
+            pathToFileURL(path.join(packagePath, modelPath)),
          );
          if (readReportTagOfText(text).status === "report")
             reports.add(modelPath);
@@ -657,6 +1205,7 @@ async function declaredReportPaths(
 async function readPackageMetadata(
    packagePath: string,
    modelPaths: readonly string[],
+   readWorkflows: LoadPackageRequest["readWorkflows"],
 ): Promise<{
    name?: string;
    description?: string;
@@ -669,11 +1218,16 @@ async function readPackageMetadata(
    manifestWarnings?: string[];
    deprecatedManifestKeys?: DeprecatedManifestKey[];
    retrieval?: PackageRetrievalSettings;
-   agents?: unknown;
+   manifestFindings?: ApiPackageWarning[];
+   workflowsRead?: WorkflowsRead;
+   /** What the walk read that the source content sha covers; the sha itself waits for the compile. */
+   walked?: Walked;
 }> {
-   const manifestPath = path.join(packagePath, PACKAGE_MANIFEST_NAME);
-   const contents = await fs.promises.readFile(manifestPath, "utf8");
-   let parsed: {
+   // A manifest that is not a readable JSON object is a PackageManifestError
+   // (424), not a bare SyntaxError the pool would report as a worker outage.
+   const read = await readPackageManifest(packagePath);
+   if (!("manifest" in read)) throw new PackageManifestError(read.message);
+   const parsed = read.manifest as {
       name?: string;
       description?: string;
       location?: unknown;
@@ -685,24 +1239,27 @@ async function readPackageMetadata(
       queryMetadata?: unknown;
       retrieval?: unknown;
       agents?: unknown;
+      skillSets?: unknown;
+      workflows?: unknown;
    };
-   try {
-      parsed = JSON.parse(contents);
-   } catch (error) {
-      // A PackageManifestError (424), not a bare SyntaxError the pool would
-      // report as a worker outage.
-      throw new PackageManifestError(
-         `Invalid ${PACKAGE_MANIFEST_NAME}: it is not valid JSON ` +
-            `(${error instanceof Error ? error.message : String(error)}). ` +
-            `The package is not served until the file parses. Fix: make it ` +
-            `valid JSON; a trailing comma or an unquoted key is the usual cause.`,
+   // Read before the compile, which answers the main thread's schema fetches
+   // between awaits that a synchronous walk would stall.
+   let workflowsRead: WorkflowsRead | undefined;
+   let walked: Walked | undefined;
+   if (readWorkflows) {
+      const declaration = boundedDeclaration(parsed);
+      const walk = readPackageWorkflows(
+         packagePath,
+         declaration.value,
+         readWorkflows.bundledSkillNames,
       );
-   }
-   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new PackageManifestError(
-         `Invalid ${PACKAGE_MANIFEST_NAME}: expected a JSON object, got ` +
-            `${JSON.stringify(parsed)}. Fix: { "name": "my-package" }.`,
-      );
+      workflowsRead = { walk: workflowsToWire(walk) };
+      walked = {
+         walk,
+         ...(declaration.sha !== undefined && {
+            declarationSha: declaration.sha,
+         }),
+      };
    }
    // Scope has two homes (canonical `materialization.scope`, deprecated root);
    // an invalid value or a conflict throws.
@@ -725,15 +1282,12 @@ async function readPackageMetadata(
          modelPaths,
       ),
    });
+   // A value of the winning home that is not a string fails the load.
+   assertQueryMetadataStrings(queryMetadata.queryMetadata, queryMetadata.home);
    const manifestWarnings = [
       ...scope.warnings,
       ...queryMetadata.warnings,
       ...explores.warnings,
-      // Warn about what the WINNING home could not keep, which may be the root.
-      ...queryMetadataParseWarnings(
-         queryMetadata.queryMetadata,
-         queryMetadata.home,
-      ),
       // `retrieval` keys an earlier release read: the package loads, they do nothing.
       ...ignoredRetrievalWarnings(parsed.retrieval),
    ];
@@ -765,7 +1319,14 @@ async function readPackageMetadata(
       // Validated and read here so a bad key or unreadable prompt file fails
       // the load by name, and a prompt edit takes effect on reload.
       retrieval: await readPackageRetrieval(packagePath, parsed.retrieval),
-      agents: boundedManifestValue(parsed.agents),
+      // Findings with a code, which a manifestWarning has none of.
+      manifestFindings: [
+         ...agentsNotReadFindings(parsed),
+         // Keys under `materialization` nothing reads (freshness v1).
+         ...materializationKeyFindings(parsed.materialization),
+      ],
+      workflowsRead,
+      walked,
    };
 }
 
@@ -775,7 +1336,7 @@ async function readPackageMetadata(
  * so sorting keeps it stable across reloads and servers.
  */
 async function listPackageFiles(packagePath: string): Promise<string[]> {
-   const files = await recursive(packagePath, [ignoreDotfiles]);
+   const files = await listPackageTree(packagePath);
    return (
       files
          .map((full: string) =>
@@ -805,7 +1366,10 @@ function filterModelPaths(allRelative: string[]): string[] {
  * the only copy of the bytes the IR was built from (see
  * `SerializedModel.modelSourceText`). First read wins.
  */
-function captureReadText(inner: { readURL: (url: URL) => Promise<string> }): {
+function captureReadText(inner: {
+   readURL: (url: URL) => Promise<string>;
+   original?: (url: URL) => string | undefined;
+}): {
    reader: { readURL: (url: URL) => Promise<string> };
    textFor: (url: URL) => string | undefined;
    /** Every `file:` text read so far, by absolute path. */
@@ -817,7 +1381,10 @@ function captureReadText(inner: { readURL: (url: URL) => Promise<string> }): {
          readURL: async (url: URL): Promise<string> => {
             const contents = await inner.readURL(url);
             const key = url.toString();
-            if (!texts.has(key)) texts.set(key, contents);
+            // The file's own text, never a rewrite of it.
+            if (!texts.has(key)) {
+               texts.set(key, inner.original?.(url) ?? contents);
+            }
             return contents;
          },
       },
@@ -834,15 +1401,32 @@ function captureReadText(inner: { readURL: (url: URL) => Promise<string> }): {
    };
 }
 
+/** `reader`, with `overlay`'s files (by URL) read in place of the ones it holds. */
+function overlaidReader(
+   reader: { readURL: (url: URL) => Promise<string> },
+   overlay: ReadonlyMap<string, string>,
+): { readURL: (url: URL) => Promise<string> } {
+   return {
+      readURL: (url: URL) => {
+         const text = overlay.get(url.href) ?? overlay.get(url.toString());
+         return text !== undefined
+            ? Promise.resolve(text)
+            : reader.readURL(url);
+      },
+   };
+}
+
 /** A Runtime for the job: its connections and its build manifest. */
 function jobRuntime(
    job: LoadPackageRequest,
    malloyConfig: MalloyConfig,
    urlReader: { readURL: (url: URL) => Promise<string> },
+   cacheManager?: CacheManager,
 ): Runtime {
    return new Runtime({
       urlReader,
       config: malloyConfig,
+      cacheManager,
       buildManifest:
          job.buildManifest !== undefined && job.buildManifest !== null
             ? {
@@ -874,8 +1458,38 @@ function buildRuntimeForModel(
 }
 
 /**
+ * A `.malloy` model's Runtime over the load's shared files and model cache
+ * (see job_files.ts).
+ */
+function sharedRuntimeForModel(
+   job: LoadPackageRequest,
+   malloyConfig: MalloyConfig,
+   files: JobFiles,
+   modelURL: URL,
+): {
+   runtime: Runtime;
+   textFor: (url: URL) => string | undefined;
+   compiledTextFor: (url: URL) => string | undefined;
+   fileTexts: (dependencies: unknown) => Map<string, string>;
+} {
+   const runtime = jobRuntime(
+      job,
+      malloyConfig,
+      files.reader,
+      new ModelCacheView(files, modelURL.toString()),
+   );
+   return {
+      runtime,
+      textFor: (url: URL) => files.texts.get(url.toString()),
+      compiledTextFor: (url: URL) => files.compiledTexts.get(url.toString()),
+      fileTexts: (dependencies: unknown) =>
+         modelFileTexts(files, modelURL.toString(), dependencies),
+   };
+}
+
+/**
  * Per-load state for the work done on the main thread's behalf (build plan,
- * render-tag results, companions). Each model's share runs right after its
+ * render-tag results, entities). Each model's share runs right after its
  * compile, so no compiled model is held past it.
  */
 interface LoadContext {
@@ -886,6 +1500,18 @@ interface LoadContext {
    softDeadline: number;
    /** Each `.malloy` model's plan parts, when the request asked for a plan. */
    planParts?: Map<string, BuildPlanParts>;
+   /**
+    * What the models' plan collection found, returned with the plan; dropped
+    * when the plan is left to the main thread, which derives it again.
+    */
+   planDiagnostics?: PlanDiagnostic[];
+   /** How many of {@link planDiagnostics} were sent as collected. */
+   planDiagnosticsSent?: number;
+   /**
+    * The companions of cross-file parents' files, compiled once for the
+    * package's plan and shared by every model it collects.
+    */
+   crossFileCompanions?: CrossFileCompanions;
    /** Each model's position in the package's model order. */
    modelOrder: Map<string, number>;
    /** A model failed in a load that wants a plan, which fails anyway; stop the work. */
@@ -905,6 +1531,13 @@ interface LoadContext {
     * manifest declares a query boundary (see `BoundaryDescents`).
     */
    provisionalEntities: boolean;
+   /** The load's input capture (see JobInputs), when it captures a contract. */
+   inputs?: JobInputs;
+   /** The published surface of each compiled model, for its column reads. */
+   surfaceOf?: (
+      modelPath: string,
+      modelDef: { exports?: readonly string[] },
+   ) => ColumnReadOptions["surface"];
 }
 
 async function compileMalloyModel(
@@ -912,6 +1545,7 @@ async function compileMalloyModel(
    malloyConfig: MalloyConfig,
    modelPath: string,
    load: LoadContext,
+   files: JobFiles,
 ): Promise<SerializedModel> {
    const compileStart = performance.now();
    const fullPath = path.join(job.packagePath, modelPath);
@@ -919,19 +1553,29 @@ async function compileMalloyModel(
    const modelURL = pathToFileURL(fullPath);
    const importBaseURL = new URL(".", modelURL);
 
-   const { runtime, urlReader, textFor, fileTexts } = buildRuntimeForModel(
-      job,
-      malloyConfig,
-   );
+   const shared = sharedRuntimeForModel(job, malloyConfig, files, modelURL);
+   const { textFor, compiledTextFor, fileTexts } = shared;
+   const runtime = shared.runtime;
    const mm = runtime.loadModel(modelURL, { importBaseURL });
    const compiled = await mm.getModel();
    const modelDef = compiled._modelDef;
 
-   const { sources, queries, filterMap, givens, sourceInfos, warnings } =
-      await extractCheckedModel(mm, compiled);
+   const {
+      sources,
+      queries,
+      filterMap,
+      givens,
+      sourceInfos,
+      warnings,
+      gateUsage,
+   } = await extractCheckedModel(mm, compiled);
+   load.inputs?.addModel(modelDef, {
+      surface: load.surfaceOf?.(modelPath, modelDef) ?? "all",
+      gateUsage,
+   });
 
    const compileDurationMs = performance.now() - compileStart;
-   const { renderTagResults, preaggregateCompanion } =
+   const { renderTagResults, renderTagResultsDigest } =
       await prepareForMainThread(job, malloyConfig, load, {
          modelPath,
          materializer: mm,
@@ -945,7 +1589,7 @@ async function compileMalloyModel(
       relativePath: modelPath,
       absolutePath: fullPath,
       model: compiled,
-      texts: fileTexts(),
+      texts: fileTexts(modelDef.dependencies),
    });
 
    return {
@@ -966,14 +1610,22 @@ async function compileMalloyModel(
       // DocumentLocation out of them is cutting the same snapshot the
       // coordinates were computed against. See SerializedModel.
       modelSourceText: textFor(modelURL),
-      dataStyles: urlReader.getHackyAccumulatedDataStyles(),
+      modelCompiledText: compiledTextFor(modelURL),
+      dataStyles: dataStylesForModel(
+         files,
+         modelURL.toString(),
+         modelDef.dependencies,
+      ),
       compileDurationMs,
       problems: job.collectProblems ? compiled.problems : undefined,
-      authorizeWarnings:
-         warnings.length > 0 ? warnings.map((w) => w.message) : undefined,
+      gateWarnings: warnings.length > 0 ? warnings : undefined,
       renderTagResults,
-      preaggregateCompanion,
+      renderTagResultsDigest,
       entities,
+      governsAccess: governsAccess(modelDef),
+      annotationFindings: [...modelAnnotationFindings(modelDef)],
+      authorSql: authorSqlInventory(modelDef),
+      physicalTableReads: physicalTableReads(modelDef),
    };
 }
 
@@ -1001,7 +1653,10 @@ async function planEntitiesForMainThread(
    let text = file.texts.get(file.absolutePath);
    if (text === undefined) {
       try {
-         text = await fs.promises.readFile(file.absolutePath, "utf8");
+         text = await readPackageURL(
+            job.packagePath,
+            pathToFileURL(file.absolutePath),
+         );
       } catch {
          return undefined;
       }
@@ -1024,12 +1679,42 @@ async function planEntitiesForMainThread(
 }
 
 /**
+ * A field's `reference_id` in a result's annotation text, as JSON quotes it:
+ * a UUID Malloy draws afresh on every compile, an identity for drilling and
+ * not part of any tag the check reads.
+ */
+const REFERENCE_ID = /reference_id = \\"[0-9a-f-]{36}\\"/g;
+
+/**
+ * The digest of every render-tag target's prepared result, labels included:
+ * the whole input of the main thread's tag check bar the validator itself, so
+ * equal digests mean equal findings (SerializedModel.renderTagResultsDigest).
+ * Each compile's fresh `reference_id`s are blanked first, or no two loads of
+ * one model would agree. `JSON.stringify` drops an undefined property and
+ * writes NaN as null, so results differing only there share a digest; a
+ * `Malloy.Result` is plain JSON-shaped data, where neither carries meaning.
+ * Undefined when a result cannot be serialized.
+ */
+function digestRenderTagResults(
+   results: { label: string; result?: Malloy.Result }[],
+): string | undefined {
+   try {
+      const json = JSON.stringify(results).replace(
+         REFERENCE_ID,
+         'reference_id = \\"\\"',
+      );
+      return createHash("sha256").update(json).digest("hex");
+   } catch {
+      return undefined;
+   }
+}
+
+/**
  * Do one compiled model's share of the main thread's work: render-tag
- * results, pre-aggregation companion, build-plan parts. Past the soft
- * deadline (checked before each target and the companion) the rest is left to
- * the main thread, so a slow package loads rather than hitting the job limit.
- * Plan parts are still collected after a companion that started in time,
- * since they need no recompile. Never throws: a failure fails at most the plan.
+ * results, then build-plan parts. Past the soft deadline (checked before each
+ * target and before the parts) the rest is left to the main thread, so a slow
+ * package loads rather than hitting the job limit. Never throws: a failure
+ * fails at most the plan.
  */
 async function prepareForMainThread(
    job: LoadPackageRequest,
@@ -1046,7 +1731,7 @@ async function prepareForMainThread(
    },
 ): Promise<{
    renderTagResults?: { label: string; result?: Malloy.Result }[];
-   preaggregateCompanion?: { modelDef?: unknown };
+   renderTagResultsDigest?: string;
 }> {
    if (load.failed) return {};
    const pastDeadline = (): boolean => performance.now() >= load.softDeadline;
@@ -1068,12 +1753,11 @@ async function prepareForMainThread(
    for (const target of targets) {
       if (load.failed || pastDeadline()) break;
       try {
-         const prepared = await materializer
-            .loadQuery(target.queryString)
-            .getPreparedResult();
          // Without its SQL: the tag check never reads it, and it is about
          // half of each result's size.
-         const { sql: _sql, ...result } = prepared.toStableResult();
+         const result = (
+            await compileFacts(materializer.loadQuery(target.queryString))
+         ).stableResult();
          renderTagResults.push({
             label: target.label,
             result: result as Malloy.Result,
@@ -1084,6 +1768,11 @@ async function prepareForMainThread(
          renderTagResults.push({ label: target.label });
       }
    }
+
+   const renderTagResultsDigest =
+      renderTagResults.length === targets.length
+         ? digestRenderTagResults(renderTagResults)
+         : undefined;
 
    const order = load.modelOrder.get(modelPath) ?? 0;
    let wantsPlan =
@@ -1098,58 +1787,48 @@ async function prepareForMainThread(
 
    // The runtime the companion compiles in: the model's own, reading the
    // synthesized model's text from the overlay.
-   const companionRuntime: SynthesizedRuntimeFactory = async (overlay) => {
-      const files = makeWorkerUrlReader(job);
-      return {
-         runtime: jobRuntime(job, malloyConfig, {
-            readURL: (url: URL) => {
-               const text = overlay.get(url.href);
-               return text !== undefined
-                  ? Promise.resolve(text)
-                  : files.readURL(url);
-            },
-         }),
-         importBaseURL,
-      };
-   };
-   // One compile serves both the main thread and the plan, since a build
-   // manifest is read only at query prepare. Undefined when not wanted or
-   // left to the main thread; null when there is no usable rollup.
-   const companion: SynthesizedPreaggregation | null | undefined =
-      (job.withPreaggregateCompanions || wantsPlan) &&
-      !load.failed &&
-      !pastDeadline()
-         ? ((await tryCompileSynthesizedPreaggregation({
-              packagePath: job.packagePath,
-              modelPath,
-              contents: model.model._modelDef.contents as Record<
-                 string,
-                 unknown
-              >,
-              getRuntime: companionRuntime,
-           })) ?? null)
-         : undefined;
-
+   const companionRuntime: SynthesizedRuntimeFactory = async (overlay) => ({
+      runtime: jobRuntime(
+         job,
+         malloyConfig,
+         overlaidReader(makeWorkerUrlReader(job), overlay),
+      ),
+      importBaseURL,
+   });
    // Rechecked, since another model may have left the plan to the main
-   // thread meanwhile. The deadline is not rechecked: the parts need no
-   // recompile now, and abandoning them would make the main thread compile
-   // every model.
+   // thread meanwhile.
    if (wantsPlan && load.planLeftToMainThread) {
       wantsPlan = false;
    }
-   if (wantsPlan && companion !== undefined && !load.failed) {
+   if (wantsPlan && (load.failed || pastDeadline())) {
+      // The deadline passed while the render-tag results were prepared.
+      load.planLeftToMainThread = true;
+   } else if (wantsPlan) {
       load.planStart ??= performance.now();
       try {
          const parts = emptyBuildPlanParts();
-         await collectModelBuildPlan(parts, {
-            modelPath,
-            packagePath: job.packagePath,
-            materializer,
-            malloyModel: model.model,
-            runtime: model.runtime,
-            getRuntime: companionRuntime,
-            synthesized: companion,
-         });
+         await collectPlanDiagnostics((load.planDiagnostics ??= []), () =>
+            collectModelBuildPlan(
+               parts,
+               modelPlanArgs(
+                  {
+                     modelPath,
+                     packagePath: job.packagePath,
+                     materializer,
+                     malloyModel: model.model,
+                     runtime: model.runtime,
+                     getRuntime: companionRuntime,
+                  },
+                  // A load has no bind, so it has no bound inputs: what an
+                  // absent one means is the plan's (`BuildPlanPackage`).
+                  {},
+                  {
+                     crossFileCompanions: (load.crossFileCompanions ??=
+                        newCrossFileCompanions()),
+                  },
+               ),
+            ),
+         );
          load.planParts?.set(modelPath, parts);
       } catch (error) {
          if (!load.planError || order < load.planError.order) {
@@ -1158,27 +1837,20 @@ async function prepareForMainThread(
                message: `${modelPath}: ${errMessage(error)}`,
             };
          }
+      } finally {
+         sendPlanFindings(job.requestId, load);
       }
-   } else if (wantsPlan) {
-      // The deadline passed while the companion was being decided.
-      load.planLeftToMainThread = true;
    }
 
-   return {
-      renderTagResults,
-      preaggregateCompanion:
-         !job.withPreaggregateCompanions || companion === undefined
-            ? undefined
-            : companion
-              ? { modelDef: companion.model._modelDef }
-              : {},
-   };
+   return { renderTagResults, renderTagResultsDigest };
 }
 
 async function compileNotebookModel(
    job: LoadPackageRequest,
    malloyConfig: MalloyConfig,
    modelPath: string,
+   files: JobFiles,
+   load?: LoadContext,
 ): Promise<SerializedModel> {
    const compileStart = performance.now();
    const fullPath = path.join(job.packagePath, modelPath);
@@ -1186,7 +1858,11 @@ async function compileNotebookModel(
    const importBaseURL = new URL(".", modelURL);
 
    const { runtime, urlReader } = buildRuntimeForModel(job, malloyConfig);
-   const fileContents = await fs.promises.readFile(modelURL, "utf8");
+   const fileContents = await readPackageURL(job.packagePath, modelURL);
+   files.notebookShas.set(
+      urlKey(modelURL.href),
+      createHash("sha256").update(fileContents).digest("hex"),
+   );
    const { materializer, cells } = await compileNotebookCells(
       runtime,
       importBaseURL,
@@ -1198,6 +1874,7 @@ async function compileNotebookModel(
          : {
               type: "code",
               text: cell.text,
+              ...(cell.line !== undefined ? { line: cell.line } : {}),
               cellModelDef: cell.modelDef,
               cellQueryDef: cell.query?.queryDef,
               newSources: cell.newSources,
@@ -1212,6 +1889,26 @@ async function compileNotebookModel(
          ? await extractCheckedModel(materializer, compiled)
          : undefined;
    const modelDef = compiled?._modelDef;
+   // A notebook's own sources are on no surface; what its cells read counts.
+   if (modelDef) {
+      load?.inputs?.addModel(modelDef, {
+         surface: new Set(),
+         gateUsage: checked?.gateUsage,
+      });
+      // Each cell extends the model before it, which keeps no earlier cell's
+      // `run:` (its queryList starts empty): every cell's query is read
+      // against its own cell's model.
+      for (const cell of cells) {
+         if (cell.type !== "code" || !cell.modelDef) continue;
+         const queryDef = cell.query?.queryDef;
+         load?.inputs?.addModel(
+            queryDef
+               ? { ...cell.modelDef, queryList: [queryDef] }
+               : cell.modelDef,
+            { surface: new Set() },
+         );
+      }
+   }
    return {
       modelPath,
       modelType: "notebook",
@@ -1226,11 +1923,23 @@ async function compileNotebookModel(
       dataStyles: urlReader.getHackyAccumulatedDataStyles(),
       compileDurationMs: performance.now() - compileStart,
       problems: job.collectProblems ? compiled?.problems : undefined,
-      authorizeWarnings:
-         checked && checked.warnings.length > 0
-            ? checked.warnings.map((w) => w.message)
-            : undefined,
+      gateWarnings:
+         checked && checked.warnings.length > 0 ? checked.warnings : undefined,
+      governsAccess: modelDef ? governsAccess(modelDef) : undefined,
+      annotationFindings: modelDef
+         ? [...modelAnnotationFindings(modelDef, { notebook: true })]
+         : undefined,
+      authorSql: modelDef ? authorSqlInventory(modelDef) : undefined,
+      physicalTableReads: modelDef ? physicalTableReads(modelDef) : undefined,
    };
+}
+
+/** Whether the job compiles `modelPath` from text it carries, not the disk. */
+function heldInMemory(job: LoadPackageRequest, modelPath: string): boolean {
+   return (
+      job.replacement?.modelPath === modelPath ||
+      (job.overlay ?? []).some((file) => file.modelPath === modelPath)
+   );
 }
 
 async function compileOneModel(
@@ -1238,13 +1947,35 @@ async function compileOneModel(
    malloyConfig: MalloyConfig,
    modelPath: string,
    load: LoadContext,
+   files: JobFiles,
 ): Promise<SerializedModel> {
    try {
+      // A model or notebook file that is itself a link out of the package is
+      // refused before it is read, as an import out of it is. Text held in
+      // memory (a dry run's replacement or overlay) is not on disk to check.
+      if (!heldInMemory(job, modelPath)) {
+         await confinedPackagePath(
+            job.packagePath,
+            pathToFileURL(path.join(job.packagePath, modelPath)),
+         );
+      }
       if (modelPath.endsWith(MODEL_FILE_SUFFIX)) {
-         return await compileMalloyModel(job, malloyConfig, modelPath, load);
+         return await compileMalloyModel(
+            job,
+            malloyConfig,
+            modelPath,
+            load,
+            files,
+         );
       }
       if (modelPath.endsWith(NOTEBOOK_FILE_SUFFIX)) {
-         return await compileNotebookModel(job, malloyConfig, modelPath);
+         return await compileNotebookModel(
+            job,
+            malloyConfig,
+            modelPath,
+            files,
+            load,
+         );
       }
       return {
          modelPath,
@@ -1268,7 +1999,16 @@ async function compileOneModel(
          // Classified before serializing (the check reads the stack), so it
          // crosses as a compile problem rather than an outage.
          compilationError: serializeError(
-            translatorMalloyError(error) ?? error,
+            error instanceof ImportOutsidePackageError
+               ? importOutsidePackageProblem()
+               : (translatorMalloyError(error) ??
+                    (await explainUnresolvedTables(
+                       error,
+                       (name) =>
+                          malloyConfig.connections.lookupConnection(name),
+                       (url) =>
+                          files.texts.get(url) ?? files.texts.get(urlKey(url)),
+                    ))),
          ),
       };
    }
@@ -1290,11 +2030,36 @@ async function loadPackage(
 
    // Resolved against the ON-DISK tree, before the replacement: a /compile
    // preview proposing an index.malloy must not re-curate the package.
-   const packageMetadata = await readPackageMetadata(
+   const { walked, ...packageMetadata } = await readPackageMetadata(
       job.packagePath,
       modelPaths,
+      job.readWorkflows,
    );
-   const malloyConfig = buildWorkerMalloyConfig(job);
+   const refresh: SchemaRefresh | undefined =
+      job.refreshTimestamp !== undefined
+         ? { timestamp: job.refreshTimestamp, refetched: new Set() }
+         : undefined;
+   // A load that captures a contract, or checks one, reads its inputs.
+   const jobInputs =
+      job.inputs?.capture || job.inputs?.contract ? new JobInputs() : undefined;
+   // A version with a contract (docs/inputs.md, §8): under observe every
+   // input compiles live, exactly as before contracts, and the contract is
+   // only compared against; under enforce each input it holds compiles from
+   // it. The binding check then reads each input fresh, its own read.
+   const contractSchemas = job.inputs?.contract
+      ? new ContractSchemas(job.inputs.contract)
+      : undefined;
+   const malloyConfig = buildWorkerMalloyConfig(
+      job,
+      refresh,
+      jobInputs,
+      contractSchemas
+         ? {
+              schemas: contractSchemas,
+              mode: job.inputs?.mode === "enforce" ? "enforce" : "observe",
+           }
+         : undefined,
+   );
 
    const replacementMatchedExisting = job.replacement
       ? modelPaths.includes(job.replacement.modelPath)
@@ -1322,24 +2087,132 @@ async function loadPackage(
       failed: false,
       planLeftToMainThread: false,
       provisionalEntities: queryBoundaryActive(packageMetadata),
+      ...(jobInputs
+         ? {
+              inputs: jobInputs,
+              surfaceOf: (modelPath, modelDef) =>
+                 publishedSurface(packageMetadata, modelPath, modelDef),
+           }
+         : {}),
    };
-   const models = await Promise.all(
-      modelPaths.map((modelPath) =>
-         compileOneModel(job, malloyConfig, modelPath, load),
-      ),
+   const files = jobFiles(makeWorkerUrlReader(job));
+   const { waitsOn } = await compileOrder(
+      job.packagePath,
+      modelPaths,
+      files.reader,
+      files.imported,
    );
+   // Each model starts once the package files it imports have compiled, so
+   // their translations are in the cache; the rest overlaps as it used to.
+   // compileOneModel reports a failure in-band, so a failed import still lets
+   // its importers start.
+   const compiles = new Map<string, Promise<SerializedModel>>();
+   const compile = (modelPath: string): Promise<SerializedModel> => {
+      let started = compiles.get(modelPath);
+      if (!started) {
+         started = Promise.allSettled(
+            (waitsOn.get(modelPath) ?? []).map(compile),
+         ).then(() =>
+            compileOneModel(job, malloyConfig, modelPath, load, files),
+         );
+         compiles.set(modelPath, started);
+      }
+      return started;
+   };
+   // In the package's model order, as the main thread reads them.
+   const models = await Promise.all(modelPaths.map(compile));
 
    const compileEnd = performance.now();
    const schemaFetchDurationMs = schemaWait.waitMs;
    const schemaFetchCount = schemaWait.fetches;
    const schemaCacheHits = schemaCache.hits - schemaCacheHitsAtStart;
+   // After the compile's counters are read: the check's own reads are not
+   // the compile's. A capture shares the plan's catalog reads, so it runs
+   // first; the binding check runs after the plan, so its fresh reads can
+   // never be what the plan reads.
+   const captured =
+      jobInputs && !job.inputs?.contract
+         ? await captureContract(job, jobInputs, models, load.softDeadline)
+         : undefined;
+   // Only a published version's tables are named per version.
+   const versionScoped =
+      !!job.publishedVersion && packageMetadata.scope === "version";
    const buildPlan = await finishWorkerBuildPlan(
       malloyConfig,
       modelPaths,
       load,
       packageMetadata.materialization ?? null,
+      versionScoped,
+      job.requestId,
+      job.planProxiesAsHost === true,
+      job.extractReaderStored ?? [],
    );
+   const inputs =
+      jobInputs && job.inputs?.contract
+         ? await checkInputs(
+              job,
+              malloyConfig,
+              job.inputs.contract,
+              jobInputs,
+              models,
+              load.softDeadline,
+           )
+         : captured;
+   const timings = {
+      // Clamped: rounding can nudge it slightly negative.
+      compileDurationMs: Math.max(
+         0,
+         compileEnd - compileRegionStart - schemaFetchDurationMs,
+      ),
+      schemaFetchDurationMs,
+      schemaFetchCount,
+      schemaCacheHits,
+      translationsStored: files.stats.stored,
+      translationsReused: files.stats.reused,
+   };
+   const refused = workerLoadRefusal(job, models, buildPlan, versionScoped);
+   if (refused) {
+      return {
+         type: "load-package-result",
+         requestId: job.requestId,
+         protocolVersion: PACKAGE_LOAD_PROTOCOL_VERSION,
+         packageMetadata,
+         models: [],
+         loadDurationMs: performance.now() - loadStart,
+         timings,
+         buildPlan,
+         refused,
+      };
+   }
+   const indexReach = workerIndexReach(
+      job.packagePath,
+      models,
+      buildPlan,
+      // A file the load bound an extract in: the package declares one.
+      (job.extractBound?.length ?? 0) > 0,
+   );
+   // The package's `#(index)` dimensions for the freshness checks a
+   // compile runs on this plan: walked here, off the main thread.
+   const indexFreshness = buildPlan?.ok
+      ? indexFreshnessFactsOf(
+           models.map((m) => [
+              m.modelPath,
+              {
+                 annotationFacts: () =>
+                    modelAnnotationFactsOf(
+                       (m.sourceInfos ?? []) as Malloy.SourceInfo[],
+                       m.modelDef as
+                          | { contents?: Record<string, unknown> }
+                          | undefined,
+                    ),
+              },
+           ]),
+           buildPlan.packagePlan.plan,
+           buildPlan.packagePlan.freshnessFacts,
+        )
+      : undefined;
    const loadEnd = performance.now();
+   const fileDigests = fileTextDigests(files);
    return {
       type: "load-package-result",
       requestId: job.requestId,
@@ -1347,19 +2220,711 @@ async function loadPackage(
       packageMetadata,
       models,
       replacementMatchedExisting,
+      ...(refresh ? { refreshedSchemaKeys: [...refresh.refetched] } : {}),
+      fileDigests,
+      notebookDigests: Object.fromEntries(files.notebookShas),
+      ...(walked
+         ? {
+              sourceContentSha: servedContentSha(
+                 job.packagePath,
+                 models,
+                 fileDigests,
+                 files.notebookShas,
+                 walked,
+              ),
+           }
+         : {}),
       loadDurationMs: loadEnd - loadStart,
-      timings: {
-         // Clamped: rounding can nudge it slightly negative.
-         compileDurationMs: Math.max(
-            0,
-            compileEnd - compileRegionStart - schemaFetchDurationMs,
-         ),
-         schemaFetchDurationMs,
-         schemaFetchCount,
-         schemaCacheHits,
-      },
+      timings,
       buildPlan,
+      ...(indexReach ? { indexReach } : {}),
+      ...(indexFreshness ? { indexFreshness } : {}),
+      ...(inputs ? { inputs } : {}),
    };
+}
+
+/** What the binding check read of a contract's inputs, by the input's {@link readKey}. */
+type LiveInputs = Map<string, LiveRelation>;
+
+/**
+ * What each input of `contract` the compiled models read holds now. Every
+ * path and SQL text read is the compiled model's, never the contract's: a
+ * table read's path, a `virtual()` handle read as a canonical table path by
+ * the runtime default, an `.sql()` source's compiled SQL. In observe mode
+ * the compile's own live reads are reused; anything else is read here, as
+ * the check's (diagnostic) reads. It runs after the build plan. Each
+ * table's native types are read fresh and unrecorded (`fresh`: never kept as
+ * the table's last reading, which a plan reads), and not at all past the
+ * load's soft deadline. An input no compiled model reads is not read. Never
+ * throws: an input that cannot be read carries its error.
+ */
+async function readLiveInputs(
+   job: LoadPackageRequest,
+   malloyConfig: MalloyConfig,
+   contract: VersionContract,
+   jobInputs: JobInputs,
+   softDeadline: number,
+): Promise<LiveInputs> {
+   const live: LiveInputs = new Map();
+   const proxyOf = async (name: string) =>
+      (await malloyConfig.connections.lookupConnection(
+         name,
+      )) as unknown as ProxyConnection;
+   /** The tables to read, by connection: input key -> compiled bound path. */
+   const tables = new Map<string, Map<string, string>>();
+   /** What each input key read, so a table read as missing is read again. */
+   const targets = new Map<
+      string,
+      | { kind: "sql"; connectionName: string; selectStr: string }
+      | { kind: "table"; connectionName: string; path: string }
+   >();
+   for (const input of contract.inputs) {
+      const key = readKey(input.connectionName, input.kind, input.handle);
+      const read = jobInputs.reads.inputs.get(key);
+      if (!read || read.kind !== input.kind) continue;
+      if (read.kind === "sql") {
+         if (read.selectStr === undefined) continue;
+         targets.set(key, {
+            kind: "sql",
+            connectionName: read.connectionName,
+            selectStr: read.selectStr,
+         });
+         const seen = jobInputs.live.get(
+            inputKey(read.connectionName, read.selectStr),
+         );
+         if (seen) {
+            live.set(key, seen);
+            continue;
+         }
+         try {
+            const proxy = await proxyOf(read.connectionName);
+            const answer = await beforeDeadline(
+               () =>
+                  proxy.fetchLiveSql({
+                     connection: read.connectionName,
+                     selectStr: read.selectStr,
+                  } as SQLSourceRequest),
+               softDeadline,
+            );
+            live.set(
+               key,
+               answer === LATE
+                  ? { incomplete: ["structure"] }
+                  : answer.structDef
+                    ? { schema: answer.structDef }
+                    : { error: answer.error ?? "no schema" },
+            );
+         } catch (error) {
+            live.set(key, { error: errMessage(error) });
+         }
+         continue;
+      }
+      let path = read.handle;
+      if (read.kind === "virtual") {
+         let dialectName: string;
+         try {
+            dialectName = (await proxyOf(read.connectionName)).dialectName;
+         } catch (error) {
+            live.set(key, { error: errMessage(error) });
+            continue;
+         }
+         const bound = boundPath(dialectName, read.handle);
+         if (bound === undefined) {
+            live.set(key, {
+               error: `The handle is not a ${dialectName} table path`,
+            });
+            continue;
+         }
+         path = bound;
+      }
+      // An extract's target, answered at its address: the extract binder
+      // holds it to its own state (EXTRACT_REFUSED, awaiting build), not
+      // this check.
+      if (jobInputs.isAnsweredElsewhere(read.connectionName, path)) continue;
+      targets.set(key, {
+         kind: "table",
+         connectionName: read.connectionName,
+         path,
+      });
+      const byPath = tables.get(read.connectionName) ?? new Map();
+      byPath.set(key, path);
+      tables.set(read.connectionName, byPath);
+   }
+   for (const [connectionName, byKey] of tables) {
+      const unread = [...byKey].filter(([key, path]) => {
+         const seen = jobInputs.live.get(inputKey(connectionName, path));
+         if (seen) live.set(key, { ...seen });
+         return !seen;
+      });
+      if (unread.length === 0) continue;
+      try {
+         const proxy = await proxyOf(connectionName);
+         // Keyed as Malloy keys a table's fetch (`<connection>:<path>`). The
+         // read is the check's own (diagnostic): the main thread reads past
+         // the connection's schema cache without writing it, or, on a
+         // connection that overrides the cached fetch, from that cache with
+         // no refresh, so it never changes what a later compile reads.
+         const read = await beforeDeadline(
+            () =>
+               proxy.fetchLiveTables(
+                  Object.fromEntries(
+                     unread.map(([, path]) => [
+                        `${connectionName}:${path}`,
+                        path,
+                     ]),
+                  ),
+               ),
+            softDeadline,
+         );
+         // Not read by the load's deadline: what the table holds is unknown,
+         // never taken as unchanged (inputs.md, decided 2026-12-12).
+         if (read === LATE) {
+            for (const [key] of unread) {
+               live.set(key, { incomplete: ["structure"] });
+            }
+            continue;
+         }
+         for (const [key, path] of unread) {
+            const k = `${connectionName}:${path}`;
+            live.set(key, {
+               ...(read.schemas[k] ? { schema: read.schemas[k] } : {}),
+               ...(read.errors[k] ? { error: read.errors[k] } : {}),
+            });
+         }
+      } catch (error) {
+         for (const [key] of unread) {
+            live.set(key, { error: errMessage(error) });
+         }
+      }
+   }
+   for (const [key, relation] of live) live.set(key, unreadForNow(relation));
+   // A table read as missing is refused only if a second read, a few seconds
+   // later, still finds it missing: a deploy's create-or-replace is not a
+   // drop (docs/inputs.md, §4).
+   await confirmMissing(
+      live,
+      async (keys) => {
+         const again = new Map<string, LiveRelation>();
+         for (const key of keys) {
+            const target = targets.get(key);
+            if (!target) continue;
+            try {
+               const proxy = await proxyOf(target.connectionName);
+               if (target.kind === "sql") {
+                  const answer = await proxy.fetchLiveSql({
+                     connection: target.connectionName,
+                     selectStr: target.selectStr,
+                  } as SQLSourceRequest);
+                  again.set(
+                     key,
+                     answer.structDef
+                        ? { schema: answer.structDef }
+                        : { error: answer.error ?? "no schema" },
+                  );
+                  continue;
+               }
+               const k = `${target.connectionName}:${target.path}`;
+               const read = await proxy.fetchLiveTables({ [k]: target.path });
+               again.set(key, {
+                  ...(read.schemas[k] ? { schema: read.schemas[k] } : {}),
+                  ...(read.errors[k] ? { error: read.errors[k] } : {}),
+               });
+            } catch (error) {
+               again.set(key, { error: errMessage(error) });
+            }
+         }
+         return again;
+      },
+      softDeadline,
+   );
+   // Native types, read fresh: a failed read is unknown, never the last one.
+   const reads = [...tables].flatMap(([connectionName, byKey]) =>
+      [...byKey].map(([key, path]) => ({ key, connectionName, table: path })),
+   );
+   // Past the load's soft deadline the check stands on Malloy's types: the
+   // native-type read is skipped, as a capture's is, and each table it would
+   // have read is marked incomplete.
+   const markNativeUnread = (keys: Iterable<string>) => {
+      for (const key of keys) {
+         const relation = live.get(key);
+         if (relation?.schema !== undefined && !relation.nativeTypes) {
+            relation.incomplete = [...(relation.incomplete ?? []), "native"];
+         }
+      }
+   };
+   if (reads.length > 0 && performance.now() >= softDeadline) {
+      markNativeUnread(reads.map((r) => r.key));
+   } else if (reads.length > 0) {
+      const readings = await beforeDeadline(
+         () =>
+            callMain<UpstreamSchemasResponse>((requestId) => {
+               const req: UpstreamSchemasRequest = {
+                  type: "upstream-schemas",
+                  requestId,
+                  jobId: job.requestId,
+                  tables: reads.map(({ connectionName, table }) => ({
+                     connectionName,
+                     table,
+                  })),
+                  fresh: true,
+               };
+               port.postMessage(req);
+            })
+               .then((r) => r.readings)
+               .catch(() => undefined),
+         softDeadline,
+      );
+      // Not read by the deadline, or the read failed: the native types are
+      // unknown, never taken as unchanged.
+      if (readings === LATE || readings === undefined) {
+         markNativeUnread(reads.map((r) => r.key));
+         return live;
+      }
+      // A table whose own catalog read failed is unknown too.
+      applyNativeReadings(
+         live,
+         reads.map(({ key, connectionName, table }) => ({
+            key,
+            readingKey: upstreamTableKey({ connectionName, table }),
+         })),
+         readings,
+      );
+   }
+   return live;
+}
+
+/**
+ * The binding check (docs/inputs.md, §4), in observe mode: each input of
+ * the version's contract held to what {@link readLiveInputs} read of its
+ * bound relation. An inferred contract is compared column by column; a
+ * declared one is checked by compiling the check file of `source: chk_<n>
+ * is <conn>.table(<bound path>)::<T_n>` against the live schemas. Its
+ * findings are returned, never thrown: nothing is refused. A check that
+ * cannot run is logged and reports nothing.
+ */
+async function checkInputs(
+   job: LoadPackageRequest,
+   malloyConfig: MalloyConfig,
+   contract: VersionContract,
+   jobInputs: JobInputs,
+   models: readonly SerializedModel[],
+   softDeadline: number,
+): Promise<NonNullable<LoadPackageResult["inputs"]>> {
+   try {
+      const live = await readLiveInputs(
+         job,
+         malloyConfig,
+         contract,
+         jobInputs,
+         softDeadline,
+      );
+      const sourcesOf = (input: InputContract): string[] => {
+         const read = jobInputs.reads.inputs.get(
+            readKey(input.connectionName, input.kind, input.handle),
+         );
+         return read ? [...read.sources].sort() : [];
+      };
+      // The sources told of a column the table or query gained: those with
+      // a plain read of it, not one that reads it only through a declared
+      // type, `table('t')::T`. A `.sql()` read is always plain.
+      const untypedSourcesOf = (input: InputContract): string[] => {
+         const read = jobInputs.reads.inputs.get(
+            readKey(input.connectionName, input.kind, input.handle),
+         );
+         if (read?.kind !== "table") return sourcesOf(input);
+         return sourcesOf(input).filter((s) => read.plainSources?.has(s));
+      };
+      const findings: FindingDraft[] = [];
+      const declared: InputContract[] = [];
+      const checkedInputs: { connectionName: string; handle: string }[] = [];
+      for (const input of contract.inputs) {
+         const key = readKey(input.connectionName, input.kind, input.handle);
+         // Only what a compiled model reads is checked.
+         if (!live.has(key)) continue;
+         checkedInputs.push({
+            connectionName: input.connectionName,
+            handle: input.handle,
+         });
+         const sources = sourcesOf(input);
+         const checked = checkReadInput(
+            input,
+            live.get(key) ?? {},
+            sources,
+            untypedSourcesOf(input),
+            contract.capturedBy,
+         );
+         findings.push(...checked.findings);
+         if (checked.declared) declared.push(input);
+      }
+      findings.push(
+         ...(await checkDeclared(
+            job,
+            declared,
+            sourcesOf,
+            softDeadline,
+            (input) => {
+               const relation = live.get(
+                  readKey(input.connectionName, input.kind, input.handle),
+               );
+               return (
+                  relation?.schema === undefined &&
+                  affirmativeUnreadCode(relation?.error) ===
+                     "load-table-missing"
+               );
+            },
+         )),
+      );
+      const large = contractLarge(
+         contract,
+         job.inputs?.contractLargeColumns ?? DEFAULT_CONTRACT_LARGE_COLUMNS,
+      );
+      if (large) findings.push(large);
+      findings.push(
+         ...[...jobInputs.reads.inputs.values()].flatMap(virtualTypeConflict),
+      );
+      return { findings, checked: checkedInputs };
+   } catch (error) {
+      logger.warn("The binding check did not run", {
+         packageName: job.packageName,
+         code: errorCodeOf(error),
+         models: models.length,
+      });
+      // Nothing was checked: every input it reads is incomplete, so each
+      // keeps the verdict it had, never healed by a check that did not run.
+      return {
+         checked: [],
+         findings: contract.inputs.flatMap((input) => {
+            const read = jobInputs.reads.inputs.get(
+               readKey(input.connectionName, input.kind, input.handle),
+            );
+            return read
+               ? checkIncomplete(input, ["structure"], [...read.sources].sort())
+               : [];
+         }),
+      };
+   }
+}
+
+/** `handle` as a canonical table path in `dialectName`; undefined when it is not one. */
+function boundPath(dialectName: string, handle: string): string | undefined {
+   try {
+      const checked = getDialect(dialectName).sqlValidateTableName(handle);
+      return checked.ok ? checked.canonical : undefined;
+   } catch {
+      return undefined;
+   }
+}
+
+/**
+ * A declared contract's check: one check file, one `source: chk_<n> is
+ * <conn>.table(<bound path>)::<T_n>` per input, each `T_n` written by the
+ * served copy's type generator, compiled once against the live schemas.
+ * Each problem maps back to its input by the line it is reported on.
+ */
+async function checkDeclared(
+   job: LoadPackageRequest,
+   declared: readonly InputContract[],
+   sourcesOf: (input: InputContract) => string[],
+   softDeadline: number,
+   confirmedMissing: (input: InputContract) => boolean,
+): Promise<FindingDraft[]> {
+   const checkFile = job.inputs?.checkFile;
+   if (declared.length === 0 || !checkFile) return [];
+   const sourceLine = new Map<number, InputContract>();
+   // Lines of the check file's `source:` statements for a handle no compiled
+   // model reads: blanked, so nothing the contract alone names is read, and
+   // the inputs a model does read are still checked.
+   const unread = new Set<number>();
+   for (const { line, connectionName, handle } of checkFile.sources) {
+      const input = declared.find(
+         (i) => i.connectionName === connectionName && i.handle === handle,
+      );
+      if (input) sourceLine.set(line, input);
+      else unread.add(line);
+   }
+   if (sourceLine.size === 0) return [];
+   // Its own connections: every read is the check's (diagnostic), and no
+   // read is answered from the contract.
+   const malloyConfig = buildWorkerMalloyConfig(
+      job,
+      undefined,
+      undefined,
+      undefined,
+      true,
+   );
+   const url = pathToFileURL(
+      path.join(job.packagePath, "__publisher_binding_check__.malloy"),
+   );
+   const text =
+      unread.size === 0
+         ? checkFile.text
+         : checkFile.text
+              .split("\n")
+              // `sources[].line` is 0-based.
+              .map((l, i) => (unread.has(i) ? "" : l))
+              .join("\n");
+   const runtime = new Runtime({
+      urlReader: {
+         readURL: async (u: URL) => {
+            if (u.toString() === url.toString()) return text;
+            throw new Error(`not readable: ${u.toString()}`);
+         },
+      },
+      config: malloyConfig,
+   });
+   let problems: { code?: string; message: string; line?: number }[] = [];
+   try {
+      const model = await beforeDeadline(
+         () => runtime.loadModel(url).getModel(),
+         softDeadline,
+      );
+      // Not compiled by the load's deadline: each declared input it would
+      // have checked is incomplete, never taken as unchanged.
+      if (model === LATE) {
+         return [...sourceLine.values()].flatMap((input) =>
+            checkIncomplete(input, ["structure"], sourcesOf(input)),
+         );
+      }
+      problems = model.problems
+         .filter((p) => p.severity === "error")
+         .map((p) => ({
+            code: p.code,
+            message: p.message,
+            line: p.at?.range.start.line,
+         }));
+   } catch (error) {
+      const thrown = thrownCheckProblems(error);
+      // A compile that threw with no problem of its own says nothing of any
+      // table: every declared input it would have checked is incomplete, as
+      // when the whole check fails.
+      if (!thrown) {
+         return [...sourceLine.values()].flatMap((input) =>
+            checkIncomplete(input, ["structure"], sourcesOf(input)),
+         );
+      }
+      problems = thrown;
+   }
+   const byInput = new Map<
+      InputContract,
+      { code?: string; message: string }[]
+   >();
+   for (const p of problems) {
+      // 0-based lines; the input whose `source:` line it is on, else all.
+      const input = p.line !== undefined ? sourceLine.get(p.line) : undefined;
+      for (const target of input ? [input] : declared) {
+         const list = byInput.get(target) ?? [];
+         list.push({ ...(p.code ? { code: p.code } : {}), message: p.message });
+         byInput.set(target, list);
+      }
+   }
+   return [...byInput].flatMap(([input, list]) =>
+      declaredFindings(input, list, sourcesOf(input), confirmedMissing(input)),
+   );
+}
+
+/**
+ * The surface a caller may query in one compiled model (docs/inputs.md, §2),
+ * by the query route's own rule (`queryBoundaryActive`): every source when no
+ * boundary is active (`queryableSources: "all"`, or no or an empty
+ * `explores`), since the route then admits any name; else the model's
+ * exports when it is a surface file, and nothing when it is not.
+ */
+function publishedSurface(
+   meta: { explores?: string[]; queryableSources?: "declared" | "all" },
+   modelPath: string,
+   modelDef: { exports?: readonly string[] },
+): ColumnReadOptions["surface"] {
+   if (!queryBoundaryActive(meta)) return "all";
+   return meta.explores!.includes(modelPath)
+      ? new Set(modelDef.exports ?? [])
+      : new Set();
+}
+
+/**
+ * The version's inferred contract, from what this load's compile read: the
+ * schemas its connections answered and the columns its models depend on,
+ * each table column with its native type read from the catalog. A load with a
+ * model that did not compile captures nothing (its reads are incomplete). A
+ * capture never fails the load: what went wrong is returned instead.
+ */
+async function captureContract(
+   job: LoadPackageRequest,
+   jobInputs: JobInputs,
+   models: readonly SerializedModel[],
+   /** Past it, no native types are read: the load's result comes first. */
+   softDeadline: number,
+): Promise<NonNullable<LoadPackageResult["inputs"]>> {
+   if (models.some((m) => m.compilationError)) {
+      return { captureError: "a model did not compile" };
+   }
+   if (jobInputs.readError !== undefined) {
+      return {
+         captureError: `a model's reads could not be walked: ${jobInputs.readError}`,
+      };
+   }
+   try {
+      const reads = [...jobInputs.reads.inputs.values()];
+      // The catalog read is bounded (upstream_schema_read.ts), and past the
+      // load's soft deadline it is not started: the contract then stands on
+      // Malloy's types, as when the read fails.
+      const tables =
+         performance.now() >= softDeadline
+            ? []
+            : reads
+                 .filter((r) => r.kind === "table")
+                 .map((r) => ({
+                    connectionName: r.connectionName,
+                    table: r.handle,
+                 }));
+      const readings =
+         tables.length === 0
+            ? {}
+            : await callMain<UpstreamSchemasResponse>((requestId) => {
+                 const req: UpstreamSchemasRequest = {
+                    type: "upstream-schemas",
+                    requestId,
+                    jobId: job.requestId,
+                    tables,
+                    current: true,
+                 };
+                 port.postMessage(req);
+              })
+                 .then((r) => r.readings)
+                 // Native types are what the catalog adds; the contract
+                 // stands on Malloy's types without them.
+                 .catch(() => ({}));
+      const nativeTypes = new Map<string, Map<string, string>>();
+      for (const t of tables) {
+         const reading = (
+            readings as Record<string, { columns?: unknown } | undefined>
+         )[upstreamTableKey(t)];
+         if (!reading || !Array.isArray(reading.columns)) continue;
+         nativeTypes.set(
+            inputKey(t.connectionName, t.table),
+            new Map(
+               (reading.columns as { name: string; nativeType: string }[]).map(
+                  (c) => [c.name, c.nativeType],
+               ),
+            ),
+         );
+      }
+      const contract = buildContract(
+         reads,
+         {
+            table: (c, p) => jobInputs.table(c, p),
+            sql: (c, name) => jobInputs.sqlSchema(c, name),
+            nativeType: (c, p, column) =>
+               nativeTypeOf(nativeTypes.get(inputKey(c, p)), column),
+         },
+         new Date(),
+         currentRelease(),
+      );
+      // The main thread decodes the contract by these rules (a handle's
+      // length, a field's depth): one it would refuse is no capture, never
+      // a failed load.
+      decodeContract(contract);
+      const large = contractLarge(
+         contract,
+         job.inputs?.contractLargeColumns ?? DEFAULT_CONTRACT_LARGE_COLUMNS,
+      );
+      const findings = [
+         ...(large ? [large] : []),
+         ...reads.flatMap(virtualTypeConflict),
+      ];
+      return { contract, ...(findings.length > 0 ? { findings } : {}) };
+   } catch (error) {
+      // A declared type the check cannot declare: no capture, and the load
+      // says which input and columns run unchecked.
+      if (error instanceof ContractTypeUncheckedError) {
+         return {
+            captureError: errMessage(error),
+            findings: [inputTypeUnchecked(error.unchecked)],
+         };
+      }
+      return { captureError: errMessage(error) };
+   }
+}
+
+/**
+ * The reach of each source an `#(index)` dimension of this load's entities
+ * plans is on, walked here so the main thread only matches and renders it
+ * (`LoadPackageResult.indexReach`), against the plan this load derived
+ * (none: no digest, and not known to store nothing), the extracts the
+ * package declares (`holdsExtract`) counted. Undefined when no
+ * model planned an indexed dimension. Never throws: a reach that could not
+ * be read is unknown, and a failure here leaves the walk to the main thread.
+ */
+function workerIndexReach(
+   packagePath: string,
+   models: readonly SerializedModel[],
+   buildPlan: WorkerBuildPlan | undefined,
+   holdsExtract: boolean,
+): WorkerIndexReach | undefined {
+   try {
+      const indexed: { modelPath: string; sourceName: string }[] = [];
+      for (const model of models) {
+         const plan = model.entities;
+         if (plan?.status !== "planned") continue;
+         for (const { entity } of plan.entities) {
+            if (!entity.dim_index_fingerprint) continue;
+            indexed.push({
+               modelPath: plan.relativePath,
+               sourceName: entity.source ?? "",
+            });
+         }
+      }
+      if (indexed.length === 0) return undefined;
+      const packagePlan = buildPlan?.ok ? buildPlan.packagePlan : undefined;
+      const modelDefs = new Map(
+         models.map((m) => [m.modelPath, m.modelDef as ModelDef | undefined]),
+      );
+      const modelDefOf = (modelPath: string) => modelDefs.get(modelPath);
+      const connectionDigests = packagePlan?.connectionDigests ?? {};
+      const storesNothing = packagePlan
+         ? planStoresNothing(
+              true,
+              packagePlan.plan,
+              packagePlan.buildConnectionNames,
+              Object.fromEntries(
+                 Object.entries(packagePlan.tables)
+                    .filter(([, table]) => "rollup" in table && table.rollup)
+                    .map(([sourceID]) => [sourceID, null]),
+              ),
+              holdsExtract,
+           )
+         : false;
+      return {
+         connectionDigests,
+         storesNothing,
+         roots: computeRootReaches(indexed, {
+            modelDefOf,
+            connectionDigests,
+            declaredSource: (sourceID) =>
+               declaredSourceIn(packagePath, sourceID, modelDefOf),
+            storesNothing,
+         }),
+      };
+   } catch {
+      return undefined;
+   }
+}
+
+/**
+ * Send the plan findings collected since the last send
+ * ({@link WorkerPlanFindingsMessage}), so a job that times out after a
+ * model's plan was collected keeps what that model's plan found.
+ */
+function sendPlanFindings(jobId: string, load: LoadContext): void {
+   const found = load.planDiagnostics ?? [];
+   const sent = load.planDiagnosticsSent ?? 0;
+   if (found.length <= sent) return;
+   const msg: WorkerPlanFindingsMessage = {
+      type: "plan-findings",
+      jobId,
+      diagnostics: found.slice(sent),
+   };
+   port.postMessage(msg);
+   load.planDiagnosticsSent = found.length;
 }
 
 /**
@@ -1372,15 +2937,21 @@ async function finishWorkerBuildPlan(
    modelPaths: string[],
    load: LoadContext,
    materializationConfig: WirePackageMaterialization | null,
+   versionScoped: boolean,
+   /** The job the main thread answers this load's requests for. */
+   jobId: string,
+   /** See LoadPackageRequest.planProxiesAsHost. */
+   planProxiesAsHost: boolean,
+   /** See LoadPackageRequest.extractReaderStored. */
+   extractReaderStored: NonNullable<LoadPackageRequest["extractReaderStored"]>,
 ): Promise<WorkerBuildPlan | undefined> {
    if (!load.planParts || load.failed || load.planLeftToMainThread) {
       return undefined;
    }
    const start = performance.now();
-   const refusals = (): Partial<Record<EligibilityRefusalReason, number>> => ({
-      ...(jobContext.getStore()?.refusals ?? {}),
-   });
-   const digestSkipped: string[] = [];
+   const eligibilityRefused: EligibilityRefusals = {};
+   // The models' findings, then the tail's.
+   const diagnostics = load.planDiagnostics ?? [];
    try {
       if (load.planError) throw new Error(load.planError.message);
       const parts = emptyBuildPlanParts();
@@ -1390,36 +2961,61 @@ async function finishWorkerBuildPlan(
          if (!own) throw new Error(`Model ${modelPath} did not compile`);
          mergeBuildPlanParts(parts, own);
       }
-      const connections = await resolvePackageConnections(
-         {
+      const finished = await collectPlanDiagnostics(diagnostics, () =>
+         finishPackagePlan(parts, {
             getMalloyConnection: (name: string) =>
                malloyConfig.connections.lookupConnection(name),
-         },
-         parts.builds.map((b) => b.connectionName),
-      );
-      const connectionDigests = await resolveConnectionDigests(
-         connections,
-         parts.builds,
-         (name) => digestSkipped.push(name),
-      );
-      const outcome = deriveBuildPlanOutcome(
-         { ...parts, connectionDigests },
-         materializationConfig,
+            versionScoped,
+            planProxiesAsHost,
+            extractReaderStored,
+            // Read on the main thread, which holds the connections; refetched
+            // there under a refreshing load.
+            readUpstreamSchemas: async (tables) =>
+               (
+                  await callMain<UpstreamSchemasResponse>((requestId) => {
+                     const req: UpstreamSchemasRequest = {
+                        type: "upstream-schemas",
+                        requestId,
+                        jobId,
+                        tables,
+                     };
+                     port.postMessage(req);
+                  })
+               ).readings,
+            // Read on the main thread too, each container once.
+            readTargetContainers: async (containers) =>
+               (
+                  await callMain<TargetContainersResponse>((requestId) => {
+                     const req: TargetContainersRequest = {
+                        type: "target-containers",
+                        requestId,
+                        jobId,
+                        containers,
+                     };
+                     port.postMessage(req);
+                  })
+               ).readings,
+         }),
       );
       return {
          ok: true,
-         outcome,
+         packagePlan: collectPlanDiagnostics(diagnostics, () =>
+            derivePackagePlan(
+               finished,
+               materializationConfig,
+               eligibilityRefused,
+            ),
+         ),
          durationMs: performance.now() - (load.planStart ?? start),
-         digestSkipped,
-         eligibilityRefused: refusals(),
+         diagnostics,
       };
    } catch (error) {
       return {
          ok: false,
          error: errMessage(error),
          durationMs: performance.now() - (load.planStart ?? start),
-         digestSkipped,
-         eligibilityRefused: refusals(),
+         diagnostics,
+         eligibilityRefused,
       };
    }
 }
@@ -1450,18 +3046,101 @@ port.on("message", (message: MainToWorkerMessage) => {
          port.postMessage(errMsg);
          return;
       }
-      inFlightJobs.add(message.requestId);
+      jobStarted(message.requestId);
       void runJob(message);
+      return;
+   }
+   if (message.type === "compile-served-copy") {
+      jobStarted(message.requestId);
+      void runServedCopyJob(message);
+      return;
+   }
+   if (message.type === "forget-schemas") {
+      deferredForgets.forget(message.keys);
       return;
    }
    dispatchMainResponse(message);
 });
 
+/**
+ * Compile one pass of a served copy (see CompileServedCopyRequest): the
+ * package's model over the re-rooted files, as `packageFiles(...).loadModel`
+ * compiles it on the main thread. Its failure is the result, in-band.
+ */
+async function compileServedCopy(
+   job: CompileServedCopyRequest,
+): Promise<CompileServedCopyResult> {
+   const start = performance.now();
+   const done = (
+      outcome: Pick<CompileServedCopyResult, "modelDef" | "error">,
+   ): CompileServedCopyResult => ({
+      type: "compile-served-copy-result",
+      requestId: job.requestId,
+      protocolVersion: PACKAGE_LOAD_PROTOCOL_VERSION,
+      ...outcome,
+      compileDurationMs: performance.now() - start,
+   });
+   try {
+      const files = new Map(job.files);
+      const packageReader = makeWorkerUrlReader(job);
+      const urlReader = new HackyDataStylesAccumulator({
+         readURL: async (url: URL): Promise<string> =>
+            files.get(overlayKey(url)) ?? packageReader.readURL(url),
+      });
+      const runtime = new Runtime({
+         urlReader,
+         config: buildWorkerMalloyConfig(job),
+      });
+      // Not a `file://` template, which parses host=`D:` on Windows.
+      const modelURL = pathToFileURL(path.join(job.packagePath, job.modelPath));
+      const virtualMap = job.virtualMap
+         ? new Map(
+              job.virtualMap.map(
+                 ([connection, handles]) =>
+                    [connection, new Map(handles)] as const,
+              ),
+           )
+         : undefined;
+      const model = await runtime
+         .loadModel(modelURL, {
+            importBaseURL: new URL(".", modelURL),
+            ...(virtualMap ? { virtualMap } : {}),
+         })
+         .getModel();
+      return done({ modelDef: model._modelDef });
+   } catch (error) {
+      return done({ error: serializeError(error) });
+   }
+}
+
+async function runServedCopyJob(job: CompileServedCopyRequest): Promise<void> {
+   const context: JobContext = {
+      jobId: job.requestId,
+      packagePath: job.packagePath,
+   };
+   try {
+      port.postMessage(
+         await jobContext.run(context, () => compileServedCopy(job)),
+      );
+   } catch (error) {
+      // Answer the job in-band rather than leave it waiting for the job timeout.
+      const result: CompileServedCopyResult = {
+         type: "compile-served-copy-result",
+         requestId: job.requestId,
+         protocolVersion: PACKAGE_LOAD_PROTOCOL_VERSION,
+         error: serializeError(error),
+         compileDurationMs: 0,
+      };
+      port.postMessage(result);
+   } finally {
+      jobEnded(job.requestId);
+   }
+}
+
 async function runJob(job: LoadPackageRequest): Promise<void> {
    const context: JobContext = {
       jobId: job.requestId,
       packagePath: job.packagePath,
-      refusals: {},
    };
    try {
       const result = await jobContext.run(context, () => loadPackage(job));
@@ -1474,9 +3153,19 @@ async function runJob(job: LoadPackageRequest): Promise<void> {
       };
       port.postMessage(errMsg);
    } finally {
-      inFlightJobs.delete(job.requestId);
-      maybeExit();
+      jobEnded(job.requestId);
    }
+}
+
+function jobStarted(jobId: string): void {
+   inFlightJobs.add(jobId);
+   deferredForgets.jobStarted(jobId);
+}
+
+function jobEnded(jobId: string): void {
+   inFlightJobs.delete(jobId);
+   deferredForgets.jobEnded(jobId);
+   maybeExit();
 }
 
 function maybeExit(): void {

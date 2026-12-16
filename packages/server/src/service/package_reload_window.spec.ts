@@ -27,13 +27,8 @@ const FILES: Record<string, string> = {
    "base.malloy": `source: s is duckdb.sql("select 1 as x") extend {\n   view: v is { group_by: x }\n}\n`,
    "index.malloy": `import "base.malloy"\nexport { s }\n`,
    // A linear report: an entry point although the surface does not list it.
-   "flip.malloy": `## artifact { layout=linear tiles=["s -> v"] }\nimport "base.malloy"\n`,
+   "flip.malloy": `## artifact { layout="linear" tiles=["s -> v"] }\nimport "base.malloy"\n`,
 };
-
-/** What the reload turns `flip.malloy` into: a model the surface does not list. */
-const FLIPPED = `import "base.malloy"\nsource: t is s\n`;
-/** A report the reload adds. */
-const ADDED = `## artifact { layout=grid tiles=["s -> v"] }\nimport "base.malloy"\n`;
 
 type Discover = (models: unknown, during: string) => Promise<unknown>;
 
@@ -101,10 +96,6 @@ describe("a reload's report swap", () => {
       expect(pkg.getReportLayout("flip.malloy")).toBe("linear");
       expect(onSurface(before)).toBe(true);
 
-      const served = path.join(rootDir, "env", PKG);
-      await fs.writeFile(path.join(served, "flip.malloy"), FLIPPED);
-      await fs.writeFile(path.join(served, "added.malloy"), ADDED);
-
       const { held, release } = holdReloadDiscovery();
       const reload = pkg.reloadAllModels({});
       await held;
@@ -113,19 +104,15 @@ describe("a reload's report swap", () => {
       expect(pkg.getModel("flip.malloy")).toBe(before);
       expect(pkg.getReportLayout("flip.malloy")).toBe("linear");
       expect(onSurface(pkg.getModel("flip.malloy"))).toBe(true);
-      expect(pkg.getModel("added.malloy")).toBeUndefined();
-      expect(pkg.isReport("added.malloy")).toBe(false);
-      expect(pkg.listReports().map((r) => r.path)).toEqual(["flip.malloy"]);
 
       release();
-      await reload;
+      expect(await reload).toBe(true);
 
+      // After it: the new generation, with its own report flags.
       const after = pkg.getModel("flip.malloy");
       expect(after).not.toBe(before);
-      expect(pkg.getReportLayout("flip.malloy")).toBeUndefined();
-      expect(onSurface(after)).toBe(false);
-      expect(pkg.getReportLayout("added.malloy")).toBe("grid");
-      expect(onSurface(pkg.getModel("added.malloy"))).toBe(true);
-      expect(pkg.listReports().map((r) => r.path)).toEqual(["added.malloy"]);
+      expect(pkg.getReportLayout("flip.malloy")).toBe("linear");
+      expect(onSurface(after)).toBe(true);
+      expect(pkg.listReports().map((r) => r.path)).toEqual(["flip.malloy"]);
    });
 });

@@ -2,15 +2,114 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Pure parsing of publisher.json's `materialization` block and discovery
- * surface (`explores`). No fs or worker dependencies, so it unit-tests alone.
+ * Reading publisher.json: {@link readPackageManifest} is the one reader of the
+ * file, and the rest is pure parsing of its `materialization` block and
+ * discovery surface (`explores`), which unit-tests alone.
  */
 
-import { INDEX_MODEL_NAME, normalizeModelPath } from "../constants";
+import * as path from "path";
+import { pathToFileURL } from "url";
+import {
+   INDEX_MODEL_NAME,
+   normalizeModelPath,
+   PACKAGE_MANIFEST_NAME,
+} from "../constants";
 import { PackageManifestError } from "../errors";
+import { ImportOutsidePackageError, readPackageURL } from "../utils";
+import { codedLine } from "./annotation_reader";
+import {
+   PLAIN_PROPERTY,
+   QUERY_METADATA_INVALID_CODE,
+   queryMetadataValueProblem,
+} from "./materialization/domain/query_metadata_group";
+import {
+   freshnessFallbackProblem,
+   freshnessKeyProblem,
+   type FreshnessFallback,
+   isFreshnessFallback,
+} from "./materialization/domain/freshness";
 
-const FRESHNESS_FALLBACKS = ["live", "stale_ok", "fail"] as const;
-export type FreshnessFallback = (typeof FRESHNESS_FALLBACKS)[number];
+/** A package's publisher.json as read, or why it cannot be read as a manifest. */
+export type PackageManifestRead =
+   | { manifest: Record<string, unknown> }
+   | {
+        /** `unreadable`: a link out of the package, to anything or nothing. */
+        problem: "unreadable" | "not_json" | "not_object";
+        /** The load's refusal, naming the fix. */
+        message: string;
+     };
+
+/**
+ * Read the publisher.json of the package at `packagePath`: inside the package
+ * only, and a JSON object or nothing. Every reader of the file goes through
+ * here, so a file one reader refuses is never read as a manifest by another.
+ * A filesystem error (ENOENT for no manifest, EACCES) is thrown as it is.
+ */
+export async function readPackageManifest(
+   packagePath: string,
+): Promise<PackageManifestRead> {
+   let text: string;
+   try {
+      text = await readPackageURL(
+         packagePath,
+         pathToFileURL(path.join(packagePath, PACKAGE_MANIFEST_NAME)),
+      );
+   } catch (error) {
+      // The package's own file it may not read keeps its errno for the
+      // operator; a refusal (a link out, to anything or nothing) says nothing
+      // of what it holds or where it leads.
+      if (!(error instanceof ImportOutsidePackageError)) throw error;
+      return {
+         problem: "unreadable",
+         message:
+            `${PACKAGE_MANIFEST_NAME} could not be read. It must be a readable ` +
+            `file inside the package.`,
+      };
+   }
+   let parsed: unknown;
+   try {
+      parsed = JSON.parse(text);
+   } catch {
+      // The parser's message quotes the text, so it is not repeated.
+      return {
+         problem: "not_json",
+         message:
+            `Invalid ${PACKAGE_MANIFEST_NAME}: it is not valid JSON. ` +
+            `The package is not served until the file parses. Fix: make it ` +
+            `valid JSON; a trailing comma or an unquoted key is the usual cause.`,
+      };
+   }
+   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {
+         problem: "not_object",
+         message:
+            `Invalid ${PACKAGE_MANIFEST_NAME}: expected a JSON object, got ` +
+            `${Array.isArray(parsed) ? "an array" : parsed === null ? "null" : `a ${typeof parsed}`}. ` +
+            `Fix: { "name": "my-package" }.`,
+      };
+   }
+   return { manifest: parsed as Record<string, unknown> };
+}
+
+/**
+ * The materialization scope the package at `packagePath` declares, read as a
+ * load resolves it (both homes, see {@link resolvePackageScope}); undefined
+ * when the manifest cannot be read or resolved, which its load reports.
+ */
+export async function declaredPackageScope(
+   packagePath: string,
+): Promise<PackageScope | undefined> {
+   try {
+      const read = await readPackageManifest(packagePath);
+      if (!("manifest" in read)) return undefined;
+      return resolvePackageScope(
+         read.manifest.scope,
+         read.manifest.materialization,
+      ).scope;
+   } catch {
+      return undefined;
+   }
+}
 
 /**
  * Package-level Malloy Persistence scope, applied to every persist source and
@@ -212,56 +311,78 @@ export interface PackageMaterializationConfig {
    queryMetadata: Record<string, string> | null;
 }
 
+/**
+ * The manifest's `materialization.freshness`. A `window` that is not a
+ * positive duration, or a `fallback` other than `live` or `refuse` (the
+ * retired `fail` included; the retired `stale_ok` still reads, with its
+ * load warning `freshness-stale-ok-retired`), throws, which fails the load (a publish answers
+ * 400, as the same mistake on an annotation does): it is refused, never
+ * dropped or read as another value.
+ */
 function parseFreshness(raw: unknown): PackageFreshnessConfig | null {
    if (!raw || typeof raw !== "object") {
       return null;
    }
    const { window, fallback } = raw as { window?: unknown; fallback?: unknown };
    const freshness: PackageFreshnessConfig = {};
-   if (typeof window === "string") {
-      freshness.window = window;
+   if (window !== undefined && window !== null) {
+      const problem = freshnessKeyProblem("window", window);
+      if (problem !== undefined) {
+         throw new PackageManifestError(
+            `materialization.freshness in ${PACKAGE_MANIFEST_NAME}: ${problem}`,
+            400,
+         );
+      }
+      freshness.window = window as string;
    }
-   if (
-      typeof fallback === "string" &&
-      (FRESHNESS_FALLBACKS as readonly string[]).includes(fallback)
-   ) {
-      freshness.fallback = fallback as FreshnessFallback;
+   if (fallback !== undefined && fallback !== null) {
+      if (!isFreshnessFallback(fallback)) {
+         throw new PackageManifestError(
+            `materialization.freshness in ${PACKAGE_MANIFEST_NAME}: ${freshnessFallbackProblem(fallback)}`,
+            400,
+         );
+      }
+      freshness.fallback = fallback;
    }
    return freshness;
 }
 
 /**
  * String-valued `queryMetadata` properties verbatim; null when there are none.
- * A non-string value cannot be a property, so it is dropped and reported (the
- * drop happens before the validation that would otherwise name it).
+ * A name that is not plain or a value that is not a string fails the load
+ * (`query-metadata-invalid`), as one in a model's `query_metadata` does: it
+ * is refused, never dropped.
  */
 function parseQueryMetadata(
    raw: unknown,
    label = QUERY_METADATA_HOME_LABELS.envelope,
-): {
-   metadata: Record<string, string> | null;
-   warnings: string[];
-} {
-   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      return { metadata: null, warnings: [] };
-   }
+): Record<string, string> | null {
+   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
    const out: Record<string, string> = {};
-   const warnings: string[] = [];
    for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
-      if (typeof value === "string") {
-         out[name] = value;
-      } else {
-         warnings.push(
-            `${label}: property '${name}' must be a ` +
-               `string (got ${value === null ? "null" : typeof value}); it is ` +
-               `not attached to any statement`,
+      if (typeof value !== "string" || !PLAIN_PROPERTY.test(name)) {
+         throw new PackageManifestError(
+            codedLine(
+               `${label} in ${PACKAGE_MANIFEST_NAME}: ${queryMetadataValueProblem(name)}`,
+               QUERY_METADATA_INVALID_CODE,
+            ),
+            400,
          );
       }
+      out[name] = value;
    }
-   return {
-      metadata: Object.keys(out).length > 0 ? out : null,
-      warnings,
-   };
+   return Object.keys(out).length > 0 ? out : null;
+}
+
+/**
+ * Fail the load for a property of the winning `queryMetadata` home whose
+ * value is not a string, named after that home.
+ */
+export function assertQueryMetadataStrings(
+   raw: unknown,
+   home: QueryMetadataHome = "root",
+): void {
+   parseQueryMetadata(raw, QUERY_METADATA_HOME_LABELS[home]);
 }
 
 /**
@@ -282,8 +403,90 @@ export function parsePackageMaterialization(
    return {
       schedule: typeof schedule === "string" ? schedule : null,
       freshness: parseFreshness(freshness),
-      queryMetadata: parseQueryMetadata(queryMetadata).metadata,
+      queryMetadata: parseQueryMetadata(queryMetadata),
    };
+}
+
+/** Any key under `materialization` the package does not read (check 7). */
+export const MATERIALIZATION_KEY_UNKNOWN_CODE = "materialization-key-unknown";
+/** Any key in `materialization.freshness` the package does not read (check 8). */
+export const MANIFEST_FRESHNESS_KEY_UNKNOWN_CODE = "freshness-key-unknown";
+
+/** The keys `materialization` takes; `queryMetadata` is deprecated, and warns there. */
+const MATERIALIZATION_KEYS: ReadonlySet<string> = new Set([
+   "scope",
+   "schedule",
+   "freshness",
+   "queryMetadata",
+]);
+/** The keys `materialization.freshness` takes: the package default. */
+const PACKAGE_FRESHNESS_KEYS: ReadonlySet<string> = new Set([
+   "window",
+   "fallback",
+]);
+
+/**
+ * The keys under `materialization` in publisher.json that nothing reads, one
+ * coded warning each (docs/freshness.md, §3.6, checks 7 and 8): any key
+ * other than `scope`, `schedule`, `freshness` and the deprecated
+ * `queryMetadata` (`materialization-key-unknown`), and any key in
+ * `freshness` other than `window` and `fallback` (`freshness-key-unknown`).
+ * `freshness.max` gets its own message, pointing to the table's own
+ * annotation, where a bound is declared. Each warns for one release, then
+ * fails the load.
+ */
+export function materializationKeyFindings(
+   raw: unknown,
+): { code: string; message: string; severity: "warn" }[] {
+   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+   const out: { code: string; message: string; severity: "warn" }[] = [];
+   const block = raw as Record<string, unknown>;
+   for (const key of Object.keys(block)) {
+      if (MATERIALIZATION_KEYS.has(key)) continue;
+      out.push({
+         code: MATERIALIZATION_KEY_UNKNOWN_CODE,
+         severity: "warn",
+         message:
+            `"materialization.${key}" in ${PACKAGE_MANIFEST_NAME} is not read: ` +
+            `"materialization" takes "scope", "schedule" and "freshness" ` +
+            `(with "window" and "fallback"). Remove it; from the next ` +
+            `release it fails the load.`,
+      });
+   }
+   const freshness = block.freshness;
+   if (
+      !freshness ||
+      typeof freshness !== "object" ||
+      Array.isArray(freshness)
+   ) {
+      return out;
+   }
+   for (const key of Object.keys(freshness)) {
+      if (PACKAGE_FRESHNESS_KEYS.has(key)) continue;
+      if (key === "max") {
+         out.push({
+            code: MATERIALIZATION_KEY_UNKNOWN_CODE,
+            severity: "warn",
+            message:
+               `"materialization.freshness.max" in ${PACKAGE_MANIFEST_NAME} is ` +
+               `not read: a bound is declared on the table it holds, as ` +
+               `#(materialize) freshness.max="48h" (or on #(rollup), ` +
+               `#(extract)), and defaults to twice the window. Remove it, and ` +
+               `declare freshness.max on each table that needs one; from the ` +
+               `next release it fails the load.`,
+         });
+         continue;
+      }
+      out.push({
+         code: MANIFEST_FRESHNESS_KEY_UNKNOWN_CODE,
+         severity: "warn",
+         message:
+            `"materialization.freshness.${key}" in ${PACKAGE_MANIFEST_NAME} is ` +
+            `not read: the package default takes only "window" and ` +
+            `"fallback". Remove it; from the next release it fails the load.`,
+      });
+   }
+   return out;
 }
 
 /**
@@ -295,21 +498,16 @@ export function materializationWithQueryMetadata(
    parsed: PackageMaterializationConfig | null,
    queryMetadataRaw: unknown,
 ): PackageMaterializationConfig | null {
-   const queryMetadata = parseQueryMetadata(queryMetadataRaw).metadata;
+   const queryMetadata = parseQueryMetadata(
+      queryMetadataRaw,
+      QUERY_METADATA_HOME_LABELS.root,
+   );
    if (!parsed && !queryMetadata) return null;
    return {
       schedule: parsed?.schedule ?? null,
       freshness: parsed?.freshness ?? null,
       queryMetadata,
    };
-}
-
-/** Properties the winning `queryMetadata` home declared but could not keep, named after that home. */
-export function queryMetadataParseWarnings(
-   raw: unknown,
-   home: QueryMetadataHome = "root",
-): string[] {
-   return parseQueryMetadata(raw, QUERY_METADATA_HOME_LABELS[home]).warnings;
 }
 
 // ──────────────────────────────────────────────────────────────────────

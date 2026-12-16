@@ -1,0 +1,318 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Whether a stored table keeps its source's gates when read: the one policy,
+ * as a table of rows by kind, asked by its three callers.
+ *
+ * - Plan asks {@link tableKeepsGates} before it builds a table over a gated
+ *   source, so a table is never built that cannot be read past its gate
+ *   (`gateEnforcedAtRead`, `rollupGateEnforcedAtRead`, and a database
+ *   `#@ persist` source's own gate).
+ * - The serve verdict asks {@link answerKeepsGates} of a source's own table
+ *   on the served leg, and {@link legMayPassGate} with the plan's answer for a
+ *   rollup, to say whether a gated entry point sends a table live
+ *   (`row_level_gate`), exactly as the router decides it.
+ * - The router asks {@link legMayPassGate} before it attempts a leg under an
+ *   entry-point gate, and {@link answerKeepsGates} of the tables the answer
+ *   read.
+ *
+ * Fail closed: a kind or leg with no row keeps no gate. The policy only
+ * permits an attempt. The proof stays in `govern()`, which grafts the live
+ * entry point's gates onto the routed compile and re-proves them; an answer
+ * whose gate set it cannot prove is denied, so a wrong row is a denial, never
+ * a leak.
+ *
+ * Pure, and read under no switch. The policy once took a gated-sources switch
+ * that let a gated source's stored tables answer past its gate beyond own-gate
+ * keeping. It was never on in a deployment and is gone, and its on path is not
+ * safe to bring back as it stood: a security review found rollups and
+ * persisted views over a source with an inherited row filter skip that
+ * filter's bind proof. Bringing it back needs that fixed first, and the
+ * review's other preconditions met: the view leg refuses a gate field computed
+ * through a join, such a table requires a freshness window with live fallback,
+ * a destination overlapping a connection fails the load, and CI runs with it.
+ *
+ * Frozen until the security review: no new leg, tier or kind
+ * may keep its gates, nor a row be loosened, without that review's sign-off.
+ * Rows were loosened outside it by maintainer decision, for consistency,
+ * ahead of the review: own-gate keeping keeps a source's own row-level gate (an
+ * attributed row filter or lock, no inherited row filter) on the served leg for
+ * a database `#(materialize)` table, as a database `#@ persist` table does,
+ * and on the rollup leg for a database rollup whose base's gates are all
+ * its own and each proven exact on the rollup (every field a grain dimension).
+ * The review then covers that consistent behaviour. The rollup leg's join
+ * branch over an ungated base's database rollup answers past a gated query
+ * source on the existing rollup row (a database table), its gate grafted on
+ * the variant (`joinGateDecline` in rollup_gates.ts). Pending that review's
+ * sign-off: a rollup keeps a base gate set made only of `#(authorize)` locks
+ * reading no row field, own or inherited (`lockOnly`).
+ * Extracts have a row of their own ({@link extractKeepsGate}), decided by
+ * the maintainer and covered by the same review.
+ * `gate_policy_frozen.spec.ts` enumerates every row this file allows and
+ * fails on any change, naming the review.
+ */
+
+import { type Leg, type TableKind, STORED_TIERS } from "./vocabulary";
+import { isBinary64Type, STORAGE_DIALECT } from "./dialect";
+
+/** What a stored table holds, every kind the policy has a row for. */
+export const GATE_KINDS = [
+   "persist",
+   "materialize",
+   "pair",
+   "rollup",
+   "view",
+] as const satisfies readonly TableKind[];
+type GateKind = (typeof GATE_KINDS)[number];
+
+/** Where a stored table lives. */
+export const GATE_TIERS = STORED_TIERS;
+type GateTier = (typeof GATE_TIERS)[number];
+
+/** A stored table over a gated source, as the policy reads it. */
+export interface GatedTable {
+   readonly kind: GateKind;
+   readonly tier: GateTier;
+   /**
+    * Declared with `#@ persist`, not `#(materialize)` or `#(rollup)`; for a
+    * rollup, one the rollup leg planned no variant for.
+    */
+   readonly declaredByPersist: boolean;
+   /**
+    * For a `materialize` or `pair` table: its entry point's gate, as plan
+    * classified it against the author's model. For a `rollup`: its base's
+    * gates, `attributed` when every one is the base's own (none inherited
+    * from a source it extends, none through a join).
+    */
+   readonly gate?: {
+      readonly rowLevel: boolean;
+      /** The gate is the entry point's own. */
+      readonly attributed: boolean;
+      /** The entry point inherits a row filter the served copy cannot graft. */
+      readonly inheritedRowFilter: boolean;
+      /**
+       * For a `rollup`: every base gate is an `#(authorize)` lock whose
+       * expression reads only givens and literals, no row field, own or
+       * inherited. Such a lock admits or refuses the whole query, decided per
+       * request by `govern()` on the live entry point, so pre-grouped rows
+       * cannot change its outcome. Absent reads false: fail closed.
+       */
+      readonly lockOnly?: boolean;
+   };
+   /**
+    * For a `rollup`: its base is gated and every base gate was proven exact
+    * on the rollup at plan (each field a grain dimension, no gated join).
+    */
+   readonly baseGateProven?: boolean;
+}
+
+type Row = (t: GatedTable) => boolean;
+
+/**
+ * One row per kind: whether a table of that kind, read past its source's
+ * gate, keeps the gate.
+ */
+const ROWS: Record<GateKind, Row> = {
+   // A `#@ persist` table is substituted by Malloy (database) or re-rooted by the
+   // served copy, which the router lets past a gate per leg. It keeps its
+   // source's own row-level gate under own-gate keeping.
+   persist: (t) => ownRowLevelGate(t),
+   // Read only through the served copy, which keeps the author's gates;
+   // admitted only for the entry point's own row-level gate under own-gate
+   // keeping. A maintainer-approved exception made ahead of the question-14
+   // review, for consistency with a `#@ persist` table, which the review
+   // covers.
+   materialize: (t) => ownRowLevelGate(t),
+   pair: (t) => ownRowLevelGate(t),
+   // A `#(rollup)` rollup's variant redeclares its base with its gates in
+   // an overlay of its declaring file, proven on the rollup. A rollup no
+   // variant was planned for keeps none.
+   //
+   // Own-gate keeping for a rollup: its base's own gates, each proven exact on
+   // the rollup (every field a grain dimension), as a stored source keeps its
+   // own row-level gate.
+   //
+   // A base whose every gate is a lock reading no row field, own or
+   // inherited: the lock decides the whole query on the live
+   // entry point, and the rollup holds no row a caller the lock admits would
+   // not see live.
+   rollup: (t) =>
+      !t.declaredByPersist &&
+      t.baseGateProven === true &&
+      (t.gate?.lockOnly === true || ownRowLevelGate(t)),
+   // A persisted view's gate is decided at the router, per leg.
+   view: () => false,
+};
+
+/**
+ * Own-gate keeping: the table's own row-level gate (an attributed row
+ * filter or lock, no row filter inherited from a source it derives from or
+ * extends), which the
+ * served copy grafts and `govern()` re-proves on every read, so the table
+ * holds every caller's rows and each caller gets live's.
+ */
+function ownRowLevelGate(t: GatedTable): boolean {
+   return (
+      t.gate?.rowLevel === true &&
+      t.gate.attributed &&
+      !t.gate.inheritedRowFilter
+   );
+}
+
+/**
+ * Whether a table over a gated source keeps the gate when read, so it may be
+ * built and served past it. False for anything with no row.
+ */
+export function tableKeepsGates(t: GatedTable): boolean {
+   const row: Row | undefined = Object.hasOwn(ROWS, t.kind)
+      ? ROWS[t.kind]
+      : undefined;
+   return row ? row(t) === true : false;
+}
+
+/**
+ * Where a gate sits relative to an extract: on its target or a source that
+ * extends the target, or read by the query part the extract copies.
+ */
+export const EXTRACT_GATE_PLACES = ["target", "copied_query"] as const;
+type ExtractGatePlace = (typeof EXTRACT_GATE_PLACES)[number];
+
+/**
+ * The extract row: whether an extract keeps a gate at `place`. An extract is
+ * no stored table of the rows above and no leg: it replaces its origin, never
+ * answers live, and is read through the compile it is bound into.
+ *
+ * - On its target, or a source extending it: kept. The copy holds every
+ *   caller's rows, and `govern()` grafts and proves the gate on the compile
+ *   the extract is bound into, exactly as on live.
+ * - Read by the copied query part (a gated source, or a given): not kept,
+ *   since the copy would hold one caller's rows. The extract is refused at
+ *   load as `extract-caller-dependent` (gate_refusal.ts,
+ *   `EXTRACT_GATE_REFUSAL`).
+ */
+export function extractKeepsGate(place: ExtractGatePlace): boolean {
+   return place === "target";
+}
+
+/** A routed leg. */
+export const GATE_LEGS = [
+   "view",
+   "rollup",
+   "served",
+] as const satisfies readonly Leg[];
+type GateLeg = (typeof GATE_LEGS)[number];
+
+/** A table an answer read, as the policy judges it. */
+export interface TableRead {
+   readonly tier: GateTier;
+   /**
+    * The stored types of the table's columns that the entry point's row-level
+    * gates read, and every column those are computed from
+    * (`reads/gate_reads.ts`). A table is built by the source's own warehouse
+    * in the source's own types, so its columns compare as live's do; absent
+    * reads as exact.
+    */
+   readonly gateColumnTypes?: readonly string[];
+   /**
+    * Whether every column the entry point's gates read is stored exactly,
+    * read from the table's column contract (`gateExact`, recorded at build;
+    * a stored binary float is exact only there): when present, the policy's
+    * exactness rule reads it alone.
+    */
+   readonly gateColumnsExactRecorded?: boolean;
+}
+
+/**
+ * Stored types under which a gate's equality is not live's: a binary float
+ * (an exact `numeric` or `bigint` stored as one rounds past 2^53, so two
+ * tenants' ids compare equal), and a 128-bit integer, which a DuckLake
+ * destination keeps at rest as a float. Matched anywhere in the type, so a
+ * record or list holding one counts too.
+ */
+const INEXACT_GATE_TYPE =
+   /\b(DOUBLE|FLOAT[0-9]*|REAL|HUGEINT|UHUGEINT|U?INT128)\b/i;
+
+/**
+ * A warehouse's fixed-width character type (`char(n)`, `character(n)`,
+ * Postgres's `bpchar`, `nchar(n)`), never a varying one: padded to its width
+ * and compared ignoring trailing blanks, which a stored plain string is not.
+ */
+const FIXED_WIDTH_CHAR_TYPE =
+   /^\s*(bpchar|n?char|character|national\s+char(acter)?)\b(?!\s+varying)/i;
+
+/**
+ * Whether a gate compares a column stored as `type` as live compares it.
+ * Every other number type holds what it was given exactly. A binary float
+ * is exact only as a copy of the same binary float: a column stored as a
+ * DuckDB DOUBLE that copies, unchanged, a warehouse column whose type is an
+ * 8-byte IEEE double compared with NaN equal to itself and above every
+ * value, as DuckDB compares it (`Capabilities.binary64Types`): the bits
+ * are the same on both sides, and so is every comparison, a decimal
+ * literal's included (each side reads it as the nearest double). A wider
+ * or narrower source, an exact number stored as a float, a column the
+ * build computed, and an unknown source are not. The build records it per
+ * column as `ColumnContract` `gateExact` (`deriveContract`).
+ */
+export function gateColumnTypeExact(
+   type: string,
+   upstream: { dialect: string; nativeType: string } | undefined,
+): boolean {
+   // A copy of a fixed-width character column: the warehouse pads its values
+   // and compares them ignoring trailing blanks, where the stored copy holds
+   // and compares plain strings, so its comparisons and group labels differ.
+   if (upstream && FIXED_WIDTH_CHAR_TYPE.test(upstream.nativeType)) {
+      return false;
+   }
+   if (!INEXACT_GATE_TYPE.test(type)) return true;
+   // Stored as the destination's own 8-byte double.
+   if (!upstream || !isBinary64Type(STORAGE_DIALECT, type)) return false;
+   return isBinary64Type(upstream.dialect, upstream.nativeType);
+}
+
+/**
+ * Whether every column the entry point's gates read is stored exactly, so
+ * the gate admits on the stored table exactly the rows it admits live: as
+ * the table's column contract records it, else by type alone (no binary
+ * float is exact unrecorded). Columns that could not be listed are the
+ * source's own types, so exact.
+ */
+export function gateColumnsExact(t: TableRead): boolean {
+   if (t.gateColumnsExactRecorded !== undefined) {
+      return t.gateColumnsExactRecorded;
+   }
+   return (t.gateColumnTypes ?? []).every((type) =>
+      gateColumnTypeExact(type, undefined),
+   );
+}
+
+/**
+ * Whether a leg may be attempted past an entry-point gate. The served copy
+ * and the rollup leg keep the author's gates on their own compile (the served
+ * copy's text, a variant's redeclared base), and may be attempted; whether
+ * the answer keeps them is decided per answer by {@link answerKeepsGates}.
+ * The view leg never is: a persisted view keeps no gate of its own.
+ */
+export function legMayPassGate(leg: GateLeg): boolean {
+   switch (leg) {
+      case "rollup":
+      case "served":
+         return true;
+      default:
+         return false;
+   }
+}
+
+/**
+ * Whether an answer a leg produced past an entry-point gate keeps the gates,
+ * given the tables it read. Never when a column the gates read is stored
+ * inexactly ({@link gateColumnsExact}). Otherwise only when it read at least
+ * one table.
+ */
+export function answerKeepsGates(
+   leg: GateLeg,
+   tablesRead: readonly TableRead[],
+): boolean {
+   if (!legMayPassGate(leg)) return false;
+   return tablesRead.length > 0 && tablesRead.every(gateColumnsExact);
+}

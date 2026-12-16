@@ -36,10 +36,19 @@
  * `./annotations`, `./authorize_routes` and `./governance/ir`.
  */
 
-import { payloadOf, routeOf } from "@malloydata/malloy";
 import { createRequire } from "module";
+import {
+   editDistance,
+   foldRouteName,
+   isRouteAttempt,
+   payloadOfNote,
+   routeAttemptPatterns,
+   routeOfNote,
+} from "./annotation_reader";
 import { BadRequestError, ModelCompilationError } from "../errors";
 import { logger } from "../logger";
+import { grammarGivenNames } from "./authorize_grammar";
+import { quotedIdentifier } from "./malloy_text";
 import { type AnnotationNote } from "./annotations";
 import {
    canonicalAuthorizeRoute,
@@ -51,30 +60,11 @@ import {
    preparedQueryView,
    probeFilterList,
 } from "./governance/ir/prepared_query";
-
-/**
- * Malloy's own routing for ONE note, via the public `routeOf`. Three outcomes,
- * and all three are load-bearing here:
- *
- *   a name (`"authorize"`, `"authorize-v2"`, `"doc"`)  an app's namespace
- *   `""`                                              MOTLY / render tags
- *   `undefined`                                        a malformed prefix
- *
- * Reading the compiler's answer rather than text-matching is what keeps
- * publisher from inventing its own grammar — see this module's header.
- */
-function noteRoute(text: string): string | undefined {
-   return routeOf({ value: text.trimStart() } as Parameters<typeof routeOf>[0]);
-}
-
-/** The note's payload — the part after the prefix, dedented for a block note. */
-function notePayload(text: string): string {
-   return (
-      payloadOf({ value: text.trimStart() } as Parameters<
-         typeof payloadOf
-      >[0]) ?? ""
-   );
-}
+import {
+   AuthorizeGrammarError,
+   parseAuthorizeGrammarBody,
+} from "./authorize_grammar";
+import { assertTestSeam } from "../test_seam";
 
 /**
  * A caller-text pattern for an `authorize` annotation, and deliberately a
@@ -107,7 +97,7 @@ export const AUTHORIZE_TAG_LIKE = String.raw`##?\|?[ \t]*(?:[([{<][ \t]*)?(?:(?:
 const AUTHORIZE_ANNOTATION_ANYWHERE = new RegExp(AUTHORIZE_TAG_LIKE, "iu");
 
 /**
- * Every spelling that reads as an author reaching for `route`, case-insensitive
+ * Every spelling that reads as an author reaching for a gate `route`, case-insensitive
  * — the exact route word, its ordinary hyphen/underscore/no-separator variants,
  * and (for a compound route name) the same set with its two words transposed.
  * Transposed spellings like `#(authorize-source)` are distinct Malloy routes,
@@ -117,7 +107,7 @@ const AUTHORIZE_ANNOTATION_ANYWHERE = new RegExp(AUTHORIZE_TAG_LIKE, "iu");
  * `#(AUTHORIZE)` / `#(Authorize)` / `# (authorize)` — distinct routes to
  * Malloy.
  *
- * No entry may be an empty list ({@link nearMissWordAlternation} throws): an
+ * No entry may be an empty list ({@link isRouteAttempt} throws): an
  * empty alternation matches EVERY route-`undefined` note (`#percent`,
  * `#currency`, `#drill`), failing loads over gates nobody wrote.
  *
@@ -156,47 +146,17 @@ function nearMissRouteNames(route: string): readonly string[] {
    }
 }
 
-const REGEXP_SPECIAL = /[.*+?^${}()|[\]\\]/g;
-
-/** `nearMissRouteNames(route)`, escaped and `|`-joined. Throws on an empty
- *  list — see {@link nearMissRouteNames}. */
-function nearMissWordAlternation(route: string): string {
-   const names = nearMissRouteNames(route);
-   if (names.length === 0) {
-      throw new Error(
-         `No near-miss spellings for authorize route \`${route}\` — an empty ` +
-            "alternation matches every malformed-prefix note, which would " +
-            "fail package loads over annotations nobody wrote.",
-      );
-   }
-   return names.map((name) => name.replace(REGEXP_SPECIAL, "\\$&")).join("|");
-}
-
-/**
- * A MOTLY (route `""`) payload that is an author reaching for `route`: optional
- * space/tab, an opening bracket, the route word, a closing bracket. The
- * REQUIRED bracket keeps ordinary render tags (`# bar_chart`, `# size=lg`) and
- * an unbracketed MOTLY tag named `authorize` out.
- */
-function motlyAuthorizePayloadPattern(route: string): RegExp {
-   return new RegExp(
-      `^[ \\t]*[([{<][ \\t]*(?:${nearMissWordAlternation(route)})[ \\t]*[)\\]}>]`,
-      "iu",
-   );
-}
-
 /**
  * A malformed-prefix note (route `undefined`) that was reaching for `route` —
- * `#( authorize )`, `#(authorize )`, `#(authorize)X`, `#authorize`.
+ * `#( authorize )`, `#(authorize )`, `#(authorize)X`, `#authorize`. It is the
+ * very pattern {@link isRouteAttempt} tests for the route, so a spec over this
+ * one pins the refusal's real language.
  *
  * A text match is safe here only BECAUSE the route is already `undefined`: it
  * cannot steal a route that belongs to somebody else.
  */
 export function malformedAuthorizeAttemptPattern(route: string): RegExp {
-   return new RegExp(
-      `^##?\\|?[ \\t]*(?:[([{<][ \\t]*)?(?:${nearMissWordAlternation(route)})`,
-      "iu",
-   );
+   return routeAttemptPatterns(nearMissRouteNames(route)).malformed;
 }
 
 /**
@@ -209,9 +169,9 @@ export function malformedAuthorizeAttemptPattern(route: string): RegExp {
 function authorizeNoteContent(
    text: string,
 ): { route: string; content: string } | undefined {
-   const route = canonicalAuthorizeRoute(noteRoute(text));
+   const route = canonicalAuthorizeRoute(routeOfNote(text));
    if (route === undefined) return undefined;
-   return { route, content: notePayload(text) };
+   return { route, content: payloadOfNote(text) };
 }
 
 /** The canonical route of ONE note (`access_filter` / `authorize`), or
@@ -244,6 +204,7 @@ type MakeMalloyParser = (
    },
 ) => {
    tokenStream: {
+      fill(): void;
       getTokens(): LexedToken[];
       tokenSource?: {
          vocabulary?: {
@@ -280,6 +241,7 @@ let warnedNoParser = false;
 export function setMalloyParserLoaderForTest(
    loader?: () => MakeMalloyParser | null,
 ): void {
+   assertTestSeam("setMalloyParserLoaderForTest");
    parserLoader = loader ?? loadMalloyParser;
    makeMalloyParser = undefined;
    warnedNoParser = false;
@@ -288,7 +250,7 @@ export function setMalloyParserLoaderForTest(
 }
 
 /** Malloy's lexer and parser as the translator builds them, with our listeners, so errors are counted and caller text never reaches stderr. */
-function malloyParserFactory(): MakeMalloyParser | undefined {
+export function malloyParserFactory(): MakeMalloyParser | undefined {
    if (makeMalloyParser === undefined) makeMalloyParser = parserLoader();
    return makeMalloyParser ?? undefined;
 }
@@ -308,6 +270,45 @@ let lexerMissing = false;
 /** How the guard's last refusal was reached; read it synchronously after the guard call. */
 export function lastCallerGuardRefusalKind(): CallerGuardRefusalKind {
    return lastRefusalKind;
+}
+
+/**
+ * `text` lexed and parsed by Malloy's own parser: its tokens, each token's
+ * symbolic name, and whether the lexer or parser reported an error. The one
+ * place this file reads the parser's token stream. Undefined when the parser
+ * is not loaded or its token stream is not of the expected shape.
+ */
+function lexMalloy(text: string):
+   | {
+        tokens: LexedToken[];
+        nameOf: (type: number) => string | undefined;
+        errors: number;
+     }
+   | undefined {
+   const factory = malloyParserFactory();
+   if (!factory) return undefined;
+   const counter = (): ErrorCounter => ({
+      errors: 0,
+      syntaxError() {
+         this.errors++;
+      },
+   });
+   const lexerErrors = counter();
+   const parserErrors = counter();
+   // MALLOY-GAP: Malloy exports no lexer, so this reads the parser's token stream.
+   const { tokenStream, parser } = factory(text, {
+      lexerErrorListener: lexerErrors,
+      parserErrorListener: parserErrors,
+   });
+   parser.malloyDocument();
+   const vocabulary = tokenStream.tokenSource?.vocabulary;
+   const symbolic = vocabulary?.getSymbolicName;
+   if (typeof symbolic !== "function") return undefined;
+   return {
+      tokens: tokenStream.getTokens(),
+      nameOf: (type) => symbolic.call(vocabulary, type) ?? undefined,
+      errors: lexerErrors.errors + parserErrors.errors,
+   };
 }
 
 function proseRanges(text: string): [number, number][] | undefined {
@@ -337,26 +338,8 @@ function lexProseRanges(text: string): [number, number][] | undefined {
       return undefined;
    }
    try {
-      const counter = (): ErrorCounter => ({
-         errors: 0,
-         syntaxError() {
-            this.errors++;
-         },
-      });
-      const lexerErrors = counter();
-      const parserErrors = counter();
-      const { tokenStream, parser } = factory(text, {
-         lexerErrorListener: lexerErrors,
-         parserErrorListener: parserErrors,
-      });
-      parser.malloyDocument();
-      const vocabulary = tokenStream.tokenSource?.vocabulary;
-      if (
-         lexerErrors.errors > 0 ||
-         parserErrors.errors > 0 ||
-         typeof vocabulary?.getSymbolicName !== "function"
-      )
-         return undefined;
+      const lexed = lexMalloy(text);
+      if (!lexed || lexed.errors > 0) return undefined;
       // ANTLR indexes code points; the regex runs over UTF-16 units.
       const utf16: number[] = [];
       for (let i = 0; i < text.length; ) {
@@ -373,8 +356,8 @@ function lexProseRanges(text: string): [number, number][] | undefined {
       };
       const prose: [number, number][] = [];
       let block: { prose: boolean; next: number } | undefined;
-      for (const token of tokenStream.getTokens()) {
-         const name = vocabulary.getSymbolicName(token.type);
+      for (const token of lexed.tokens) {
+         const name = lexed.nameOf(token.type);
          const range = rangeOf(token);
          if (
             name === "BLOCK_ANNOTATION_TEXT" ||
@@ -398,13 +381,13 @@ function lexProseRanges(text: string): [number, number][] | undefined {
          ) {
             if (!range) return undefined;
             block = {
-               prose: PROSE_ROUTES.has(noteRoute(text.slice(...range)) ?? ""),
+               prose: PROSE_ROUTES.has(routeOfNote(text.slice(...range)) ?? ""),
                next: token.stopIndex + 1,
             };
          } else if (name === "ANNOTATION" || name === "DOC_ANNOTATION") {
             if (!range) return undefined;
             // One token to the end of the line, routed by its prefix, which cannot itself be a hit.
-            if (PROSE_ROUTES.has(noteRoute(text.slice(...range)) ?? ""))
+            if (PROSE_ROUTES.has(routeOfNote(text.slice(...range)) ?? ""))
                prose.push([range[0] + 1, range[1]]);
          }
       }
@@ -413,6 +396,118 @@ function lexProseRanges(text: string): [number, number][] | undefined {
    } catch {
       return undefined;
    }
+}
+
+/**
+ * What the load's gate grammar check (`parseAuthorizeGrammarBody`) would say
+ * of each gate note in `text`, read from the text alone: one refusal message
+ * per note it refuses, worded as the load words it. Nothing is compiled, so
+ * it reads only what the text shows: the source a note sits on is the next
+ * `source:` it declares, and a given's type is known only when the text
+ * declares the given (otherwise the arity check is skipped, as at load).
+ * Empty when the text does not lex, or every gate it holds parses.
+ *
+ * For `/compile`, which refuses a gate note in caller text without compiling
+ * it ({@link assertNoCallerAuthorizeAnnotation}): the refusal can still say
+ * that the gate itself would not load.
+ */
+export function gateGrammarRefusalsInText(text: string): string[] {
+   const factory = malloyParserFactory();
+   if (!factory || !AUTHORIZE_ANNOTATION_ANYWHERE.test(text)) return [];
+   let tokens: LexedToken[];
+   let nameOf: (type: number) => string | undefined;
+   try {
+      const lexed = lexMalloy(text);
+      if (!lexed) return [];
+      ({ tokens, nameOf } = lexed);
+   } catch {
+      return [];
+   }
+   // ANTLR indexes code points; slices run over UTF-16 units.
+   const utf16: number[] = [];
+   for (let i = 0; i < text.length; ) {
+      utf16.push(i);
+      i += (text.codePointAt(i) as number) > 0xffff ? 2 : 1;
+   }
+   utf16.push(text.length);
+   const textOf = (from: LexedToken, to: LexedToken = from) =>
+      text.slice(utf16[from.startIndex] ?? 0, utf16[to.stopIndex + 1] ?? 0);
+   const NOTE = new Set([
+      "ANNOTATION",
+      "DOC_ANNOTATION",
+      "BLOCK_ANNOTATION_BEGIN",
+      "DOC_BLOCK_ANNOTATION_BEGIN",
+      "BLOCK_ANNOTATION_TEXT",
+      "BLOCK_ANNOTATION_END",
+   ]);
+   // The code after a note, never another note, a comment or white space.
+   const code = (i: number) => {
+      const name = nameOf(tokens[i].type) ?? "";
+      const t = textOf(tokens[i]).trim();
+      return (
+         !NOTE.has(name) && name !== "EOF" && t !== "" && !/^(\/\/|--)/.test(t)
+      );
+   };
+   // The lexer reads `source:` as one token; the name is the next code.
+   // `nameFrom[i]` is the name after the first `source:` at or past token i
+   // that has code after it, built in one backward pass so a lookup per note
+   // stays linear in the text however many notes it holds.
+   const nameFrom: (string | undefined)[] = new Array(tokens.length + 1);
+   let nextCode: string | undefined;
+   for (let j = tokens.length - 1; j >= 0; j--) {
+      nameFrom[j] = nameFrom[j + 1];
+      if (!code(j)) continue;
+      const t = textOf(tokens[j]);
+      if (/^source\s*:$/i.test(t) && nextCode !== undefined) {
+         nameFrom[j] = nextCode.replace(/^`|`$/g, "");
+      }
+      nextCode = t;
+   }
+   const sourceAfter = (i: number) => nameFrom[i + 1];
+   const givenTypes = new Map<string, string>();
+   for (const m of text.matchAll(
+      /^[ \t]*([A-Za-z_]\w*)[ \t]*::[ \t]*([A-Za-z_]\w*(?:\[\])?)/gmu,
+   )) {
+      givenTypes.set(m[1], m[2]);
+   }
+   const refusals: string[] = [];
+   for (let i = 0; i < tokens.length; i++) {
+      const name = nameOf(tokens[i].type);
+      let last = i;
+      if (
+         name === "BLOCK_ANNOTATION_BEGIN" ||
+         name === "DOC_BLOCK_ANNOTATION_BEGIN"
+      ) {
+         while (
+            last + 1 < tokens.length &&
+            nameOf(tokens[last].type) !== "BLOCK_ANNOTATION_END"
+         )
+            last++;
+      } else if (name !== "ANNOTATION" && name !== "DOC_ANNOTATION") {
+         continue;
+      }
+      let note: ParsedAuthorizeAnnotation | null;
+      try {
+         note = parseAuthorizeAnnotation(textOf(tokens[i], tokens[last]));
+      } catch {
+         note = null;
+      }
+      i = last;
+      const sourceName = note ? sourceAfter(last) : undefined;
+      if (!note || sourceName === undefined) continue;
+      try {
+         parseAuthorizeGrammarBody(
+            sourceName,
+            note.expr,
+            givenTypes,
+            note.route,
+         );
+      } catch (error) {
+         if (error instanceof AuthorizeGrammarError)
+            refusals.push(error.message);
+      }
+   }
+   return refusals;
 }
 
 /**
@@ -563,7 +658,7 @@ export function containsAuthorizeAnnotationTag(texts: string[]): boolean {
  * Keyed on Malloy's ROUTE, so it cannot refuse another app's namespace:
  *
  *  - `""` (MOTLY) — a near miss only if the payload is a bracketed route word
- *    ({@link motlyAuthorizePayloadPattern}); render tags pass through.
+ *    ({@link isRouteAttempt}); render tags pass through.
  *  - `undefined` (malformed prefix) — a near miss if the text was reaching for
  *    the route ({@link malformedAuthorizeAttemptPattern}).
  *  - any other NAME — somebody else's route (`#(authorize-v2)`,
@@ -577,28 +672,56 @@ export function collectAuthorizeNearMisses(
    texts: Iterable<string>,
    route: string,
 ): string[] {
-   const motlyPattern = motlyAuthorizePayloadPattern(route);
-   const malformedPattern = malformedAuthorizeAttemptPattern(route);
-   const nearMissNames = new Set(
-      nearMissRouteNames(route).map((name) => name.toLowerCase()),
-   );
+   const names = nearMissRouteNames(route);
    const found: string[] = [];
    for (const text of texts) {
-      const trimmed = text.trimStart();
-      const noted = noteRoute(trimmed);
-      if (noted === route) continue; // a real gate
-      const nearMiss =
-         noted === undefined
-            ? malformedPattern.test(trimmed)
-            : noted === ""
-              ? motlyPattern.test(notePayload(trimmed))
-              : nearMissNames.has(noted.toLowerCase());
-      if (!nearMiss) continue;
+      if (
+         !isRouteAttempt(text, route, names) &&
+         misspelledGateRoute(text) !== route
+      ) {
+         continue;
+      }
       // The first line only — the part that decides routing — so the gate
       // expression stays out of the load error.
-      found.push(trimmed.split(/[\r\n]/, 1)[0]);
+      found.push(text.trimStart().split(/[\r\n]/, 1)[0]);
    }
    return found;
+}
+
+/**
+ * The gate route a note misspells (`#(authorise)`, `#(acess_filter)`,
+ * `# (autorize)`), or `undefined`: its route word within two edits of a gate
+ * route, folded. The fixed spellings in {@link nearMissRouteNames} catch case,
+ * separators and spacing; this catches the typos they cannot list. A misspelled
+ * gate is refused like those, since loading it inert leaves the source open.
+ *
+ * Not a misspelling: a word that contains a gate's name (`#(authorized)`,
+ * `#(reauthorize)`, `#(access_filters)`), which reads as another app's route, and a name with a
+ * `/`, `.` or `:` (a URL or version). The near-miss scan still warns on those.
+ */
+export function misspelledGateRoute(text: string): string | undefined {
+   const trimmed = text.trimStart();
+   const noted = routeOfNote(trimmed);
+   let name: string | undefined;
+   if (noted === undefined) {
+      name = /^##?\|?[ \t]*[([{<]?[ \t]*([A-Za-z_][\w-]*)/.exec(trimmed)?.[1];
+   } else if (noted === "") {
+      name = /^[ \t]*[([{<][ \t]*([A-Za-z_][\w-]*)[ \t]*[)\]}>]/.exec(
+         payloadOfNote(trimmed),
+      )?.[1];
+   } else {
+      name = noted;
+   }
+   if (name === undefined || /[/.:]/.test(name)) return undefined;
+   if (RECOGNIZED_AUTHORIZE_SPELLINGS.includes(name)) return undefined;
+   const folded = foldRouteName(name);
+   for (const route of RECOGNIZED_AUTHORIZE_SPELLINGS) {
+      const target = foldRouteName(route);
+      if (folded.includes(target)) continue;
+      const distance = editDistance(folded, target);
+      if (distance >= 1 && distance <= 2) return route;
+   }
+   return undefined;
 }
 
 /**
@@ -624,6 +747,8 @@ export function collectAuthorizeNearMissesAllRoutes(
  * `#(rowauthorize)` author to the lock.
  */
 function guessedNearMissRoute(text: string): string {
+   const misspelled = misspelledGateRoute(text);
+   if (misspelled !== undefined) return misspelled;
    const lower = text.toLowerCase();
    let best = ACCESS_FILTER_ROUTE;
    let bestLength = 0;
@@ -643,6 +768,19 @@ function guessedNearMissRoute(text: string): string {
  *
  * Names every finding at once, so one reload fixes them all.
  */
+/**
+ * One near-miss spelling as the load refusal names it: its first line and the
+ * gate it meant, or `undefined` when `text` is not a gate near miss. For a
+ * surface that reports the refusal per note (`compile_model` at `file` scope).
+ */
+export function gateNearMissOf(text: string): string | undefined {
+   const [first] = collectAuthorizeNearMissesAllRoutes([text]);
+   return first === undefined
+      ? undefined
+      : `\`${first}\` is never enforced (meant \`#(${guessedNearMissRoute(first)})\`?): ` +
+           `the model will not load until it is spelled as the gate it means`;
+}
+
 export function assertNoAuthorizeNearMisses(found: readonly string[]): void {
    if (found.length === 0) return;
    const unique = [...new Set(found)];
@@ -749,7 +887,16 @@ export function assertNoMisplacedAuthorizeAnnotations(
  * caller with a fabricated 200. Own-wins-over-ancestor is also scoped per
  * route.
  */
-export type AuthorizeMapGroup = { route: string; exprs: string[] };
+export type AuthorizeMapGroup = {
+   route: string;
+   exprs: string[];
+   /**
+    * Read on a `->` derivation's base, not on the source itself: the gate
+    * filters that base's rows, in the base's field space, so it is validated
+    * where the base is an entry point and not against this source's output.
+    */
+   fromBase?: true;
+};
 export type AuthorizeMap = Map<string, AuthorizeMapGroup[]>;
 
 /**
@@ -770,14 +917,21 @@ const GIVEN_REF_PATTERN = /\$([A-Za-z_][A-Za-z0-9_]*)/g;
 const SINGLE_QUOTE_ESCAPE = /\\(['\\])/g;
 const DOUBLE_QUOTE_ESCAPE = /\\(["\\])/g;
 const STRING_LITERAL_PATTERN = /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/g;
+const BACKTICK_NAME_PATTERN = /`[^`]*`/g;
 
 /**
- * Given names an authorize expression references (`$NAME` tokens), deduped,
- * in first-seen order. Used by `Model.computeAuthorizeReferencedGivenNames`
- * to find which givens an entry's `exprs` reference.
+ * Given names an authorize expression references, deduped, in first-seen
+ * order: the grammar terms' givens ({@link grammarGivenNames}). Every gate a
+ * model serves passed the grammar at load, so the `$NAME` scan below runs
+ * only for text outside it; it strips string literals and backticked names
+ * first, so it does not invent a given either.
  */
 export function referencedGivenNames(expr: string): string[] {
-   const scanned = expr.replace(STRING_LITERAL_PATTERN, "''");
+   const fromGrammar = grammarGivenNames(expr);
+   if (fromGrammar) return fromGrammar;
+   const scanned = expr
+      .replace(STRING_LITERAL_PATTERN, "''")
+      .replace(BACKTICK_NAME_PATTERN, "``");
    const names: string[] = [];
    const seen = new Set<string>();
    for (const match of scanned.matchAll(GIVEN_REF_PATTERN)) {
@@ -815,6 +969,7 @@ export type RowLevelGateRejectionCause =
    // Non-fatal load warnings W1/W2 (`validateSourceLineGateGivenUsage`).
    | "source_line_gate_no_given_reference"
    | "source_line_gate_negated_membership"
+   | "source_line_gate_unchecked"
    // Fatal at load: the retired quoted-string form.
    | "legacy_string_gate"
    | "given_usage_unresolvable"
@@ -842,6 +997,7 @@ export const ROW_LEVEL_GATE_REJECTION_CAUSES =
       "entry_point_unexpressible",
       "source_line_gate_no_given_reference",
       "source_line_gate_negated_membership",
+      "source_line_gate_unchecked",
       "legacy_string_gate",
       "given_usage_unresolvable",
       "unclassifiable_condition",
@@ -885,17 +1041,6 @@ interface AuthorizeProbeCompiler {
 }
 
 /**
- * Backtick-quote a Malloy identifier for safe interpolation into a `run:`
- * query string. Escapes backslashes and backticks (in that order) so a name
- * that needs Malloy quoting (hyphen, space, reserved word, leading digit) or
- * contains an embedded backtick cannot break out of the quotes. Mirrors
- * Malloy's unexported `identifierCode`/`escapeIdentifier`.
- */
-export function quoteMalloyIdentifier(name: string): string {
-   return "`" + name.replace(/\\/g, "\\\\").replace(/`/g, "\\`") + "`";
-}
-
-/**
  * Build the ROW-LEVEL probe query text: apply a source's effective authorize
  * expressions as a source-level `where:` directly on `sourceName`, so the
  * gate's field references resolve against THAT entry point's own field space
@@ -906,9 +1051,10 @@ export function quoteMalloyIdentifier(name: string): string {
  */
 export function buildRowLevelProbe(
    graftTarget: string,
+   // malloy-text: the author's own gate expression, probed as written
    filterText: string,
 ): string {
-   return `run: ${quoteMalloyIdentifier(graftTarget)} extend { where: ${filterText} } -> { select: __authorize_probe is 1; limit: 1 }`;
+   return `run: ${quotedIdentifier(graftTarget)} extend { where: ${filterText} } -> { select: __authorize_probe is 1; limit: 1 }`;
 }
 
 /**
@@ -1052,8 +1198,10 @@ export async function validateAuthorizeProbes(
    // Each group is validated INDEPENDENTLY so a rejection names the source
    // that actually declared the term (see `AuthorizeMap`).
    for (const [sourceName, groups] of options.authorizeMap ?? []) {
-      for (const { route, exprs } of groups) {
-         if (exprs.length === 0) continue;
+      for (const { route, exprs, fromBase } of groups) {
+         // A derivation's base gate filters the base's rows; it is lifted
+         // there, and the base's own entry is validated on its own.
+         if (exprs.length === 0 || fromBase) continue;
          let condition: CompiledGateCondition;
          try {
             condition = await liftRowLevelCondition(

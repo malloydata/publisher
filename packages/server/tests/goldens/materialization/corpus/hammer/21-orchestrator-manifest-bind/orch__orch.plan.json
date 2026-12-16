@@ -1,0 +1,116 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/orch/orch.malloy": []
+        },
+        "order": [
+          "daily@<hammer>/orch/orch.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "daily@<hammer>/orch/orch.malloy": "materialize"
+    },
+    "materializePlans": {
+      "daily@<hammer>/orch/orch.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "orch_daily"
+        },
+        "sourceID": "daily@<hammer>/orch/orch.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "daily@<hammer>/orch/orch.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "daily@<hammer>/orch/orch.malloy": "orch.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/orch/orch.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "daily@<hammer>/orch/orch.malloy": {
+        "annotationFields": {
+          "name": "orch_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "orch.malloy",
+        "name": "daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.orch_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "17a629ec5ccb534877e0182a75e58dd0faf9746e158cecbdd41df78a977f8fa0",
+        "sourceID": "daily@<hammer>/orch/orch.malloy",
+        "sql": "sha256:323f6a4a4ee8b5f2"
+      }
+    }
+  }
+}

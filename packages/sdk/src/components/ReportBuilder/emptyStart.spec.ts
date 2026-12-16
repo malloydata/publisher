@@ -119,7 +119,7 @@ source: a is one extend {
          ];
       });
       expect(out).toContain(
-         '# label="Category" control=select suggest { source=a dimension="products.category" }',
+         '# label="Category" control="select" suggest { source="a" dimension="products.category" }',
       );
       const back = await openDocument(out);
       const suggest = back.localGivens?.[0].suggest;

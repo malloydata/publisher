@@ -1,6 +1,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { PackageLoadTimeoutError } from "../../errors";
+import {
+   outsideAnyLoad,
+   waitUnlessAborted,
+   withPackageLoadDeadline,
+} from "../package_load_deadline";
+
 /**
  * A load that finished after its version was evicted. Its result was
  * released rather than cached; the caller resolves the version again, which
@@ -15,6 +22,21 @@ export class VersionEvictedDuringLoadError extends Error {
    }
 }
 
+/**
+ * Why a version this cache does not hold is not loaded, when something other
+ * than "never asked for" explains it: its last load failed, or it was taken
+ * out of the cache under memory pressure, or because a rebind of its binding
+ * failed. Held until the version next loads (or is put), so `/status` can
+ * tell a version that will load on demand from one that cannot.
+ */
+export type NotLoadedCause =
+   | { kind: "load_failed"; error: unknown }
+   | { kind: "memory_unloaded" }
+   | { kind: "bind_failed"; error: unknown };
+
+/** An unload's cause, for {@link VersionCache.evict} and {@link VersionCache.detach}. */
+export type UnloadCause = Exclude<NotLoadedCause, { kind: "load_failed" }>;
+
 export interface VersionCacheHooks<T> {
    /** Load one version. Runs at most once at a time per version. */
    load(packageName: string, versionId: string): Promise<T>;
@@ -25,6 +47,21 @@ export interface VersionCacheHooks<T> {
     * a load whose result was released instead.
     */
    loaded?(packageName: string, versionId: string, value: T): void;
+   /**
+    * What a load the deadline refused after it produced `value` wrote that
+    * stays (its captured contract, stored), in the words of the timeout's
+    * message; undefined when it wrote nothing that stays.
+    */
+   retainedOnRefusal?(
+      packageName: string,
+      versionId: string,
+      value: T,
+   ): string | undefined;
+   /**
+    * Whether a failed load says something about the version, so it is kept
+    * as its {@link NotLoadedCause}. Every failure is, when absent.
+    */
+   isVersionFault?(error: unknown): boolean;
 }
 
 /**
@@ -43,8 +80,15 @@ export class VersionCache<T> {
    private readonly loading = new Map<string, Promise<T>>();
    /** Bumped by every evict, so a load in flight can tell it was overtaken. */
    private readonly generations = new Map<string, number>();
+   /** When each loaded version was last served from the cache ({@link get}), or cached. */
+   private readonly lastUsed = new Map<string, number>();
+   /** Why each version not held here is not, when it is known (see NotLoadedCause). */
+   private readonly notLoaded = new Map<string, NotLoadedCause>();
 
-   constructor(private readonly hooks: VersionCacheHooks<T>) {}
+   constructor(
+      private readonly hooks: VersionCacheHooks<T>,
+      private readonly now: () => number = Date.now,
+   ) {}
 
    /** The loaded version, without loading it. */
    peek(packageName: string, versionId: string): T | undefined {
@@ -55,27 +99,89 @@ export class VersionCache<T> {
       return this.loaded.has(key(packageName, versionId));
    }
 
-   /** The loaded version, loading it first if it is not. */
+   /**
+    * The loaded version, loading it first if it is not. A load is shared by
+    * every caller that asks while it runs, so it runs outside any caller's
+    * package load (package_load_deadline.ts), under a deadline of its own:
+    * a caller cancelled (its deadline, its client gone) stops waiting for
+    * it, and never stops it for the others.
+    */
    async get(packageName: string, versionId: string): Promise<T> {
       const k = key(packageName, versionId);
       const ready = this.loaded.get(k);
-      if (ready !== undefined) return ready;
+      if (ready !== undefined) {
+         this.lastUsed.set(k, this.now());
+         return ready;
+      }
       const inFlight = this.loading.get(k);
-      if (inFlight) return inFlight;
+      if (inFlight) return this.waitFor(inFlight);
 
       const generation = this.generations.get(k) ?? 0;
       const entry: { load?: Promise<T> } = {};
-      entry.load = (async () => {
+      entry.load = outsideAnyLoad(async () => {
          // Yield first, so the entry is registered below before anything in
          // here can settle, even a load that throws synchronously.
          await Promise.resolve();
          try {
-            const value = await this.hooks.load(packageName, versionId);
+            // Its own deadline, from its start, so what precedes the compile
+            // (restoring missing files, waiting for the files lock) is
+            // bounded and cancelled too, never a caller's deadline.
+            // A version the hook returned, though the deadline then refused
+            // the load (it passed during the binds after the compile), is
+            // released: nothing caches or serves it.
+            let produced: { value: T } | undefined;
+            const value = await withPackageLoadDeadline(
+               packageName,
+               async () => {
+                  const loaded = await this.hooks.load(packageName, versionId);
+                  produced = { value: loaded };
+                  return loaded;
+               },
+               { startedAt: performance.now() },
+            ).catch((caught: unknown) => {
+               let error = caught;
+               if (produced) {
+                  // A write the load made before the deadline refused it is
+                  // not undone by the release, so the timeout says it stays.
+                  const retained =
+                     error instanceof PackageLoadTimeoutError &&
+                     error.retained === undefined &&
+                     error.rolledBack === undefined
+                        ? this.hooks.retainedOnRefusal?.(
+                             packageName,
+                             versionId,
+                             produced.value,
+                          )
+                        : undefined;
+                  this.hooks.release(packageName, versionId, produced.value);
+                  if (retained !== undefined) {
+                     const timeout = error as PackageLoadTimeoutError;
+                     error = new PackageLoadTimeoutError(
+                        timeout.packageName,
+                        timeout.phase,
+                        timeout.setting,
+                        timeout.limitMs,
+                        retained,
+                     );
+                  }
+               }
+               // Only a load still current speaks for the version: an evict
+               // overtook any other, and says why itself.
+               if (
+                  (this.generations.get(k) ?? 0) === generation &&
+                  (this.hooks.isVersionFault?.(error) ?? true)
+               ) {
+                  this.notLoaded.set(k, { kind: "load_failed", error });
+               }
+               throw error;
+            });
             if ((this.generations.get(k) ?? 0) !== generation) {
                this.hooks.release(packageName, versionId, value);
                throw new VersionEvictedDuringLoadError(packageName, versionId);
             }
             this.loaded.set(k, value);
+            this.notLoaded.delete(k);
+            this.lastUsed.set(k, this.now());
             this.hooks.loaded?.(packageName, versionId, value);
             return value;
          } finally {
@@ -83,9 +189,19 @@ export class VersionCache<T> {
             // take the slot.
             if (this.loading.get(k) === entry.load) this.loading.delete(k);
          }
-      })();
+      });
       this.loading.set(k, entry.load);
-      return entry.load;
+      // Settled here whatever the waiters do, so a waiter that stops waiting
+      // leaves no unhandled rejection behind.
+      entry.load.catch(() => undefined);
+      return this.waitFor(entry.load);
+   }
+
+   /** `load`, unless the caller's package load is cancelled first. */
+   private waitFor(load: Promise<T>): Promise<T> {
+      return waitUnlessAborted("waiting for the version to load", load, () => {
+         // Another caller's: the load keeps its result.
+      });
    }
 
    /**
@@ -99,13 +215,17 @@ export class VersionCache<T> {
          return;
       }
       this.loaded.set(k, value);
+      this.notLoaded.delete(k);
+      this.lastUsed.set(k, this.now());
    }
 
    /**
     * Take a version out of the cache and release it. A load in flight for it
-    * releases its result instead of caching it.
+    * releases its result instead of caching it. `cause`, when the version
+    * leaves for a reason `/status` reports (memory pressure, a failed
+    * rebind), is kept as why it is not loaded.
     */
-   evict(packageName: string, versionId: string): void {
+   evict(packageName: string, versionId: string, cause?: UnloadCause): void {
       const k = key(packageName, versionId);
       this.generations.set(k, (this.generations.get(k) ?? 0) + 1);
       // A read after the evict starts a fresh load rather than joining the
@@ -113,7 +233,9 @@ export class VersionCache<T> {
       this.loading.delete(k);
       const value = this.loaded.get(k);
       if (value === undefined) return;
+      if (cause !== undefined) this.notLoaded.set(k, cause);
       this.loaded.delete(k);
+      this.lastUsed.delete(k);
       this.hooks.release(packageName, versionId, value);
    }
 
@@ -123,13 +245,51 @@ export class VersionCache<T> {
     * goes on using it. The caller releases what this returns. A load in
     * flight for it is overtaken, as by an evict.
     */
-   detach(packageName: string, versionId: string): T | undefined {
+   detach(
+      packageName: string,
+      versionId: string,
+      cause?: UnloadCause,
+   ): T | undefined {
       const k = key(packageName, versionId);
       this.generations.set(k, (this.generations.get(k) ?? 0) + 1);
       this.loading.delete(k);
       const value = this.loaded.get(k);
+      if (value !== undefined && cause !== undefined) {
+         this.notLoaded.set(k, cause);
+      }
       this.loaded.delete(k);
+      this.lastUsed.delete(k);
       return value;
+   }
+
+   /** The version's generation: bumped by every evict, detach and replace. */
+   generationOf(packageName: string, versionId: string): number {
+      return this.generations.get(key(packageName, versionId)) ?? 0;
+   }
+
+   /**
+    * Serve `value`, loaded off the cache, in place of the copy cached now,
+    * unless an evict, a detach or another replace overtook `generation`
+    * (read before `value` began loading): then nothing changes and this
+    * answers undefined, and the caller releases `value`. Otherwise answers
+    * the copy it replaced, which the caller releases. A load in flight is
+    * overtaken, as by an evict.
+    */
+   replaceIfGeneration(
+      packageName: string,
+      versionId: string,
+      value: T,
+      generation: number,
+   ): { previous: T | undefined } | undefined {
+      const k = key(packageName, versionId);
+      if ((this.generations.get(k) ?? 0) !== generation) return undefined;
+      this.generations.set(k, generation + 1);
+      this.loading.delete(k);
+      const previous = this.loaded.get(k);
+      this.loaded.set(k, value);
+      this.notLoaded.delete(k);
+      this.lastUsed.set(k, this.now());
+      return { previous };
    }
 
    /** Evict every version of every package, loaded or loading. */
@@ -141,9 +301,53 @@ export class VersionCache<T> {
       }
    }
 
+   /**
+    * Why a version this cache does not hold is not loaded, when known;
+    * undefined while it is loaded, or when nothing explains it (never
+    * asked for since the server started).
+    */
+   notLoadedCause(
+      packageName: string,
+      versionId: string,
+   ): NotLoadedCause | undefined {
+      const k = key(packageName, versionId);
+      return this.loaded.has(k) ? undefined : this.notLoaded.get(k);
+   }
+
+   /** Forget why a version is not loaded: it was deleted. */
+   forgetNotLoaded(packageName: string, versionId: string): void {
+      this.notLoaded.delete(key(packageName, versionId));
+   }
+
+   /**
+    * Put back why a version not held is not loaded, as read before a change
+    * that was rolled back (undefined: nothing explains it). A version held
+    * now keeps none. An unload since (memory pressure, a failed rebind) is
+    * kept: it happened beside the change, and says why itself.
+    */
+   restoreNotLoaded(
+      packageName: string,
+      versionId: string,
+      cause: NotLoadedCause | undefined,
+   ): void {
+      const k = key(packageName, versionId);
+      const now = this.notLoaded.get(k);
+      if (!this.loaded.has(k) && now !== undefined && now !== cause) {
+         if (now.kind !== "load_failed") return;
+      }
+      if (this.loaded.has(k) || cause === undefined) {
+         this.notLoaded.delete(k);
+      } else {
+         this.notLoaded.set(k, cause);
+      }
+   }
+
    /** Evict every version of a package, loaded or loading. */
    evictPackage(packageName: string): void {
       const prefix = `${packageName}@`;
+      for (const k of [...this.notLoaded.keys()]) {
+         if (k.startsWith(prefix)) this.notLoaded.delete(k);
+      }
       const keys = new Set([...this.loaded.keys(), ...this.loading.keys()]);
       for (const k of keys) {
          if (k.startsWith(prefix))
@@ -157,6 +361,26 @@ export class VersionCache<T> {
       return [...this.loaded.keys()]
          .filter((k) => k.startsWith(prefix))
          .map((k) => k.slice(prefix.length));
+   }
+
+   /**
+    * The versions loaded now with when each was last served from the cache
+    * (or cached), least recently used first.
+    */
+   leastRecentlyUsed(): {
+      packageName: string;
+      versionId: string;
+      loaded: T;
+      lastUsedAt: number;
+   }[] {
+      return this.entries()
+         .map(([packageName, versionId, loaded]) => ({
+            packageName,
+            versionId,
+            loaded,
+            lastUsedAt: this.lastUsed.get(key(packageName, versionId)) ?? 0,
+         }))
+         .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
    }
 
    /** The versions loaded now, as `[packageName, versionId, loaded]`. */

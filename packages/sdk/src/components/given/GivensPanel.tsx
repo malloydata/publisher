@@ -48,7 +48,7 @@ export interface GivensPanelProps {
    /** Server search for a cut-off list, per given, from `useSuggestOptions.search`. */
    optionSearch?: ReadonlyMap<string, OptionSearch>;
    /**
-    * Set to render an Apply button, for `autorun=false`. Absent means controls
+    * Set to render an Apply button, for `autorun=@false`. Absent means controls
     * take effect as they change, which is the default everywhere.
     */
    apply?: {

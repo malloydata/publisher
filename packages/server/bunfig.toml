@@ -1,9 +1,15 @@
 # Copyright (c) Credible Data Inc.
 # SPDX-License-Identifier: MIT
 
-# Read only when a run asks for coverage (`bun run test:coverage`); a plain
-# `bun test` collects none. Reported, not enforced: there is no threshold.
 [test]
+# Each DuckDB instance a test opens gets a capped thread pool
+# (duckdb_test_threads.ts says why).
+preload = [
+   "./src/test_helpers/duckdb_test_threads.ts",
+]
+# The coverage settings are read only when a run asks for coverage (`bun run
+# test:coverage`); a plain `bun test` collects none. Reported, not enforced:
+# there is no threshold.
 coverageReporter = ["text", "lcov"]
 coverageDir = "coverage"
 coverageSkipTestFiles = true

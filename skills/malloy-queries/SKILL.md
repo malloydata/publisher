@@ -110,6 +110,51 @@ run: candidate -> { aggregate: hiring_manager.employee_count }
 
 Use the field paths defined in the model **verbatim**. If the model defines `hiring_manager.employee_count`, do not strip the `hiring_manager.` prefix; that prefix is the join namespace, not a separate source to navigate to.
 
+### Record and array columns
+
+A dotted name is not always a join. A record column (a BigQuery RECORD, a DuckDB STRUCT) is read the same way: `group_by: delivery.city`. A field whose first part is in the source's join list is reached through a join. A field whose parent is a field of type `record` or `array` is part of the row.
+
+- **A record member** (`delivery.city`) behaves like any other column: one value per row.
+- **A member of an array of records** (`lines.sku`) and **the values of an array of plain values** (`tags.each`) have `relationship: "many"`: one value per element. An array of plain values is read with `.each` and nothing after it.
+
+Counting an array has two forms, and they answer different questions:
+
+| Write | Answers |
+|---|---|
+| `count(tags.each)`, `count(lines.sku)` | How many **distinct** values |
+| `tags.count()`, `lines.count()` | How many **elements**, across all rows |
+
+`tags.each.count()` and `lines.sku.count()` fail with `is not a source or join`, like any method `count` on a field.
+
+Grouping by a `many` field gives one group per distinct element value, and a row lands in every group its array holds: orders tagged `['r','r','b']` and `['r']` give `r` a `count()` of 2, not 3. A measure in each group is still correct (`revenue` for the tag `red` counts each order once), but the groups add up to more than the total, because an order with two tags is in two groups. Also:
+
+- Alias it: `group_by: tag is tags.each`. Unaliased, the column is named `each`.
+- A row whose array is empty lands in a `null` group.
+- Two arrays in one query pair every element of one with every element of the other.
+
+A path into an array (`hits.type`, `hits.count()`) unnests it: the query sees one row per element, as through a `join_many`. Measures stay correct (`count()` still counts each session once), but a filter acts on elements, not on the parent rows:
+
+| Write | Sessions kept | Their hits |
+|---|---|---|
+| `where: hits.action = '6'` (a purchase hit) | those with a matching hit | **only the matching hits**, so `hits.count()` counts those |
+| `aggregate: buyers is count() { where: hits.action = '6' }` | all (the filter is on the measure) | all |
+
+To count sessions where something happened, put the condition on the measure. Use `where:` on an array path only when the question is about the matching elements.
+
+A fact about each parent row (pages per session) used as a dimension takes two stages: one row per parent, then group those rows.
+
+```malloy
+run: ga_sessions -> {
+  group_by: session_id
+  aggregate: page_views is hits.count() { where: hits.type = 'PAGE' }
+} -> {
+  group_by: page_views
+  aggregate: session_count is count()
+}
+```
+
+Group the first stage by a unique key of the parent. A key that is not unique merges parents and returns wrong counts with no error. Check it first: `run: ga_sessions -> { aggregate: n is count(), keys is count(session_id) }` must return `n` = `keys`. A smaller `keys` means a repeated or null key, since `count(key)` counts distinct non-null values.
+
 ## Dates and Time
 
 ### Comparisons need `@` literals
@@ -156,7 +201,7 @@ where: order_date ? @2025-06-01 for 3 months -- same range, duration form
 where: order_date ? now - 1 year for 1 year  -- the last full year
 ```
 
-`~` is for strings, not dates: `where: order_date ~ @2025` does not compile (Malloy reports `mysterious error in range computation`). Use `?`, or `=` for a whole year, month or day.
+`~` is for strings; test dates with `?`, or `=` for a whole year, month or day. Malloy 0.0.439 and later also read `where: order_date ~ @2025` as a range test, but older releases refuse it (`mysterious error in range computation`), so `?` is the form that works everywhere.
 
 Bounded `>=`/`<` with two literals also works and is sometimes clearer:
 

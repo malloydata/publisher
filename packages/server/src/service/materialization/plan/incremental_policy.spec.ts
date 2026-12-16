@@ -22,12 +22,16 @@ import * as path from "path";
 
 import { BadRequestError, internalErrorToHttpError } from "../../../errors";
 import { Environment } from "../../environment";
-import type { IncrementalDeclaration } from "./incremental_declaration";
+import type { IncrementalDeclaration } from "../domain/incremental";
 import {
+   INCREMENTAL_NO_MERGE_KEY_CODE,
+   INCREMENTAL_SHARED_ADDRESS_CODE,
    incrementalPolicyAdvisories,
    incrementalPolicyRejections,
+   incrementalUnbuildableReason,
    type IncrementalPolicySource,
 } from "./incremental_policy";
+import { MAX_LOOKBACK_SECONDS } from "../domain/watermark";
 import type { Package } from "../../package";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { parsePackageName } from "../../identity";
@@ -77,9 +81,28 @@ function rejections(overrides: Partial<IncrementalPolicySource>): string[] {
    return incrementalPolicyRejections([source(overrides)]);
 }
 
+/** Why the source is refused alone (rules 6, 7 and 12), or undefined. */
+function unbuildable(
+   overrides: Partial<IncrementalPolicySource>,
+): string | undefined {
+   return incrementalUnbuildableReason(source(overrides));
+}
+
 describe("incrementalPolicyRejections", () => {
    it("is silent for a source that declares nothing", () => {
       expect(rejections({})).toEqual([]);
+   });
+
+   it("names a #(materialize) source's declaration by its own route", () => {
+      const invalid = declaration({ incremental: true });
+      const [persist] = rejections({ declaration: invalid });
+      const [materialize] = rejections({
+         declaration: invalid,
+         invalidCode: "materialize-invalid",
+      });
+      expect(persist).toContain('#@ persist source "daily_revenue"');
+      expect(materialize).toContain('#(materialize) source "daily_revenue"');
+      expect(materialize).not.toContain("#@ persist");
    });
 
    it("is silent for a coherent keyless incremental declaration", () => {
@@ -227,7 +250,7 @@ describe("incrementalPolicyRejections", () => {
       });
       const array = messages.find((m) => m.includes("tag ARRAY"))!;
       expect(array).toContain('watermark="order_date"');
-      expect(array).toContain("scalar fields");
+      expect(array).toContain('merge_key=["order_id","region"]');
       // Rule 2 must NOT fire: the key IS declared, just unusably.
       expect(messages.some((m) => m.includes("no watermark="))).toBe(false);
    });
@@ -260,7 +283,7 @@ describe("incrementalPolicyRejections", () => {
          }),
       });
       expect(messages).toHaveLength(1);
-      expect(messages[0]).toContain('merge_key="order_id,,region"');
+      expect(messages[0]).toContain('merge_key=["order_id","","region"]');
       expect(messages[0]).toContain("narrow row identity");
    });
 
@@ -294,30 +317,30 @@ describe("incrementalPolicyRejections", () => {
       watermarkOrderable: true,
    });
 
-   it("rule 6: rejects an unsupported dialect and lists the supported ones", () => {
-      const messages = rejections({ dialect: "duckdb", declaration: COHERENT });
-      expect(messages).toHaveLength(1);
-      expect(messages[0]).toContain('dialect "duckdb"');
-      expect(messages[0]).toContain(
-         "postgres, snowflake, standardsql (BigQuery)",
+   it("rule 6: an unsupported dialect is valid but unbuildable: refused alone, listing the supported ones", () => {
+      expect(rejections({ dialect: "trino", declaration: COHERENT })).toEqual(
+         [],
       );
-      expect(messages[0]).toContain('refresh="full"');
+      const reason = unbuildable({ dialect: "trino", declaration: COHERENT });
+      expect(reason).toContain('dialect "trino"');
+      expect(reason).toContain(
+         "duckdb, postgres, snowflake, standardsql (BigQuery)",
+      );
+      expect(reason).toContain('refresh="full"');
    });
 
-   it("rule 6: an unknown dialect is refused, not assumed capable", () => {
-      const [message] = rejections({
-         dialect: undefined,
-         declaration: COHERENT,
-      });
-      expect(message).toContain("unknown");
+   it("rule 6: an unknown dialect is refused alone, not assumed capable", () => {
+      expect(
+         unbuildable({ dialect: undefined, declaration: COHERENT }),
+      ).toContain("unknown");
    });
 
    it("rule 6 subsumes rule 7 today: an unsupported dialect reports once", () => {
       // Rule 7 stays a distinct rule so the two allowlists can widen
       // independently, but a dialect that fails rule 6 must not produce two
-      // messages about the same thing.
-      const messages = rejections({
-         dialect: "duckdb",
+      // reasons about the same thing.
+      const reason = unbuildable({
+         dialect: "trino",
          declaration: declaration({
             ...COHERENT,
             declaredMergeKey: true,
@@ -326,8 +349,22 @@ describe("incrementalPolicyRejections", () => {
             ],
          }),
       });
-      expect(messages).toHaveLength(1);
-      expect(messages[0]).toContain("applies it transactionally");
+      expect(reason).toContain("applies it transactionally");
+      expect(reason).not.toContain("MERGE");
+   });
+
+   it("an invalid declaration fails the load even on a dialect that cannot build it", () => {
+      const invalid = {
+         ...COHERENT,
+         declaredWatermark: false,
+         watermark: undefined,
+      };
+      const overrides = {
+         dialect: "trino",
+         declaration: declaration(invalid),
+      };
+      expect(rejections(overrides).join(" ")).toContain("no watermark=");
+      expect(unbuildable(overrides)).toBeUndefined();
    });
 
    it("every dialect on the allowlist accepts a coherent declaration", () => {
@@ -337,16 +374,6 @@ describe("incrementalPolicyRejections", () => {
       for (const dialect of ["postgres", "snowflake", "standardsql"]) {
          expect(rejections({ dialect, declaration: COHERENT })).toEqual([]);
       }
-   });
-
-   it("accepts incremental into a storage= destination", () => {
-      // A stored table's rows are computed by the source warehouse and its DML is
-      // issued in the destination engine, so the source dialect (checked by rule
-      // 6) is the only dialect an author can get wrong here: a destination can
-      // only be a DuckDB-family one, whose transactional apply is proven.
-      expect(
-         rejections({ declaration: COHERENT, storageDestination: "lake" }),
-      ).toEqual([]);
    });
 
    // ── Rules 8 to 11: what the names resolved to ─────────────────────────
@@ -435,25 +462,139 @@ describe("incrementalPolicyRejections", () => {
 
    // ── Rule 12: window fields ────────────────────────────────────────────
 
-   it("rule 12: any calculate: field is refused, with the eventual criterion", () => {
-      const messages = rejections({
+   it("rule 12: any calculate: field refuses the source alone, with the eventual criterion", () => {
+      const overrides = {
          declaration: declaration({ ...COHERENT, calculateFields: ["prev"] }),
-      });
-      expect(messages).toHaveLength(1);
-      expect(messages[0]).toContain('"prev"');
-      expect(messages[0]).toContain("calculate:");
+      };
+      expect(rejections(overrides)).toEqual([]);
+      const reason = unbuildable(overrides);
+      expect(reason).toContain('"prev"');
+      expect(reason).toContain("calculate:");
       // The criterion that will narrow this rule later, so the message does not
       // read as a permanent prohibition.
-      expect(messages[0]).toContain("BACKWARD");
+      expect(reason).toContain("BACKWARD");
       // …and the explicit carve-out, so nobody reads it as "no non-additive
       // aggregates".
-      expect(messages[0]).toContain("count_distinct");
+      expect(reason).toContain("count_distinct");
    });
 
    it("rule 12: does not fire on a source with no window fields", () => {
       expect(rejections({ declaration: declaration({ ...COHERENT }) })).toEqual(
          [],
       );
+      expect(
+         unbuildable({ declaration: declaration({ ...COHERENT }) }),
+      ).toBeUndefined();
+   });
+
+   // ── Rule 13: lookback= ─────────────────────────────────────────────────
+
+   /** A coherent merge declaration on a timestamp watermark, plus `extra`. */
+   function withLookback(
+      extra: Partial<IncrementalDeclaration>,
+   ): IncrementalDeclaration {
+      return declaration({
+         refresh: "incremental",
+         incremental: true,
+         declaredWatermark: true,
+         declaredMergeKey: true,
+         watermark: {
+            name: "loaded_at",
+            kind: "dimension",
+            malloyType: "timestamp",
+         },
+         watermarkOrderable: true,
+         mergeKeys: [
+            { name: "order_id", kind: "dimension", malloyType: "string" },
+         ],
+         strategy: "merge",
+         declaredLookback: true,
+         lookback: { text: "2d", seconds: 172_800 },
+         ...extra,
+      });
+   }
+
+   it("rule 13: accepts lookback= with a time watermark and a merge key", () => {
+      expect(rejections({ declaration: withLookback({}) })).toEqual([]);
+      expect(
+         rejections({
+            declaration: withLookback({ watermark: DATE_WATERMARK }),
+         }),
+      ).toEqual([]);
+   });
+
+   it("rule 13: a lookback= that is not a duration names the units", () => {
+      const messages = rejections({
+         declaration: withLookback({ lookback: { text: "2 months" } }),
+      });
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain('lookback="2 months"');
+      expect(messages[0]).toContain("s, m, h, d or w");
+   });
+
+   it("rule 13: a lookback= longer than 365 days fails, not a silent rebuild", () => {
+      expect(
+         rejections({
+            declaration: withLookback({
+               lookback: { text: "365 days", seconds: MAX_LOOKBACK_SECONDS },
+            }),
+         }),
+      ).toEqual([]);
+      const messages = rejections({
+         declaration: withLookback({
+            lookback: { text: "53 weeks", seconds: 53 * 604_800 },
+         }),
+      });
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain("365 days");
+   });
+
+   it("rule 13: lookback= needs merge_key=", () => {
+      const messages = rejections({
+         declaration: withLookback({
+            declaredMergeKey: false,
+            mergeKeys: [],
+            strategy: "range_replace",
+         }),
+      });
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain("lookback= without merge_key=");
+   });
+
+   it("rule 13: lookback= needs a date or timestamp watermark", () => {
+      const messages = rejections({
+         declaration: withLookback({
+            watermark: {
+               name: "batch",
+               kind: "dimension",
+               malloyType: "number",
+            },
+         }),
+      });
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain("of type number");
+   });
+
+   it("rule 1: lookback= on a source that is not incremental", () => {
+      const messages = rejections({
+         declaration: declaration({
+            declaredLookback: true,
+            lookback: { text: "2d", seconds: 172_800 },
+         }),
+      });
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain("declares lookback= but is not");
+   });
+
+   it("rule 5: an empty lookback= asks for a duration", () => {
+      const messages = rejections({
+         declaration: withLookback({
+            lookback: undefined,
+            malformed: [{ key: "lookback", problem: "empty" }],
+         }),
+      });
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain('lookback="2d"');
    });
 
    // ── Multiple sources ──────────────────────────────────────────────────
@@ -483,20 +624,18 @@ describe("incrementalPolicyRejections", () => {
 });
 
 describe("incrementalPolicyAdvisories", () => {
-   it("warns about an unrecognized key, naming the merge_key= failure mode", () => {
-      const warnings = incrementalPolicyAdvisories([
-         source({
-            declaration: declaration({ unknownKeys: ["mergekey"] }),
-         }),
-      ]);
-      expect(warnings).toHaveLength(1);
-      expect(warnings[0].subject).toBe("daily_revenue");
-      expect(warnings[0].model).toBe("revenue.malloy");
-      expect(warnings[0].message).toContain('"mergekey"');
-      expect(warnings[0].message).toContain("merge_key=");
+   it("leaves an unrecognized key to the annotation reader, so it is not reported twice", () => {
+      // `persist-unknown-key` covers every persist source, incremental or not.
+      expect(
+         incrementalPolicyAdvisories([
+            source({
+               declaration: declaration({ unknownKeys: ["mergekey"] }),
+            }),
+         ]),
+      ).toEqual([]);
    });
 
-   it("states the keyless delta's cost for the engine the table lives in", () => {
+   it("states the keyless delta's cost in the warehouse the table lives in", () => {
       const keyless = {
          refresh: "incremental",
          incremental: true,
@@ -504,21 +643,11 @@ describe("incrementalPolicyAdvisories", () => {
          watermark: DATE_WATERMARK,
          watermarkOrderable: true,
       };
-      const [stored] = incrementalPolicyAdvisories([
-         source({
-            declaration: declaration(keyless),
-            storageDestination: "lake",
-         }),
-      ]);
-      // A stored table has no partitioning knob to point the author at, so the
-      // advisory names what the DELETE actually does there instead.
-      expect(stored.message).toContain("stored file");
-      expect(stored.message).not.toContain("partitioned or clustered");
-
-      const [colocated] = incrementalPolicyAdvisories([
+      const [database] = incrementalPolicyAdvisories([
          source({ declaration: declaration(keyless) }),
       ]);
-      expect(colocated.message).toContain("partitioned or clustered");
+      expect(database.message).toContain("partitioned or clustered");
+      expect(database.message).not.toContain("stored file");
    });
 
    it("warns about a keyless delta with both consequences", () => {
@@ -534,6 +663,10 @@ describe("incrementalPolicyAdvisories", () => {
          }),
       ]);
       expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatchObject({
+         code: INCREMENTAL_NO_MERGE_KEY_CODE,
+         severity: "warn",
+      });
       // (a) a restated row with an advanced watermark appears twice…
       expect(warnings[0].message).toContain("appears twice");
       // (b) …and an unpartitioned target may re-read the whole table.
@@ -566,8 +699,8 @@ describe("incrementalPolicyAdvisories", () => {
 
    it("keeps every advisory OUT of the rejections, which is what fails a load", () => {
       // The regression risk in making rejections fatal: an advisory that leaked
-      // into the rejection list would stop a legal package from serving. Both
-      // advisories are on declarations the gate must find coherent.
+      // into the rejection list would stop a legal package from serving. The
+      // advisory is on a declaration the gate must find coherent.
       const keylessDelta = {
          declaration: declaration({
             refresh: "incremental",
@@ -577,10 +710,7 @@ describe("incrementalPolicyAdvisories", () => {
             watermarkOrderable: true,
          }),
       };
-      const unknownKey = {
-         declaration: declaration({ unknownKeys: ["mergekey"] }),
-      };
-      for (const overrides of [keylessDelta, unknownKey]) {
+      for (const overrides of [keylessDelta]) {
          expect(
             incrementalPolicyAdvisories([source(overrides)]).length,
          ).toBeGreaterThan(0);
@@ -628,8 +758,12 @@ describe("incrementalPolicyAdvisories", () => {
       /** Only the shared-address advisory, which is all these tests assert on. */
       function collisionMessages(sources: IncrementalPolicySource[]) {
          return incrementalPolicyAdvisories(sources)
-            .filter((w) => (w.message ?? "").includes("content address"))
-            .map((w) => ({ subject: w.subject, message: w.message ?? "" }));
+            .filter((w) => w.code === INCREMENTAL_SHARED_ADDRESS_CODE)
+            .map((w) => ({
+               subject: w.subject,
+               message: w.message ?? "",
+               code: w.code,
+            }));
       }
 
       it("warns BOTH sources when their declarations disagree", () => {
@@ -652,6 +786,7 @@ describe("incrementalPolicyAdvisories", () => {
          expect(warnings[1].subject).toBe("daily_b");
          expect(warnings[1].message).toContain('"daily_a"');
          for (const w of warnings) {
+            expect(w.code).toBe(INCREMENTAL_SHARED_ADDRESS_CODE);
             expect(w.message).toContain("DISAGREE");
             expect(w.message).toContain("rebuilds in full");
          }
@@ -663,7 +798,7 @@ describe("incrementalPolicyAdvisories", () => {
          const warnings = collisionMessages(pair());
          expect(warnings).toHaveLength(2);
          for (const w of warnings) {
-            expect(w.message).toContain("Only one is materialized");
+            expect(w.message).toContain("Only one table is materialized");
             expect(w.message).not.toContain("DISAGREE");
          }
       });
@@ -786,8 +921,7 @@ source: raw is duckdb.sql("""
       "is inert for a plain persist source, and the package still loads",
       async () => {
          const pkg = await loadPackage(`${RAW}#@ persist name="t"\n${ROLLUP}`);
-         expect(pkg.incrementalPolicyWarnings()).toEqual([]);
-         expect(pkg.formatInvalidIncrementalPolicy()).toBe("");
+         expect(pkg.formatLoadGateText()).toBe("");
       },
       { timeout: 30000 },
    );
@@ -838,15 +972,20 @@ source: raw is duckdb.sql("""
    );
 
    it(
-      "resolves a watermark against the compiled output schema and refuses DuckDB",
+      "plans a coherent declaration on DuckDB, as on any warehouse that derives a bounded range",
       async () => {
-         const messages = await loadRejection(
+         const pkg = await loadPackage(
             `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date"\n${ROLLUP}`,
          );
-         // The declaration itself is coherent; only the dialect stands in the
-         // way — which on this dialect means the package cannot be served at all.
-         expect(messages).toHaveLength(1);
-         expect(messages[0]).toContain('dialect "duckdb"');
+         expect(
+            (pkg.getPackageMetadata().warnings ?? []).filter(
+               (w) => w.code === "materialize-not-built",
+            ),
+         ).toEqual([]);
+         expect(pkg.formatLoadGateText()).toBe("");
+         expect(
+            Object.values(pkg.getBuildPlan()?.sources ?? {}).map((s) => s.name),
+         ).toEqual(["daily"]);
       },
       { timeout: 30000 },
    );
@@ -865,9 +1004,9 @@ source: raw is duckdb.sql("""
    );
 
    it(
-      "rejects a calculate: field while accepting count_distinct beside it",
+      "refuses a calculate: field alone, and accepts count_distinct beside it",
       async () => {
-         const gated = await loadRejection(
+         const gated = await loadPackage(
             `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date"
 source: daily is raw -> {
   group_by: order_date
@@ -875,51 +1014,54 @@ source: daily is raw -> {
   calculate: prev is lag(revenue)
 }`,
          );
-         expect(gated.join("\n")).toContain("calculate:");
+         const reason = (gated.getPackageMetadata().warnings ?? [])
+            .filter((w) => w.code === "materialize-not-built")
+            .map((w) => w.message)
+            .join("\n");
+         expect(reason).toContain("calculate:");
 
-         const allowed = await loadRejection(
+         await fs.rm(path.join(envPath, "pkg"), {
+            recursive: true,
+            force: true,
+         });
+         const allowed = await loadPackage(
             `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date"
 source: daily is raw -> {
   group_by: order_date
   aggregate: buyers is count(order_id)
 }`,
          );
-         // Only the dialect refusal — the non-additive aggregate is fine.
-         expect(allowed).toHaveLength(1);
-         expect(allowed[0]).not.toContain("calculate:");
+         // The non-additive aggregate is fine: nothing is refused.
+         expect(
+            (allowed.getPackageMetadata().warnings ?? []).filter(
+               (w) => w.code === "materialize-not-built",
+            ),
+         ).toEqual([]);
       },
       { timeout: 60000 },
    );
 
    it(
-      "surfaces the unknown-key advisory on the warnings WITHOUT failing the load",
+      "fails the load on an unknown key, which is invalid",
       async () => {
-         // The other half of the severity split, over a real package: an
-         // unrecognized key is legal, so the package loads and the finding rides
-         // `warnings`. (Its sibling, the keyless-delta advisory, needs an
-         // incremental source — which on DuckDB the dialect rule rejects, so it
-         // is only reachable from the unit tests above.)
-         const pkg = await loadPackage(
+         const messages = await loadRejection(
             `${RAW}#@ persist name="t" mergekey="order_id"\n${ROLLUP}`,
          );
-         const messages = (pkg.getPackageMetadata().warnings ?? []).map(
-            (w) => w.message ?? "",
-         );
-         expect(messages.some((m) => m.includes('"mergekey"'))).toBe(true);
-         expect(pkg.formatInvalidIncrementalPolicy()).toBe("");
+         const joined = messages.join("\n");
+         expect(joined).toContain("mergekey=");
+         expect(joined).toContain("[persist-unknown-key]");
       },
       { timeout: 30000 },
    );
 
    it(
-      "really does compile two differently named sources to ONE address",
+      "gives two differently named sources of one build an address each",
       async () => {
-         // What makes the shared-address advisory worth having: nothing here says
-         // "duplicate" — two names, two name= tables — and yet the compiler emits
-         // byte-identical SQL, so one content address, one table, one boundary.
-         // The advisory's own wording is covered by the unit tests above, which
-         // can name a dialect that accepts an incremental declaration; here the
-         // sources stay plain so the package loads and the plan can be read.
+         // The compiler emits byte-identical SQL for both, which alone would be
+         // one content address, one table, one boundary; each `name=` is a
+         // table of its own, so it is folded into each address
+         // (foldDistinctTableNames) and the shared-address advisory, whose
+         // wording the unit tests above cover, never meets them.
          const pkg = await loadPackage(
             `${RAW}` +
                `#@ persist name="t_a"\n` +
@@ -938,7 +1080,7 @@ source: daily is raw -> {
             "daily_a",
             "daily_b",
          ]);
-         expect(new Set(sources.map((s) => s.sourceEntityId)).size).toBe(1);
+         expect(new Set(sources.map((s) => s.sourceEntityId)).size).toBe(2);
       },
       { timeout: 30000 },
    );
@@ -946,22 +1088,38 @@ source: daily is raw -> {
    it(
       "gates an extending child on the declaration it INHERITED, and reports BOTH",
       async () => {
-         // Two things at once. The child declares nothing at all, so every rule
-         // has to read the effective merged tag to see it — and both rejections
-         // travel in the one thrown message, so a model with two broken
-         // declarations takes one republish to fix rather than two.
+         // A `#@ persist` source inherits its base's refresh keys along the
+         // `#@` chain, as it always has, so the child's own line declares an
+         // incremental refresh too, and both rejections travel in the one
+         // thrown message.
+         const messages = await loadRejection(
+            `${RAW}#@ persist name="t" refresh="incremental"\n${ROLLUP}
+
+#@ name="child_t"
+source: child is daily extend { }`,
+         );
+         for (const name of ['"daily"', '"child"']) {
+            const lines = messages.filter((m) => m.includes(name));
+            expect(lines).toHaveLength(1);
+            expect(lines[0]).toContain("no watermark=");
+            expect(lines[0]).toContain("[materialize-invalid]");
+         }
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "rejects only the declaring source when a child declares nothing of its own",
+      async () => {
+         // A child that only inherits `#@ persist` has no table of its own:
+         // the declaration is its base's, and fails the load there, once.
          const messages = await loadRejection(
             `${RAW}#@ persist name="t" refresh="incremental"\n${ROLLUP}
 
 source: child is daily extend { }`,
          );
-         // Two sources, two rules each (no watermark=, and the dialect): all
-         // four rejections travel, none is dropped for being the fifth thing
-         // wrong with the package.
-         expect(messages).toHaveLength(4);
-         for (const name of ['"daily"', '"child"']) {
-            expect(messages.filter((m) => m.includes(name))).toHaveLength(2);
-         }
+         expect(messages.filter((m) => m.includes('"daily"'))).toHaveLength(1);
+         expect(messages.filter((m) => m.includes('"child"'))).toEqual([]);
       },
       { timeout: 30000 },
    );
@@ -969,15 +1127,23 @@ source: child is daily extend { }`,
    it(
       "lets a child opt out of an inherited incremental declaration",
       async () => {
-         const messages = await loadRejection(
+         const pkg = await loadPackage(
             `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date"\n${ROLLUP}
 
 #@ persist name="child_t" refresh="full" -watermark
 source: child is daily extend { }`,
          );
-         // Only the parent's dialect refusal remains; the child is out entirely.
-         expect(messages).toHaveLength(1);
-         expect(messages[0]).toContain('"daily"');
+         // The parent builds incrementally; the child opts out, in full.
+         expect(
+            (pkg.getPackageMetadata().warnings ?? []).filter(
+               (w) => w.code === "materialize-not-built",
+            ),
+         ).toEqual([]);
+         const plan = Object.values(pkg.getBuildPlan()?.sources ?? {});
+         expect(plan.map((s) => s.name).sort()).toEqual(["child", "daily"]);
+         expect(
+            plan.find((s) => s.name === "child")?.annotationFields,
+         ).not.toHaveProperty("watermark");
       },
       { timeout: 30000 },
    );

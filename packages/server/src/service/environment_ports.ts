@@ -10,13 +10,13 @@
  */
 
 import type { components } from "../api";
+import type { CatalogDriver } from "../storage/catalog_driver";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
 import type { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import type { Environment, PackageListingOptions } from "./environment";
 import type { EnvironmentName } from "./identity";
 
 type ApiEnvironment = components["schemas"]["Environment"];
-type ApiConnection = components["schemas"]["Connection"];
 type ApiServerStatus = components["schemas"]["ServerStatus"];
 
 /**
@@ -41,13 +41,6 @@ export interface StatusOptions {
    /** Report packages still loading, as well as those loaded. */
    includeLoading?: boolean;
 }
-
-/** Write one connection row of an environment through `repository`. */
-export type ConnectionRowWriter = (
-   conn: ApiConnection,
-   environmentId: string,
-   repository: ResourceRepository,
-) => Promise<void>;
 
 /**
  * Resolve an environment by name, and through it its packages and models.
@@ -97,20 +90,20 @@ export interface StatusReader {
 /** Environment CRUD, for the environment routes. */
 export interface EnvironmentAdmin extends EnvironmentCatalog {
    addEnvironment(environment: ApiEnvironment): Promise<Environment>;
-   updateEnvironment(environment: ApiEnvironment): Promise<Environment>;
+   updateEnvironment(
+      environmentName: string,
+      payload: ApiEnvironment,
+   ): Promise<Environment>;
    deleteEnvironment(environmentName: string): Promise<Environment | undefined>;
 }
 
 /** Package publish and delete, for the package routes. */
 export interface PackageAdmin extends PackageLookup, ConfigFreezeReader {
-   addPackageToDatabase(
-      environmentName: string,
-      packageName: string,
-   ): Promise<void>;
+   /** Returns the ids of the versions it deleted (see deletePackage). */
    deletePackageFromDatabase(
       environmentName: string,
       packageName: string,
-   ): Promise<void>;
+   ): Promise<string[]>;
    downloadPackageInto(
       environmentName: string,
       packageName: string,
@@ -126,9 +119,11 @@ export interface PackageAdmin extends PackageLookup, ConfigFreezeReader {
  */
 export interface ConnectionAdmin extends PackageLookup, ConfigFreezeReader {
    readonly finishedInitialization: Promise<void>;
-   readonly storageManager: { getRepository(): ResourceRepository };
-   addConnection: ConnectionRowWriter;
-   updateConnection: ConnectionRowWriter;
+   readonly storageManager: {
+      getRepository(): ResourceRepository;
+      /** How the catalog reports a duplicate key. */
+      getCatalogDriver(): Pick<CatalogDriver, "isUniqueViolation">;
+   };
 }
 
 /**

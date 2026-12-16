@@ -9,7 +9,7 @@ import {
    openTempDb,
 } from "../../test_helpers/fcj_fixture";
 import type { Catalog } from "./catalog";
-import { buildCatalog, catalogInputOf, referencedPaths } from "./catalog";
+import { referencedPaths } from "./catalog";
 import { catalogReportLine, saveCatalog } from "../index/catalog_store";
 import { derivedText, DERIVED_TEXT_MAX_WORDS } from "../index/derived_text";
 import { reachOf } from "./reach";
@@ -49,13 +49,9 @@ describe("catalog", () => {
          indexedDimensions: 2,
          gatedSources: 0,
          unresolvedReferences: 3,
-         copiesFolded: 0,
-         copiesKeptApart: 0,
-         hiddenSources: 0,
          joinPaths: 10,
          deepestJoinPath: 3,
          joinPathsCapped: 0,
-         joinedCopiesDropped: 0,
          unservedCopiesAdded: 0,
          unservedCopiesCapped: 0,
          unservedWalkCapped: 0,
@@ -73,6 +69,63 @@ describe("catalog", () => {
          "reports.malloy",
          "shop.malloy",
       ]);
+   });
+
+   it("records an extension whose sources are defined in a file the package does not publish", async () => {
+      // The index.malloy convention: only index.malloy is published, and the
+      // sources it exports are defined in a file that is not.
+      const { catalog: curated } = await compileFcjFixture(
+         {
+            "lines.malloy": `
+source: lines is duckdb.sql("select 1 as id, 'Shoes' as category") extend {
+  #(index)
+  dimension: cat is category
+}
+source: lines_ext is lines extend {}
+source: lines_ext2 is lines_ext extend {}
+`,
+            "index.malloy": `
+import "lines.malloy"
+export { lines, lines_ext, lines_ext2 }
+`,
+         },
+         {},
+         undefined,
+         ["index.malloy"],
+      );
+      expect(curated.sources.get("lines_ext@index.malloy")?.extendsKey).toBe(
+         "lines@index.malloy",
+      );
+      expect(curated.sources.get("lines_ext2@index.malloy")?.extendsKey).toBe(
+         "lines_ext@index.malloy",
+      );
+   });
+
+   it("finds a renamed import by its alias, with only the exported source's fields", async () => {
+      // index.malloy's `orders` is lines.malloy's `internal_orders`;
+      // lines.malloy's own `orders` is not exported.
+      const { catalog: curated } = await compileFcjFixture(
+         {
+            "lines.malloy": `
+source: orders is duckdb.sql("select 2 as secret_id")
+source: internal_orders is duckdb.sql("select 1 as id")
+`,
+            "index.malloy": `
+import { orders is internal_orders } from "lines.malloy"
+export { orders }
+`,
+         },
+         {},
+         undefined,
+         ["index.malloy"],
+      );
+      const served = [...curated.sources.values()];
+      expect(served.map((s) => s.name)).toEqual(["orders"]);
+      const fields = [...curated.nodes.values()]
+         .filter((n) => n.kind !== "source" && n.source === "orders")
+         .map((n) => n.name);
+      expect(fields).toContain("id");
+      expect(fields).not.toContain("secret_id");
    });
 
    it("records an extension and keeps the field it hides out of it", () => {
@@ -132,31 +185,6 @@ describe("catalog", () => {
             },
          }),
       ).toEqual([["sales"], ["customer", "region"]]);
-   });
-
-   it("with collapseCopies, folds an extension's inherited fields into the fields they copy", async () => {
-      const { pkgIndex } = await compileFcjFixture();
-      const folded = buildCatalog({
-         ...(await catalogInputOf(pkgIndex)),
-         collapseCopies: true,
-      });
-      expect(folded.report.copiesFolded).toBe(8);
-      const copies = [...folded.nodes.values()]
-         .filter((n) => n.copyOf)
-         .map((n) => [n.key, n.copyOf]);
-      expect(copies).toContainEqual([
-         "measure:orders_public@shop.malloy:net_sales",
-         "measure:orders@shop.malloy:net_sales",
-      ]);
-      expect(copies).toContainEqual([
-         "dimension:orders_public@shop.malloy:start_date",
-         "dimension:orders@shop.malloy:start_date",
-      ]);
-      // Only extensions fold: races, orders and flights each define their own start_date.
-      expect(copies.every(([k]) => k!.includes("orders_public@"))).toBe(true);
-      expect(
-         folded.nodes.get("measure:orders@shop.malloy:sales")!.copies,
-      ).toEqual(["measure:orders_public@shop.malloy:sales"]);
    });
 });
 
@@ -423,5 +451,24 @@ describe("derived text", () => {
          },
       );
       expect(text.split(" ").length).toBe(DERIVED_TEXT_MAX_WORDS);
+   });
+});
+
+describe("#(agent-hidden)", () => {
+   it("has no effect: every definition of a statement it marks is served", async () => {
+      const { catalog: own } = await compileFcjFixture(
+         {
+            "m.malloy": `#(agent-hidden)
+source:
+  alpha is duckdb.sql("select 1 as x")
+  beta is duckdb.sql("select 2 as x")
+
+source: gamma is duckdb.sql("select 3 as x")
+`,
+         },
+         {},
+      );
+      const served = [...own.sources.values()].map((s) => s.name).sort();
+      expect(served).toEqual(["alpha", "beta", "gamma"]);
    });
 });

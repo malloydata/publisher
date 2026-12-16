@@ -1,0 +1,199 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/rfs/rfs.malloy": [],
+          "weekly@<hammer>/rfs/rfs.malloy": []
+        },
+        "order": [
+          "daily@<hammer>/rfs/rfs.malloy",
+          "weekly@<hammer>/rfs/rfs.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "daily@<hammer>/rfs/rfs.malloy": "materialize",
+      "weekly@<hammer>/rfs/rfs.malloy": "materialize"
+    },
+    "materializePlans": {
+      "daily@<hammer>/rfs/rfs.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "freshness.fallback": "live",
+          "name": "rfs_daily"
+        },
+        "sourceID": "daily@<hammer>/rfs/rfs.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "weekly@<hammer>/rfs/rfs.malloy": {
+        "buildSourceName": "weekly__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "orders_count",
+            "computed": false,
+            "dimension": "orders_count"
+          }
+        ],
+        "persist": {
+          "freshness.fallback": "refuse",
+          "name": "rfs_weekly"
+        },
+        "sourceID": "weekly@<hammer>/rfs/rfs.malloy",
+        "sourceName": "weekly",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "orders_count",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "daily@<hammer>/rfs/rfs.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "weekly@<hammer>/rfs/rfs.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "daily@<hammer>/rfs/rfs.malloy": "rfs.malloy",
+      "weekly@<hammer>/rfs/rfs.malloy": "rfs.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/rfs/rfs.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "weekly@<hammer>/rfs/rfs.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "daily@<hammer>/rfs/rfs.malloy": {
+        "annotationFields": {
+          "name": "rfs_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": {
+          "fallback": "live"
+        },
+        "modelPath": "rfs.malloy",
+        "name": "daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.rfs_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "63eb6f138def5a8cec8822721ecfcaf8283ab8c37d6c3f908ae852f806e0b582",
+        "sourceID": "daily@<hammer>/rfs/rfs.malloy",
+        "sql": "sha256:687c070c488281b3"
+      },
+      "weekly@<hammer>/rfs/rfs.malloy": {
+        "annotationFields": {
+          "name": "rfs_weekly"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "orders_count",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": {
+          "fallback": "refuse"
+        },
+        "modelPath": "rfs.malloy",
+        "name": "weekly",
+        "neverLive": true,
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.rfs_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "e0ed5e3dbe1b187a1a8c4eff065bfd44dcab5c94161cae2973de802ef7571f21",
+        "sourceID": "weekly@<hammer>/rfs/rfs.malloy",
+        "sql": "sha256:ceabbfd65ef2d686"
+      }
+    }
+  }
+}

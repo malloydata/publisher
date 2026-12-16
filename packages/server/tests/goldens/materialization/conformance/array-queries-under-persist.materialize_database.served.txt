@@ -1,0 +1,32 @@
+// conformance: array queries under persist [materialize_database]: files generated while serving
+
+// ==== <pkg>/m.malloy
+##! experimental { persistence array_queries }
+
+##! experimental { virtual_source }
+type: cart_rows__served is {
+   id::number,
+   g::string,
+   items::{ sku::string, price::number }[]
+}
+type: cart_totals__served is {
+   id::number,
+   g::string,
+   t::number
+}
+
+source: carts is duckdb.sql("""
+  SELECT * FROM (VALUES
+    (1, 'a', [{'sku': 'x', 'price': 1.5}, {'sku': 'y', 'price': 2.0}]),
+    (2, 'b', [{'sku': 'x', 'price': 4.0}]),
+    (3, 'a', [])
+  ) AS t(id, g, items)
+""")
+
+#(materialize)
+source: cart_totals is duckdb.virtual('55188fed7da85d8ab0f461aa6631fc2160d0bc2461a1f37ffcfb6f28faddbe33')::cart_totals__served extend {
+  measure: total is t.sum()
+}
+
+#(materialize)
+source: cart_rows is duckdb.virtual('94337d64da6f769f74675d99ec9a24e277d11f5b4659313035fad98e3123a032')::cart_rows__served

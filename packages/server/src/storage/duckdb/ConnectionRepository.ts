@@ -3,11 +3,12 @@
 
 import { logger } from "../../logger";
 import { ConnectionRecord } from "../DatabaseInterface";
-import { DuckDBConnection } from "./DuckDBConnection";
-import { newId, Row, rowTimestamps, updateRow } from "./rows";
+import type { CatalogDriver } from "../catalog_driver";
+import type { RevisionedWrite } from "../revision";
+import { newId, Row, rowRevision, rowTimestamps, updateRow } from "./rows";
 
 export class ConnectionRepository {
-   constructor(private db: DuckDBConnection) {}
+   constructor(private db: CatalogDriver) {}
 
    async listConnections(environmentId: string): Promise<ConnectionRecord[]> {
       try {
@@ -43,7 +44,10 @@ export class ConnectionRepository {
    }
 
    async createConnection(
-      connection: Omit<ConnectionRecord, "id" | "createdAt" | "updatedAt">,
+      connection: Omit<
+         ConnectionRecord,
+         "id" | "createdAt" | "updatedAt" | "revision"
+      >,
    ): Promise<ConnectionRecord> {
       const id = newId();
       const now = new Date();
@@ -67,6 +71,7 @@ export class ConnectionRepository {
             id,
             ...connection,
             createdAt: now,
+            revision: 1,
             updatedAt: now,
          };
       } catch (err: unknown) {
@@ -79,26 +84,44 @@ export class ConnectionRepository {
    async updateConnection(
       id: string,
       updates: Partial<ConnectionRecord>,
+      options: RevisionedWrite = {},
    ): Promise<ConnectionRecord> {
       const existing = await this.getConnectionById(id);
       if (!existing) {
          throw new Error(`Connection with id ${id} not found`);
       }
 
-      await updateRow(this.db, "connections", id, {
-         name: updates.name,
-         type: updates.type,
-         config:
-            updates.config !== undefined
-               ? JSON.stringify(updates.config)
-               : undefined,
-      });
+      await updateRow(
+         this.db,
+         "connections",
+         id,
+         {
+            name: updates.name,
+            type: updates.type,
+            config:
+               updates.config !== undefined
+                  ? JSON.stringify(updates.config)
+                  : undefined,
+         },
+         [],
+         options,
+      );
 
       return this.getConnectionById(id) as Promise<ConnectionRecord>;
    }
 
    async deleteConnection(id: string): Promise<void> {
       await this.db.run("DELETE FROM connections WHERE id = ?", [id]);
+   }
+
+   /** One transaction, so a prune that fails part-way removes none of its rows. */
+   async deleteConnections(ids: string[]): Promise<void> {
+      if (ids.length === 0) return;
+      await this.db.transaction(async (tx) => {
+         for (const id of ids) {
+            await tx.run("DELETE FROM connections WHERE id = ?", [id]);
+         }
+      });
    }
 
    async deleteConnectionsByEnvironmentId(id: string): Promise<void> {
@@ -116,5 +139,6 @@ function mapToConnection(row: Row): ConnectionRecord {
       type: row.type as ConnectionRecord["type"],
       config: JSON.parse(row.config as string),
       ...rowTimestamps(row),
+      ...rowRevision(row),
    };
 }

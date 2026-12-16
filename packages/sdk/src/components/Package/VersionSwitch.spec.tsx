@@ -49,14 +49,9 @@ const setPackageLatestVersion = mock(
       Promise.resolve({ data: {} }),
 );
 const updatePackageVersion = mock(
-   (
-      _env: string,
-      _pkg: string,
-      id: string,
-      body: { archiveStatus: "archive" | "unarchive" },
-   ) => {
+   (_env: string, _pkg: string, id: string, body: { archived: boolean }) => {
       serverVersions = serverVersions.map((v) =>
-         v.id === id ? { ...v, archiveStatus: body.archiveStatus } : v,
+         v.id === id ? { ...v, archived: body.archived } : v,
       );
       return Promise.resolve({ data: {} });
    },
@@ -88,7 +83,7 @@ const version = (
    packageName: "pkg",
    id,
    latest: options.latest ?? false,
-   archiveStatus: options.archived ? "archive" : "unarchive",
+   archived: options.archived ?? false,
    archivedAt: null,
    promotedAt: null,
    demotedAt: null,
@@ -274,7 +269,7 @@ describe("the ⋯ menu", () => {
             "env",
             "pkg",
             "1.0.0",
-            { archiveStatus: "unarchive" },
+            { archived: false },
          ),
       );
    });
@@ -386,7 +381,7 @@ describe("Archive", () => {
             "env",
             "pkg",
             "1.0.0",
-            { archiveStatus: "archive" },
+            { archived: true },
          ),
       );
    });

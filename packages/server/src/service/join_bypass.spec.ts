@@ -118,7 +118,7 @@ source: visits is ${VISITS} extend {
          "source visits (m.malloy) is open to every caller and joins person (source people), which is locked",
       );
       expect(
-         warnings.filter((w) => w.code === "classification-malformed"),
+         warnings.filter((w) => w.code === "classification-unread"),
       ).not.toHaveLength(0);
    });
 
@@ -137,6 +137,28 @@ source: visits is ${VISITS} extend {
       const message = await warned();
       expect(message).toContain(
          "source visits (m.malloy) is open to every caller and joins person (source people), which is locked",
+      );
+   });
+
+   it("wording (join-bypass once per importing file): warns once on a source every importing file exports again, naming its own file", async () => {
+      write(
+         "base.malloy",
+         `${GIVENS}
+#(authorize) false
+source: people is ${PEOPLE}
+
+source: visits is ${VISITS} extend {
+   join_one: person is people on person.id = person_id
+}
+`,
+      );
+      for (const file of ["a.malloy", "b.malloy"]) {
+         write(file, `import "base.malloy"\n`);
+      }
+      const found = await bypasses();
+      expect(found).toHaveLength(1);
+      expect(found[0]).toContain(
+         "source visits (base.malloy) is open to every caller and joins person (source people), which is locked",
       );
    });
 
@@ -205,7 +227,7 @@ source: visits is ${VISITS} extend {
       expect(await bypasses()).toEqual([]);
    });
 
-   it("follows nested joins from the entry, and skips an entry nobody can enter", async () => {
+   it("follows nested joins from the entry, and judges the hidden source it joins as well", async () => {
       write(
          "base.malloy",
          `${GIVENS}
@@ -230,13 +252,47 @@ source: audit is duckdb.sql("select 1 as id, 1 as visit_id") extend {
 export { audit }
 `,
       );
-      // `visits` is hidden (not exported), so its own bypass is not an entry;
       // `audit` is published and reaches people through visit.person.
-      const message = await warned();
-      expect(message).toContain(
+      // `visits` is hidden (not exported), yet a request that asks for
+      // hidden files and sources enters through it, so its own join is
+      // judged too, named by the file that declares it.
+      const found = await bypasses();
+      expect(found).toHaveLength(2);
+      expect(found.join("\n")).toContain(
          "source audit (index.malloy) joins visit.person",
       );
-      expect(message).not.toContain("source visits");
+      expect(found.join("\n")).toContain(
+         "source visits (base.malloy) joins person (source people)",
+      );
+   });
+
+   it("warns on a hidden source a request can still enter, with no source published over it", async () => {
+      write(
+         "base.malloy",
+         `${GIVENS}
+#(authorize) false
+source: people is ${PEOPLE}
+
+source: visits_hidden is ${VISITS} extend {
+   join_one: person is people on person.id = person_id
+}
+`,
+      );
+      write(
+         "index.malloy",
+         `##! experimental.givens
+import "base.malloy"
+
+source: open_src is duckdb.sql("select 1 as id")
+
+export { open_src }
+`,
+      );
+      expect(await bypasses()).toEqual([
+         expect.stringContaining(
+            "source visits_hidden (base.malloy) is open to every caller and joins person (source people), which is locked",
+         ),
+      ]);
    });
 
    const CHART = `#(authorize) 'clinician' in $ROLES
@@ -483,6 +539,15 @@ export { s0 }
       const message = await warned();
       expect(message).toContain("source s0 (m.malloy)");
       expect(message).toContain("joins more than 16 deep");
+   });
+
+   it("reads an empty or markdown-only notebook as no gate when a walk is cut short", async () => {
+      write("m.malloy", chain(17, false));
+      expect(await bypasses()).toEqual([]);
+      // Neither notebook has a model definition, and neither gates anything.
+      write("empty.malloynb", "");
+      write("notes.malloynb", ">>>markdown\n# Notes\nProse only.\n");
+      expect(await bypasses()).toEqual([]);
    });
 
    it("warns on a fan-out past the join-path budget in a package that has a gate", async () => {

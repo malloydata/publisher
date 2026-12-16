@@ -7,6 +7,7 @@ import {
 } from "@malloydata/malloy-filter";
 import { parseAnnotation } from "@malloydata/malloy-tag";
 import { describe, expect, it } from "bun:test";
+import { givensToRequest } from "../given/paramCodec";
 import {
    drillDestinations,
    drillGivenName,
@@ -46,7 +47,7 @@ function click(
    };
 }
 
-const DRILL_TO_TWO = '# drill { to=["overview", "regions"] given=BRAND }\n';
+const DRILL_TO_TWO = '# drill { to=["overview", "regions"] given="BRAND" }\n';
 
 describe("resolveDrill", () => {
    it("reads destinations, the given override, and the clicked value", () => {
@@ -61,7 +62,7 @@ describe("resolveDrill", () => {
 
    it("uses the dimension name verbatim when the tag names no given", () => {
       const intent = resolveDrill(
-         click(["# drill { to=overview }\n"], "US", { name: "region_name" }),
+         click(['# drill { to="overview" }\n'], "US", { name: "region_name" }),
       );
       // NOT upper-cased. Given names are matched exactly, so upper-casing here
       // made `to=self` on a lowercase-named given resolve to nothing at all.
@@ -71,9 +72,9 @@ describe("resolveDrill", () => {
    });
 
    it("passes `self` through as a destination for the host to interpret", () => {
-      expect(resolveDrill(click(["# drill { to=self }\n"], "EU"))?.to).toEqual([
-         "self",
-      ]);
+      expect(
+         resolveDrill(click(['# drill { to="self" }\n'], "EU"))?.to,
+      ).toEqual(["self"]);
    });
 
    it("ignores a click on a field with no drill tag", () => {
@@ -159,12 +160,12 @@ describe("drillDestinations", () => {
          "overview",
          "regions",
       ]);
-      expect(drillDestinations(field(["# drill { to=self }\n"]))).toEqual([
+      expect(drillDestinations(field(['# drill { to="self" }\n']))).toEqual([
          "self",
       ]);
-      expect(drillDestinations(field(["# drill { to=overview }\n"]))).toEqual([
-         "overview",
-      ]);
+      expect(drillDestinations(field(['# drill { to="overview" }\n']))).toEqual(
+         ["overview"],
+      );
       expect(drillDestinations(field([]))).toEqual([]);
       expect(drillDestinations(field(["# drill\n"]))).toEqual([]);
       expect(drillDestinations(field([DRILL_TO_TWO], false))).toEqual([]);
@@ -259,6 +260,28 @@ describe("encodeDrillValue", () => {
       );
       expect(encodeDrillValue("-Outerwear", "string")).toBe("-Outerwear");
       expect(encodeDrillValue("100%", "string")).toBe("100%");
+   });
+
+   it("writes a list of one for a list-typed given, which the request splits", () => {
+      // Passed through raw, a clicked `Ben & Jerry, Inc` would be sent as two
+      // values once the request decoded the list form.
+      const seeded = encodeDrillValue("Ben & Jerry, Inc", "string[]");
+      expect(seeded).toBe("Ben & Jerry\\, Inc");
+      expect(
+         givensToRequest(
+            new Map([["G", seeded as string]]),
+            new Map([["G", "string[]"]]),
+         ),
+      ).toEqual({ G: ["Ben & Jerry, Inc"] });
+      expect(encodeDrillValue(-5, "number[]")).toBe("-5");
+      expect(
+         givensToRequest(
+            new Map([["G", encodeDrillValue(-5, "number[]") as string]]),
+            new Map([["G", "number[]"]]),
+         ),
+      ).toEqual({ G: [-5] });
+      expect(encodeDrillValue("West", "number[]")).toBe(undefined);
+      expect(encodeDrillValue(" ", "string[]")).toBe(undefined);
    });
 
    it("passes numbers and booleans through in their own type", () => {
@@ -426,11 +449,11 @@ describe("encodeDrillValue returns the given's own type", () => {
 
 describe("drillGivenName", () => {
    it("prefers the tag's given= and otherwise uses the field name as spelled", () => {
-      const tagged = parseAnnotation(["# drill { to=self given=BRAND }\n"]);
+      const tagged = parseAnnotation(['# drill { to="self" given="BRAND" }\n']);
       expect(drillGivenName({ name: "brand_name", tag: tagged.tag })).toBe(
          "BRAND",
       );
-      const untagged = parseAnnotation(["# drill { to=self }\n"]);
+      const untagged = parseAnnotation(['# drill { to="self" }\n']);
       expect(drillGivenName({ name: "brand_name", tag: untagged.tag })).toBe(
          "brand_name",
       );
@@ -441,7 +464,7 @@ describe("drillGivenName", () => {
       // model spells and probed with `.has()`, so an upper-cased lookup missed
       // and the click was dropped with no affordance and no error.
       const declared = new Map([["region", "string"]]);
-      const untagged = parseAnnotation(["# drill { to=self }\n"]);
+      const untagged = parseAnnotation(['# drill { to="self" }\n']);
       expect(
          declared.has(drillGivenName({ name: "region", tag: untagged.tag })),
       ).toBe(true);

@@ -1,0 +1,192 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "by_date@<hammer>/mspb/mspb.malloy": [],
+          "by_region@<hammer>/mspb/mspb.malloy": []
+        },
+        "order": [
+          "by_date@<hammer>/mspb/mspb.malloy",
+          "by_region@<hammer>/mspb/mspb.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "by_date@<hammer>/mspb/mspb.malloy": "materialize",
+      "by_region@<hammer>/mspb/mspb.malloy": "materialize"
+    },
+    "materializePlans": {
+      "by_date@<hammer>/mspb/mspb.malloy": {
+        "buildSourceName": "by_date__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "mspb_by_date"
+        },
+        "sourceID": "by_date@<hammer>/mspb/mspb.malloy",
+        "sourceName": "by_date",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "by_region@<hammer>/mspb/mspb.malloy": {
+        "buildSourceName": "by_region__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "mspb_by_region"
+        },
+        "sourceID": "by_region@<hammer>/mspb/mspb.malloy",
+        "sourceName": "by_region",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "by_date@<hammer>/mspb/mspb.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "by_region@<hammer>/mspb/mspb.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "by_date@<hammer>/mspb/mspb.malloy": "mspb.malloy",
+      "by_region@<hammer>/mspb/mspb.malloy": "mspb.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "by_date@<hammer>/mspb/mspb.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "by_region@<hammer>/mspb/mspb.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "by_date@<hammer>/mspb/mspb.malloy": {
+        "annotationFields": {
+          "name": "mspb_by_date"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "mspb.malloy",
+        "name": "by_date",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.mspb_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "07ebf3a9abb46395ca8a2e271fbb60730ecea03beb9c8ca3288351f7d1494bd9",
+        "sourceID": "by_date@<hammer>/mspb/mspb.malloy",
+        "sql": "sha256:14c81612d24cc9a4"
+      },
+      "by_region@<hammer>/mspb/mspb.malloy": {
+        "annotationFields": {
+          "name": "mspb_by_region"
+        },
+        "columns": [
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "mspb.malloy",
+        "name": "by_region",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.mspb_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "701e5f6d65b01eda3e55c87a5027df91f2dafa0fc103e0b07754fde992ef2231",
+        "sourceID": "by_region@<hammer>/mspb/mspb.malloy",
+        "sql": "sha256:21c42cbbc2a373aa"
+      }
+    }
+  }
+}

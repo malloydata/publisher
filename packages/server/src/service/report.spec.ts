@@ -24,14 +24,14 @@ describe("readReportTag: what model-level notes make a file", () => {
    });
 
    it("reads `layout=` first", () => {
-      expect(readReportTag(["## artifact { layout=grid }"])).toEqual({
+      expect(readReportTag(['## artifact { layout="grid" }'])).toEqual({
          status: "report",
          layout: "grid",
       });
       // Over a tiles list and a grid tag.
       expect(
          readReportTag([
-            '## artifact { layout=linear tiles=["a -> v"] } dashboard { columns=6 }',
+            '## artifact { layout="linear" tiles=["a -> v"] } dashboard { columns=6 }',
          ]),
       ).toEqual({ status: "report", layout: "linear" });
    });
@@ -52,48 +52,48 @@ describe("readReportTag: what model-level notes make a file", () => {
 
    it("makes no report of a linear tag with no `tiles`: the retired cell format", () => {
       for (const notes of [
-         ["## artifact { layout=linear }"],
-         ['## artifact { layout=linear title="x" }'],
+         ['## artifact { layout="linear" }'],
+         ['## artifact { layout="linear" title="x" }'],
          // Linear by default: neither a layout nor tiles.
          ["## artifact { }"],
          ['## artifact { title="x" }'],
-         // `layout=linear` wins over a grid tag, and still lists no tiles.
-         ["## artifact { layout=linear } dashboard { columns=6 }"],
+         // `layout="linear"` wins over a grid tag, and still lists no tiles.
+         ['## artifact { layout="linear" } dashboard { columns=6 }'],
       ]) {
          expect(readReportTag(notes)).toEqual({ status: "cells-removed" });
       }
    });
 
    it("serves a linear tag with an empty tile list", () => {
-      expect(readReportTag(["## artifact { layout=linear tiles=[] }"])).toEqual(
-         { status: "report", layout: "linear" },
-      );
+      expect(
+         readReportTag(['## artifact { layout="linear" tiles=[] }']),
+      ).toEqual({ status: "report", layout: "linear" });
    });
 
    it("reads layout values exactly: case and unknown words name no layout", () => {
       // No tiles and an unknown layout: no report, and the lint names the layout.
-      expect(readReportTag(["## artifact { layout=Grid }"])).toEqual({
+      expect(readReportTag(['## artifact { layout="Grid" }'])).toEqual({
          status: "cells-removed",
          unknownLayout: "Grid",
       });
-      expect(readReportTag(["## artifact { layout=linear }"])).toEqual({
+      expect(readReportTag(['## artifact { layout="linear" }'])).toEqual({
          status: "cells-removed",
       });
       expect(
-         readReportTag(['## artifact { layout=wide tiles=["a -> v"] }']),
+         readReportTag(['## artifact { layout="wide" tiles=["a -> v"] }']),
       ).toMatchObject({ layout: "grid" });
    });
 
    it("reads a `tiles` that is not a list as a tag it cannot use", () => {
       expect(
-         readReportTag(["## artifact { layout=linear tiles=foo }"]),
+         readReportTag(['## artifact { layout="linear" tiles=foo }']),
       ).toEqual({ status: "unparsed" });
       expect(
-         readReportTag(["## artifact { layout=grid tiles { a } }"]),
+         readReportTag(['## artifact { layout="grid" tiles { a } }']),
       ).toEqual({ status: "unparsed" });
-      expect(readReportTag(["## artifact { layout=linear tiles=[] }"])).toEqual(
-         { status: "report", layout: "linear" },
-      );
+      expect(
+         readReportTag(['## artifact { layout="linear" tiles=[] }']),
+      ).toEqual({ status: "report", layout: "linear" });
    });
 
    it("makes no report of a tag that sets `kind=`, whatever else it says", () => {
@@ -103,13 +103,13 @@ describe("readReportTag: what model-level notes make a file", () => {
       });
       expect(
          readReportTag([
-            '## artifact { layout=grid kind=dashboard tiles=["a -> v"] }',
+            '## artifact { layout="grid" kind=dashboard tiles=["a -> v"] }',
          ]),
       ).toEqual({ status: "kind-removed", kind: "dashboard" });
-      // A tile entry's own `kind=text` is not the tag's.
+      // A tile entry's own `kind="text"` is not the tag's.
       expect(
          readReportTag([
-            "## artifact { layout=grid tiles=[intro { kind=text }] }",
+            '## artifact { layout="grid" tiles=["intro" { kind="text" }] }',
          ]),
       ).toMatchObject({ status: "report" });
    });
@@ -122,7 +122,7 @@ describe("readReportTag: what model-level notes make a file", () => {
 describe("readReportTagOfText", () => {
    it("reads the model-level notes, a `##|` block included", () => {
       expect(
-         readReportTagOfText("##| artifact { layout=grid }\n|##\n"),
+         readReportTagOfText('##| artifact { layout="grid" }\n|##\n'),
       ).toEqual({ status: "report", layout: "grid" });
       expect(
          readReportTagOfText(
@@ -151,7 +151,7 @@ describe("readReportTagOfText", () => {
 
 describe("carriesArtifactTag", () => {
    const cases: [string, string, boolean][] = [
-      ["a model-level tag", "## artifact { layout=grid }\n", true],
+      ["a model-level tag", '## artifact { layout="grid" }\n', true],
       ["a `##|` block tag", "##| artifact { }\n|##\n", true],
       ["an unparsable model-level tag", "## artifact {\n", true],
       [
@@ -161,7 +161,7 @@ describe("carriesArtifactTag", () => {
       ],
       [
          "a tag after other properties",
-         "## title=x artifact { layout=linear }\n",
+         '## title=x artifact { layout="linear" }\n',
          true,
       ],
       ["a query-level tag", "# artifact\nquery: q is s -> v\n", false],

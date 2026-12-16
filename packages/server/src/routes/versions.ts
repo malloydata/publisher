@@ -3,6 +3,7 @@
 
 import type express from "express";
 import type { VersionController } from "../controller/version.controller";
+import { isLegacyManifestPatch } from "../legacy_package_name";
 import { assertSafePackageName } from "../path_safety";
 import { apiRoute } from "./json_route";
 
@@ -62,6 +63,48 @@ export function registerVersionRoutes(
          ),
       ),
    );
+   app.get(
+      `${pkg}/versions/:version/inputs`,
+      route((req) =>
+         controller.getInputs(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.version,
+         ),
+      ),
+   );
+   app.get(
+      `${pkg}/versions/:version/contract`,
+      route((req) =>
+         controller.getContract(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.version,
+         ),
+      ),
+   );
+   app.put(
+      `${pkg}/versions/:version/inputs`,
+      route((req) =>
+         controller.putInputs(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.version,
+            req.body,
+         ),
+      ),
+   );
+   app.post(
+      `${pkg}/versions/:version/checks`,
+      route((req) =>
+         controller.checkInputs(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.version,
+            req.body,
+         ),
+      ),
+   );
    app.put(
       `${pkg}/versions/:version/manifest`,
       route((req) =>
@@ -70,6 +113,10 @@ export function registerVersionRoutes(
             req.params.packageName,
             req.params.version,
             req.body,
+            {
+               legacyPatch: isLegacyManifestPatch(req),
+               json: Boolean(req.is("application/json")),
+            },
          ),
       ),
    );

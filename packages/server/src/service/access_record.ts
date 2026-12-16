@@ -31,13 +31,27 @@
 import { trace } from "@opentelemetry/api";
 import type { GivenValue, ModelDef } from "@malloydata/malloy";
 import type { components } from "../api";
-import { errorKind, internalErrorToHttpError, type ErrorKind } from "../errors";
+import {
+   type AccessDeniedError,
+   errorKind,
+   internalErrorToHttpError,
+   type ErrorKind,
+} from "../errors";
+import { errorCodeOf } from "../error_code";
 import { logger, traceIdOf } from "../logger";
-import { redactConnectionSecretShapes } from "../pg_helpers";
+import { emitEvent, eventsEnabled } from "./logs/events";
+import { queryEventAttributes } from "./logs/query_event";
+import type {
+   StorageRead,
+   StorageReadOutcome,
+   StorageReadUnavailable,
+} from "./storage_read";
+import { redactSecrets } from "../redaction";
 import { settings } from "../settings";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
 import { readQueryFieldReads } from "./classification";
 import { readPreparedQuery } from "./governance/ir/prepared_query";
+import { workloadShapeOf, type WorkloadShape } from "./workload_shape";
 
 const MAX_RECORDED_ERROR_CHARS = 2000;
 
@@ -66,7 +80,7 @@ export function accessIdentityOf(
 }
 
 /** A field the compiled query read, with its classes as the model declares or infers them. */
-export interface FieldRead {
+interface FieldRead {
    path: string;
    classifications: string[];
    /** Classes its inputs carry that it declares below; present only when some. */
@@ -77,7 +91,7 @@ export interface FieldRead {
  * What the query service knows about one admitted query's access, built
  * once the gates have run and the query has returned.
  */
-export interface QueryAccessSummary {
+interface QueryAccessSummary {
    /** The source the query entered, when it could be resolved. */
    source?: string;
    /** The gates in force on that source, as the model declares them. */
@@ -105,6 +119,12 @@ export interface QueryAccessSummary {
    fieldsReadComplete: boolean;
    /** Rows returned, after the cap. */
    rowCount: number;
+   /**
+    * The query's workload shape, literals replaced:
+    * what the workload log groups by. Absent when the compiled query could
+    * not be read.
+    */
+   shape?: WorkloadShape;
 }
 
 const byCodepoint = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -172,6 +192,8 @@ export async function summarizeQueryAccess(args: {
    bypassAuthorize: boolean;
    grafts: ReadonlyArray<{ givenNames: readonly string[] }>;
    rowCount: number;
+   /** The view the request named on its source, for the workload shape. */
+   view?: string;
 }): Promise<QueryAccessSummary> {
    const apiSource =
       !args.enforced && args.source
@@ -193,8 +215,19 @@ export async function summarizeQueryAccess(args: {
 
    let fieldsRead: FieldRead[] = [];
    let fieldsReadComplete = false;
+   let shape: WorkloadShape | undefined;
    try {
       const prepared = await readPreparedQuery(args.runnable);
+      try {
+         shape = workloadShapeOf({
+            query: prepared.query,
+            modelDef: prepared.modelDef ?? args.modelDef,
+            source: args.source,
+            view: args.view,
+         });
+      } catch {
+         // The record is emitted without a shape rather than not at all.
+      }
       // The compiled model, which holds a source the caller declared in the query.
       const reads = readQueryFieldReads(
          prepared.modelDef ?? args.modelDef,
@@ -258,14 +291,17 @@ export async function summarizeQueryAccess(args: {
       fieldsRead,
       fieldsReadComplete,
       rowCount: args.rowCount,
+      ...(shape ? { shape } : {}),
    };
 }
 
 /** How the route answered, from the gate's point of view. */
-export type AccessOutcome =
+type AccessOutcome =
    | "ok"
    | "denied_lock"
+   | "denied_filter"
    | "refused_surface"
+   | "not_found"
    | "bad_request"
    | "cancelled"
    | "error";
@@ -273,13 +309,199 @@ export type AccessOutcome =
 /** The outcome a thrown error means, by its kind; the status it maps to is the route's. */
 export function outcomeOf(error: unknown, status: number): AccessOutcome {
    const kind = errorKind(error);
-   if (kind === "access_denied") return "denied_lock";
-   if (kind === "model_not_found" || status === 404) {
+   if (kind === "access_denied") {
+      return (error as AccessDeniedError).gate === "row_filter"
+         ? "denied_filter"
+         : "denied_lock";
+   }
+   // The package's curation kept the source off the surface.
+   if (kind === "not_queryable" || kind === "off_surface") {
       return "refused_surface";
    }
-   if (status === 403) return "denied_lock";
+   // A missing environment, package, model or source: no curation decided
+   // it. The record is the operator's, so naming it reveals nothing.
+   if (status === 404) return "not_found";
    if (status === 400) return "bad_request";
+   // Any other 403 (the storage behind a table, a frozen config) is not a
+   // gate's: the request failed.
    return "error";
+}
+
+/** A table the router considered for a query, as the access record keeps it. */
+interface AccessPathCandidate {
+   tableId: string;
+   kind: string;
+   outcome: string;
+   reason?: string;
+   /** The serve verdict's reason on a `NOT_SERVED` skip, when the report gives one. */
+   code?: string;
+   /** The declining leg's own code on a skip (`served_copy_filter_comparison`). */
+   declineCode?: string;
+   /**
+    * A comparison decline's account: the model path it compared (as the
+    * record's `fields` list paths), and two coded values. Never free text.
+    */
+   comparison?: { field?: string; compare: string; why: string };
+}
+
+/** The `compare` values a path report's comparison names; anything else drops it. */
+const COMPARES = new Set(["unread", "none", "equality"]);
+
+/** The `why` values a path report's comparison names; anything else drops it. */
+const COMPARISON_WHYS = new Set([
+   "strings_unread",
+   "collation_mismatch",
+   "caller_collate",
+]);
+
+/** A field path the record keeps: dotted identifiers, bounded. */
+const SAFE_FIELD = /^[^\s`'"\\]{1,256}$/;
+
+/**
+ * A candidate's comparison as the record keeps it: coded `compare` and
+ * `why` from their closed lists, and a field path; anything else is
+ * dropped whole, so free text never reaches the log.
+ */
+function recordedComparison(
+   comparison:
+      | { field?: unknown; compare?: unknown; why?: unknown }
+      | undefined,
+): AccessPathCandidate["comparison"] | undefined {
+   if (comparison === undefined) return undefined;
+   const { field, compare, why } = comparison;
+   if (typeof compare !== "string" || !COMPARES.has(compare)) return undefined;
+   if (typeof why !== "string" || !COMPARISON_WHYS.has(why)) return undefined;
+   if (
+      field !== undefined &&
+      (typeof field !== "string" || !SAFE_FIELD.test(field))
+   ) {
+      return undefined;
+   }
+   return { ...(field !== undefined ? { field } : {}), compare, why };
+}
+
+/** The access record's copy of a query's path report: see `AccessRecord.path`. */
+interface AccessPath {
+   /**
+    * `via: "served_copy"` when the served copy answered, which is how a query
+    * through a row-level gate is answered from a stored table (R3).
+    */
+   servedBy: {
+      kind: string;
+      /** The mechanism that declared the table that answered. */
+      origin?: string;
+      /** Where that table lives: `database` or `storage`. */
+      tier?: "database" | "storage";
+      tableId?: string;
+      via?: "served_copy";
+      /**
+       * How that table came to be: `simulated` for a table simulated
+       * materialization predicted, never built, whose rows came from live.
+       * Such an answer is never a stored hit.
+       */
+      mode?: string;
+      /** What the answer was measured on: `table`, or `live`. */
+      measuredOn?: "table" | "live";
+      /**
+       * A table that answered is past its freshness window and within its
+       * bound: served, marked stale (docs/inputs.md, §5).
+       */
+      stale?: true;
+   };
+   considered: AccessPathCandidate[];
+}
+
+/** The modes a path report's `mode` names; anything else is dropped. */
+const MODES = new Set(["simulated", "local", "draft", "published"]);
+
+/** The mechanisms a path report's `origin` names; anything else is dropped. */
+const ORIGINS = new Set(["persist", "materialize", "view", "query", "rollup"]);
+
+/**
+ * The access record's copy of a path report: which table answered and each
+ * table considered. Structural, so it reads the API's `QueryPath` without this
+ * module importing the materialization code that builds it.
+ *
+ * `undefined` when the query answered live with nothing considered, the
+ * common case in a package with nothing materialized: that copy would say no
+ * more than `servedFrom` and would add bytes to every record.
+ */
+/** The shape of a verdict code the record keeps (`destination_missing`, `unreachable`). */
+const SAFE_CODE = /^[a-z_]+$/;
+
+export function accessPathOf(report: {
+   servedBy: {
+      kind: string;
+      origin?: string;
+      tier?: string;
+      tableId?: string;
+      via?: string;
+      mode?: string;
+      measuredOn?: string;
+      stale?: boolean;
+   };
+   considered: readonly {
+      tableId: string;
+      kind: string;
+      outcome: string;
+      reason?: string;
+      code?: string;
+      declineCode?: string;
+      comparison?: { field?: string; compare?: string; why?: string };
+   }[];
+}): AccessPath | undefined {
+   if (report.servedBy.kind === "live" && report.considered.length === 0) {
+      return undefined;
+   }
+   return {
+      servedBy: {
+         kind: report.servedBy.kind,
+         // Coded values only, as `code` below.
+         ...(report.servedBy.origin !== undefined &&
+         ORIGINS.has(report.servedBy.origin)
+            ? { origin: report.servedBy.origin }
+            : {}),
+         ...(report.servedBy.tier === "database" ||
+         report.servedBy.tier === "storage"
+            ? { tier: report.servedBy.tier }
+            : {}),
+         ...(report.servedBy.tableId !== undefined
+            ? { tableId: report.servedBy.tableId }
+            : {}),
+         // The one value it can take; anything else is dropped.
+         ...(report.servedBy.via === "served_copy"
+            ? { via: "served_copy" as const }
+            : {}),
+         // Coded values only. The SQL that read the table (`tableSql`) is
+         // left out: a gate's given values are literals in it.
+         ...(report.servedBy.mode !== undefined &&
+         MODES.has(report.servedBy.mode)
+            ? { mode: report.servedBy.mode }
+            : {}),
+         ...(report.servedBy.measuredOn === "table" ||
+         report.servedBy.measuredOn === "live"
+            ? { measuredOn: report.servedBy.measuredOn }
+            : {}),
+         ...(report.servedBy.stale === true ? { stale: true as const } : {}),
+      },
+      considered: report.considered.map((c) => ({
+         tableId: c.tableId,
+         kind: c.kind,
+         outcome: c.outcome,
+         ...(c.reason !== undefined ? { reason: c.reason } : {}),
+         // A coded value only: anything else is dropped, so free text can
+         // never reach the log or the local store.
+         ...(c.code !== undefined && SAFE_CODE.test(c.code)
+            ? { code: c.code }
+            : {}),
+         ...(c.declineCode !== undefined && SAFE_CODE.test(c.declineCode)
+            ? { declineCode: c.declineCode }
+            : {}),
+         ...((comparison) => (comparison ? { comparison } : {}))(
+            recordedComparison(c.comparison),
+         ),
+      })),
+   };
 }
 
 /** One emitted record. */
@@ -304,17 +526,72 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
    status: number;
    durationMs: number;
    servedFrom?: string | null;
+   /**
+    * `simulated`: the table `servedFrom` names was predicted by simulated
+    * materialization and never built, so the rows, latency and cost came
+    * from live. Such an answer is never a stored hit, so a workload analysis
+    * reading the log must not count it as one. Absent otherwise.
+    */
+   mode?: "simulated";
    executionTimeMs?: number;
+   /**
+    * Warehouse bytes the query scanned, where the backend reports them inline
+    * (BigQuery today). Absent is not zero.
+    */
+   scannedBytes?: number;
+   /**
+    * What answered the query, from its path report,
+    * kept compact: the table that answered and each table considered, with
+    * why it was skipped, which is what a workload analysis counts. The query's
+    * shape is `shape`; the report's nearby tables and skip details stay on the
+    * query result. Absent when the query answered live with nothing
+    * considered.
+    */
+   path?: AccessPath;
+   /**
+    * True when the query answered but its path report could not be
+    * assembled, so an absent `path` reads as "unknown", not as "answered
+    * live with nothing considered".
+    */
+   pathUnavailable?: true;
+   /**
+    * What the query read from the storage of the extract that answered it:
+    * HTTP requests and bytes, row groups and files (storage_read.ts). Absent
+    * when no extract answered it, or `duckdb.storageReadStats` is off.
+    */
+   storageRead?: StorageRead;
+   /**
+    * Why a query an extract answered has no `storageRead`
+    * ({@link StorageReadUnavailable}), so its absence reads as unknown.
+    */
+   storageReadUnavailable?: StorageReadUnavailable;
    /** The refusal's message, on a non-ok outcome. Never a gate's detail: the route already redacts those. */
    error?: string;
+   /** The refusal's code on a non-ok outcome (error_code.ts): its kind, a driver's code, or its class. Never its message, so it is what the logs store keeps. */
+   errorCode?: string;
 }
 
 /**
- * Emit one record: a logger line at `info` with `event: "access"`, and the
- * same facts as attributes on the active span when there is one.
+ * Emit one record: a logger line at `info` with `event: "access"`, the same
+ * facts as attributes on the active span when there is one, and a
+ * `publisher.query` event for the logs store, which carries the record
+ * without its `#(secure)` given values (logs/query_event.ts).
  */
 export function emitAccessRecord(record: AccessRecord): void {
+   setAccessSpanAttributes(record);
+   writeAccessRecord(record);
+}
+
+/** The record's log line and its `publisher.query` event: everything but the span. */
+function writeAccessRecord(record: AccessRecord): void {
    logger.info("Access record", record);
+   if (eventsEnabled()) {
+      emitEvent("publisher.query", queryEventAttributes(record));
+   }
+}
+
+/** The `publisher.access.*` attributes of `record`, on the active span. */
+function setAccessSpanAttributes(record: AccessRecord): void {
    const span = trace.getActiveSpan();
    if (!span) return;
    span.setAttributes({
@@ -358,7 +635,18 @@ export interface QueryAudit {
    summary?: QueryAccessSummary;
    version?: string;
    servedFrom?: string | null;
+   /** See {@link AccessRecord.mode}. */
+   mode?: "simulated";
    executionTimeMs?: number;
+   scannedBytes?: number;
+   path?: AccessPath;
+   pathUnavailable?: true;
+   /**
+    * The run's `storageRead`, or why there is none. It settles a few
+    * milliseconds after the response, so an `ok` record that carries one is
+    * emitted when it settles; never rejects.
+    */
+   storageRead?: Promise<StorageReadOutcome>;
 }
 
 /** What a route knows before it runs the request. */
@@ -394,16 +682,37 @@ function recordedErrorText(error: unknown, answered: string): string {
    const text = ANSWERED_TEXT_KINDS.has(errorKind(error))
       ? answered
       : // Driver errors quote connection config back; the record is a log line.
-        redactConnectionSecretShapes(
-           String((error as Error)?.message ?? error),
-        );
+        redactSecrets(String((error as Error)?.message ?? error), "operator");
    return text.slice(0, MAX_RECORDED_ERROR_CHARS);
 }
 
+/**
+ * The longest an access record waits for its query's `storageRead` after the
+ * response. A read the log took longer to give back is recorded as
+ * `storageReadUnavailable: "timed_out"`, so a hung read cannot hold back
+ * the record. Measured reads settle in 5 to 20 ms.
+ */
+export const STORAGE_READ_RECORD_WAIT_MS = 2_000;
+
+/**
+ * Records still waiting for their storage read. Shutdown awaits them before
+ * it closes the logger, so a query answered just before SIGTERM still gets
+ * its record. Each one settles within {@link STORAGE_READ_RECORD_WAIT_MS}.
+ */
+const pendingRecords = new Set<Promise<void>>();
+
+/** Wait for every record still waiting for its storage read to be written. */
+export async function flushPendingAccessRecords(): Promise<void> {
+   await Promise.allSettled([...pendingRecords]);
+}
+
 /** Emit a record such that a failure to build or write it never replaces the query's own answer. */
-function emitBestEffort(build: () => AccessRecord): void {
+function emitBestEffort(
+   build: () => AccessRecord,
+   emit: (record: AccessRecord) => void = emitAccessRecord,
+): void {
    try {
-      emitAccessRecord(build());
+      emit(build());
    } catch (failure) {
       try {
          logger.error("Access record not emitted", { error: failure });
@@ -415,8 +724,9 @@ function emitBestEffort(build: () => AccessRecord): void {
 
 /**
  * Run one request and emit exactly one access record for it, the only place
- * one is emitted: `ok` when `run` resolves, `cancelled` when `signal` aborted,
- * else the outcome the error maps to. A route wraps its whole request,
+ * one is emitted: `cancelled` when `signal` aborted (whether `run` then
+ * resolved or failed), `ok` when `run` resolves, else the outcome the error
+ * maps to. A route wraps its whole request,
  * pre-model steps included, so a refusal before the model is recorded too.
  */
 export async function withAccessRecord<T>(
@@ -446,25 +756,75 @@ export async function withAccessRecord<T>(
                : { outcome: outcomeOf(error, status), status }),
             durationMs: durationMs(),
             error: recordedErrorText(error, json.message),
+            errorCode: errorCodeOf(error),
          };
       });
       throw error;
    }
-   emitBestEffort(() => ({
+   // Read now, so a record held back for its storage read still says how
+   // long the request took.
+   const tookMs = durationMs();
+   // A run that finished after its client left answered nobody: cancelled,
+   // as a run that failed for it is.
+   const gone = signal?.aborted === true;
+   const okRecord = (storageRead?: StorageReadOutcome): AccessRecord => ({
       event: "access",
       ...base,
       ...(audit.version ? { version: audit.version } : {}),
       ...audit.summary,
-      outcome: "ok",
-      status: 200,
-      durationMs: durationMs(),
+      ...(gone
+         ? {
+              outcome: "cancelled" as const,
+              status: 499,
+              // As a run that failed for it records them.
+              error: "Query cancelled: client disconnected",
+              errorCode: "query_cancelled",
+           }
+         : { outcome: "ok" as const, status: 200 }),
+      durationMs: tookMs,
       ...(audit.servedFrom !== undefined
          ? { servedFrom: audit.servedFrom }
          : {}),
+      ...(audit.mode ? { mode: audit.mode } : {}),
       ...(audit.executionTimeMs !== undefined
          ? { executionTimeMs: audit.executionTimeMs }
          : {}),
-   }));
+      ...(audit.scannedBytes !== undefined
+         ? { scannedBytes: audit.scannedBytes }
+         : {}),
+      ...(audit.path !== undefined ? { path: audit.path } : {}),
+      ...(audit.pathUnavailable ? { pathUnavailable: true as const } : {}),
+      ...(storageRead ?? {}),
+   });
+   if (audit.storageRead) {
+      // The response does not wait for the storage read; the log line does,
+      // for a bounded time. The span's attributes, which carry nothing of
+      // the read, are set now: the span ends with the response.
+      emitBestEffort(okRecord, setAccessSpanAttributes);
+      const pending = audit.storageRead;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise<StorageReadOutcome>((resolve) => {
+         timer = setTimeout(
+            () => resolve({ storageReadUnavailable: "timed_out" }),
+            STORAGE_READ_RECORD_WAIT_MS,
+         );
+         timer.unref?.();
+      });
+      const written = Promise.race([pending, timedOut]).then(
+         (outcome) => {
+            clearTimeout(timer);
+            emitBestEffort(() => okRecord(outcome), writeAccessRecord);
+         },
+         () => {
+            clearTimeout(timer);
+            emitBestEffort(() => okRecord(), writeAccessRecord);
+         },
+      );
+      pendingRecords.add(written);
+      void written.finally(() => pendingRecords.delete(written));
+   } else {
+      emitBestEffort(() => okRecord());
+   }
    return result;
 }
 

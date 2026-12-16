@@ -45,6 +45,7 @@ function serializeErrorShape(error: unknown): SerializedError {
          message: error.message,
          stack: error.stack,
          isManifestError: true,
+         ...(error.status !== 424 ? { manifestStatus: error.status } : {}),
       };
    }
    if (error instanceof Error) {
@@ -81,7 +82,10 @@ export function deserializeError(serialized: SerializedError): Error {
       return wrapped;
    }
    if (serialized.isManifestError) {
-      const manifestError = new PackageManifestError(serialized.message);
+      const manifestError = new PackageManifestError(
+         serialized.message,
+         serialized.manifestStatus,
+      );
       if (serialized.stack) manifestError.stack = serialized.stack;
       return manifestError;
    }

@@ -1,0 +1,116 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/puw/puw.malloy": []
+        },
+        "order": [
+          "daily@<hammer>/puw/puw.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "daily@<hammer>/puw/puw.malloy": "materialize"
+    },
+    "materializePlans": {
+      "daily@<hammer>/puw/puw.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "puw_daily"
+        },
+        "sourceID": "daily@<hammer>/puw/puw.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "daily@<hammer>/puw/puw.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "daily@<hammer>/puw/puw.malloy": "puw.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/puw/puw.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "daily@<hammer>/puw/puw.malloy": {
+        "annotationFields": {
+          "name": "puw_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "puw.malloy",
+        "name": "daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.puw_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "248dc7978b9b8a5fe8a22cc570429c79c112b5a45c39b5413c4df9705df78bb3",
+        "sourceID": "daily@<hammer>/puw/puw.malloy",
+        "sql": "sha256:fd9b74ba08bd8bc7"
+      }
+    }
+  }
+}

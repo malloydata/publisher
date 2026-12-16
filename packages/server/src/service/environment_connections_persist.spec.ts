@@ -6,7 +6,11 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import type { Mutex } from "async-mutex";
-import { ConnectionSaveError, internalErrorToHttpError } from "../errors";
+import {
+   BadRequestError,
+   ConnectionSaveError,
+   internalErrorToHttpError,
+} from "../errors";
 import { resetInstrumentsForTesting } from "../telemetry";
 import {
    type MetricsHarness,
@@ -18,6 +22,7 @@ import { EnvironmentStore } from "./environment_store";
 import { installSettings } from "../test_helpers/settings_env";
 import { parseEnvironmentName } from "./identity";
 import { startedStore } from "../test_helpers/started_store";
+import { failNthWrite } from "../test_helpers/write_failure";
 
 /**
  * An environment's connection list has replace semantics: a PATCH that leaves
@@ -94,6 +99,142 @@ async function connectionNames(current: EnvironmentStore) {
       .sort();
 }
 
+/** The arguments of each call repositoryCalls recorded, in order. */
+let changes: unknown[][] = [];
+
+/** Every repository method `run` calls on `store`'s real repository, in order. */
+async function repositoryCalls(
+   store: EnvironmentStore,
+   run: () => Promise<unknown>,
+): Promise<string[]> {
+   changes = [];
+   const manager = store.storageManager;
+   const real = manager.getRepository();
+   const calls: string[] = [];
+   const recording = new Proxy(real, {
+      get: (target, key, receiver) => {
+         const value = Reflect.get(target, key, receiver);
+         if (typeof value !== "function") return value;
+         return (...args: unknown[]) => {
+            calls.push(String(key));
+            changes.push(args);
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+         };
+      },
+   });
+   const original = manager.getRepository;
+   manager.getRepository = () => recording;
+   try {
+      await run();
+   } finally {
+      manager.getRepository = original;
+   }
+   return calls;
+}
+
+describe("an environment PATCH writes what it carried, and nothing else", () => {
+   it("a readme alone writes the environment's change and no connection, destination or package row", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a"), pg("b")],
+      } as never);
+      const calls = await repositoryCalls(first, () =>
+         first.updateEnvironment(ENV, { name: ENV, readme: "hi" } as never),
+      );
+      expect(calls).toEqual(["applyEnvironmentChange"]);
+      // The change carries the readme alone, not the lists the body left out.
+      expect(Object.keys(changes[0][1] as object)).toEqual(["description"]);
+   });
+
+   it("a connection list writes that list, in one change", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a")],
+      } as never);
+      const calls = await repositoryCalls(first, () =>
+         first.updateEnvironment(ENV, {
+            name: ENV,
+            connections: [pg("a"), pg("b")],
+         } as never),
+      );
+      expect(calls).toEqual(["applyEnvironmentChange"]);
+      expect(Object.keys(changes[0][1] as object)).toEqual(["connections"]);
+   });
+
+   it("a reload of an unchanged environment leaves its row's revision where it was", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a")],
+         readme: "same",
+      } as never);
+      const repository = first.storageManager.getRepository();
+      const before = (await repository.getEnvironmentByName(ENV))!.revision;
+      await first.getEnvironment(parseEnvironmentName(ENV), true);
+      await first.getEnvironment(parseEnvironmentName(ENV), true);
+      expect((await repository.getEnvironmentByName(ENV))!.revision).toBe(
+         before,
+      );
+   });
+
+   it("a change that does not save leaves README.md and memory as they were", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a")],
+         readme: "before",
+      } as never);
+      const env = await first.getEnvironment(parseEnvironmentName(ENV));
+      const readmePath = path.join(env.metadata.location!, "README.md");
+      const before = fs.readFileSync(readmePath, "utf-8");
+      const repository = first.storageManager.getRepository();
+      const original = repository.applyEnvironmentChange;
+      repository.applyEnvironmentChange = () =>
+         Promise.reject(new Error("disk full"));
+      try {
+         await first
+            .updateEnvironment(ENV, {
+               name: ENV,
+               readme: "after",
+               connections: [pg("a"), pg("b")],
+            } as never)
+            .catch(() => undefined);
+      } finally {
+         repository.applyEnvironmentChange = original;
+      }
+      expect(fs.readFileSync(readmePath, "utf-8")).toBe(before);
+      expect(env.metadata.readme).not.toBe("after");
+      expect(await connectionNames(first)).toEqual(["a"]);
+   });
+
+   it("a README that cannot be written writes nothing to the store", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a")],
+      } as never);
+      const env = await first.getEnvironment(parseEnvironmentName(ENV));
+      const readmePath = path.join(env.metadata.location!, "README.md");
+      // A directory where the file goes: the write fails.
+      fs.rmSync(readmePath, { force: true });
+      fs.mkdirSync(readmePath);
+      const calls = await repositoryCalls(first, () =>
+         first
+            .updateEnvironment(ENV, {
+               name: ENV,
+               readme: "x",
+               connections: [pg("a"), pg("b")],
+            } as never)
+            .catch(() => undefined),
+      );
+      expect(calls).toEqual([]);
+      const second = await restart();
+      expect(await connectionNames(second)).toEqual(["a"]);
+   });
+});
+
 describe("environment connection list persistence", () => {
    it("keeps a connection a PATCH removed gone after a restart", async () => {
       const first = await openStore();
@@ -103,7 +244,7 @@ describe("environment connection list persistence", () => {
       } as never);
       expect(await connectionNames(first)).toEqual(["drop_me", "keep_me"]);
 
-      await first.updateEnvironment({
+      await first.updateEnvironment(ENV, {
          name: ENV,
          connections: [pg("keep_me")],
       } as never);
@@ -113,13 +254,94 @@ describe("environment connection list persistence", () => {
       expect(await connectionNames(second)).toEqual(["keep_me"]);
    });
 
+   it("a prune that fails part-way removes none of the removed connections' rows", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("keep_me"), pg("drop_a"), pg("drop_b")],
+      } as never);
+      const db = first.storageManager.getDuckDbConnection();
+      const stored = async () =>
+         (await db.all<{ name: string }>("SELECT name FROM connections"))
+            .map((r) => r.name)
+            .sort();
+      expect(await stored()).toEqual(["drop_a", "drop_b", "keep_me"]);
+
+      // The second of the two row deletes fails.
+      const failing = failNthWrite(db, 2, /^\s*DELETE FROM connections\b/i);
+      await first
+         .updateEnvironment(ENV, {
+            name: ENV,
+            connections: [pg("keep_me")],
+         } as never)
+         .catch(() => undefined);
+      failing.restore();
+
+      // Neither removed row went: not drop_a alone, which the next boot would
+      // read back as the connection list.
+      expect(await stored()).toEqual(["drop_a", "drop_b", "keep_me"]);
+   });
+
+   it("a destination prune that fails part-way removes none of the removed destinations' rows", async () => {
+      const lake = (name: string) => ({
+         name,
+         type: "ducklake",
+         ducklakeConnection: {
+            catalog: {
+               postgresConnection: {
+                  host: "catalog.internal",
+                  databaseName: "ducklake",
+                  userName: "publisher",
+                  password: "catalog-secret",
+               },
+            },
+            storage: { bucketUrl: `gs://managed-tier/${name}` },
+         },
+      });
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a")],
+         storageDestinations: [lake("keep"), lake("drop_a"), lake("drop_b")],
+      } as never);
+      const db = first.storageManager.getDuckDbConnection();
+      const stored = async () =>
+         (
+            await db.all<{ name: string }>(
+               "SELECT name FROM storage_destinations",
+            )
+         )
+            .map((r) => r.name)
+            .sort();
+      expect(await stored()).toEqual(["drop_a", "drop_b", "keep"]);
+
+      // The second of the two row deletes fails.
+      const failing = failNthWrite(
+         db,
+         2,
+         /^\s*DELETE FROM storage_destinations\b/i,
+      );
+      await first
+         .updateEnvironment(ENV, {
+            name: ENV,
+            connections: [pg("a")],
+            storageDestinations: [lake("keep")],
+         } as never)
+         .catch(() => undefined);
+      failing.restore();
+
+      // Neither removed row went: not drop_a alone, which the next boot would
+      // read back as the destination list.
+      expect(await stored()).toEqual(["drop_a", "drop_b", "keep"]);
+   });
+
    it("still persists an added and an updated connection across a restart", async () => {
       const first = await openStore();
       await first.addEnvironment({
          name: ENV,
          connections: [pg("a")],
       } as never);
-      await first.updateEnvironment({
+      await first.updateEnvironment(ENV, {
          name: ENV,
          connections: [pg("a", 6543), pg("b")],
       } as never);
@@ -136,7 +358,7 @@ describe("environment connection list persistence", () => {
          name: ENV,
          connections: [pg("a"), pg("b")],
       } as never);
-      await first.updateEnvironment({ name: ENV, readme: "hi" } as never);
+      await first.updateEnvironment(ENV, { name: ENV, readme: "hi" } as never);
 
       const second = await restart();
       expect(await connectionNames(second)).toEqual(["a", "b"]);
@@ -156,6 +378,52 @@ describe("environment connection list persistence", () => {
 
       const second = await restart();
       expect(await connectionNames(second)).toEqual(["a", "b"]);
+   });
+
+   it("refuses a re-pushed config whose connection lists a schema its destination builds into, and keeps the stored list", async () => {
+      const lake = (name: string, extra: object, ducklake: object) => ({
+         name,
+         type: "ducklake",
+         ...extra,
+         ducklakeConnection: {
+            catalog: {
+               postgresConnection: {
+                  host: "catalog.internal",
+                  databaseName: "ducklake",
+                  userName: "publisher",
+                  password: "catalog-secret",
+               },
+            },
+            storage: { bucketUrl: `gs://managed-tier/${name}` },
+            ...ducklake,
+         },
+      });
+      const destination = lake(
+         "lake",
+         {},
+         { destinationSchema: "materialized" },
+      );
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a")],
+         storageDestinations: [destination],
+      } as never);
+
+      await expect(
+         first.addEnvironment({
+            name: ENV,
+            connections: [
+               lake(
+                  "models",
+                  { managed: true },
+                  { readableSchemas: ["materialized"] },
+               ),
+            ],
+            storageDestinations: [destination],
+         } as never),
+      ).rejects.toThrow(BadRequestError);
+      expect(await connectionNames(first)).toEqual(["a"]);
    });
 
    async function storedConnectionNames(current: EnvironmentStore) {
@@ -179,7 +447,7 @@ describe("environment connection list persistence", () => {
       // One connection edit must not make that partial list the desired
       // state, or the next PATCH prunes every row it lacks.
       await new ConnectionService(first).addConnection(ENV, "c", pg("c"));
-      await first.updateEnvironment({ name: ENV, readme: "hi" } as never);
+      await first.updateEnvironment(ENV, { name: ENV, readme: "hi" } as never);
       expect(await storedConnectionNames(first)).toEqual(["a", "b", "c"]);
 
       const second = await restart();
@@ -200,7 +468,7 @@ describe("environment connection list persistence", () => {
       await new ConnectionService(first).updateConnection(ENV, "a", {
          postgresConnection: { port: 6543 },
       } as never);
-      await first.updateEnvironment({ name: ENV, readme: "hi" } as never);
+      await first.updateEnvironment(ENV, { name: ENV, readme: "hi" } as never);
       expect(await storedConnectionNames(first)).toEqual(["a", "b"]);
 
       const second = await restart();
@@ -215,7 +483,7 @@ describe("environment connection list persistence", () => {
       } as never);
       await first.getEnvironment(parseEnvironmentName(ENV), true);
       await new ConnectionService(first).addConnection(ENV, "c", pg("c"));
-      await first.updateEnvironment({
+      await first.updateEnvironment(ENV, {
          name: ENV,
          connections: [pg("a")],
       } as never);
@@ -233,7 +501,7 @@ describe("environment connection list persistence", () => {
       } as never);
       await new ConnectionService(first).deleteConnection(ENV, "b");
       expect(await storedConnectionNames(first)).toEqual(["a"]);
-      await first.updateEnvironment({ name: ENV, readme: "hi" } as never);
+      await first.updateEnvironment(ENV, { name: ENV, readme: "hi" } as never);
 
       const second = await restart();
       expect(await connectionNames(second)).toEqual(["a"]);
@@ -264,32 +532,32 @@ describe("environment connection list persistence", () => {
          return originalExclusive.call(this, fn) as Promise<T>;
       };
 
-      // The PATCH's sync reads row "a" after it has snapshotted the in-memory
-      // list. Right there, run the POST, and let it go as far as it can: to
-      // the end when nothing serializes it, which forces the bad interleaving
-      // (its row lands between the snapshot and the pruning listing).
+      // The PATCH writes its list after it has taken the in-memory one.
+      // Right there, run the POST, and let it go as far as it can: to the end
+      // when nothing serializes it, which forces the bad interleaving (its
+      // row lands before the list that does not hold it is written).
       let post: Promise<void> | undefined;
       let armed = false;
-      const originalGet = repository.getConnectionByName;
-      repository.getConnectionByName = async (environmentId, name) => {
-         if (armed && name === "a") {
+      const originalApply = repository.applyEnvironmentChange;
+      repository.applyEnvironmentChange = async (environmentId, change) => {
+         if (armed) {
             armed = false;
             post = service.addConnection(ENV, "b", pg("b"));
             await Promise.race([post, blocked]);
          }
-         return originalGet.call(repository, environmentId, name);
+         return originalApply.call(repository, environmentId, change);
       };
 
       try {
          armed = true;
-         await first.updateEnvironment({
+         await first.updateEnvironment(ENV, {
             name: ENV,
             connections: [pg("a")],
          } as never);
          expect(post).toBeDefined();
          await post;
       } finally {
-         repository.getConnectionByName = originalGet;
+         repository.applyEnvironmentChange = originalApply;
          Environment.prototype.runConnectionUpdateExclusive = originalExclusive;
       }
 
@@ -302,19 +570,19 @@ describe("environment connection list persistence", () => {
       expect(await connectionNames(second)).toEqual(["a", "b"]);
    });
 
-   it("fails the update when the connection write fails, instead of answering success", async () => {
+   it("fails the update and changes nothing when its write fails, instead of answering success", async () => {
       const first = await openStore();
       await first.addEnvironment({
          name: ENV,
          connections: [pg("a")],
       } as never);
       const repository = first.storageManager.getRepository();
-      const original = repository.createConnection;
-      repository.createConnection = () =>
+      const original = repository.applyEnvironmentChange;
+      repository.applyEnvironmentChange = () =>
          Promise.reject(new Error("disk full"));
       try {
          const failure = await first
-            .updateEnvironment({
+            .updateEnvironment(ENV, {
                name: ENV,
                connections: [pg("a"), pg("b")],
             } as never)
@@ -323,15 +591,19 @@ describe("environment connection list persistence", () => {
                (error: unknown) => error,
             );
          expect(failure).toBeInstanceOf(ConnectionSaveError);
-         expect((failure as Error).message).toContain('"b"');
+         expect((failure as Error).message).toContain("nothing changed");
          // The storage error is logged, not sent.
          expect((failure as Error).message).not.toContain("disk full");
          expect(
             internalErrorToHttpError(failure as Error, { log: false }).status,
          ).toBe(500);
       } finally {
-         repository.createConnection = original;
+         repository.applyEnvironmentChange = original;
       }
+      // Memory is as it was, and so is what a restart reads back.
+      expect(await connectionNames(first)).toEqual(["a"]);
+      const second = await restart();
+      expect(await connectionNames(second)).toEqual(["a"]);
    });
 });
 
@@ -340,7 +612,7 @@ describe("environment connection list persistence", () => {
  * memory has already changed, and an environment whose package rows were
  * never written comes back from a restart with no packages.
  */
-describe("a connection row that fails to save", () => {
+describe("connection and destination lists that fail to save", () => {
    let harness: MetricsHarness;
 
    beforeEach(async () => {
@@ -391,20 +663,20 @@ describe("a connection row that fails to save", () => {
          packages: [{ name: "sales", location: packageDir() }],
       }) as never;
 
-   /** Fail the first write of connection "a"'s row; let every other through. */
-   function failRowOfAOnce(current: EnvironmentStore) {
+   /** Fail the first write of the environment's lists; let every other through. */
+   function failListsOnce(current: EnvironmentStore) {
       const repository = current.storageManager.getRepository();
-      const original = repository.createConnection;
+      const original = repository.applyEnvironmentChange;
       let failed = false;
-      repository.createConnection = (data) => {
-         if (!failed && data.name === "a") {
+      repository.applyEnvironmentChange = (environmentId, change) => {
+         if (!failed) {
             failed = true;
             return Promise.reject(new Error("disk full"));
          }
-         return original.call(repository, data);
+         return original.call(repository, environmentId, change);
       };
       return () => {
-         repository.createConnection = original;
+         repository.applyEnvironmentChange = original;
       };
    }
 
@@ -424,9 +696,9 @@ describe("a connection row that fails to save", () => {
       };
    }
 
-   it("on a request, still writes the other rows, then fails naming the connection", async () => {
+   it("on a create, writes the package rows and none of the lists, then fails naming the connections", async () => {
       const current = await openStore();
-      const restore = failRowOfAOnce(current);
+      const restore = failListsOnce(current);
       try {
          const failure = await current
             .addEnvironment(environmentPayload())
@@ -437,15 +709,17 @@ describe("a connection row that fails to save", () => {
          expect(failure).toBeInstanceOf(ConnectionSaveError);
          expect((failure as ConnectionSaveError).connectionNames).toEqual([
             "a",
+            "b",
          ]);
-         expect((failure as Error).message).toContain('"a"');
+         expect((failure as Error).message).not.toContain("disk full");
       } finally {
          restore();
       }
 
+      // The lists are one transaction: neither half of them is written.
       expect(await storedRows(current)).toEqual({
-         connections: ["b"],
-         destinations: ["lake"],
+         connections: [],
+         destinations: [],
          packages: ["sales"],
       });
       expect(
@@ -464,14 +738,11 @@ describe("a connection row that fails to save", () => {
       } as never);
       // A reload syncs the config's list, which this store has none for:
       // stand in a config that declares "a", and fail the write of its row.
-      const repository = current.storageManager.getRepository();
-      const original = repository.updateConnection;
       const env = await current.getEnvironment(parseEnvironmentName(ENV));
       const originalUpdate = env.update.bind(env);
       env.update = (payload) =>
          originalUpdate({ ...payload, connections: [pg("a")] });
-      repository.updateConnection = () =>
-         Promise.reject(new Error("disk full"));
+      const restore = failListsOnce(current);
       let reloaded: Environment;
       try {
          reloaded = await current.getEnvironment(
@@ -479,7 +750,7 @@ describe("a connection row that fails to save", () => {
             true,
          );
       } finally {
-         repository.updateConnection = original;
+         restore();
          env.update = originalUpdate;
       }
 
@@ -498,9 +769,19 @@ describe("a connection row that fails to save", () => {
       ).toBe(0);
    });
 
-   it("at boot, loads the environment and writes the other rows", async () => {
+   it("a repeated create writes a row for a package that has none, as a first one whose package row failed leaves", async () => {
       const current = await openStore();
-      const restore = failRowOfAOnce(current);
+      await current.addEnvironment(environmentPayload());
+      const db = current.storageManager.getDuckDbConnection();
+      await db.run("DELETE FROM packages");
+      expect((await storedRows(current)).packages).toEqual([]);
+      await current.addEnvironment(environmentPayload());
+      expect((await storedRows(current)).packages).toEqual(["sales"]);
+   });
+
+   it("at boot, loads the environment and writes the package rows", async () => {
+      const current = await openStore();
+      const restore = failListsOnce(current);
       let loaded: Environment;
       try {
          // The boot paths (config load, database restore) pass
@@ -516,8 +797,8 @@ describe("a connection row that fails to save", () => {
       ]);
       expect(current.getLoadedEnvironments()).toContain(loaded);
       expect(await storedRows(current)).toEqual({
-         connections: ["b"],
-         destinations: ["lake"],
+         connections: [],
+         destinations: [],
          packages: ["sales"],
       });
       expect(

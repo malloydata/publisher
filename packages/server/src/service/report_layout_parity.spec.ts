@@ -84,13 +84,13 @@ function lintLayout(source: string): Layout {
    );
    const spacing = findings.find(
       (f) =>
-         f.code === "notebook-block-opener-spacing" &&
+         f.code === "report-block-opener-spacing" &&
          f.message.includes("probe"),
    );
    if (!spacing) return null;
    const unnamed = findings.find(
       (f) =>
-         f.code === "notebook-markdown-block-unnamed" &&
+         f.code === "report-markdown-block-unnamed" &&
          f.message.includes("probe two"),
    );
    if (unnamed?.message.includes("a dashboard does not show")) return "grid";

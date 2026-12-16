@@ -1,0 +1,53 @@
+{
+  "extracts": [
+    {
+      "target": "credible.endless",
+      "targetKind": "source",
+      "queryName": "endless",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "v",
+          "type": "date"
+        }
+      ],
+      "upstreams": []
+    },
+    {
+      "target": "credible.wide",
+      "targetKind": "source",
+      "queryName": "wide",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "v",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "buildProblems": 3,
+  "rounds": [
+    [
+      {
+        "query": "a HUGEINT past BIGINT",
+        "refused": "EXTRACT_AWAITING_BUILD"
+      },
+      {
+        "query": "an infinite date",
+        "refused": "EXTRACT_AWAITING_BUILD"
+      }
+    ]
+  ]
+}

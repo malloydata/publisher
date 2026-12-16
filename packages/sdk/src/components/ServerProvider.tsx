@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
-import axios from "axios";
+import axios, { type AxiosAdapter } from "axios";
 import React, {
    createContext,
    ReactNode,
@@ -14,19 +14,18 @@ import React, {
 } from "react";
 import {
    ConnectionsApi,
-   DashboardsApi,
    DataAppsApi,
    DatabasesApi,
    EnvironmentsApi,
    MaterializationsApi,
    ModelsApi,
-   NotebooksApi,
    PackagesApi,
-   AgentsApi,
    PublisherApi,
    ReportsApi,
+   SkillSetsApi,
    VersionsApi,
    WatchModeApi,
+   WorkflowsApi,
 } from "../client";
 import { Configuration } from "../client/configuration";
 import { resolveMode } from "../theme/resolveTheme";
@@ -104,6 +103,14 @@ export interface ServerContextValue {
     * anything the Explorer would replace.
     */
    modelPage: ModelPage;
+   /**
+    * Whether the server accepts `includeHiddenFilesAndSources=true` (its
+    * `rest.includeHiddenFilesAndSources` setting, reported on `/status`):
+    * `undefined` until `/status` answers, and `false` when it cannot say (an
+    * older server, a failed request), so a caller never asks for what it
+    * would be refused.
+    */
+   hiddenFilesAccepted: boolean | undefined;
 }
 
 const ServerContext = createContext<ServerContextValue | undefined>(undefined);
@@ -143,11 +150,27 @@ export interface ServerProviderProps {
     * what tokens do not reach.
     */
    ui?: ReportUiOverrides;
+   /**
+    * Carry the SDK's API calls some other way than HTTP to `baseURL`: an
+    * axios adapter that receives each request (method, URL under `baseURL`,
+    * body) and answers it. For a host whose page cannot reach the server
+    * directly, such as an MCP App panel, which sends each call through the
+    * MCP host as a tool call. Omit for plain HTTP.
+    */
+   adapter?: AxiosAdapter;
+   /**
+    * Light or dark, decided by the host. When set, the viewer's own choice
+    * and the operating system's preference are not consulted, and nothing is
+    * stored. For a host with its own theme switch, such as an MCP host that
+    * tells its panels which theme it is in. Omit to let the viewer choose.
+    */
+   mode?: ThemeMode;
 }
 
 const getApiClients = (
    baseURL?: string,
    accessToken?: () => Promise<string>,
+   adapter?: AxiosAdapter,
 ) => {
    const basePath = `${window.location.protocol}//${window.location.host}/api/v0`;
 
@@ -156,6 +179,7 @@ const getApiClients = (
       baseURL: baseURL || basePath,
       withCredentials: true,
       timeout: 600000,
+      ...(adapter ? { adapter } : {}),
    });
 
    axiosInstance.interceptors.request.use(async (config) => {
@@ -171,10 +195,9 @@ const getApiClients = (
       publisher: new PublisherApi(config, basePath, axiosInstance),
       environments: new EnvironmentsApi(config, basePath, axiosInstance),
       packages: new PackagesApi(config, basePath, axiosInstance),
-      agents: new AgentsApi(config, basePath, axiosInstance),
-      dashboards: new DashboardsApi(config, basePath, axiosInstance),
+      workflows: new WorkflowsApi(config, basePath, axiosInstance),
+      skillSets: new SkillSetsApi(config, basePath, axiosInstance),
       dataApps: new DataAppsApi(config, basePath, axiosInstance),
-      notebooks: new NotebooksApi(config, basePath, axiosInstance),
       reports: new ReportsApi(config, basePath, axiosInstance),
       connections: new ConnectionsApi(config, basePath, axiosInstance),
       databases: new DatabasesApi(config, basePath, axiosInstance),
@@ -210,10 +233,12 @@ const ServerProviderInner: React.FC<ServerProviderProps> = ({
    mutable: mutableProp,
    theme: themeProp,
    ui,
+   adapter,
+   mode: modeProp,
 }) => {
    const apiClients = useMemo(
-      () => getApiClients(baseURL, getAccessToken),
-      [baseURL, getAccessToken],
+      () => getApiClients(baseURL, getAccessToken, adapter),
+      [baseURL, getAccessToken, adapter],
    );
 
    const server =
@@ -236,6 +261,7 @@ const ServerProviderInner: React.FC<ServerProviderProps> = ({
             frozenConfig?: boolean;
             theme?: Theme;
             modelPage?: ModelPage;
+            includeHiddenFilesAndSources?: boolean;
          };
       },
    });
@@ -247,6 +273,11 @@ const ServerProviderInner: React.FC<ServerProviderProps> = ({
    const frozenConfig = statusQuery.data?.frozenConfig;
    const instanceTheme = statusQuery.data?.theme;
    const { modelPage, isLoadingStatus } = modelPageState(statusQuery);
+   const hiddenFilesAccepted = statusQuery.isError
+      ? false
+      : statusQuery.isPending
+        ? undefined
+        : statusQuery.data?.includeHiddenFilesAndSources === true;
 
    // Preserve original semantics: while loading or on error, mirror the
    // mutableProp the caller passed in (which itself may be undefined).
@@ -300,12 +331,13 @@ const ServerProviderInner: React.FC<ServerProviderProps> = ({
    const effectiveUserChoice = allowUserToggle ? userChoice : undefined;
    const mode: ThemeMode = useMemo(
       () =>
+         modeProp ??
          resolveMode(
             instanceTheme?.defaultMode,
             effectiveUserChoice,
             prefersDark,
          ),
-      [instanceTheme?.defaultMode, effectiveUserChoice, prefersDark],
+      [modeProp, instanceTheme?.defaultMode, effectiveUserChoice, prefersDark],
    );
 
    const value: ServerContextValue = {
@@ -316,6 +348,7 @@ const ServerProviderInner: React.FC<ServerProviderProps> = ({
       isLoadingStatus,
       instanceTheme,
       modelPage,
+      hiddenFilesAccepted,
    };
 
    return (
@@ -325,7 +358,7 @@ const ServerProviderInner: React.FC<ServerProviderProps> = ({
             mode={mode}
             userChoice={effectiveUserChoice}
             setMode={setMode}
-            allowUserToggle={allowUserToggle}
+            allowUserToggle={allowUserToggle && modeProp === undefined}
             {...(ui ? { ui } : {})}
          >
             {children}

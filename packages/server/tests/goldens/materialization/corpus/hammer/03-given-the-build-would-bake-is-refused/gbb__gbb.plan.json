@@ -1,0 +1,101 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "orders@<hammer>/gbb/gbb.malloy": []
+        },
+        "order": [
+          "orders@<hammer>/gbb/gbb.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "orders@<hammer>/gbb/gbb.malloy": "materialize"
+    },
+    "materializePlans": {
+      "orders@<hammer>/gbb/gbb.malloy": {
+        "buildSourceName": "orders__mat",
+        "columns": [
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "org_id",
+            "computed": false,
+            "dimension": "org_id"
+          }
+        ],
+        "persist": {
+          "name": "gbb_orders_t"
+        },
+        "sourceID": "orders@<hammer>/gbb/gbb.malloy",
+        "sourceName": "orders",
+        "storedColumns": [
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "org_id",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "orders@<hammer>/gbb/gbb.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "orders@<hammer>/gbb/gbb.malloy": "gbb.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "orders@<hammer>/gbb/gbb.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {
+      "orders@<hammer>/gbb/gbb.malloy": {
+        "message": "Source 'orders' cannot be materialized (database): its persisted query references a given. A given the persisted query is built with is substituted at BUILD time, so the table would hold the default's rows and serve them to every caller, ignoring the value each one supplies. Keep the given OUT of the persisted query and apply it when the source is read — a `where:` in the source's extend block, or a dimension, measure or join declared there — where it binds per caller over the materialized rows. Otherwise stop persisting this source.",
+        "modelPath": "gbb.malloy",
+        "name": "orders",
+        "origin": "materialize",
+        "reason": "reads_given",
+        "sourceID": "orders@<hammer>/gbb/gbb.malloy",
+        "tier": "database"
+      }
+    },
+    "sources": {}
+  }
+}

@@ -16,7 +16,6 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
-import { versioningOnForSuite } from "../../harness/versioning";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
 
 const ENV_NAME = "package-versions-delete-env";
@@ -97,8 +96,6 @@ async function versionIds(name: string): Promise<string[]> {
 }
 
 describe("deleting a version", () => {
-   versioningOnForSuite();
-
    beforeAll(async () => {
       root = fs.realpathSync(
          fs.mkdtempSync(path.join(os.tmpdir(), "package-versions-delete-")),
@@ -180,12 +177,12 @@ describe("deleting a version", () => {
 
    it("deletes an archived version", async () => {
       const archived = await call("PATCH", packageUrl(PKG, "/versions/1.1.0"), {
-         archiveStatus: "archive",
+         archived: true,
       });
       expect(archived.status).toBe(200);
       const deleted = await call("DELETE", packageUrl(PKG, "/versions/1.1.0"));
       expect(deleted.status).toBe(200);
-      expect(deleted.json.archiveStatus).toBe("archive");
+      expect(deleted.json.archived).toBe(true);
       expect(await versionIds(PKG)).toEqual(["2.0.0", "1.0.0"]);
    });
 

@@ -3,28 +3,21 @@
 
 /**
  * Every strict-at-publish check joined into one 400 message, or undefined when
- * the package is publishable: explores, persistence policy, incremental
- * refresh, pre-aggregation, and persist-target collisions (only under
- * `PERSIST_COLLISION_ENFORCE`, so a latent collision does not block a routine
- * re-publish). At startup/reload these only warn (fail-safe), except the
- * incremental-refresh and pre-aggregation gates, which fail the load too.
+ * the package is publishable: explores, the package manifest's persistence
+ * policy, and the load gate's text (every invalid materialization annotation,
+ * persist-target collisions,
+ * invalid incremental refresh and pre-aggregation). At startup/reload the explores and manifest
+ * policy only warn (fail-safe); the rest fail the load too (package_load_gates).
  */
-export function formatPublishRejections(
-   pkg: {
-      formatInvalidExplores(exploresOverride?: string[]): string;
-      formatInvalidPersistencePolicy(): string;
-      formatInvalidIncrementalPolicy(): string;
-      formatInvalidPreaggregatePolicy(): string;
-      formatPersistenceCollisionRejections(): string;
-   },
-   exploresOverride?: string[],
-): string | undefined {
+export function formatPublishRejections(pkg: {
+   formatInvalidExplores(): string;
+   formatInvalidPersistencePolicy(): string;
+   formatLoadGateText(): string;
+}): string | undefined {
    const message = [
-      pkg.formatInvalidExplores(exploresOverride),
+      pkg.formatInvalidExplores(),
       pkg.formatInvalidPersistencePolicy(),
-      pkg.formatInvalidIncrementalPolicy(),
-      pkg.formatInvalidPreaggregatePolicy(),
-      pkg.formatPersistenceCollisionRejections(),
+      pkg.formatLoadGateText(),
    ]
       .filter(Boolean)
       .join("\n");

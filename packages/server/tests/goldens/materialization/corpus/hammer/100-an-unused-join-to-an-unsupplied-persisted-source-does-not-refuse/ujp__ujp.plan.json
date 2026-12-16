@@ -1,0 +1,289 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"counts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "ujp.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"ujp_counts\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "counts"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "ujp.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"ujp_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "ujp.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"ujp_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "counts@<hammer>/ujp/ujp.malloy": [],
+          "daily@<hammer>/ujp/ujp.malloy": [],
+          "rollup@<hammer>/ujp/ujp.malloy": []
+        },
+        "order": [
+          "counts@<hammer>/ujp/ujp.malloy",
+          "daily@<hammer>/ujp/ujp.malloy",
+          "rollup@<hammer>/ujp/ujp.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "counts@<hammer>/ujp/ujp.malloy": "materialize",
+      "daily@<hammer>/ujp/ujp.malloy": "materialize",
+      "rollup@<hammer>/ujp/ujp.malloy": "materialize"
+    },
+    "materializePlans": {
+      "counts@<hammer>/ujp/ujp.malloy": {
+        "buildSourceName": "counts__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "order_count",
+            "computed": false,
+            "dimension": "order_count"
+          }
+        ],
+        "persist": {
+          "name": "ujp_counts"
+        },
+        "persistSynonym": true,
+        "sourceID": "counts@<hammer>/ujp/ujp.malloy",
+        "sourceName": "counts",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "order_count",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "daily@<hammer>/ujp/ujp.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "ujp_daily"
+        },
+        "persistSynonym": true,
+        "sourceID": "daily@<hammer>/ujp/ujp.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/ujp/ujp.malloy": {
+        "buildSourceName": "rollup__mat",
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "ujp_rollup"
+        },
+        "persistSynonym": true,
+        "sourceID": "rollup@<hammer>/ujp/ujp.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "counts@<hammer>/ujp/ujp.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "daily@<hammer>/ujp/ujp.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "rollup@<hammer>/ujp/ujp.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "counts@<hammer>/ujp/ujp.malloy": "ujp.malloy",
+      "daily@<hammer>/ujp/ujp.malloy": "ujp.malloy",
+      "rollup@<hammer>/ujp/ujp.malloy": "ujp.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "counts@<hammer>/ujp/ujp.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/ujp/ujp.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "rollup@<hammer>/ujp/ujp.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "counts@<hammer>/ujp/ujp.malloy": {
+        "annotationFields": {
+          "name": "ujp_counts"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "order_count",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "ujp.malloy",
+        "name": "counts",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.ujp_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "e0c8608d950cd1f4e05681cf328f0e8220dce2ad4498722787626adba3fb9772",
+        "sourceID": "counts@<hammer>/ujp/ujp.malloy",
+        "sql": "sha256:2a44a3a11402a3a7"
+      },
+      "daily@<hammer>/ujp/ujp.malloy": {
+        "annotationFields": {
+          "name": "ujp_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "ujp.malloy",
+        "name": "daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.ujp_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "9e2946c24d93348533d887f4a1a76b78f6f3f4489f71eb0efec8d704340d4cd9",
+        "sourceID": "daily@<hammer>/ujp/ujp.malloy",
+        "sql": "sha256:b7f056d69637eec7"
+      },
+      "rollup@<hammer>/ujp/ujp.malloy": {
+        "annotationFields": {
+          "name": "ujp_rollup"
+        },
+        "columns": [
+          {
+            "name": "grand_total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "ujp.malloy",
+        "name": "rollup",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.ujp_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "6296e0159a81ea1436716846404c383f0d729e331a186229bbea5e9755e0e784",
+        "sourceID": "rollup@<hammer>/ujp/ujp.malloy",
+        "sql": "sha256:ab3b3d534af515d2"
+      }
+    }
+  }
+}

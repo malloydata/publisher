@@ -7,7 +7,8 @@
  * classes, row count), the outcome a refusal maps to, the caller header, and
  * what one emitted record carries.
  */
-import { describe, expect, it, spyOn } from "bun:test";
+import { describe, expect, it, jest, spyOn } from "bun:test";
+import { trace, type Span } from "@opentelemetry/api";
 import type { GivenValue } from "@malloydata/malloy";
 import { DEFAULT_CALLER_HEADER } from "../constants";
 import {
@@ -15,15 +16,21 @@ import {
    BadRequestError,
    ConnectionError,
    ConnectionPoolExhaustedError,
+   FrozenConfigError,
    ModelNotFoundError,
+   NotQueryableError,
+   OffSurfaceError,
 } from "../errors";
 import { logger } from "../logger";
 import { withAuthorizeModel } from "../test_helpers/authorize_fixture";
 import { withSettings } from "../test_helpers/settings_env";
 import {
+   accessPathOf,
    callerHeaderName,
    emitAccessRecord,
+   flushPendingAccessRecords,
    outcomeOf,
+   STORAGE_READ_RECORD_WAIT_MS,
    summarizeQueryAccess,
    unrecordedAudit,
    withAccessRecord,
@@ -298,14 +305,31 @@ describe("enforcedGatesOf", () => {
 describe("outcomeOf", () => {
    it("maps a refusal to the gate's view of it", () => {
       expect(outcomeOf(new AccessDeniedError("x"), 403)).toBe("denied_lock");
-      expect(outcomeOf(new ModelNotFoundError("x"), 404)).toBe(
+      expect(outcomeOf(new NotQueryableError("x"), 404)).toBe(
          "refused_surface",
       );
-      expect(outcomeOf(new Error("not queryable"), 404)).toBe(
-         "refused_surface",
-      );
+      expect(outcomeOf(new OffSurfaceError("x"), 404)).toBe("refused_surface");
       expect(outcomeOf(new BadRequestError("x"), 400)).toBe("bad_request");
       expect(outcomeOf(new Error("boom"), 500)).toBe("error");
+   });
+
+   it("tells a lock's denial from a row filter's", () => {
+      expect(outcomeOf(AccessDeniedError.forSource("s", "lock"), 403)).toBe(
+         "denied_lock",
+      );
+      expect(
+         outcomeOf(AccessDeniedError.forSource("s", "row_filter"), 403),
+      ).toBe("denied_filter");
+   });
+
+   it("tells a curation refusal from a missing resource", () => {
+      expect(outcomeOf(new ModelNotFoundError("x"), 404)).toBe("not_found");
+      expect(outcomeOf(new Error("gone"), 404)).toBe("not_found");
+   });
+
+   it("reads a 403 that is not a gate's as an error", () => {
+      expect(outcomeOf(new FrozenConfigError(), 403)).toBe("error");
+      expect(outcomeOf(new Error("forbidden"), 403)).toBe("error");
    });
 });
 
@@ -402,6 +426,52 @@ describe("withAccessRecord", () => {
       }
    });
 
+   it("records a run that resolved after its client left as cancelled, not ok", async () => {
+      const { info, records } = emitted();
+      try {
+         const client = new AbortController();
+         const answer = await withAccessRecord(
+            base,
+            client.signal,
+            async () => {
+               client.abort(new Error("client disconnected"));
+               return "unread";
+            },
+         );
+         expect(answer).toBe("unread");
+         expect(records()).toMatchObject([
+            {
+               outcome: "cancelled",
+               status: 499,
+               errorCode: "query_cancelled",
+               error: "Query cancelled: client disconnected",
+            },
+         ]);
+      } finally {
+         info.mockRestore();
+      }
+   });
+
+   it("marks a record whose path report could not be assembled, and only that one", async () => {
+      const { info, records } = emitted();
+      try {
+         await withAccessRecord(base, undefined, async (audit) => {
+            audit.pathUnavailable = true;
+         });
+         await withAccessRecord(base, undefined, async () => undefined);
+         const [unavailable, live] = records() as {
+            pathUnavailable?: boolean;
+            path?: unknown;
+         }[];
+         expect(unavailable.pathUnavailable).toBe(true);
+         expect(unavailable.path).toBeUndefined();
+         expect(live.pathUnavailable).toBeUndefined();
+         expect(live.path).toBeUndefined();
+      } finally {
+         info.mockRestore();
+      }
+   });
+
    it("records a server-authored connection message as written", async () => {
       const { info, records } = emitted();
       try {
@@ -432,6 +502,60 @@ describe("withAccessRecord", () => {
       }
    });
 
+   it("sets the span at the response, and logs one timed_out record when the storage read never settles", async () => {
+      const { info, records } = emitted();
+      const spanCalls: Record<string, unknown>[] = [];
+      const span = {
+         setAttributes: (attributes: Record<string, unknown>) => {
+            spanCalls.push(attributes);
+            return span;
+         },
+      } as unknown as Span;
+      const active = spyOn(trace, "getActiveSpan").mockReturnValue(span);
+      jest.useFakeTimers();
+      try {
+         const answer = await withAccessRecord(
+            base,
+            undefined,
+            async (audit) => {
+               audit.servedFrom = "extract";
+               audit.storageRead = new Promise(() => undefined);
+               return "rows";
+            },
+         );
+         expect(answer).toBe("rows");
+         // The span is set before the response; the log line waits.
+         expect(spanCalls).toHaveLength(1);
+         expect(spanCalls[0]).toMatchObject({
+            "publisher.access.outcome": "ok",
+            "publisher.access.status": 200,
+         });
+         expect(records()).toHaveLength(0);
+
+         jest.advanceTimersByTime(STORAGE_READ_RECORD_WAIT_MS - 1);
+         await Promise.resolve();
+         expect(records()).toHaveLength(0);
+
+         jest.advanceTimersByTime(1);
+         await flushPendingAccessRecords();
+         jest.advanceTimersByTime(STORAGE_READ_RECORD_WAIT_MS);
+         await flushPendingAccessRecords();
+         expect(records()).toHaveLength(1);
+         expect(records()[0]).toMatchObject({
+            outcome: "ok",
+            servedFrom: "extract",
+            storageReadUnavailable: "timed_out",
+         });
+         expect(records()[0]).not.toHaveProperty("storageRead");
+         // The late line does not set the span a second time.
+         expect(spanCalls).toHaveLength(1);
+      } finally {
+         jest.useRealTimers();
+         active.mockRestore();
+         info.mockRestore();
+      }
+   });
+
    it("surfaces the original error when the logger throws while recording a refusal", async () => {
       const info = spyOn(logger, "info").mockImplementation(() => {
          throw new Error("log sink down");
@@ -446,5 +570,256 @@ describe("withAccessRecord", () => {
       } finally {
          info.mockRestore();
       }
+   });
+});
+
+describe("accessPathOf", () => {
+   it("keeps how the table came to be and what the answer was measured on, never its SQL", () => {
+      expect(
+         accessPathOf({
+            servedBy: {
+               kind: "materialized",
+               tableId: "abc",
+               mode: "simulated",
+               measuredOn: "live",
+               ...({ tableSql: "SELECT secret FROM t" } as object),
+            },
+            considered: [],
+         }),
+      ).toEqual({
+         servedBy: {
+            kind: "materialized",
+            tableId: "abc",
+            mode: "simulated",
+            measuredOn: "live",
+         },
+         considered: [],
+      });
+      // An unknown value is dropped, as every coded field's is.
+      expect(
+         accessPathOf({
+            servedBy: { kind: "materialized", mode: "x", measuredOn: "y" },
+            considered: [],
+         })?.servedBy,
+      ).toEqual({ kind: "materialized" });
+   });
+
+   it("keeps which table answered and each table considered, and nothing else", () => {
+      const path = accessPathOf({
+         servedBy: { kind: "materialized", tableId: "abc123" },
+         considered: [
+            { tableId: "abc123", kind: "materialized", outcome: "used" },
+            {
+               tableId: "def456",
+               kind: "rollup",
+               outcome: "skipped",
+               reason: "GRAIN_TOO_COARSE",
+            },
+         ],
+         // A full report carries more; the record keeps only the two above.
+         ...({ notConsidered: [{ sourceName: "x" }], query: {} } as object),
+      } as Parameters<typeof accessPathOf>[0]);
+      expect(path).toEqual({
+         servedBy: { kind: "materialized", tableId: "abc123" },
+         considered: [
+            { tableId: "abc123", kind: "materialized", outcome: "used" },
+            {
+               tableId: "def456",
+               kind: "rollup",
+               outcome: "skipped",
+               reason: "GRAIN_TOO_COARSE",
+            },
+         ],
+      });
+   });
+
+   it("leaves out a tableId, reason or code the report does not have, and keeps a code it does", () => {
+      expect(
+         accessPathOf({
+            servedBy: { kind: "live" },
+            considered: [
+               { tableId: "abc", kind: "materialized", outcome: "skipped" },
+               {
+                  tableId: "def",
+                  kind: "materialized",
+                  outcome: "skipped",
+                  reason: "NOT_SERVED",
+                  code: "unreachable",
+               },
+            ],
+         }),
+      ).toEqual({
+         servedBy: { kind: "live" },
+         considered: [
+            { tableId: "abc", kind: "materialized", outcome: "skipped" },
+            {
+               tableId: "def",
+               kind: "materialized",
+               outcome: "skipped",
+               reason: "NOT_SERVED",
+               code: "unreachable",
+            },
+         ],
+      });
+   });
+
+   it("keeps the answering table's origin and tier, and only known values", () => {
+      const of = (origin: string, tier: string) =>
+         accessPathOf({
+            servedBy: { kind: "materialized", origin, tier, tableId: "abc" },
+            considered: [
+               { tableId: "abc", kind: "materialized", outcome: "used" },
+            ],
+         })?.servedBy;
+      expect(of("materialize", "database")).toEqual({
+         kind: "materialized",
+         origin: "materialize",
+         tier: "database",
+         tableId: "abc",
+      });
+      expect(of("rollup", "storage")).toMatchObject({
+         origin: "rollup",
+         tier: "storage",
+      });
+      expect(of("free text", "elsewhere")).toEqual({
+         kind: "materialized",
+         tableId: "abc",
+      });
+   });
+
+   it("keeps that the served copy answered, and no other via", () => {
+      const of = (via: string) =>
+         accessPathOf({
+            servedBy: { kind: "materialized", tableId: "abc", via },
+            considered: [
+               { tableId: "abc", kind: "materialized", outcome: "used" },
+            ],
+         })?.servedBy;
+      expect(of("served_copy")).toEqual({
+         kind: "materialized",
+         tableId: "abc",
+         via: "served_copy",
+      });
+      expect(of("anything else")).toEqual({
+         kind: "materialized",
+         tableId: "abc",
+      });
+   });
+
+   it("drops a code that is not a plain lower-case code, so free text never reaches the record", () => {
+      const path = accessPathOf({
+         servedBy: { kind: "live" },
+         considered: [
+            {
+               tableId: "abc",
+               kind: "materialized",
+               outcome: "skipped",
+               reason: "NOT_SERVED",
+               code: 'relation "secret_schema.t" does not exist',
+            },
+            {
+               tableId: "def",
+               kind: "materialized",
+               outcome: "skipped",
+               reason: "NOT_SERVED",
+               code: "Storage_Mode",
+            },
+         ],
+      });
+      expect(path?.considered).toEqual([
+         {
+            tableId: "abc",
+            kind: "materialized",
+            outcome: "skipped",
+            reason: "NOT_SERVED",
+         },
+         {
+            tableId: "def",
+            kind: "materialized",
+            outcome: "skipped",
+            reason: "NOT_SERVED",
+         },
+      ]);
+   });
+
+   it("keeps a skip's decline code and comparison, coded values and a field path only", () => {
+      const skipped = {
+         tableId: "abc",
+         kind: "materialized",
+         outcome: "skipped",
+         reason: "NOT_SERVED",
+         code: "served_copy",
+      };
+      const path = accessPathOf({
+         servedBy: { kind: "live" },
+         considered: [
+            {
+               ...skipped,
+               declineCode: "served_copy_filter_comparison",
+               comparison: {
+                  field: "customer.region",
+                  compare: "unread",
+                  why: "strings_unread",
+               },
+            },
+            {
+               ...skipped,
+               tableId: "def",
+               declineCode: "served_copy_result_order_comparison",
+               comparison: { compare: "none", why: "caller_collate" },
+            },
+            // Free text, or a value outside its closed list, is dropped whole.
+            {
+               ...skipped,
+               tableId: "ghi",
+               declineCode: 'relation "secret_schema.t" does not exist',
+               comparison: {
+                  field: "region",
+                  compare: "unread",
+                  why: "the project p-secret could not be read",
+               },
+            },
+            {
+               ...skipped,
+               tableId: "jkl",
+               comparison: {
+                  field: "a field with `quotes` and spaces",
+                  compare: "none",
+                  why: "collation_mismatch",
+               },
+            },
+            {
+               ...skipped,
+               tableId: "mno",
+               comparison: { field: "region", compare: "maybe", why: "x" },
+            },
+         ],
+      });
+      expect(path?.considered).toEqual([
+         {
+            ...skipped,
+            declineCode: "served_copy_filter_comparison",
+            comparison: {
+               field: "customer.region",
+               compare: "unread",
+               why: "strings_unread",
+            },
+         },
+         {
+            ...skipped,
+            tableId: "def",
+            declineCode: "served_copy_result_order_comparison",
+            comparison: { compare: "none", why: "caller_collate" },
+         },
+         { ...skipped, tableId: "ghi" },
+         { ...skipped, tableId: "jkl" },
+         { ...skipped, tableId: "mno" },
+      ]);
+   });
+
+   it("records nothing for a live answer with nothing considered", () => {
+      expect(
+         accessPathOf({ servedBy: { kind: "live" }, considered: [] }),
+      ).toBeUndefined();
    });
 });

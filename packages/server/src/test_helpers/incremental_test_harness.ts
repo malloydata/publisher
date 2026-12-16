@@ -13,10 +13,8 @@ import {
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
-import {
-   plannedSources,
-   type BuildPlanPackage,
-} from "../service/materialization/plan/build_plan";
+import { plannedSources } from "../service/materialization/plan/addressing";
+import { type BuildPlanPackage } from "../service/materialization/domain/plan_input";
 
 /**
  * Shared real-compile harness for the incremental specs (declaration,
@@ -27,6 +25,9 @@ import {
  */
 
 const ROOT = "file:///spec/";
+
+/** The URL {@link loadTestRuntime} serves its one model at. */
+export const TEST_MODEL_URL = `${ROOT}m.malloy`;
 
 /** One in-memory DuckDB plus the FixedConnectionMap the Runtime needs. */
 export function duckdbTestConnections(): {
@@ -122,7 +123,9 @@ export function tempBuildPlanPackages(): {
          );
          dirs.push(dir);
          for (const [modelFile, modelText] of Object.entries(models)) {
-            await fs.writeFile(path.join(dir, modelFile), modelText);
+            const file = path.join(dir, modelFile);
+            await fs.mkdir(path.dirname(file), { recursive: true });
+            await fs.writeFile(file, modelText);
          }
          const { duckdb, connections } = duckdbTestConnections();
          const malloyConfig = new MalloyConfig({ connections: {} });
@@ -132,6 +135,9 @@ export function tempBuildPlanPackages(): {
             getPackagePath: () => dir,
             getMalloyConfig: () => malloyConfig,
             getMalloyConnection: async () => duckdb,
+            getMaterializationConfig: () => null,
+            getPackageMetadata: () => ({}),
+            getVersionId: () => undefined,
             ...overrides,
          };
       },

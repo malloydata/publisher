@@ -1,0 +1,225 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "iob.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"iob_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "iob.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"iob_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/iob/iob.malloy": [],
+          "rollup@<hammer>/iob/iob.malloy": [
+            "daily@<hammer>/iob/iob.malloy"
+          ]
+        },
+        "order": [
+          "daily@<hammer>/iob/iob.malloy",
+          "rollup@<hammer>/iob/iob.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "daily@<hammer>/iob/iob.malloy": "materialize",
+      "rollup@<hammer>/iob/iob.malloy": "materialize"
+    },
+    "materializePlans": {
+      "daily@<hammer>/iob/iob.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "iob_daily"
+        },
+        "persistSynonym": true,
+        "sourceID": "daily@<hammer>/iob/iob.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/iob/iob.malloy": {
+        "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/iob/iob.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "daily@<hammer>/iob/iob.malloy",
+          "sourceName": "daily"
+        },
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "iob_rollup"
+        },
+        "persistSynonym": true,
+        "sourceID": "rollup@<hammer>/iob/iob.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "daily@<hammer>/iob/iob.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "rollup@<hammer>/iob/iob.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "daily@<hammer>/iob/iob.malloy": "iob.malloy",
+      "rollup@<hammer>/iob/iob.malloy": "iob.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/iob/iob.malloy"
+            },
+            {
+              "dependsOn": [
+                "daily@<hammer>/iob/iob.malloy"
+              ],
+              "sourceID": "rollup@<hammer>/iob/iob.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "daily@<hammer>/iob/iob.malloy": {
+        "annotationFields": {
+          "name": "iob_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "iob.malloy",
+        "name": "daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.iob_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "0416b96383e1693279bed5c6e6571eb4dc9d61869c7d0d21d4b3de0f37952c3c",
+        "sourceID": "daily@<hammer>/iob/iob.malloy",
+        "sql": "sha256:f5d8c102b7116ac7"
+      },
+      "rollup@<hammer>/iob/iob.malloy": {
+        "annotationFields": {
+          "name": "iob_rollup"
+        },
+        "columns": [
+          {
+            "name": "grand_total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "iob.malloy",
+        "name": "rollup",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.iob_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "f2fb2227eff44a9017d6606a3f354fd44ea476f4aba3bc952a9cf144acaa30cc",
+        "sourceID": "rollup@<hammer>/iob/iob.malloy",
+        "sql": "sha256:f1d2e5a65741c38b"
+      }
+    }
+  }
+}

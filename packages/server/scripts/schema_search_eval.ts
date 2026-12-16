@@ -101,7 +101,7 @@ async function runSql(sqlStatement: string): Promise<void> {
 
 interface SearchPayload {
    tables?: { tableName: string }[];
-   ranking?: string;
+   retrieval?: string;
    totalAvailable?: number;
    error?: string;
 }
@@ -167,7 +167,7 @@ async function main(): Promise<void> {
 
    for (const testCase of CASES) {
       const payload = await search(testCase.query);
-      if (payload.ranking) modesSeen.add(payload.ranking);
+      if (payload.retrieval) modesSeen.add(payload.retrieval);
       const names = (payload.tables ?? []).map((t) =>
          t.tableName.toLowerCase(),
       );

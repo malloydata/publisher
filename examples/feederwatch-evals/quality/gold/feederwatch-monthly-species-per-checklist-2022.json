@@ -1,0 +1,63 @@
+{
+ "qid": "feederwatch-monthly-species-per-checklist-2022",
+ "truthQuery": "run: t_observations extend { join_one: s is t_species extend { dimension: full_code is pick alt_full_spp_code when alt_full_spp_code is not null pick null when american_english_name ~ r'/|\\(hybrid\\)| sp\\.' else species_code } on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2023'; group_by: SUB_ID, name is concat(cast(`Year` as string), pick '-0' when `Month` < 10 else '-', cast(`Month` as string)); aggregate: n is count(s.full_code) } -> { group_by: name; aggregate: value is n.avg(); order_by: name }",
+ "verifyQuery": "run: t_observations extend { join_one: s is t_species extend { dimension: full_code is pick alt_full_spp_code when alt_full_spp_code is not null pick null when american_english_name ~ r'/|\\(hybrid\\)| sp\\.' else species_code } on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2023'; group_by: name is concat(cast(`Year` as string), pick '-0' when `Month` < 10 else '-', cast(`Month` as string)); aggregate: pairs is count(pick concat(SUB_ID, '|', s.full_code) when s.full_code is not null else null), cl is count(SUB_ID) } -> { group_by: name; aggregate: value is sum(pairs) / sum(cl); order_by: name }",
+ "truthRows": [
+  {
+   "name": "2022-11",
+   "value": 10.409466036538054
+  },
+  {
+   "name": "2022-12",
+   "value": 10.827291788254112
+  },
+  {
+   "name": "2023-01",
+   "value": 10.835340589510745
+  },
+  {
+   "name": "2023-02",
+   "value": 11.29136265036482
+  },
+  {
+   "name": "2023-03",
+   "value": 12.053791775407303
+  },
+  {
+   "name": "2023-04",
+   "value": 12.971427735860093
+  }
+ ],
+ "verifyRows": [
+  {
+   "name": "2022-11",
+   "value": 10.409466036538054
+  },
+  {
+   "name": "2022-12",
+   "value": 10.827291788254112
+  },
+  {
+   "name": "2023-01",
+   "value": 10.835340589510745
+  },
+  {
+   "name": "2023-02",
+   "value": 11.29136265036482
+  },
+  {
+   "name": "2023-03",
+   "value": 12.053791775407303
+  },
+  {
+   "name": "2023-04",
+   "value": 12.971427735860093
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on name, value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

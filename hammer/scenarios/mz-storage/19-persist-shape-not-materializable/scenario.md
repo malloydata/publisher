@@ -8,21 +8,17 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# Backstop: a `#@ persist` source Malloy drops is refused, not silently ignored
+# A table-shaped `#@ persist` source builds, as `#(materialize)` does
 
 Malloy's `getBuildTargets()` does not plan a filtered pass-through source
-(`X is <table> extend { where … }`) — no target holds it, so the `#@ persist`
-annotation would otherwise be a **silent no-op**: no build, no error, served
-live. (The underlying fix belongs in Malloy; this scenario guards the
-publisher's backstop against the silent drop.)
-
-The publisher must instead refuse loudly: surface an operator warning at load,
-and fail the build. This is the "never a silent fallback" invariant — every
-`#@ persist` source is either built or explicitly refused.
+(`X is <table> extend { where … }`). Before 0.25.0 Publisher failed the load
+for a `#@ persist` on one (`persist-not-materializable`) rather than serve it
+live silently. Since 0.25.0 `#@ persist` on a source is a synonym of
+`#(materialize)`, which stores a source as written, so the filtered
+pass-through is built and served from its table, and the code is removed.
+The "never a silent fallback" invariant holds: the source is built.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.pd_orders
 
@@ -38,22 +34,34 @@ and fail the build. This is the "never a silent fallback" invariant — every
 
 source: orders is orders_pg.table('public.pd_orders')
 
-#@ persist name="pd_high_value" storage=lake
+#@ persist name="pd_high_value"
 source: high_value is orders extend {
   where: amount >= 100
 }
 ```
 
-## Warns pd
+## Build targets
 
-The package loads and serves, but surfaces an operator warning that the persist
-annotation was not honored (rather than silently serving live with no signal).
+Expect:
 
-cites: not recognized as a materializable source
+| source     | writes        |
+| ---------- | ------------- |
+| high_value | pd_high_value |
 
-## Build refused pd
+## Publish (sources=high_value)
 
-Building the package fails loudly rather than reporting success with an empty
-manifest.
+expect binding: high_value -> orders_pg
 
-cites: not recognized as a materializable source
+## Query high value
+
+```malloy
+run: high_value -> { aggregate: n is count(), total is amount.sum() }
+```
+
+servedFrom: database
+
+Expect:
+
+| n | total |
+| - | ----- |
+| 1 | 100   |

@@ -1,0 +1,22 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "materialize-retired-key",
+        "message": "#(materialize) on source \"orders\" is invalid: `partition=` is no longer read on `#(materialize)`; remove it: partition= is not supported, and the stored table is written unpartitioned. It was a layout choice only, so the cost is scan time; what each caller sees is unchanged.",
+        "model": "pcs.malloy",
+        "outcome": "malformed",
+        "route": "materialize",
+        "subject": "orders"
+      }
+    ],
+    "builds": [],
+    "kinds": {},
+    "materializePlans": {},
+    "rollupPlans": {},
+    "sourceGateOutcomes": {},
+    "sourceModelPaths": {}
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": null
+}

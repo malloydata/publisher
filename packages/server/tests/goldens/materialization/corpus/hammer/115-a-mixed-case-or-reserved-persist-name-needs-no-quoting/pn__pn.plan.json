@@ -1,0 +1,205 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "mixed@<hammer>/pn/pn.malloy": [],
+          "reserved@<hammer>/pn/pn.malloy": []
+        },
+        "order": [
+          "mixed@<hammer>/pn/pn.malloy",
+          "reserved@<hammer>/pn/pn.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "mixed@<hammer>/pn/pn.malloy": "materialize",
+      "reserved@<hammer>/pn/pn.malloy": "materialize"
+    },
+    "materializePlans": {
+      "mixed@<hammer>/pn/pn.malloy": {
+        "buildSourceName": "mixed__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "OrdersDaily"
+        },
+        "sourceID": "mixed@<hammer>/pn/pn.malloy",
+        "sourceName": "mixed",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "reserved@<hammer>/pn/pn.malloy": {
+        "buildSourceName": "reserved__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          },
+          {
+            "column": "n",
+            "computed": false,
+            "dimension": "n"
+          }
+        ],
+        "persist": {
+          "name": "order"
+        },
+        "sourceID": "reserved@<hammer>/pn/pn.malloy",
+        "sourceName": "reserved",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "n",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "mixed@<hammer>/pn/pn.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "reserved@<hammer>/pn/pn.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "mixed@<hammer>/pn/pn.malloy": "pn.malloy",
+      "reserved@<hammer>/pn/pn.malloy": "pn.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "mixed@<hammer>/pn/pn.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "reserved@<hammer>/pn/pn.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "mixed@<hammer>/pn/pn.malloy": {
+        "annotationFields": {
+          "name": "OrdersDaily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "pn.malloy",
+        "name": "mixed",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.pn_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "a51ea7715acc059bbbc4cb6e96ac5b06046f3fa5b706b94d2730641fe175680a",
+        "sourceID": "mixed@<hammer>/pn/pn.malloy",
+        "sql": "sha256:396756a1dac6012a"
+      },
+      "reserved@<hammer>/pn/pn.malloy": {
+        "annotationFields": {
+          "name": "order"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total",
+            "type": "number"
+          },
+          {
+            "name": "n",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "pn.malloy",
+        "name": "reserved",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.pn_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "fa038734dd366af9ed31c6a3c5ba118ae2b4064c8faa6e483a47d68454bfd827",
+        "sourceID": "reserved@<hammer>/pn/pn.malloy",
+        "sql": "sha256:f5163fa9a3f9937c"
+      }
+    }
+  }
+}

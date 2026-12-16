@@ -3,7 +3,7 @@
 
 import { DEFAULT_CALLER_HEADER } from "../../constants";
 import { setting } from "../setting";
-import { boolean, integer, oneOf, string, structured } from "../types";
+import { boolean, integer, list, oneOf, string, structured } from "../types";
 
 /** The configuration design's "Server (top level)" table. */
 export const server = [
@@ -67,9 +67,56 @@ export const server = [
       type: integer({ min: 0 }),
       default: 0,
       description: "Requests per minute per client; 0 is unlimited.",
-      notes: "Maximum requests per minute one client may make to the REST server; over it, requests get `429` with `RateLimit-*` headers until the minute rolls over. Unset or `0` means no limit; any other value must be a non-negative integer or startup fails. `/health*` and `/metrics` are never limited. Clients are told apart by the connection's peer address, so behind a reverse proxy every client shares one bucket: rate-limit at the proxy there, or leave this unset. The MCP port is not covered.",
+      notes: "Maximum requests per minute one client may make to the REST server; over it, requests get `429`, `reason: RATE_LIMITED`, with `RateLimit-*` headers until the minute rolls over. Unset or `0` means no limit; any other value must be a non-negative integer or startup fails. `/health*`, `/metrics` and `/api/v0/status` are never limited. Clients are told apart by the connection's peer address, so behind a reverse proxy every client shares one bucket: rate-limit at the proxy there, or leave this unset. The MCP port is not covered.",
       defaultText: "`0` (no limit)",
       aliases: { env: ["PUBLISHER_RATE_LIMIT"] },
+   }),
+   setting({
+      key: "refuseOnDrift",
+      type: boolean(),
+      default: true,
+      description:
+         "Refuse the sources of a published version whose inputs fail their binding check.",
+      notes: "A published version compiles against its stored input contract and holds each table it reads to it on every load (docs/inputs.md). On, an input whose check fails is bound to the refusal provider: the sources that read it, and everything that depends on them, answer 409 `SOURCE_REFUSED`, and the rest of the version serves; the source answers again, with no reload, once the check passes. Off is observe mode: every load compiles against the live tables, as before contracts, and the check only reports (`/status` `inputFindings`). It is the switch that turns drift refusal off if it misbehaves.",
+   }),
+   setting({
+      key: "strictPublish",
+      type: boolean(),
+      default: true,
+      description:
+         "Refuse a publish whose load finds an error, with every finding; a warning never refuses.",
+      notes: "A strict load (docs/inputs.md, §4) refuses only on a finding with severity `error`: a publish whose package text is wrong answers 400, and one whose inputs fail their binding check answers 424, each with every finding. A warning (`load-type-field-precision`, `load-contract-large`, and the package warnings a load reports) is returned with the answer and never refuses. A publish request's `strict` query parameter overrides this for that request. A publish request that carries a `contractLocation` places a version its host already accepted, and is not strict unless it says `strict=true`.",
+   }),
+   setting({
+      key: "contractLargeColumns",
+      type: integer({ min: 1 }),
+      default: 5000,
+      description:
+         "Columns above which a version's inferred input contract warns `load-contract-large`.",
+      notes: "A published version's inferred input contract (docs/inputs.md) covers every column of every source it exports, and the columns everything else in it reads. Above this many columns, summed over every table it reads, each load that checks the contract reports the warning `load-contract-large`, naming the column and table counts. It never refuses anything, and there is no cap. Narrow the package's exported sources with `accept:` and `except:` to shrink the contract. Must be a positive integer, or startup fails.",
+   }),
+   setting({
+      key: "contractLocationRoots",
+      type: list({
+         ordered: false,
+         item: {
+            // A gs:// or s3:// bucket with a `/` after it (the whole bucket is
+            // `gs://bucket/`, written so) and a key of non-empty segments, an
+            // absolute path other than `/`, or a Windows drive path other than
+            // the drive alone (`C:\contracts`, either separator); no `..` or
+            // `.` segment, no empty one, no percent-encoding, `?`, `#` or
+            // control character, and a backslash only in a drive path.
+            pattern:
+               // eslint-disable-next-line no-control-regex
+               /^(?![\s\S]*(?:^|[/\\])\.{1,2}(?:[/\\]|$))(?![\s\S]*[%?#\u0000-\u001f\u007f])(?:(?:gs|s3):\/\/[a-z0-9][a-z0-9._-]*\/(?:[^/\\]+(?:\/[^/\\]+)*\/?)?|\/[^/\\]+(?:\/[^/\\]+)*\/?|[A-Za-z]:[/\\][^/\\]+(?:[/\\][^/\\]+)*[/\\]?)$/,
+            expected:
+               "gs://bucket/prefix, s3://bucket/prefix or absolute-path roots (a whole bucket written gs://bucket/; on Windows, C:\\path)",
+         },
+      }),
+      default: [],
+      description:
+         "Where a version's `contractLocation` may be, besides the environment's package storage.",
+      notes: "A host keeps each published version's input contract (docs/inputs.md, section 2) and names it as `contractLocation` on a placement, bind or reload. A `contractLocation` must be under the environment's package storage or under one of these roots: a `gs://bucket/prefix`, an `s3://bucket/prefix` or an absolute local path. A root matches by whole path segments of the same scheme and bucket: `gs://bucket/prefix` admits `gs://bucket/prefix/v1/contract.json`, never `gs://bucket-other/...` or `gs://bucket/prefix2/...`; a whole bucket is written `gs://bucket/`. A location with a `..` or `.` segment is refused, as is an object-store one with an empty segment, percent-encoding or a backslash; a local one is a path as the server's platform reads it (on Windows, `C:\\contracts\\v1.json` or a `file://` URL of one), resolved through its symlinks first and read at the resolved path. A local root is one only where the server's platform reads it as absolute: a drive path such as `C:\\contracts` is accepted everywhere but is a root only on a Windows server, and is ignored elsewhere. Nothing a request names (its `manifestLocation` included) widens this. Empty by default: package storage only. A relative path, `/` or a drive alone, another scheme, a bucket with no `/` after it, an empty segment, a backslash outside a Windows drive path, or a `?`, `#` or control character fails startup.",
    }),
    setting({
       key: "frameAncestors",
@@ -90,15 +137,6 @@ export const server = [
       aliases: { env: ["PUBLISHER_CALLER_HEADER"] },
    }),
    setting({
-      key: "packageVersioning",
-      type: oneOf(["off", "on"]),
-      default: "off",
-      description:
-         "on publishes a package from a location as the version its publisher.json declares; off installs it in place. A transition setting #1381 removes.",
-      notes: "`on` or `off`: whether a publish from a location publishes an immutable [package version](package-versions.md) numbered by its `publisher.json` `version` (a missing or non-semver `version` is then a 400), or installs the package in place as before versions. A transition setting: a future release removes it and requires a `version` ([#1381](https://github.com/malloydata/publisher/issues/1381)). Versions published while it was on keep serving when it is off. Any other value fails startup.",
-      aliases: { env: ["PUBLISHER_PACKAGE_VERSIONING"] },
-   }),
-   setting({
       key: "versionPromotion",
       type: oneOf(["on-publish", "explicit"]),
       default: "on-publish",
@@ -113,10 +151,12 @@ export const server = [
    setting({
       key: "packageInlineFields",
       type: oneOf(["off", "on"]),
-      default: "on",
+      default: "off",
       description:
-         "on keeps the fields that moved off Package (buildPlan, agents, secureGivens, embeddingIndex, the manifest-binding and serving fields) inline in a package response, marked deprecated; off leaves each where it now lives. A transition setting a later release turns off, then removes.",
-      notes: "`on` or `off`: whether a package response carries the deprecated fields `api-doc.yaml` marks on `Package`, and a `GET /status` entry the whole package response. Off, each is read only at its own route: the serving and manifest-binding fields (`status`, `loaded`, `archiveStatus`, `servedRevision`, `sourceContentSha`, `manifestBindingStatus`, `manifestEntryCount`, `boundManifestUri`, `storageServeBindings`) at `GET …/packages/{pkg}/status`, `buildPlan` at `…/build-plan`, `embeddingIndex` at `…/embedding-index`, `classification` at `…/classification`, `agents` at `…/agents`, and `secureGivens` as each model's `givens[].secure` at `…/entities`. `warnings` and `exploresWarnings` stay on the package either way. A transition flag: a later release turns it off by default and the one after removes it with the fields, so move readers to the new locations now. Any other value fails startup.",
+         "on keeps the fields that moved off Package (buildPlan, secureGivens, embeddingIndex, the manifest-binding and serving fields) inline in a package response, marked deprecated; off leaves each where it now lives. A transition setting, off by default; a later release removes it.",
+      notes: "`on` or `off`: whether a package response carries the deprecated fields `api-doc.yaml` marks on `Package`, and a `GET /status` entry the whole package response. Off, each is read only at its own route: the serving and manifest-binding fields (`status`, `loaded`, `archived`, `servedRevision`, `sourceContentSha`, `manifestBindingStatus`, `manifestEntryCount`, `boundManifestUri`) at `GET …/packages/{pkg}/status`, `buildPlan` at `…/build-plan`, `embeddingIndex` at `…/embedding-index`, `classification` at `…/classification`, and `secureGivens` as each model's `givens[].secure` at `…/entities`. `warnings` and `exploresWarnings` stay on the package either way. A transition flag, off by default: a later release removes it with the fields, so move readers to the new locations now. Any other value fails startup.",
+      // A transition setting, which the design gives no flag.
+      noFlag: true,
       aliases: { env: ["PUBLISHER_PACKAGE_INLINE_FIELDS"] },
    }),
    setting({
@@ -125,8 +165,18 @@ export const server = [
       default: "explorer",
       description:
          "The page the Console shows for a model, reported on /status as modelPage: explorer, or viewer, which builds no query and takes the Explorer out of the legacy notebook too.",
-      notes: "`explorer` or `viewer`: the page the Console shows for a model, reported on `/status` as `modelPage`. `explorer` is the [Explorer](explorer.md), which writes the queries it builds back to Malloy with string values unescaped (`escapeString` in `@malloydata/malloy-interfaces` is a TODO), so a drilled value holding a double quote rewrites its query; the server's restricted mode and `#(authorize)` still bound what that query can read. `viewer` shows the model viewer, which builds no query, and also takes the Explorer's \"Data sources\" dialog out of the legacy notebook; there a given's option list also quotes every name. The Console keeps both pages, and shows the viewer if `/status` cannot be read. Any other value fails startup.",
+      notes: "`explorer` or `viewer`: the page the Console shows for a model, reported on `/status` as `modelPage`. `explorer` is the [Explorer](explorer.md), which builds queries; the server's restricted mode and `#(authorize)` bound what those queries can read. `viewer` shows the model viewer, which builds no query, and also takes the Explorer's \"Data sources\" dialog out of the legacy notebook; there a given's option list also quotes every name. The Console keeps both pages, and shows the viewer if `/status` cannot be read. Any other value fails startup.",
+      // The design gives modelPage no flag.
+      noFlag: true,
       aliases: { env: ["PUBLISHER_MODEL_PAGE"] },
+   }),
+   setting({
+      key: "rest.includeHiddenFilesAndSources",
+      type: boolean(),
+      default: false,
+      description:
+         "Accept includeHiddenFilesAndSources on the REST API, for an editor or authoring tool reading what a package hides.",
+      notes: "Whether the REST API accepts `includeHiddenFilesAndSources=true` on `GET …/models`, `GET …/models/{path}`, `GET …/entities` and `POST …/models/{path}/query`. With it a caller lists, reads and queries the files and sources a package's `index.malloy` hides, so turn it on only for an authoring server (a scaffolded workspace's `npm start` passes `--rest-include-hidden-files-and-sources`) or where a gateway in front lets just the package's editors send it. Off (the default), a request that sends `true` answers 400 naming this setting; `false` or no value passes. `/status` reports it as `includeHiddenFilesAndSources`, and the Console offers a hidden file's Code view only when it is on. MCP has its own switch, {mcp.includeHiddenFilesAndSources}.",
    }),
    setting({
       key: "theme",

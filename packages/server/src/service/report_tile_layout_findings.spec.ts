@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Which `# colspan` findings the load and a package-scope compile report.
+ * Which `# colspan` and `# subtitle` findings the load and a package-scope
+ * compile report.
  *
- * The renderer validates each view on its own and calls a top-level
- * `# colspan` unknown. A grid report reads that tag off the view each tile
- * names, so on a tile it is not a finding, wherever the view is defined. On a
- * view no grid report names it is: nothing reads it.
+ * The renderer validates each view on its own and calls a top-level tile tag
+ * unknown. A grid report reads `# colspan` off the view each tile names, so on
+ * a grid tile it is not a finding, wherever the view is defined; a linear
+ * report is one column and reads no width. Any report reads `# subtitle`, so
+ * on a tile of either layout it is not a finding. On a view no report names
+ * neither is read, and both are findings.
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fs from "fs/promises";
@@ -18,6 +21,7 @@ import { writePackageFiles } from "../test_helpers/temp_package";
 import { parsePackageName } from "./identity";
 
 const UNKNOWN_COLSPAN = "Unknown render tag 'colspan' on field 'root'";
+const UNKNOWN_SUBTITLE = "Unknown render tag 'subtitle' on field 'root'";
 
 const FLIGHTS = `source: flights is duckdb.sql("SELECT 'AA' AS carrier, 'SFO' AS origin, 'JFK' AS dest") extend {
   measure: flight_count is count()
@@ -29,12 +33,16 @@ const FLIGHTS = `source: flights is duckdb.sql("SELECT 'AA' AS carrier, 'SFO' AS
   view: by_dest is { group_by: dest; aggregate: flight_count }
   # colspan=2
   view: unused is { group_by: dest; aggregate: flight_count }
+  # subtitle="Flights by destination"
+  view: dest_subtitled is { group_by: dest; aggregate: flight_count }
+  # subtitle="Nothing names this"
+  view: unused_subtitled is { group_by: dest; aggregate: flight_count }
 }
 `;
 
 // The shape the report builder saves: the grid width beside the artifact tag,
 // and a tile's width on a view in an extension of the imported source.
-const GRID_REPORT = `## artifact { layout=grid title="Flights" tiles=["flights -> by_carrier", "flights_tiles -> by_origin_tile", "top_origins"] } dashboard { columns=3 }
+const GRID_REPORT = `## artifact { layout="grid" title="Flights" tiles=["flights -> by_carrier", "flights_tiles -> by_origin_tile", "top_origins"] } dashboard { columns=3 }
 import { flights } from 'flights.malloy'
 
 source: flights_tiles is flights extend {
@@ -48,8 +56,9 @@ source: flights_tiles is flights extend {
 query: top_origins is flights -> by_origin
 `;
 
-// A linear report is one column, so a width on its tile does nothing.
-const LINEAR_REPORT = `## artifact { layout=linear title="Notes" tiles=["flights -> by_dest"] }
+// A linear report is one column, so a width on its tile does nothing; a
+// subtitle on its tile shows.
+const LINEAR_REPORT = `## artifact { layout="linear" title="Notes" tiles=["flights -> by_dest", "flights -> dest_subtitled"] }
 import { flights } from 'flights.malloy'
 `;
 
@@ -83,13 +92,14 @@ describe("render-tag findings for a tile's layout tags", () => {
    // `model: subject` for every unknown-colspan finding, sorted. A view is
    // checked in every file that has its source in scope, so one tag can be
    // reported from more than one file.
-   const colspanSubjects = (
+   const subjects = (
+      message: string,
       warnings:
          | readonly { model?: string; subject?: string; message?: string }[]
          | undefined,
    ): string[] =>
       (warnings ?? [])
-         .filter((w) => w.message === UNKNOWN_COLSPAN)
+         .filter((w) => w.message === message)
          .map((w) => `${w.model}: ${w.subject}`)
          .sort();
 
@@ -112,11 +122,27 @@ describe("render-tag findings for a tile's layout tags", () => {
       "notes.malloy: flights -> unused",
    ];
 
+   // Absent: `dest_subtitled`, a tile of the linear report, in every file that
+   // sees it.
+   const EXPECTED_SUBTITLE = [
+      "flights.malloy: flights -> unused_subtitled",
+      "grid.malloy: flights -> unused_subtitled",
+      "grid.malloy: flights_tiles -> unused_subtitled",
+      "notes.malloy: flights -> unused_subtitled",
+   ];
+
    it("drops it on a grid tile and keeps it everywhere else, at load", async () => {
       const pkg = await env.getPackage(parsePackageName("pkg"), false);
-      expect(colspanSubjects(pkg.getPackageMetadata().warnings)).toEqual(
-         EXPECTED,
-      );
+      expect(
+         subjects(UNKNOWN_COLSPAN, pkg.getPackageMetadata().warnings),
+      ).toEqual(EXPECTED);
+   });
+
+   it("drops a subtitle on a linear report's tile and keeps it on a view no report names, at load", async () => {
+      const pkg = await env.getPackage(parsePackageName("pkg"), false);
+      expect(
+         subjects(UNKNOWN_SUBTITLE, pkg.getPackageMetadata().warnings),
+      ).toEqual(EXPECTED_SUBTITLE);
    });
 
    it("reports the same at package-scope compile", async () => {
@@ -129,13 +155,15 @@ describe("render-tag findings for a tile's layout tags", () => {
          "package",
       );
       // A compile problem leads its message with the subject.
-      const found = problems
-         .filter((p) => p.message.endsWith(`: ${UNKNOWN_COLSPAN}`))
-         .map(
-            (p) =>
-               `${(p as { model?: string }).model}: ${p.message.slice(0, -`: ${UNKNOWN_COLSPAN}`.length)}`,
-         )
-         .sort();
-      expect(found).toEqual(EXPECTED);
+      const found = (message: string) =>
+         problems
+            .filter((p) => p.message.endsWith(`: ${message}`))
+            .map(
+               (p) =>
+                  `${(p as { model?: string }).model}: ${p.message.slice(0, -`: ${message}`.length)}`,
+            )
+            .sort();
+      expect(found(UNKNOWN_COLSPAN)).toEqual(EXPECTED);
+      expect(found(UNKNOWN_SUBTITLE)).toEqual(EXPECTED_SUBTITLE);
    });
 });

@@ -14,7 +14,7 @@ import { openDocument } from "./testing/fixtures";
 import type { ReportEvent } from "../Report/telemetry";
 import { editInline, viewOption } from "./testing/inline";
 
-const NOTEBOOK = `## artifact { layout=linear title="Review" tiles=[intro { kind=text }, "a -> by_cat"] }
+const NOTEBOOK = `## artifact { layout="linear" title="Review" tiles=["intro" { kind="text" }, "a -> by_cat"] }
 import "../data_app.malloy"
 
 ##|(markdown) intro
@@ -165,7 +165,7 @@ describe("ReportBuilder: a notebook is one column", () => {
       fireEvent.click(button("Save"));
       await waitFor(() => expect(written).toBeDefined());
       expect(written).toContain(
-         'tiles=[intro { kind=text }, text_1 { kind=text }, "a -> by_cat"]',
+         'tiles=["intro" { kind="text" }, "text_1" { kind="text" }, "a -> by_cat"]',
       );
    });
 
@@ -184,7 +184,7 @@ describe("ReportBuilder: a notebook is one column", () => {
       fireEvent.click(button("Save"));
       await waitFor(() => expect(written).toBeDefined());
       expect(written).toContain(
-         'tiles=[intro { kind=text }, "a -> by_cat", text_1 { kind=text }]',
+         'tiles=["intro" { kind="text" }, "a -> by_cat", "text_1" { kind="text" }]',
       );
    });
 

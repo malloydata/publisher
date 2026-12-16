@@ -1,0 +1,21 @@
+// fixture: persist-schedule-test: files generated while serving
+
+// ==== <pkg>/persist_schedule_test.malloy
+##! experimental.persistence
+
+##! experimental { virtual_source }
+type: order_summary__served is {
+   category::string,
+   total_orders::number,
+   total_revenue::number
+}
+
+source: raw_orders is duckdb.table('data/orders.csv')
+
+#(materialize) name="order_summary"
+source: order_summary is duckdb.virtual('fe3ccaa32921132a9eeda4f81bedc33ab70b928054177ea9c7f95732b70eaff9')::order_summary__served extend {
+  private rename:
+    total_revenue__stored is total_revenue
+  dimension:
+    total_revenue is total_revenue__stored::"HUGEINT"
+}

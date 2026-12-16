@@ -14,8 +14,11 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
-import { versioningOnForSuite } from "../../harness/versioning";
+import {
+   deleteLeftoverEnvironment,
+   RestE2EEnv,
+   startRestE2E,
+} from "../../harness/rest_e2e";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
 
 const ENV_NAME = "package-versions-router-env";
@@ -71,14 +74,13 @@ async function answerOf(versionId?: string): Promise<number> {
 }
 
 describe("versions routes", () => {
-   versioningOnForSuite();
-
    beforeAll(async () => {
       root = fs.realpathSync(
          fs.mkdtempSync(path.join(os.tmpdir(), "package-versions-router-")),
       );
       env = await startRestE2E();
       baseUrl = env.baseUrl;
+      await deleteLeftoverEnvironment(baseUrl, ENV_NAME);
       const created = await fetch(`${baseUrl}/api/v0/environments`, {
          method: "POST",
          headers: { "content-type": "application/json" },
@@ -128,7 +130,7 @@ describe("versions routes", () => {
       ]);
       expect(versions[0]).toMatchObject({
          packageName: PKG,
-         archiveStatus: "unarchive",
+         archived: false,
          archivedAt: null,
          description: "release 2.0.0",
          manifestLocation: null,
@@ -164,10 +166,10 @@ describe("versions routes", () => {
 
    it("archives a version: reads that name it answer 410, others are unaffected", async () => {
       const archived = await call("PATCH", "/versions/1.0.0", {
-         archiveStatus: "archive",
+         archived: true,
       });
       expect(archived.status).toBe(200);
-      expect(archived.json.archiveStatus).toBe("archive");
+      expect(archived.json.archived).toBe(true);
       expect(typeof archived.json.archivedAt).toBe("string");
 
       const read = await call("GET", "?versionId=1.0.0");
@@ -179,9 +181,9 @@ describe("versions routes", () => {
       expect(await answerOf()).toBe(3);
 
       const back = await call("PATCH", "/versions/1.0.0", {
-         archiveStatus: "unarchive",
+         archived: false,
       });
-      expect(back.json.archiveStatus).toBe("unarchive");
+      expect(back.json.archived).toBe(false);
       expect(await answerOf("1.0.0")).toBe(1);
    });
 
@@ -199,7 +201,7 @@ describe("versions routes", () => {
             await call("GET", `/materializations/m-1?versionId=${versionId}`),
             await call(
                "POST",
-               `/materializations/m-1?action=stop&versionId=${versionId}`,
+               `/materializations/m-1?action=cancel&versionId=${versionId}`,
             ),
             await call(
                "DELETE",
@@ -217,14 +219,14 @@ describe("versions routes", () => {
 
    it("refuses to archive latest, and refuses a bad body", async () => {
       const latest = await call("PATCH", "/versions/2.0.0", {
-         archiveStatus: "archive",
+         archived: true,
       });
       expect([latest.status, latest.json.reason]).toEqual([
          409,
          "VERSION_IS_LATEST",
       ]);
       const bad = await call("PATCH", "/versions/1.0.0", {
-         archiveStatus: "delete",
+         archived: "delete",
       });
       expect(bad.status).toBe(400);
    });
@@ -241,7 +243,7 @@ describe("versions routes", () => {
          404,
          "VERSION_NOT_FOUND",
       ]);
-      await call("PATCH", "/versions/1.0.0", { archiveStatus: "archive" });
+      await call("PATCH", "/versions/1.0.0", { archived: true });
       const archived = await call("PUT", "/latest", { version: "1.0.0" });
       expect([archived.status, archived.json.reason]).toEqual([
          410,
@@ -253,7 +255,7 @@ describe("versions routes", () => {
          400,
          "VERSION_ID_INVALID",
       ]);
-      await call("PATCH", "/versions/1.0.0", { archiveStatus: "unarchive" });
+      await call("PATCH", "/versions/1.0.0", { archived: false });
       await call("PUT", "/latest", { version: "2.0.0" });
       expect(await answerOf()).toBe(3);
    });
@@ -279,13 +281,32 @@ describe("versions routes", () => {
       await call("PUT", "/latest", { version: "2.0.0" });
    });
 
-   it("binds a version's manifest, refuses an empty location, and clears it with null", async () => {
+   it("binds a version's manifest, refuses an empty location or another field, and clears it with null or {}", async () => {
       const empty = await call("PUT", "/versions/1.1.0/manifest", {
          manifestLocation: "",
       });
       expect(empty.status).toBe(400);
+
+      // A typo is refused naming the field, never read as a clear.
+      const typo = await call("PUT", "/versions/1.1.0/manifest", {
+         manifestUri: "gs://bucket/manifest.json",
+      });
+      expect(typo.status).toBe(400);
+      expect(JSON.stringify(typo.json)).toContain("manifestUri");
+      const extra = await call("PUT", "/versions/1.1.0/manifest", {
+         manifestLocation: null,
+         extra: true,
+      });
+      expect(extra.status).toBe(400);
+      expect(JSON.stringify(extra.json)).toContain("extra");
+
+      // {} clears, as null does: generated clients drop a null field.
       const missing = await call("PUT", "/versions/1.1.0/manifest", {});
-      expect(missing.status).toBe(400);
+      expect(missing.status).toBe(200);
+      expect(missing.json.versionId).toBe("1.1.0");
+      expect(
+         (await call("GET", "/versions/1.1.0")).json.manifestLocation,
+      ).toBeNull();
 
       const cleared = await call("PUT", "/versions/1.1.0/manifest", {
          manifestLocation: null,
@@ -302,30 +323,26 @@ describe("versions routes", () => {
       expect(unknown.status).toBe(404);
    });
 
-   it("lists every version on /status, with the versioning settings", async () => {
+   it("lists every version on /status, with the promotion setting", async () => {
       const status = (await (
          await fetch(`${baseUrl}/api/v0/status`)
       ).json()) as {
-         packageVersioning?: string;
          versionPromotion?: string;
          environments: {
             name: string;
             packages?: Record<string, unknown>[];
          }[];
       };
-      expect(status.packageVersioning).toBe("on");
       expect(status.versionPromotion).toBe("on-publish");
       const entries = (
          status.environments.find((e) => e.name === ENV_NAME)?.packages ?? []
       ).filter((p) => p.name === PKG);
       expect(
-         entries
-            .map((p) => [p.versionId, p.latestVersion, p.archiveStatus])
-            .sort(),
+         entries.map((p) => [p.versionId, p.latestVersion, p.archived]).sort(),
       ).toEqual([
-         ["1.0.0", "2.0.0", "unarchive"],
-         ["1.1.0", "2.0.0", "unarchive"],
-         ["2.0.0", "2.0.0", "unarchive"],
+         ["1.0.0", "2.0.0", false],
+         ["1.1.0", "2.0.0", false],
+         ["2.0.0", "2.0.0", false],
       ]);
       for (const entry of entries) {
          expect(entry.resource).toBe(
@@ -345,8 +362,13 @@ describe("versions routes", () => {
       expect(mine[0]).toMatchObject({
          versionId: "2.0.0",
          latestVersion: "2.0.0",
-         status: { serving: true },
       });
+      const serving = await (
+         await fetch(
+            `${baseUrl}/api/v0/environments/${ENV_NAME}/packages/${PKG}/status`,
+         )
+      ).json();
+      expect(serving).toMatchObject({ status: { serving: true } });
       const v1 = await call("GET", "?versionId=1.0.0");
       expect(v1.json).toMatchObject({
          versionId: "1.0.0",
@@ -373,7 +395,6 @@ describe("versions routes", () => {
          exploresWarnings: [],
          warnings: [],
          queryableSources: null,
-         storageServeBindings: [],
          materialization: null,
          queryMetadata: null,
       });
@@ -419,7 +440,6 @@ describe("versions routes", () => {
             explores: [],
             exploresWarnings: [],
             warnings: [],
-            storageServeBindings: [],
             scope: "package",
          }),
       });
@@ -706,8 +726,9 @@ describe("versions routes", () => {
 
    it("refuses lifecycle bodies of the wrong type with 400", async () => {
       for (const body of [
-         { archiveStatus: ["archive"] },
-         { archiveStatus: 1 },
+         { archived: ["archive"] },
+         { archived: 1 },
+         { archived: "true" },
          {},
       ]) {
          expect((await call("PATCH", "/versions/1.0.0", body)).status).toBe(
@@ -727,7 +748,9 @@ describe("versions routes", () => {
       }
       for (const body of [
          { manifestLocation: 123 },
+         { manifestLocation: 5 },
          { manifestLocation: [] },
+         { manifestLocation: {} },
       ]) {
          expect(
             (await call("PUT", "/versions/1.0.0/manifest", body)).status,

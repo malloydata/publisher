@@ -1,5 +1,5 @@
 import "../orders.malloy"
 
-## artifact { layout=grid title="Overview" tiles=["overview"] }
+## artifact { layout="grid" title="Overview" tiles=["overview"] }
 # dashboard
 query: overview is orders -> by_status

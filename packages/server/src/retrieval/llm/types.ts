@@ -9,25 +9,13 @@
 
 import type { RetryPolicy } from "../../service/http_retry";
 
-/** Every provider name a config file may use. */
-export const PROVIDER_NAMES = [
-   "openai",
-   "openai-compatible",
-   "ollama",
-   "anthropic",
-   "google",
-   "vertex",
-] as const;
-export type ProviderName = (typeof PROVIDER_NAMES)[number];
+import type { ProviderName } from "./provider_names";
 
-/** Providers that can serve embeddings (Anthropic has no embeddings API). */
-export const EMBEDDING_PROVIDER_NAMES = [
-   "openai",
-   "openai-compatible",
-   "ollama",
-   "google",
-   "vertex",
-] as const;
+export {
+   EMBEDDING_PROVIDER_NAMES,
+   PROVIDER_NAMES,
+   type ProviderName,
+} from "./provider_names";
 
 export interface ChatUsage {
    inputTokens?: number;
@@ -115,6 +103,13 @@ export interface LlmSettings {
    concurrency: number;
    maxCallsPerSync: number;
    maxCallsPerRequest: number;
+   /**
+    * A credential file whose key, base URL and headers are read at each call
+    * and win over `apiKey` and `baseUrl` (./credential_file.ts).
+    */
+   credentialFile?: string;
+   /** Extra request headers; they never replace one the client sets. */
+   headers?: Record<string, string>;
 }
 
 /** What `retrieval.embedding` resolves to, with the key from `EMBEDDING_API_KEY`. */
@@ -129,6 +124,13 @@ export interface EmbeddingSettings {
    minSimilarity: number;
    queryPrefix: string;
    documentPrefix: string;
+   /**
+    * A credential file whose key, base URL and headers are read at each call
+    * and win over `apiKey` and `baseUrl` (./credential_file.ts).
+    */
+   credentialFile?: string;
+   /** Extra request headers; they never replace one the client sets. */
+   headers?: Record<string, string>;
 }
 
 export type FetchFn = typeof fetch;

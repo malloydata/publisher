@@ -207,7 +207,7 @@ describe("createDocument on the package route", () => {
          slug: "sales-2",
       });
       expect(writes.map(([p]) => p)).toEqual(["sales-2.malloy"]);
-      expect(writes[0][1]).toContain("##| artifact { layout=grid");
+      expect(writes[0][1]).toContain('##| artifact { layout="grid"');
       expect(events).toMatchObject([
          {
             type: "report.created",
@@ -479,7 +479,7 @@ describe("createDocument at a path", () => {
       expect(writes[0][1]).toContain(
          'import { order_items } from "storefront.malloy"',
       );
-      expect(writes[0][1]).toContain("layout=linear");
+      expect(writes[0][1]).toContain('layout="linear"');
       expect(writes[0][1]).not.toContain("kind=notebook");
    });
 
@@ -501,7 +501,7 @@ describe("createDocument at a path", () => {
       expect(result.slug).toBe("sales");
       expect(writes[0][0]).toBe("team/sales.malloy");
       expect(writes[0][1]).toContain('from "../m.malloy"');
-      expect(writes[0][1]).toContain("layout=grid");
+      expect(writes[0][1]).toContain('layout="grid"');
    });
 
    it("puts a title-named file in a directory", async () => {

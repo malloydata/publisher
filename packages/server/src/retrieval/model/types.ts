@@ -20,7 +20,7 @@ export const MAX_LIMIT = 150;
  * serving one), because indexes are built per package and lazily, so an
  * unscoped search could not tell "not modelled" from "not indexed yet"; with
  * no `search_targets` a call lists instead (get_context_levels.ts); there are
- * no organizations or workspaces; and `target_type` adds `join`. `dimensional_value` is answered from the value index built at load
+ * no organizations or workspaces; and `target_type` adds `join` and `query`. `dimensional_value` is answered from the value index built at load
  * (../index/values_index.ts), and for a gated source by a lookup through the
  * query path with the caller's givens (../search/values.ts); with
  * `retrieval.dimensionValues.enabled: false` it is accepted and answered with
@@ -31,6 +31,7 @@ export const SEARCH_TARGET_TYPES = [
    "dimension",
    "measure",
    "view",
+   "query",
    "dimensional_value",
    "join",
 ] as const;
@@ -44,6 +45,25 @@ export interface PackageInfo {
    description?: string;
    one_line_summary?: string;
 }
+
+/**
+ * Why a search answered `retrieval: "error"` or a `lexical` result had no
+ * embedding. Errors: `no-credential` (the credential file is missing,
+ * unreadable or empty), `provider-error` (the embedding call failed),
+ * `unavailable` (the index could not be built), `invalid-givens` (the givens
+ * failed validation). Lexical: `credential-withheld` (the credential file
+ * holds no key for now), `vectors-rebuilding` (a key arrived and the vectors
+ * are being built), `vectors-rebuild-failed` (building them with the key
+ * failed). docs/configuration.md lists the same set.
+ */
+export type RetrievalReason =
+   | "no-credential"
+   | "provider-error"
+   | "unavailable"
+   | "invalid-givens"
+   | "credential-withheld"
+   | "vectors-rebuilding"
+   | "vectors-rebuild-failed";
 
 /** The agent-facing account of a failure: what went wrong and what to try. */
 export interface SearchErrorDetails {
@@ -95,8 +115,16 @@ export interface Entity {
    // "dbmeta" when the doc text is the database's description, not the
    // model's.
    docSource?: "dbmeta";
-   // Join cardinality, on `kind: "join"` entities only: whether traversing
-   // the join fans out.
+   /**
+    * The one-hop join path (`account.region`) whose doc `doc` reports: the
+    * field is a dimension defined as exactly that path, with no doc of its
+    * own. Absent when the doc is the field's own, or there is none.
+    */
+   docInheritedFrom?: string;
+   // Whether aggregating through this entity fans out. On a `kind: "join"`
+   // entity, the join's cardinality; on a field reached through a join, the
+   // widest relationship on its path; on a member of a repeated record
+   // (`lines.sku`, `tags.each`), `many`, with or without a join.
    relationship?: Relationship;
    // On `kind: "join"` entities: the source the join leads to, when the
    // compiled model names one. Read by the source summary; never serialized.
@@ -110,10 +138,12 @@ export interface Entity {
    // The authored expression text. Absent on a physical column, so absence
    // means the field is raw. Serialized only with `include_code`.
    code?: string;
-   // When this field's whole definition references another field of the SAME
-   // source (`dimension: site is SITE`), that name; it makes alias collapsing
-   // exact. A reference through a join is deliberately not recorded: it is a
-   // different column, not another spelling.
+   // When this field's whole definition references another field (`dimension:
+   // site is SITE`, or a record member, `delivery_city is delivery.city`),
+   // that field's name, dotted for a path; it makes alias collapsing exact. A
+   // path through a join is recorded too, but never folds: collapseAliases
+   // folds only a source's own fields, and a joined field is a different
+   // column, not another spelling.
    aliasOf?: string;
    // Malloy type of a dimension or measure ("string", "number", "date", ...).
    dataType?: string;
@@ -132,6 +162,16 @@ export interface Entity {
    // ("orders", or "order_items.inventory_items"), which is also the dotted
    // prefix of `name`. Absent on a source's own fields. See collectJoinedFields.
    joinPath?: string;
+   // For a member of a record column (a BigQuery RECORD, a DuckDB STRUCT):
+   // the record's path, after `joinPath` when the record is on a joined
+   // source (`delivery`, `delivery.address`). A member of a source's own
+   // record is that source's own field, not one reached through a join, so
+   // it has no `joinPath`. See collectRecordMembers.
+   recordPath?: string;
+   // For a member reached through a join whose relationship the member
+   // widens (a repeated record's `items.sku` behind a join_one): the join
+   // path's own relationship, which `relationship` no longer shows.
+   joinRelationship?: Relationship;
 }
 
 /**
@@ -154,6 +194,12 @@ export interface ResultEntity {
     */
    embedDoc?: string;
    docSource?: "dbmeta";
+   /**
+    * The one-hop join path (`account.region`) whose doc `doc` reports: the
+    * field is a dimension defined as exactly that path, with no doc of its
+    * own. Absent when the doc is the field's own, or there is none.
+    */
+   docInheritedFrom?: string;
    relationship?: Relationship;
    /** Other spellings of this field in its own source, collapsed into it. */
    aliases?: string[];
@@ -163,13 +209,6 @@ export interface ResultEntity {
     * request asks for code.
     */
    code?: string;
-   score?: number;
-   /**
-    * The score before it was rounded to the four places the response publishes.
-    * Ordering uses it, so two rows whose scores differ in the fifth place are
-    * not treated as tied. Never serialized.
-    */
-   rawScore?: number;
    /** Malloy type of a dimension or measure. */
    dataType?: string;
    /** The field's classes, declared or inferred; absent when neither gives one. */
@@ -181,33 +220,29 @@ export interface ResultEntity {
    /** The join traversal reaching this field; absent on a source's own. */
    joinPath?: string;
    /**
-    * Score per search target index that matched this row, for
-    * matched_targets. Semantic only: a lunr score is relative to its own
-    * query and not safe to publish as a relevance.
+    * The search targets (by index) whose pick this row is, for
+    * `matched_targets`. A ranked answer carries no score: its order is the
+    * ranking.
     */
-   targetScores?: Map<number, number>;
+   matchedTargets?: number[];
    /**
-    * The model's one-sentence reason for each target that picked this row,
-    * behind `matched_targets[].match_reason`. Absent when it gave none.
+    * The targets of `matchedTargets` this row was served for unjudged (its
+    * source's pick call failed, or was never sent): each one's
+    * `matched_targets` entry says the ranking step did not check it.
     */
-   targetReasons?: Map<number, string>;
+   uncheckedTargets?: number[];
    /**
-    * The dimension's stored strings that matched a `dimensional_value` target,
-    * best first. Never copied onto a joined copy: a value was read under one
-    * source's access gate and must not appear on another source's card.
+    * The dimension's stored strings that matched a value target, best first.
+    * A field reached through a join carries them only when its own source
+    * has no access gate and no caller key (search/group.ts).
     */
-   values?: Array<{ value: string; score: number; searchText: string }>;
+   values?: Array<{ value: string; searchText: string }>;
    /**
-    * fcj engine, provisional `alsoLikely`: the row is not a judge pick but a
-    * field returned beside them, and this is why. Serialized as
+    * The row is not a judge pick but a field returned beside them (a date
+    * field for a period the question names), and this is why. Serialized as
     * `also_likely: true` and `also_likely_reason`.
     */
    alsoLikely?: string;
-   /**
-    * fcj engine, provisional `joinedCopies: "routes"`: how the answer's other
-    * sources reach this field, each with the id the field has there.
-    */
-   routes?: Array<{ id: string; from: string; path: string }>;
 }
 
 /** A join as reported in source context: enough to write the traversal. */
@@ -291,6 +326,11 @@ export interface ResolvedSearch {
    text: string;
    /** Entity kinds this target may match. */
    kinds: string[];
+   /**
+    * A `dimension` target's `example_values`: values the user named that the
+    * field should hold, searched against stored values. Absent when none.
+    */
+   exampleValues?: string[];
 }
 
 /** A `dimensional_value` target that carries text, kept with its index. */
@@ -314,9 +354,9 @@ export interface ResolvedRequest {
     */
    givens?: Record<string, GivenValue>;
    /**
-    * Only `source` targets, none with text: the catalog browse. The one
-    * request with a resumable order, so the only one `offset` applies to, and
-    * the one whose cards go thin.
+    * Only `source` targets, none with text: the catalog browse. It pages by
+    * `offset` (sources), and its cards go thin. A source-scoped field
+    * listing also resumes, by `entityOffset`.
     */
    pureSourceListing: boolean;
    environmentName: string;
@@ -340,10 +380,19 @@ export interface ResolvedRequest {
    listingOnly: boolean;
    /** Serialize each entity's Malloy expression as `code`. */
    includeCode: boolean;
+   /** The caller's `user_prompt`: the question, read by the ranking step (box 5). */
+   userPrompt?: string;
    /** Targets naming a type this server cannot search, for a warning. */
    unsupported: SearchTargetType[];
    limit: number;
+   /** Sources to skip: pages a source browse or a held ranked result. */
    offset: number;
+   /**
+    * Fields to skip in one source's field listing (entity targets, none with
+    * text, scoped to a source): its paging control, separate from `offset`,
+    * which counts sources. A field listing across a package does not page.
+    */
+   entityOffset: number;
 }
 
 /** What a listing needs: the request, the package's entity index, and the warnings to lead with. */
@@ -395,6 +444,21 @@ export interface PackageIndex {
    entityCount: number;
    /** Per-source context, keyed by source name. Built once with the index. */
    sourceContext: Map<string, SourceContextEntry>;
-   /** Sources dropped for an unconditional deny-all gate; cardFor refuses these. */
+   /**
+    * Sources dropped for an unconditional deny-all gate; cardFor refuses
+    * these. A request's copy also holds the sources the caller's lock hides
+    * (get_context_tool.ts), which it lists again in `lockedSources`.
+    */
    droppedSources: Set<string>;
+   /**
+    * On a request's copy only: the sources in `droppedSources` that are there
+    * because the caller's `#(authorize)` lock hides them, not for a deny-all
+    * gate. Their givens are still declared (declared_inputs.ts).
+    */
+   lockedSources?: ReadonlySet<string>;
+   /**
+    * True when some model could not say which givens it declares (it exposes
+    * no compiled sources), so `sourceContext` may leave givens out.
+    */
+   givensUnknown?: true;
 }

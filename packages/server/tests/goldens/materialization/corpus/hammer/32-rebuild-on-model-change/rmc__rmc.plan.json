@@ -1,0 +1,116 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/rmc/rmc.malloy": []
+        },
+        "order": [
+          "daily@<hammer>/rmc/rmc.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "daily@<hammer>/rmc/rmc.malloy": "materialize"
+    },
+    "materializePlans": {
+      "daily@<hammer>/rmc/rmc.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "rmc_daily"
+        },
+        "sourceID": "daily@<hammer>/rmc/rmc.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "daily@<hammer>/rmc/rmc.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "daily@<hammer>/rmc/rmc.malloy": "rmc.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/rmc/rmc.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "daily@<hammer>/rmc/rmc.malloy": {
+        "annotationFields": {
+          "name": "rmc_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "rmc.malloy",
+        "name": "daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.rmc_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "f3ab7b6a64348b814b500cb337bf07f8809080ea4a75698eae5c4f927c8db27e",
+        "sourceID": "daily@<hammer>/rmc/rmc.malloy",
+        "sql": "sha256:13eda85dec15016b"
+      }
+    }
+  }
+}

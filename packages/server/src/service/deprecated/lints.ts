@@ -16,6 +16,8 @@ import {
    recordDeprecatedUsage,
    type DeprecatedFeature,
 } from "../../deprecated_usage_metrics";
+import { deprecatedRouteCode } from "../annotation_reader";
+import { FILTER_ROUTE } from "../filter";
 import type { Model } from "../model";
 import { isMalloynbPath } from "./malloynb";
 
@@ -26,7 +28,7 @@ type ApiPackageWarning = NonNullable<
 /** `PackageWarning.code` of a `.malloynb` notebook's deprecated-format warning. */
 const DEPRECATED_MALLOYNB_NOTEBOOK = "deprecated-malloynb-notebook";
 /** `PackageWarning.code` of a source's deprecated `#(filter)` annotations warning. */
-const DEPRECATED_FILTER_ANNOTATION = "deprecated-filter-annotation";
+const DEPRECATED_FILTER = deprecatedRouteCode(FILTER_ROUTE);
 
 /** One deprecated format's warnings over a package's models. */
 type DeprecatedLint = (
@@ -58,7 +60,7 @@ const filterAnnotations: DeprecatedLint = (models) =>
       model.declaredFilterSourceNames().map((name) => ({
          model: modelPath,
          subject: name,
-         code: DEPRECATED_FILTER_ANNOTATION,
+         code: DEPRECATED_FILTER,
          severity: "warn" as const,
          message:
             `Source ${name} uses deprecated #(filter) annotations. Replace them ` +
@@ -69,6 +71,11 @@ const filterAnnotations: DeprecatedLint = (models) =>
 const DEPRECATED_LINTS: readonly {
    feature: DeprecatedFeature;
    lint: DeprecatedLint;
+   /**
+    * Whether the warning is shown. Usage is counted either way, as the
+    * evidence for when to start warning. Absent: always shown.
+    */
+   shown?: () => boolean;
 }[] = [
    { feature: "malloynb", lint: malloynbNotebooks },
    { feature: "filter_annotation", lint: filterAnnotations },
@@ -78,12 +85,16 @@ const DEPRECATED_LINTS: readonly {
 export function deprecatedFormatWarnings(
    models: ReadonlyMap<string, Model>,
 ): ApiPackageWarning[] {
-   return DEPRECATED_LINTS.flatMap(({ lint }) => lint(models));
+   return DEPRECATED_LINTS.flatMap(({ lint, shown }) =>
+      shown === undefined || shown() ? lint(models) : [],
+   );
 }
 
 /**
  * Count each deprecated-format warning as one use of its feature: a
- * `.malloynb` file, or a source declaring `#(filter)`. Called once per load
+ * `.malloynb` file or a source declaring `#(filter)`, whether or not its
+ * warning is shown.
+ * Called once per load
  * or reload; the warnings themselves are computed per request, so they are
  * not where to count.
  */

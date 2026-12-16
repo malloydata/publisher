@@ -30,6 +30,10 @@ source: patients is duckdb.sql("select 1 as id, '999-11-2222' as ssn, 'MA' as st
   dimension: masked is concat('***', social)
   #(classification) "none"
   dimension: state_initial is substr(st, 1, 1)
+  #( classification ) "phi.direct_identifier"
+  dimension: spaced_ssn is upper(ssn)
+  #(Classification) "phi.direct_identifier"
+  dimension: cased_ssn is lower(ssn)
 }
 
 source: encounters is duckdb.sql("select 1 as id, 1 as patient_id") extend {
@@ -59,6 +63,15 @@ function entity(source: string, name: string): Entity {
 }
 
 describe("classification on get_context entities", () => {
+   it("carries the class of a field classified with a spaced or cased route, failing closed", () => {
+      expect(entity("patients", "spaced_ssn").classifications).toEqual([
+         "phi.direct_identifier",
+      ]);
+      expect(entity("patients", "cased_ssn").classifications).toEqual([
+         "phi.direct_identifier",
+      ]);
+   });
+
    it("carries the class on the source's own dimensions and measures", () => {
       expect(entity("patients", "social").classifications).toEqual([
          "phi.direct_identifier",
@@ -90,8 +103,7 @@ describe("classification on get_context entities", () => {
       ]);
       const ranked: ResultEntity = {
          ...projectEntity(masked, "env", "pkg"),
-         score: 1,
-         targetScores: new Map([[0, 1]]),
+         matchedTargets: [0],
       };
       const cards = toSourceResults(
          [ranked],
@@ -140,8 +152,7 @@ describe("classification on get_context entities", () => {
    it("projects it into the ranked row and the card", () => {
       const ranked: ResultEntity = {
          ...projectEntity(entity("patients", "social"), "env", "pkg"),
-         score: 1,
-         targetScores: new Map([[0, 1]]),
+         matchedTargets: [0],
       };
       expect(ranked.classifications).toEqual(["phi.direct_identifier"]);
       const cards = toSourceResults(

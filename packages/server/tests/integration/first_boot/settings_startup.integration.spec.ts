@@ -49,10 +49,11 @@ describe("settings at startup", () => {
 
    it("binds the ports the flags name, over their variables", async () => {
       const flagPort = await getFreePort();
-      let flagMcpPort = await getFreePort();
-      while (flagMcpPort === flagPort) flagMcpPort = await getFreePort();
+      const flagMcpPort = await getFreePort();
       server = await spawnServer({
-         args: ["--port", String(flagPort), "--mcp_port", String(flagMcpPort)],
+         args: ["--port", String(flagPort), "--mcp-port", String(flagMcpPort)],
+         // "Settings given" is info, whatever LOG_LEVEL the shell exports.
+         env: { LOG_LEVEL: "info" },
       });
 
       const line = await waitForReady();
@@ -64,22 +65,21 @@ describe("settings at startup", () => {
       expect(server.output()).toContain("Settings given: ");
       expect(server.output()).toContain(`port=${flagPort} from --port`);
       expect(server.output()).toContain(
-         `mcp.port=${flagMcpPort} from --mcp_port`,
+         `mcp.port=${flagMcpPort} from --mcp-port`,
       );
    });
 
    it("warns about a flag it does not know and a flag missing its value, and starts", async () => {
       server = await spawnServer({
-         // The design's derived name, not read before step 2, then a known
-         // flag with nothing after it.
-         args: ["--mcp-port", "1", "--admin_port"],
+         // A misspelled flag, then a known flag with nothing after it.
+         args: ["--mcp_prot", "1", "--admin_port"],
       });
 
       const line = await waitForReady();
       expect(line).toContain(`mcp=http://127.0.0.1:${server.mcpPort} `);
       await server.waitUntilServing();
       expect(server.output()).toContain(
-         "--mcp-port is not read before a later release, so it is ignored; until then use --mcp_port.",
+         "Unknown flag --mcp_prot, so it is ignored. Did you mean --mcp-port?",
       );
       expect(server.output()).toContain(
          "--admin_port has no value after it, so it is ignored.",
@@ -88,16 +88,16 @@ describe("settings at startup", () => {
 
    it("fails startup on bad values, naming every one, before anything binds", async () => {
       server = await spawnServer({
-         env: { MCP_PORT: "40a0", PUBLISHER_MAX_QUERY_ROWS: "-1" },
+         env: { PUBLISHER_MCP_PORT: "40a0", PUBLISHER_QUERY_MAX_ROWS: "-1" },
       });
 
       expect(await server.waitForExit()).not.toBe(0);
       const stderr = server.stderr();
       expect(stderr).toContain(
-         'mcp.port from MCP_PORT: expected an integer from 0 to 65535, got "40a0"',
+         'mcp.port from PUBLISHER_MCP_PORT: expected an integer from 0 to 65535, got "40a0"',
       );
       expect(stderr).toContain(
-         'query.maxRows from PUBLISHER_MAX_QUERY_ROWS: expected an integer of at least 0, got "-1"',
+         'query.maxRows from PUBLISHER_QUERY_MAX_ROWS: expected an integer of at least 0, got "-1"',
       );
       expect(stderr).toContain("PUBLISHER_INIT_FAILED");
       expect(stderr).not.toContain("PUBLISHER_READY");
@@ -130,6 +130,45 @@ describe("settings at startup", () => {
       );
       expect(stderr).not.toContain("SettingError:");
    });
+
+   it("refuses simulated materialization with no watched environment, one that does not load, or frozen, never reporting ready", async () => {
+      for (const [env, why] of [
+         [
+            { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
+            "no environment is watched",
+         ],
+         [
+            {
+               PUBLISHER_MATERIALIZE_SIMULATE: "true",
+               PUBLISHER_WATCH_ENVIRONMENTS: "examples",
+               PUBLISHER_FROZEN_CONFIG: "true",
+            },
+            "frozenConfig is true",
+         ],
+         [
+            {
+               PUBLISHER_MATERIALIZE_SIMULATE: "true",
+               PUBLISHER_WATCH_ENVIRONMENTS: "no_such_environment",
+            },
+            "did not load",
+         ],
+      ] as const) {
+         server = await spawnServer({ env });
+         expect(await server.waitForExit()).not.toBe(0);
+         expect(
+            await pollUntil(
+               () => server!.stderr().includes("PUBLISHER_INIT_FAILED"),
+               10_000,
+            ),
+         ).toBe(true);
+         const stderr = server.stderr();
+         expect(stderr).toContain(why);
+         expect(stderr).toContain("--no-materialize-simulate");
+         expect(stderr).not.toContain("PUBLISHER_READY");
+         await server.stop();
+         server = undefined;
+      }
+   });
 });
 
 describe("--help from the real entry point", () => {
@@ -146,7 +185,8 @@ describe("--help from the real entry point", () => {
          expect(out).toContain(
             "--serving-api-enabled, --no-serving-api-enabled",
          );
-         expect(out).toContain("--admin_port <n>");
+         expect(out).toContain("--admin-port <n>");
+         expect(out).toContain("(was --admin_port)");
          expect(out).not.toContain("PUBLISHER_READY");
       });
    }

@@ -1,0 +1,116 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/cbc/cbc.malloy": []
+        },
+        "order": [
+          "daily@<hammer>/cbc/cbc.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "daily@<hammer>/cbc/cbc.malloy": "materialize"
+    },
+    "materializePlans": {
+      "daily@<hammer>/cbc/cbc.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "cbc_daily"
+        },
+        "sourceID": "daily@<hammer>/cbc/cbc.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "daily@<hammer>/cbc/cbc.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "daily@<hammer>/cbc/cbc.malloy": "cbc.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/cbc/cbc.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "daily@<hammer>/cbc/cbc.malloy": {
+        "annotationFields": {
+          "name": "cbc_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "cbc.malloy",
+        "name": "daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.cbc_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "91b786d69efc27908e4e4bb40fdbcda2f82d71ba0eba6e37d5c61b8902b50f5d",
+        "sourceID": "daily@<hammer>/cbc/cbc.malloy",
+        "sql": "sha256:58fad9966cd7e43e"
+      }
+    }
+  }
+}

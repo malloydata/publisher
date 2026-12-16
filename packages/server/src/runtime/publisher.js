@@ -9,11 +9,22 @@
 //   - Publisher.query(model, malloy, opts?)     → Promise<rows[]>
 //   - Publisher.queryFull(model, malloy, opts?) → Promise<MalloyResult>  (envelope for <malloy-render>)
 //       opts: { environment?, package?, sourceName?, queryName?, filterParams?,
-//               bypassFilters?, givens?, versionId? }. versionId names a published
+//               bypassFilters?, givens?, versionId?, meta? }. meta, an object, is filled
+//               with { servedFrom, path, executionTimeMs } from the response (path is
+//               the path report: the table that served it and the ones considered)
+//               and versionId, the version the query was pinned to, or null. opts.versionId names a published
 //               version; a page opened with `?versionId=` queries its own
 //               package at that version by default. givens is a name→value map bound as
 //               Malloy given: runtime parameters for this query (safe parameterization,
 //               not string interpolation) — see the malloy-html-data-apps skill (reference/runtime.md).
+//   - Publisher.model(modelPath, opts?)          → Promise<Model> (its sources, their docs)
+//   - Publisher.packageResource(name, opts?)     → Promise<JSON>, name "build-plan" or
+//       "materializations": what Publisher builds for the package and its runs,
+//       newest first (opts.limit reads the newest runs only).
+//       Both read the page's own version when it is pinned, as queries do.
+//   - Publisher.colorScheme, Publisher.onColorScheme(fn), Publisher.colorSchemeApplied(mode):
+//       the reader's light or dark mode from the host ("publisher:color-scheme"),
+//       and the page's answer that it drew it ("publisher:color-scheme-applied").
 //   - Publisher.embed(selector, { src, height?, token? })
 //   - Publisher.context  ({ environment, package } inferred from URL)
 //   - Publisher.setToken(token)  (override Bearer token; default uses cookies)
@@ -189,9 +200,147 @@
          err.status = res.status;
          throw err;
       }
+      if (opts.meta && typeof opts.meta === "object") {
+         opts.meta.servedFrom =
+            json.servedFrom == null ? null : json.servedFrom;
+         opts.meta.path = json.path == null ? null : json.path;
+         opts.meta.executionTimeMs =
+            json.executionTimeMs == null ? null : json.executionTimeMs;
+         opts.meta.versionId = body.versionId || null;
+      }
       // The server's QueryResult always has `result` as a JSON-encoded string.
       // Parse it before handing it back so callers see real JS values.
       return JSON.parse(json.result);
+   }
+
+   // A read of the package itself, at the page's pinned version when the read is
+   // of the page's own package, as a query is.
+   async function packageGet(sub, opts) {
+      opts = opts || {};
+      var target = resolveTarget(opts);
+      var url =
+         apiBase +
+         "/environments/" +
+         encodeURIComponent(target.env) +
+         "/packages/" +
+         encodeURIComponent(target.pkg) +
+         "/" +
+         sub;
+      var versionId =
+         opts.versionId ||
+         (target.env === ctx.environment && target.pkg === ctx.package
+            ? await pinnedVersion()
+            : undefined);
+      var params = [];
+      if (versionId) params.push("versionId=" + encodeURIComponent(versionId));
+      // A list (the package's runs) reads its newest `limit` entries.
+      if (opts.limit > 0 && Number.isInteger(opts.limit))
+         params.push("limit=" + opts.limit);
+      if (params.length) url += "?" + params.join("&");
+      var res = await fetch(url, {
+         credentials: "include",
+         headers: authHeaders(),
+      });
+      if (!res.ok) {
+         var err = new Error("Publisher: " + sub + " (" + res.status + ")");
+         err.status = res.status;
+         throw err;
+      }
+      return res.json();
+   }
+   function model(modelPath, opts) {
+      return packageGet("models/" + encodeURIComponent(modelPath), opts);
+   }
+   var PACKAGE_RESOURCES = { "build-plan": true, materializations: true };
+   function packageResource(name, opts) {
+      if (!Object.prototype.hasOwnProperty.call(PACKAGE_RESOURCES, name)) {
+         return Promise.reject(
+            new Error(
+               'Publisher.packageResource: "' +
+                  name +
+                  '" is not one of build-plan, materializations',
+            ),
+         );
+      }
+      return packageGet(name, opts);
+   }
+
+   // --- Light and dark, from the host -------------------------------------
+   // The "publisher:color-scheme*" messages are the same contract as
+   // PUBLISHER_COLOR_SCHEME_MESSAGE_TYPE and its two siblings in
+   // packages/sdk/src/utils/dataAppEmbed.ts; keep the two in sync. The host
+   // tells the page the reader's mode; the page, once it has drawn it, answers
+   // with colorSchemeApplied, so a host holding the frame light can let it go.
+   var colorScheme = null;
+   var appliedScheme = null;
+   var colorSchemeListeners = [];
+   var hostOrigin = null;
+   function onColorScheme(fn) {
+      colorSchemeListeners.push(fn);
+      if (colorScheme) {
+         try {
+            fn(colorScheme);
+         } catch (_e) {
+            /* a listener's error is its own */
+         }
+      }
+      return function () {
+         colorSchemeListeners = colorSchemeListeners.filter(function (f) {
+            return f !== fn;
+         });
+      };
+   }
+   function colorSchemeApplied(mode) {
+      if (mode !== "light" && mode !== "dark") return;
+      appliedScheme = mode;
+      if (!window.parent || window.parent === window) return;
+      try {
+         window.parent.postMessage(
+            { type: "publisher:color-scheme-applied", mode: mode },
+            hostOrigin || "*",
+         );
+      } catch (_e) {
+         /* ignore */
+      }
+   }
+   function setUpColorScheme() {
+      if (!window.parent || window.parent === window) return;
+      if (typeof window.addEventListener !== "function") return;
+      window.addEventListener("message", function (e) {
+         var d = e.data;
+         if (
+            e.source !== window.parent ||
+            !d ||
+            d.type !== "publisher:color-scheme"
+         )
+            return;
+         if (d.mode !== "light" && d.mode !== "dark") return;
+         hostOrigin = e.origin && e.origin !== "null" ? e.origin : null;
+         // The same mode again: a host that forgot the answer (a frame it reloaded) hears it again.
+         if (d.mode === colorScheme) {
+            // What the page drew, which a page with a fixed mode (?mode=) may differ from.
+            if (appliedScheme) colorSchemeApplied(appliedScheme);
+            return;
+         }
+         colorScheme = d.mode;
+         colorSchemeListeners.slice().forEach(function (fn) {
+            try {
+               fn(colorScheme);
+            } catch (_e) {
+               /* a listener's error is its own */
+            }
+         });
+      });
+      // In case the host spoke before this page was listening. It carries
+      // nothing, so it goes to the host's own origin where the browser says it.
+      try {
+         window.parent.postMessage(
+            { type: "publisher:color-scheme-request" },
+            (location.ancestorOrigins && location.ancestorOrigins[0]) || "*",
+         );
+      } catch (_e) {
+         /* ignore */
+      }
    }
 
    function query(modelPath, malloyQuery, opts) {
@@ -232,10 +381,23 @@
       } else {
          iframe.style.height = "0px"; // will be sized via postMessage
       }
-      if (options.allow) iframe.allow = options.allow;
+      // The page can save a file, open a link in a new tab, and use the
+      // clipboard and full screen. Never top navigation, which would move the
+      // host page away, or modal dialogs, and an opened tab keeps the sandbox:
+      // in Firefox one that escaped it could redirect the host page. Same as
+      // Publisher's own viewer (DataAppViewer).
+      // A host passes its own `allow` or `sandbox` to replace the default.
+      // `allow: ""` delegates no feature. A host's own `sandbox` replaces every
+      // token, so it must keep `allow-scripts allow-same-origin` for the page
+      // to run, query and resize; `sandbox: ""` is the strictest frame, where
+      // the page draws nothing.
+      iframe.allow =
+         options.allow == null ? "clipboard-write; fullscreen" : options.allow;
       iframe.setAttribute(
          "sandbox",
-         "allow-scripts allow-same-origin allow-forms",
+         options.sandbox == null
+            ? "allow-scripts allow-same-origin allow-forms allow-downloads allow-popups"
+            : options.sandbox,
       );
 
       // Resize listener
@@ -398,6 +560,83 @@
    // session may call (so onerror's auto-reconnect would loop), and the credentialed
    // cross-origin request is exactly what that surface keeps to a minimum. The resize
    // postMessage below still runs there; it is what Publisher.embed on the host relies on.
+
+   // The package-relative path of a URL this page could have loaded from its package
+   // (`/environments/<env>/packages/<pkg>/app.js` is `public/app.js`), or null.
+   function packagePathOf(href) {
+      var u;
+      try {
+         u = new URL(href, location.href);
+      } catch (_e) {
+         return null;
+      }
+      if (u.origin !== location.origin) return null;
+      if (u.pathname.indexOf(inAppMatch[0]) !== 0) return null;
+      var rest = u.pathname.slice(inAppMatch[0].length);
+      if (rest === "" || rest.charAt(rest.length - 1) === "/") {
+         rest = rest + "index.html";
+      }
+      return "public/" + safeDecode(rest);
+   }
+
+   // The package files this page loaded: its own document, and every script,
+   // stylesheet, image or fetch it made under the package.
+   function loadedPackagePaths() {
+      var hrefs = [location.href];
+      try {
+         var entries = performance.getEntriesByType("resource");
+         for (var i = 0; i < entries.length; i++) hrefs.push(entries[i].name);
+      } catch (_e) {
+         // No resource timing: the document's own elements still count.
+      }
+      var els = document.querySelectorAll
+         ? document.querySelectorAll("script[src], link[href]")
+         : [];
+      for (var j = 0; j < els.length; j++) {
+         hrefs.push(els[j].src || els[j].href);
+      }
+      var paths = {};
+      for (var k = 0; k < hrefs.length; k++) {
+         var p = hrefs[k] && packagePathOf(hrefs[k]);
+         if (p) paths[p] = true;
+      }
+      return paths;
+   }
+
+   // Whether a `changed` event concerns this page. An event with no paths (a server
+   // that predates them) reloads, as before. A model, publisher.json or anything else
+   // outside public/ reloads, since it changes what queries answer. A file in public/
+   // reloads only when this page loaded it, so a JSON file an agent writes for another
+   // page does not throw away this page's filters.
+   function changeConcernsPage(data) {
+      var paths;
+      try {
+         paths = JSON.parse(data).paths;
+      } catch (_e) {
+         return true;
+      }
+      if (!paths || !paths.length || typeof URL === "undefined") return true;
+      var loaded = null;
+      for (var i = 0; i < paths.length; i++) {
+         var p = String(paths[i]);
+         if (p.indexOf("public/") !== 0 || /\.(malloy|malloynb)$/i.test(p)) {
+            return true;
+         }
+         if (!loaded) loaded = loadedPackagePaths();
+         if (loaded[p]) return true;
+      }
+      return false;
+   }
+
+   // A hidden page closes its stream and opens a new one when it is shown again.
+   // A browser allows about six HTTP/1.1 connections to one origin, across every
+   // tab, and each open stream holds one for as long as the page lives; a few
+   // background tabs used to take all six, so a new page's requests queued and it
+   // froze. A framed page reads its top window's visibility, so the same rule
+   // covers a data app inside another page. The route's `hello` carries the
+   // package's change count as its event id, so a reopened stream whose count
+   // moved reloads the page: a change was saved while it had no stream. Which
+   // files changed is not known then, so any change reloads it.
    function setUpLiveReload() {
       if (!inAppMatch) return;
       if (!ctx.environment || !ctx.package) return;
@@ -409,31 +648,80 @@
          "/packages/" +
          encodeURIComponent(ctx.package) +
          "/events";
-      try {
-         var es = new EventSource(url, { withCredentials: true });
-         var pending = false;
-         es.addEventListener("changed", function () {
-            if (pending) return;
-            pending = true;
-            // Tiny debounce to coalesce a flurry of saves
-            setTimeout(function () {
-               location.reload();
-            }, 100);
-         });
-         es.onerror = function () {
-            // Browser will auto-reconnect; nothing to do.
-         };
-      } catch (_e) {
-         // SSE may be blocked (e.g. corp proxy) — non-fatal.
+      var es = null;
+      var pending = false;
+      // The change count the last event carried; null until one has, and
+      // for a server that predates it.
+      var seenCount = null;
+      function reload() {
+         if (pending) return;
+         pending = true;
+         // Tiny debounce to coalesce a flurry of saves
+         setTimeout(function () {
+            location.reload();
+         }, 100);
       }
+      function open() {
+         if (es) return;
+         try {
+            es = new EventSource(url, { withCredentials: true });
+            es.addEventListener("hello", function (e) {
+               var count = e && e.lastEventId;
+               if (!count) return;
+               if (seenCount !== null && count !== seenCount) reload();
+               seenCount = count;
+            });
+            es.addEventListener("changed", function (e) {
+               if (e && e.lastEventId) seenCount = e.lastEventId;
+               if (pending) return;
+               if (!changeConcernsPage(e && e.data)) return;
+               reload();
+            });
+            es.onerror = function () {
+               // Browser will auto-reconnect; nothing to do.
+            };
+         } catch (_e) {
+            // SSE may be blocked (e.g. corp proxy) — non-fatal.
+            es = null;
+         }
+      }
+      function close() {
+         if (!es) return;
+         try {
+            es.close();
+         } catch (_e) {
+            // Already closed.
+         }
+         es = null;
+      }
+      function sync() {
+         if (document.visibilityState === "hidden") close();
+         else open();
+      }
+      if (document.addEventListener) {
+         document.addEventListener("visibilitychange", sync);
+      }
+      if (window.addEventListener) {
+         window.addEventListener("pagehide", close);
+         // A page restored from the back-forward cache gets pageshow, not visibilitychange.
+         window.addEventListener("pageshow", sync);
+      }
+      sync();
    }
 
    // --- Public API --------------------------------------------------------
    window.Publisher = {
       query: query,
       queryFull: queryFull,
+      model: model,
+      packageResource: packageResource,
       embed: embed,
       context: ctx,
+      get colorScheme() {
+         return colorScheme;
+      },
+      onColorScheme: onColorScheme,
+      colorSchemeApplied: colorSchemeApplied,
       setToken: function (token) {
          bearerToken = token || null;
       },
@@ -442,5 +730,6 @@
    // Auto-init the in-iframe behaviors and live-reload subscription.
    // Both are no-ops if not applicable.
    setUpEmbeddedSelfBehaviors();
+   setUpColorScheme();
    setUpLiveReload();
 })();

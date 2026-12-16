@@ -23,7 +23,7 @@ export const access = [
       type: boolean(),
       default: false,
       description: "Allow setupSQL on environment-authored DuckDB connections.",
-      notes: "Set to `true` to let environment-level `duckdb` connections carry `setupSQL`. Unset, a connection with `setupSQL` is refused at config load, on create and update, and by the connection test. `setupSQL` runs arbitrary DuckDB statements on the server, including writing host files and loading extensions, so enable it only where the people who author connections are trusted with the host. Refused under `EXTENSION_FETCH_POLICY=local-only` either way. Same boolean spellings as `PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY`; any other value fails config load.",
+      notes: "Set to `true` to let environment-level `duckdb` connections carry `setupSQL`. Unset, a connection with `setupSQL` is refused at config load, on create and update, and by the connection test. `setupSQL` runs arbitrary DuckDB statements on the server, including writing host files and loading extensions, so enable it only where the people who author connections are trusted with the host. Refused under `PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY=local-only` either way. Same boolean spellings as `PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY`; any other value fails config load.",
       aliases: { env: ["PUBLISHER_ALLOW_DUCKDB_SETUP_SQL"] },
    }),
    setting({
@@ -55,6 +55,14 @@ export const access = [
       aliases: { env: ["PUBLISHER_BYPASS_AUTHORIZE_SECRET"] },
    }),
    setting({
+      key: "authorize.bypassSecretPrevious",
+      type: string(),
+      secret: true,
+      description:
+         "A second secret the bypass header is also accepted with, while the bypass secret rotates.",
+      notes: "Accepted in the `x-publisher-bypass-authorize` header as well as `authorize.bypassSecret`, so the secret can rotate without a window where callers and servers disagree. Set it to the old secret, set `authorize.bypassSecret` to the new one, move callers to the new one, then unset it. Ignored while `authorize.bypassSecret` is unset. Each request it admits counts in `publisher_authorize_bypass_previous_secret_total`. See [authorize-bypass-deployment.md](authorize-bypass-deployment.md#rotating-the-secret).",
+   }),
+   setting({
       key: "logging.level",
       type: oneOf(["error", "warn", "info", "verbose", "debug", "silly"]),
       default: "debug",
@@ -67,7 +75,7 @@ export const access = [
       type: boolean(),
       default: true,
       description: "Log response bodies.",
-      notes: "Set to `true` or `1` to suppress response-body logging.",
+      notes: "Whether response bodies are logged. The deprecated `DISABLE_RESPONSE_LOGGING` says the opposite: `DISABLE_RESPONSE_LOGGING=true` (or `1`) is `false` here.",
       aliases: {
          env: ["DISABLE_RESPONSE_LOGGING"],
          negated: true,

@@ -1,0 +1,346 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "ctp.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"ctp_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily_counts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "ctp.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"ctp_daily_counts\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily_counts"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "ctp.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"ctp_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/ctp/ctp.malloy": [],
+          "daily_counts@<hammer>/ctp/ctp.malloy": [],
+          "rollup@<hammer>/ctp/ctp.malloy": [
+            "daily@<hammer>/ctp/ctp.malloy",
+            "daily_counts@<hammer>/ctp/ctp.malloy"
+          ]
+        },
+        "order": [
+          "daily@<hammer>/ctp/ctp.malloy",
+          "daily_counts@<hammer>/ctp/ctp.malloy",
+          "rollup@<hammer>/ctp/ctp.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "daily@<hammer>/ctp/ctp.malloy": "materialize",
+      "daily_counts@<hammer>/ctp/ctp.malloy": "materialize",
+      "rollup@<hammer>/ctp/ctp.malloy": "materialize"
+    },
+    "materializePlans": {
+      "daily@<hammer>/ctp/ctp.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "ctp_daily"
+        },
+        "persistSynonym": true,
+        "sourceID": "daily@<hammer>/ctp/ctp.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "daily_counts@<hammer>/ctp/ctp.malloy": {
+        "buildSourceName": "daily_counts__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "order_count",
+            "computed": false,
+            "dimension": "order_count"
+          }
+        ],
+        "persist": {
+          "name": "ctp_daily_counts"
+        },
+        "persistSynonym": true,
+        "sourceID": "daily_counts@<hammer>/ctp/ctp.malloy",
+        "sourceName": "daily_counts",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "order_count",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/ctp/ctp.malloy": {
+        "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/ctp/ctp.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "daily@<hammer>/ctp/ctp.malloy",
+          "sourceName": "daily"
+        },
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          },
+          {
+            "column": "orders",
+            "computed": false,
+            "dimension": "orders"
+          }
+        ],
+        "joinedStored": [
+          {
+            "declaration": {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 14
+                },
+                "start": {
+                  "character": 8,
+                  "line": 11
+                }
+              },
+              "url": "<hammer>/ctp/ctp.malloy"
+            },
+            "sourceID": "daily_counts@<hammer>/ctp/ctp.malloy",
+            "sourceName": "daily_counts"
+          }
+        ],
+        "persist": {
+          "name": "ctp_rollup"
+        },
+        "persistSynonym": true,
+        "sourceID": "rollup@<hammer>/ctp/ctp.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "orders",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "daily@<hammer>/ctp/ctp.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "daily_counts@<hammer>/ctp/ctp.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "rollup@<hammer>/ctp/ctp.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "daily@<hammer>/ctp/ctp.malloy": "ctp.malloy",
+      "daily_counts@<hammer>/ctp/ctp.malloy": "ctp.malloy",
+      "rollup@<hammer>/ctp/ctp.malloy": "ctp.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/ctp/ctp.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "daily_counts@<hammer>/ctp/ctp.malloy"
+            },
+            {
+              "dependsOn": [
+                "daily@<hammer>/ctp/ctp.malloy",
+                "daily_counts@<hammer>/ctp/ctp.malloy"
+              ],
+              "sourceID": "rollup@<hammer>/ctp/ctp.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "daily@<hammer>/ctp/ctp.malloy": {
+        "annotationFields": {
+          "name": "ctp_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "ctp.malloy",
+        "name": "daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.ctp_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "19419b266dd98e1b3a815a0f79507e1dd5b022eccc5358e978519ed2b333168c",
+        "sourceID": "daily@<hammer>/ctp/ctp.malloy",
+        "sql": "sha256:2b284e4433e25273"
+      },
+      "daily_counts@<hammer>/ctp/ctp.malloy": {
+        "annotationFields": {
+          "name": "ctp_daily_counts"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "order_count",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "ctp.malloy",
+        "name": "daily_counts",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.ctp_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "8ecb0ba1fb30213898e124664fed5956b906fc4692213f71ae06f4bac64442fe",
+        "sourceID": "daily_counts@<hammer>/ctp/ctp.malloy",
+        "sql": "sha256:d33a41f35eb001cf"
+      },
+      "rollup@<hammer>/ctp/ctp.malloy": {
+        "annotationFields": {
+          "name": "ctp_rollup"
+        },
+        "columns": [
+          {
+            "name": "grand_total",
+            "type": "number"
+          },
+          {
+            "name": "orders",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "ctp.malloy",
+        "name": "rollup",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.ctp_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "7e7d5b77f7d7730214932db51cbdb586c5c191831cb5f069207bfbf174bb74b2",
+        "sourceID": "rollup@<hammer>/ctp/ctp.malloy",
+        "sql": "sha256:8b838eafeb1120a1"
+      }
+    }
+  }
+}

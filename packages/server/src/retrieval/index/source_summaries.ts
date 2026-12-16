@@ -42,7 +42,10 @@ import {
 } from "../../service/package_retrieval_settings";
 import type { ChatModel } from "../llm/types";
 import { publicMessage } from "../../service/http_retry";
-import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
+import type {
+   DuckDBConnection,
+   TransactionQueries,
+} from "../../storage/duckdb/DuckDBConnection";
 import { KEY_SEPARATOR, type EmbeddableEntity } from "./embedding_index";
 import {
    SyncBudgetReached,
@@ -172,6 +175,7 @@ type SummaryEntity = Pick<
    | "joinTarget"
    | "joinTargetModelPath"
    | "joinPath"
+   | "recordPath"
 >;
 
 /**
@@ -244,8 +248,11 @@ function renderGroups(
    const groups = GROUPS.filter((g) => includeJoins || g.kind !== "join").map(
       (g) => ({
          title: g.title,
+         // A record's members after the group's other fields, so a wide
+         // record cannot use up the cap before them.
          lines: fields
             .filter((f) => f.kind === g.kind)
+            .sort((a, b) => Number(!!a.recordPath) - Number(!!b.recordPath))
             .map((f) => fieldLine(f, resolve)),
       }),
    );
@@ -700,7 +707,7 @@ async function deleteSources(
 
 /** Remove a deleted package's summaries. */
 export async function deletePackageSourceSummaries(
-   db: DuckDBConnection,
+   db: Pick<TransactionQueries, "run">,
    environmentName: string,
    packageName: string,
 ): Promise<void> {
@@ -713,7 +720,7 @@ export async function deletePackageSourceSummaries(
 
 /** Remove a deleted environment's summaries. */
 export async function deleteEnvironmentSourceSummaries(
-   db: DuckDBConnection,
+   db: Pick<TransactionQueries, "run">,
    environmentName: string,
 ): Promise<void> {
    await db.run(`DELETE FROM source_summaries WHERE environment_name = ?`, [

@@ -1,0 +1,228 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "jt.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"jt_orders_t\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "orders"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"regions\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "jt.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"jt_regions_t\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "regions"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "orders@<hammer>/jt/jt.malloy": [],
+          "regions@<hammer>/jt/jt.malloy": []
+        },
+        "order": [
+          "orders@<hammer>/jt/jt.malloy",
+          "regions@<hammer>/jt/jt.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "orders@<hammer>/jt/jt.malloy": "materialize",
+      "regions@<hammer>/jt/jt.malloy": "materialize"
+    },
+    "materializePlans": {
+      "orders@<hammer>/jt/jt.malloy": {
+        "buildSourceName": "orders__mat",
+        "columns": [
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "region_id",
+            "computed": false,
+            "dimension": "region_id"
+          }
+        ],
+        "persist": {
+          "name": "jt_orders_t"
+        },
+        "persistSynonym": true,
+        "sourceID": "orders@<hammer>/jt/jt.malloy",
+        "sourceName": "orders",
+        "storedColumns": [
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region_id",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "regions@<hammer>/jt/jt.malloy": {
+        "buildSourceName": "regions__mat",
+        "columns": [
+          {
+            "column": "region_id",
+            "computed": false,
+            "dimension": "region_id"
+          },
+          {
+            "column": "region_name",
+            "computed": false,
+            "dimension": "region_name"
+          }
+        ],
+        "persist": {
+          "name": "jt_regions_t"
+        },
+        "persistSynonym": true,
+        "sourceID": "regions@<hammer>/jt/jt.malloy",
+        "sourceName": "regions",
+        "storedColumns": [
+          {
+            "name": "region_id",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "region_name",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "orders@<hammer>/jt/jt.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "regions@<hammer>/jt/jt.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "orders@<hammer>/jt/jt.malloy": "jt.malloy",
+      "regions@<hammer>/jt/jt.malloy": "jt.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "orders@<hammer>/jt/jt.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "regions@<hammer>/jt/jt.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "orders@<hammer>/jt/jt.malloy": {
+        "annotationFields": {
+          "name": "jt_orders_t"
+        },
+        "columns": [
+          {
+            "name": "order_id",
+            "type": "number"
+          },
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "region_id",
+            "type": "string"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "jt.malloy",
+        "name": "orders",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.jt_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "564149a103dc700271633fbe82a9b0b1762021a99d6dfda750206ff461bd12e8",
+        "sourceID": "orders@<hammer>/jt/jt.malloy",
+        "sql": "sha256:5c7588100ef75475"
+      },
+      "regions@<hammer>/jt/jt.malloy": {
+        "annotationFields": {
+          "name": "jt_regions_t"
+        },
+        "columns": [
+          {
+            "name": "region_id",
+            "type": "string"
+          },
+          {
+            "name": "region_name",
+            "type": "string"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "jt.malloy",
+        "name": "regions",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.jt_regions"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "9c2f05a717fe2161bbb147f590d625da5de3a7bc7a8b4c0d4e5cffa38b83982f",
+        "sourceID": "regions@<hammer>/jt/jt.malloy",
+        "sql": "sha256:9d2841e3691b367b"
+      }
+    }
+  }
+}

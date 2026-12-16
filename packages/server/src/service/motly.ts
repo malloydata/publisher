@@ -9,21 +9,27 @@
  * reader of that contract needs the same parse. This module is that one parse.
  */
 
+import {
+   Annotations,
+   payloadOf,
+   routeOf,
+   type LogMessage,
+} from "@malloydata/malloy";
+import { logger } from "../logger";
 import { parseAnnotation, type Tag } from "@malloydata/malloy-tag";
 
 /**
  * Whether an annotation is on the MOTLY route (plain `#`/`##`), separate from
  * whether it should be read: `parseMotly` must tell "not MOTLY" from "MOTLY but
- * dropped for `@env.`" to report the second. Per Malloy's `parsePrefix`, the
- * MOTLY route is the one where nothing remains after stripping the sigil.
+ * dropped for `@env.`" to report the second. Malloy's `routeOf` decides it: the
+ * MOTLY route is `""`, and a malformed prefix (a pasted U+00A0 after `#`) is
+ * no route at all, so that line is dropped here as Malloy drops it.
  */
 export function onMotlyRoute(text: string): boolean {
-   const afterSigil = text.replace(/^##?\|?/, "");
-   // `[ \t\r\n]`, not `\s`: Malloy's separator class is narrower, and a
-   // pasted U+00A0 admitted here would make the parser swallow
-   // `# label="Region"` as the route. Malloy drops that line as
-   // `malformed-route`, so dropping it here agrees.
-   return afterSigil === "" || /^[ \t\r\n]/.test(afterSigil);
+   return (
+      routeOf({ value: text.trimStart() } as Parameters<typeof routeOf>[0]) ===
+      ""
+   );
 }
 
 /**
@@ -47,21 +53,8 @@ export function motlyAnnotations(texts: readonly string[]): string[] {
  * could otherwise read a worker's connection credentials back out of the model
  * endpoint. An annotation carrying one is therefore dropped before parsing, in
  * {@link motlyAnnotations}, which every reader in this module goes through.
- *
- * That containment stops at this module's edge. `service/build_plan.ts` calls
- * `annotations.parseAsTag("@")` itself, and both of these reach a client:
- *
- * - `deriveAnnotationFields` returns top-level scalars, so
- *   `#@ persist name=@env.SNOWFLAKE_PRIVATE_KEY` comes back in the wire field
- *   `annotationFields` on `BuildPlan` (`Package.buildPlan`).
- * - `tagQueryMetadataLayer` does the same for
- *   `#@ persist queryMetadata { owner=@env.… }`.
- *
- * The `persist` keyword is load-bearing in both repros: without it a source
- * never enters the build plan's sources and nothing is read. The braced
- * `#@ persist { name=… }` happens not to reach (`text()` on a block is
- * undefined) — not a mitigation. That path needs its own fix; this guard does
- * not cover it.
+ * Readers of the other routes (`#@` persistence, `##!` flags, a model's `##`)
+ * parse through {@link parseRouteTag}, which applies the same drop.
  *
  * Deliberately blunt: not quote-aware (`# description="see @env.md"` is dropped
  * too) and it drops the whole line, not one value — a missing control is
@@ -105,6 +98,130 @@ export const ENV_REFERENCE_DROPPED =
    "annotation dropped for carrying an @env. reference";
 
 /**
+ * Annotation locations already warned about by {@link warnEnvReferenceDropped},
+ * so a source read on every query warns once, not once per query.
+ */
+const envDropsWarned = new Set<string>();
+
+/**
+ * Warn, once per location, that an annotation was dropped for carrying an
+ * `@env.` reference. Without it a dropped `#@ persist` line silently loses its
+ * `name=` and `storage=`, and the source builds somewhere its author did not say.
+ */
+export function warnEnvReferenceDropped(where: string, route: string): void {
+   const key = `${route}\u0000${where}`;
+   if (envDropsWarned.has(key)) return;
+   if (envDropsWarned.size >= 10_000) envDropsWarned.clear();
+   envDropsWarned.add(key);
+   logger.warn(
+      "Ignoring an annotation that reads the server's environment (@env.); move the value out of the model",
+      { at: where, route },
+   );
+}
+
+/**
+ * `Annotations.parseAsTag(route)`, without the server's environment.
+ *
+ * The tag parser hydrates `@env.NAME` from this process's `process.env`, and
+ * Malloy has no switch to turn that off. What a `#@ persist` line, a model's
+ * `##` tag or a `##!` flag holds reaches clients (the build plan's
+ * `annotationFields` and `queryMetadata`), warehouse query labels and build
+ * SQL, so every `parseAsTag` in the server goes through here instead, and a
+ * spec fails on a direct call.
+ *
+ * Each annotation line that carries an `@env.` reference is dropped before
+ * parsing, by the same blunt rule as {@link hasEnvReference}. Each drop is added
+ * to the returned log as {@link ENV_REFERENCE_DROPPED} and warned about once per
+ * location.
+ *
+ * On the `#@` route one such line drops the WHOLE route. Its lines are parsed as
+ * one tag, so a later line can complete an earlier one (`#@ persist name=…`,
+ * then `#@ persist.storage=lake`); dropping only the first would leave a
+ * half-applied directive that builds a table somewhere its author did not say.
+ * So a source with an `@env.` line on its `#@` route has no Publisher directive
+ * at all: no `name=`, `storage=` or `queryMetadata`. Malloy itself still sees
+ * `persist` (it reads only whether the key is present), so the eligibility gate
+ * refuses the source ({@link routeReadsEnv}) and it serves live. Other routes
+ * (a model's `##` tags, `##!` flags) drop line by line, as
+ * {@link motlyAnnotations} does. Whether a key is PRESENT, as Malloy decides
+ * it, is {@link routeHasKey}.
+ *
+ * With nothing to drop, this is `parseAsTag` itself, so a package without an
+ * `@env.` reference parses exactly as before.
+ */
+export function parseRouteTag(
+   annotations: Annotations,
+   route = "",
+): ReturnType<Annotations["parseAsTag"]> {
+   const notes = annotations.forRoute(route);
+   const kept: typeof notes = [];
+   const dropped: typeof notes = [];
+   for (const note of notes) {
+      (hasEnvReference(note.text) ? dropped : kept).push(note);
+   }
+   if (dropped.length === 0) return annotations.parseAsTag(route);
+   // Directive lines combine, so a partial read is worse than none (see above).
+   if (route === "@") kept.length = 0;
+
+   // Rebuilt from the kept notes, in the order `forRoute` walked them
+   // (inherited first), so Malloy's own parse and error mapping still apply.
+   const filtered = new Annotations({
+      notes: kept.map((note) => ({
+         text: note.text,
+         at: note.at,
+         ...(note.indentStripped !== undefined
+            ? { indentStripped: note.indentStripped }
+            : {}),
+      })),
+   } as ConstructorParameters<typeof Annotations>[0]);
+   const parsed = filtered.parseAsTag(route);
+   const drops: LogMessage[] = dropped.map((note) => {
+      warnEnvReferenceDropped(
+         `${note.at.url}:${note.at.range.start.line + 1}`,
+         route,
+      );
+      return {
+         code: "env-reference-dropped",
+         severity: "warn",
+         message: ENV_REFERENCE_DROPPED,
+         at: note.at,
+      };
+   });
+   return { tag: parsed.tag, log: [...drops, ...parsed.log] };
+}
+
+/**
+ * Whether any annotation on `route` carries an `@env.` reference, the case in
+ * which {@link parseRouteTag} drops the `#@` route whole. Reads no value.
+ */
+export function routeReadsEnv(
+   annotations: Annotations,
+   route: string,
+): boolean {
+   return annotations
+      .forRoute(route)
+      .some((note) => hasEnvReference(note.text));
+}
+
+/**
+ * Whether a route's annotations declare `path`, decided the way Malloy decides
+ * it: over every line, `@env.` references included.
+ *
+ * For a check that must agree with the compiler about presence alone, such as
+ * whether a source carries `#@ persist` or a model sets
+ * `##! experimental.persistence`. Only a boolean leaves, so no hydrated value
+ * can reach a caller. Anything that reads a VALUE goes through
+ * {@link parseRouteTag}.
+ */
+export function routeHasKey(
+   annotations: Annotations,
+   route: string,
+   ...path: string[]
+): boolean {
+   return annotations.parseAsTag(route).tag.has(...path);
+}
+
+/**
  * `parseAnnotation`, with the length bound applied and a throw caught.
  *
  * The catch is kept because a parse that throws would otherwise fail the whole
@@ -138,13 +255,14 @@ export function parseBounded(texts: readonly string[]): {
 /**
  * Malloy's `#"` doc-comment text, which `title` falls back to. `#"` resolves to
  * the `"` route, whose payload is prose rather than MOTLY, so it is read as
- * text: sigil, route sigil, one separator, then the content.
+ * text: the payload after the route and its one separator. Routed by Malloy's
+ * own `routeOf`, so a glued `#"Orders` (malformed) is no doc comment.
  */
 export function docCommentText(texts: readonly string[]): string | undefined {
    const lines = texts
-      // `[ \t\r\n]`, not `\s`, for the same reason as `onMotlyRoute`.
-      .filter((text) => /^##?\|?"([ \t\r\n]|$)/.test(text))
-      .map((text) => text.replace(/^##?\|?"[ \t\r\n]?/, "").trimEnd());
+      .map((text) => ({ value: text }))
+      .filter((note) => routeOf(note) === '"')
+      .map((note) => payloadOf(note).trimEnd());
    // Newline, not space: this route is markdown written one `#"` line per
    // source line, so a space would merge a heading into the paragraph below.
    // Blank lines are kept because they separate paragraphs.
@@ -471,10 +589,10 @@ export function motlyParseErrors(texts: readonly string[]): string[] {
 /**
  * Whether control changes re-run immediately, from an `autorun=` property.
  *
- * Defaults true, and only an explicit `false` batches behind an Apply button;
- * MOTLY renders a bare `autorun=false` as the text `"false"`. Shared so a
- * notebook's `## autorun=false` and a dashboard's
- * `# artifact { autorun=false }` mean the same thing.
+ * Defaults true, and only `false` batches behind an Apply button: the tag
+ * reads `autorun=@false`, the preferred spelling, and a bare `autorun=false`
+ * alike as the text `"false"`. Shared so a notebook's `## autorun=@false`
+ * and a dashboard's `## artifact { autorun=@false }` mean the same thing.
  */
 export function readAutorun(tag: Tag | undefined): boolean {
    return tagText(tag, "autorun") !== "false";
@@ -541,7 +659,7 @@ export function readStartingGivens(
     */
    declaredType: (name: string) => string | undefined,
 ): Record<string, string> | undefined {
-   const entries = tag?.tag("givens");
+   const entries = routeGroup(tag, "givens");
    if (!entries) return undefined;
    const collected: Record<string, string> = {};
    for (const [name, value] of entries.entries()) {
@@ -567,4 +685,58 @@ export function readStartingGivens(
               : text;
    }
    return Object.keys(collected).length > 0 ? collected : undefined;
+}
+
+/**
+ * The keys of a model's `##! experimental { … }` flags among `notes`, as the
+ * compiler read them.
+ */
+export function experimentalFlagKeys(notes: readonly unknown[]): string[] {
+   const { tag } = parseRouteTag(
+      new Annotations({ notes } as ConstructorParameters<
+         typeof Annotations
+      >[0]),
+      "!",
+   );
+   return [...(routeGroup(tag, "experimental")?.entries() ?? [])].map(
+      ([key]) => key,
+   );
+}
+
+/**
+ * Whether `path` is written on `tag` as the compiler applies it: set, or with
+ * a key set below it. A group a `-freshness` deleted that a later
+ * `freshness.window=` writes into reads `has("freshness")` false and
+ * `has("freshness", "window")` true, so a reader reads each value by its
+ * full path and never gates a key on its group.
+ */
+export function writesPath(tag: Tag, ...path: string[]): boolean {
+   if (tag.has(...path)) return true;
+   return [...(nodeAt(tag, path)?.entries() ?? [])].some(([key]) =>
+      writesPath(tag, ...path, key),
+   );
+}
+
+/** The node at `path`, deleted or not. */
+function nodeAt(tag: Tag, path: readonly string[]): Tag | undefined {
+   let node: Tag | undefined = tag;
+   for (const key of path) {
+      node = [...(node?.entries() ?? [])].find(([k]) => k === key)?.[1];
+   }
+   return node;
+}
+
+/**
+ * The group at `path` of `tag` (`freshness`, `query_metadata`, `# drill`),
+ * as the compiler applies it: present when it is set or a key below it is
+ * ({@link writesPath}), its keys read on it as written. Every reader of a
+ * nested group reads it here: `tag.tag()` answers nothing for a group a
+ * `-drill` deleted, though a later `drill.to=` writes into it, and the route
+ * ratchet allows no other group read.
+ */
+export function routeGroup(
+   tag: Tag | undefined,
+   ...path: string[]
+): Tag | undefined {
+   return tag && writesPath(tag, ...path) ? nodeAt(tag, path) : undefined;
 }

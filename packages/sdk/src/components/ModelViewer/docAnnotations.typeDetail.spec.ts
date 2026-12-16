@@ -111,4 +111,19 @@ describe("modelDocOf", () => {
       ).toBe("From text");
       expect(modelDocOf(undefined, "source: x is y")).toBeUndefined();
    });
+
+   it("reads a block doc note in the file's text whole, through its closer", () => {
+      expect(
+         modelDocOf(undefined, "##|(doc)\nOrders\n|##\nsource: x is y"),
+      ).toBe("Orders");
+   });
+
+   it("ends a block only at a closer in the opener's column", () => {
+      expect(
+         modelDocOf(
+            undefined,
+            "##|(doc)\nOrders\n  |## example\nMore prose\n|##\nsource: x is y",
+         ),
+      ).toBe("Orders\n  |## example\nMore prose");
+   });
 });

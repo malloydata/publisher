@@ -12,8 +12,18 @@ import {
    type SettingKey,
    type SettingValue,
 } from "./registry";
-import { derivedFlagName, type Resolving, type Setting } from "./setting";
-import { BooleanType, Mismatch } from "./types";
+import {
+   derivedEnvName,
+   derivedFlagName,
+   type Resolving,
+   type Setting,
+} from "./setting";
+import { BooleanType, ListType, Mismatch } from "./types";
+import {
+   RETIRED_SETTINGS,
+   retiredSettingWarning,
+   type RetiredSetting,
+} from "./registry/retired";
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
@@ -32,6 +42,8 @@ export interface LoadInput {
 /** Something to say at startup about how a setting was read. */
 export interface SettingWarning {
    key?: string;
+   /** A deprecated name in use: an old variable, flag or file key. */
+   kind?: "deprecated";
    message: string;
 }
 
@@ -70,8 +82,10 @@ let installed: Settings | undefined;
  * config file, through the registry (registry/). Code asks for a value by key
  * (`settings.get("mcp.port")`), never from `process.env`.
  *
- * In step 1 of the configuration design the names read are today's, kept on
- * each entry's `aliases` with today's precedence and today's readings.
+ * From step 2 of the configuration design the names read are the derived
+ * ones (`PUBLISHER_MCP_PORT`, `--mcp-port`, the key in the file), with one
+ * precedence: flag, variable, file. Today's names, kept on each entry's
+ * `aliases`, still work, each with a deprecation warning.
  */
 export class Settings {
    private constructor(
@@ -81,6 +95,8 @@ export class Settings {
       /** Why the config file could not be read, if it could not. */
       readonly fileError: Error | undefined,
       readonly warnings: readonly SettingWarning[],
+      /** The deprecated names this startup used, for the deprecated-usage metric. */
+      readonly deprecatedNames: readonly string[],
    ) {}
 
    static load(input: LoadInput = {}): Settings {
@@ -90,6 +106,7 @@ export class Settings {
          loaded.configPath,
          loaded.fileError,
          loaded.warnings,
+         loaded.deprecated,
       );
    }
 
@@ -140,11 +157,15 @@ export class Settings {
       return "shadowed" in slot ? slot.shadowed : [];
    }
 
-   /** Every setting that did not parse. */
+   /** Every setting that did not parse, each error once. */
    errors(): Error[] {
-      return [...this.slots.values()].flatMap((slot) =>
-         "error" in slot ? [slot.error] : [],
-      );
+      return [
+         ...new Set(
+            [...this.slots.values()].flatMap((slot) =>
+               "error" in slot ? [slot.error] : [],
+            ),
+         ),
+      ];
    }
 
    toWorkerData(): SerializedSettings {
@@ -172,6 +193,7 @@ export class Settings {
          data.configPath,
          undefined,
          [],
+         [],
       );
    }
 
@@ -183,43 +205,143 @@ export class Settings {
 }
 
 const VAR_REFERENCE = /\$\{([A-Z_][A-Z0-9_]*)\}/g;
+/** A value that is one `${VAR}` reference and nothing else, as a secret in the file must be. */
+const WHOLE_REFERENCE = /^\$\{[A-Z_][A-Z0-9_]*\}$/;
+
+/** A `${VAR}` in a file value whose variable is not set. */
+class UnsetReference extends Error {}
+
+/**
+ * A raw value from one source, before it is read as the setting's type.
+ * `old` marks a deprecated name, one of today's that the design renamed;
+ * `today` marks a name read as it was before step 1, which every old name is,
+ * and so is a name the design left unchanged.
+ */
+interface Candidate {
+   kind: "flag" | "env" | "file";
+   /** The flag or variable, or the file's path. */
+   name: string;
+   /** The key or old key in the file, for a file value. */
+   path?: string;
+   raw: unknown;
+   old: boolean;
+   today: boolean;
+}
+
+interface FlagName {
+   entry: RegisteredSetting;
+   old: boolean;
+   /** The value a switch sets; undefined for a flag that takes one. */
+   switches?: boolean;
+}
+
+type Parsed = { value: unknown } | { error: Error };
+
+/** A name a setting is read under; `old` marks a deprecated one. */
+export interface SettingName {
+   name: string;
+   old: boolean;
+}
+
+/**
+ * Every name a setting is read under, current first: the derived variable,
+ * flag (with `--no-` for a boolean) and file key; the short flags the design
+ * keeps; and today's names where the design renamed them, which are
+ * deprecated. A secret has no flag, nor has a setting the design gives none
+ * (`noFlag`); a structured setting is file-only, and neither a launch
+ * setting nor one the file must not carry (`fileForbidden`) has a file key.
+ */
+export function namesOf(entry: RegisteredSetting): {
+   env: SettingName[];
+   flags: SettingName[];
+   file: Array<{ path: string; old: boolean }>;
+} {
+   const structured = entry.kind === "structured";
+   const derivedEnv = derivedEnvName(entry.key);
+   const derivedFlag = derivedFlagName(entry.key);
+   const env = structured
+      ? []
+      : [
+           { name: derivedEnv, old: false },
+           ...(entry.aliases.env ?? [])
+              .filter((name) => name !== derivedEnv)
+              .map((name) => ({ name, old: true })),
+        ];
+   const flags: SettingName[] = [];
+   const addFlag = (name: string, old: boolean) => {
+      if (!flags.some((flag) => flag.name === name)) flags.push({ name, old });
+   };
+   if (!structured) {
+      if (!entry.secret && !entry.noFlag) {
+         addFlag(derivedFlag, false);
+         if (entry.type instanceof BooleanType) {
+            addFlag(`--no-${derivedFlag.slice(2)}`, false);
+         }
+      }
+      for (const name of entry.shortFlags ?? []) addFlag(name, false);
+      for (const name of entry.aliases.flags ?? []) addFlag(name, true);
+   }
+   const file =
+      entry.kind === "launch" || entry.fileForbidden
+         ? []
+         : [
+              { path: entry.key, old: false },
+              ...(entry.aliases.file ?? [])
+                 .filter((path) => path !== entry.key)
+                 .map((path) => ({ path, old: true })),
+           ];
+   return { env, flags, file };
+}
 
 /**
  * The flags that take the argument after them as their value: every flag but
- * a boolean's, which is a switch. create-malloy-package keeps a copy of this
- * list to tell which --host a start script hands the server.
+ * a boolean's, which is a switch, and each retired flag that took a value,
+ * which still consumes the argument after it (see readFlags).
+ * create-malloy-package keeps a copy of this list to tell which --host a start
+ * script hands the server.
  */
 export function flagsTakingAValue(
    registry: readonly RegisteredSetting[] = REGISTRY,
 ): string[] {
-   return registry.flatMap((entry) =>
-      entry.type instanceof BooleanType ? [] : (entry.aliases.flags ?? []),
-   );
+   return [
+      ...registry.flatMap((entry) =>
+         entry.type instanceof BooleanType
+            ? []
+            : namesOf(entry).flags.map((flag) => flag.name),
+      ),
+      ...RETIRED_SETTINGS.filter((retired) => retired.takesValue).flatMap(
+         (retired) => retired.flags,
+      ),
+   ];
 }
-
-/** A raw value from one source, before it is read as the setting's type. */
-type Candidate =
-   | { kind: "flag"; name: string; raw: string | boolean }
-   | { kind: "env"; name: string; raw: string }
-   | { kind: "file"; name: string; raw: unknown };
 
 /** Reads one startup's sources into a {@link Settings}. */
 class Loader {
    private readonly registry: readonly RegisteredSetting[];
    private readonly byKey: ReadonlyMap<string, RegisteredSetting>;
-   private readonly byFlag: ReadonlyMap<string, RegisteredSetting>;
+   private readonly byFlag = new Map<string, FlagName>();
    private readonly argv: readonly string[];
    private readonly env: Env;
    private readonly cwd: string;
-   private readonly flags = new Map<
-      string,
-      Array<{ name: string; raw: string | boolean }>
-   >();
+   private readonly flags = new Map<string, Candidate[]>();
    private readonly slots = new Map<string, Slot>();
    private readonly resolving = new Set<string>();
    private readonly warnings: SettingWarning[] = [];
+   private readonly deprecated = new Set<string>();
    private readonly unknownFlags: string[] = [];
    private readonly flagsWithoutValue: string[] = [];
+   /** Each retired flag given with a value (or as a switch), as written. */
+   private readonly retiredFlags: Array<{
+      retired: RetiredSetting;
+      name: string;
+   }> = [];
+   /** A value flag that took a known flag's name as its value. */
+   private readonly flagsAsValues: Array<{ name: string; value: string }> = [];
+   private readonly valuesAfterSwitches: Array<{
+      name: string;
+      flag: FlagName;
+      next: string;
+   }> = [];
    private file: Record<string, unknown> = {};
    private configPath: string | undefined;
    private fileError: Error | undefined;
@@ -227,11 +349,7 @@ class Loader {
    constructor(input: LoadInput) {
       this.registry = input.registry ?? REGISTRY;
       this.byKey = new Map(this.registry.map((entry) => [entry.key, entry]));
-      this.byFlag = new Map(
-         this.registry.flatMap((entry) =>
-            (entry.aliases.flags ?? []).map((flag) => [flag, entry] as const),
-         ),
-      );
+      for (const entry of this.registry) this.nameFlags(entry);
       this.argv = input.argv ?? [];
       this.env = input.env ?? { ...process.env };
       this.cwd = input.cwd ?? process.cwd();
@@ -242,21 +360,31 @@ class Loader {
       configPath: string | undefined;
       fileError: Error | undefined;
       warnings: SettingWarning[];
+      deprecated: string[];
    } {
       this.readFlags();
-      // The launch settings say which file to read and have no file key.
-      this.readFile(
-         this.valueOf("root") as string,
-         this.valueOf("config") as string | undefined,
-      );
+      // The launch settings say which file to read and have no file key. One
+      // that fails (an old and a new name that disagree) is reported with
+      // every other setting's error, so startup still prints
+      // PUBLISHER_INIT_FAILED; no file is read, since which one is unknown.
+      const root = this.resolve(this.byKey.get("root")!);
+      const config = this.resolve(this.byKey.get("config")!);
+      if (!("error" in root) && !("error" in config)) {
+         this.readFile(
+            root.value as string,
+            config.value as string | undefined,
+         );
+      }
       for (const entry of this.registry) this.resolve(entry);
       this.warnAboutFlags();
       this.warnAboutFileKeys();
+      this.warnAboutRetired();
       return {
          slots: this.slots,
          configPath: this.configPath,
          fileError: this.fileError,
          warnings: this.warnings,
+         deprecated: [...this.deprecated],
       };
    }
 
@@ -266,47 +394,139 @@ class Loader {
       return slot.value;
    }
 
+   private nameFlags(entry: RegisteredSetting): void {
+      const isSwitch = entry.type instanceof BooleanType;
+      for (const { name, old } of namesOf(entry).flags) {
+         if (this.byFlag.has(name)) continue;
+         this.byFlag.set(name, {
+            entry,
+            old,
+            ...(isSwitch ? { switches: !name.startsWith("--no-") } : {}),
+         });
+      }
+   }
+
+   /** Every variable the setting is read from; `today` where today's reading applies. */
+   private envNames(
+      entry: RegisteredSetting,
+   ): Array<{ name: string; old: boolean; today: boolean }> {
+      const aliases = entry.aliases.env ?? [];
+      return namesOf(entry).env.map(({ name, old }) => ({
+         name,
+         old,
+         today: old || aliases.includes(name),
+      }));
+   }
+
+   private filePaths(
+      entry: RegisteredSetting,
+   ): Array<{ path: string; old: boolean }> {
+      return namesOf(entry).file;
+   }
+
+   /** Whether `arg` names a flag this server reads, or one it retired. */
+   private isFlagName(arg: string): boolean {
+      return (
+         this.byFlag.has(arg) ||
+         RETIRED_SETTINGS.some((r) => r.flags.some(namesFlag(arg)))
+      );
+   }
+
    /**
-    * Today's parser: an exact flag name, a boolean's flag alone, any other
-    * flag with the next argument as its value when there is one. A flag it
-    * does not know, and a flag with nothing after it, are skipped and warned
-    * about.
+    * The argument after a value flag at `i`, consumed by one rule for every
+    * value flag, live or retired: taken when it is not empty. Noted when it is
+    * itself a flag's name, which the flag takes as its value all the same.
+    */
+   private valueAfter(name: string, i: number): string | undefined {
+      const next = this.argv[i + 1];
+      if (!next) return undefined;
+      if (this.isFlagName(next)) this.flagsAsValues.push({ name, value: next });
+      return next;
+   }
+
+   /**
+    * An exact flag name; a switch alone; any other flag with the next argument
+    * as its value when there is one. A flag it does not know, and a flag with
+    * nothing after it, are skipped and warned about.
     */
    private readFlags(): void {
       for (let i = 0; i < this.argv.length; i++) {
          const name = this.argv[i];
-         const entry = this.byFlag.get(name);
-         if (!entry) {
+         const flag = this.byFlag.get(name);
+         if (!flag) {
+            // A retired flag, alone or as `flag=value`.
+            const retired = RETIRED_SETTINGS.find((r) =>
+               r.flags.some(namesFlag(name)),
+            );
+            if (retired) {
+               if (this.readRetiredFlag(retired, name, i)) i++;
+               continue;
+            }
             if (name.startsWith("-") && name !== "--help" && name !== "-h") {
                this.unknownFlags.push(name);
             }
             continue;
          }
-         const hits = this.flags.get(entry.key) ?? [];
-         if (entry.type instanceof BooleanType) {
-            hits.push({ name, raw: !name.startsWith("--no-") });
-         } else if (this.argv[i + 1]) {
-            hits.push({ name, raw: this.argv[i + 1] });
+         let raw: unknown;
+         if (flag.switches !== undefined) {
+            raw = flag.switches;
+            const next = this.argv[i + 1];
+            if (next !== undefined && readsAsBoolean(flag.entry, next)) {
+               this.valuesAfterSwitches.push({ name, flag, next });
+            }
+         } else if (this.valueAfter(name, i) !== undefined) {
+            raw = this.argv[i + 1];
             i++;
          } else {
             this.flagsWithoutValue.push(name);
             continue;
          }
-         this.flags.set(entry.key, hits);
+         const hits = this.flags.get(flag.entry.key) ?? [];
+         hits.push({ kind: "flag", name, raw, old: flag.old, today: false });
+         this.flags.set(flag.entry.key, hits);
       }
    }
 
+   /**
+    * A retired flag at `i`. One that took a value takes it still, by the rule
+    * every value flag follows, so the value is not read as an argument of its
+    * own; `flag=value` carries it. It is set, and warned about as ignored,
+    * when it is a switch or its value is not blank, as a blank variable is
+    * unset. Returns whether it consumed the next argument.
+    */
+   private readRetiredFlag(
+      retired: RetiredSetting,
+      name: string,
+      i: number,
+   ): boolean {
+      if (!retired.takesValue) {
+         this.retiredFlags.push({ retired, name });
+         return false;
+      }
+      const joined = name.indexOf("=");
+      if (joined !== -1) {
+         if (name.slice(joined + 1).trim() !== "") {
+            this.retiredFlags.push({ retired, name });
+         }
+         return false;
+      }
+      const value = this.valueAfter(name, i);
+      if (value === undefined) {
+         this.flagsWithoutValue.push(name);
+         return false;
+      }
+      if (value.trim() !== "") this.retiredFlags.push({ retired, name });
+      return true;
+   }
+
    private warnAboutFlags(): void {
-      const known = [...this.byFlag.keys()];
+      const current = [...this.byFlag]
+         .filter(([, flag]) => !flag.old)
+         .map(([name]) => name);
       for (const name of this.unknownFlags) {
-         const later = this.registry.find(
-            (entry) => derivedFlagName(entry.key) === name,
-         );
-         const suggestion = nearest(name, known);
+         const suggestion = nearest(name, current);
          this.warnings.push({
-            message: later
-               ? `${name} is not read before a later release, so it is ignored; ${todayNames(later)}.`
-               : `Unknown flag ${name}, so it is ignored.${suggestion ? ` Did you mean ${suggestion}?` : ""}`,
+            message: `Unknown flag ${name}, so it is ignored.${suggestion ? ` Did you mean ${suggestion}?` : ""}`,
          });
       }
       for (const name of this.flagsWithoutValue) {
@@ -314,27 +534,115 @@ class Loader {
             message: `${name} has no value after it, so it is ignored.`,
          });
       }
+      for (const { name, value } of this.flagsAsValues) {
+         this.warnings.push({
+            message: `${name} took '${value}' as its value, so ${value} is not read as a flag. If ${name} was meant to have a value of its own, write it after ${name}.`,
+         });
+      }
+      for (const { name, flag, next } of this.valuesAfterSwitches) {
+         const on = flag.switches!;
+         const opposite = namesOf(flag.entry).flags.find(
+            (other) =>
+               !other.old &&
+               this.byFlag.get(other.name)?.switches === !on &&
+               this.byFlag.get(other.name)?.entry === flag.entry,
+         );
+         this.warnings.push({
+            key: flag.entry.key,
+            message:
+               `${name} takes no value, so the "${next}" after it is ignored and ${name} turns ${flag.entry.key} ${on ? "on" : "off"}.` +
+               (opposite
+                  ? ` To turn it ${on ? "off" : "on"}, write ${opposite.name}.`
+                  : ""),
+         });
+      }
+   }
+
+   /**
+    * Each name of a removed setting that is still set, as a variable, a flag
+    * (alone or as `--flag=value`) or a file key: ignored, and said so, rather
+    * than dropped in silence.
+    */
+   private warnAboutRetired(): void {
+      // Unset as for every setting: null, or a blank string. A block or a
+      // list is set when anything in it is, so the example config's block of
+      // null leaves, `{}` and `[]` are not.
+      const isSet = (value: unknown): boolean => {
+         if (value === undefined || value === null) return false;
+         if (typeof value === "string") return value.trim() !== "";
+         if (typeof value === "object") {
+            return Object.values(value).some(isSet);
+         }
+         return true;
+      };
+      const fileHas = (key: string): boolean => {
+         let node: unknown = this.file;
+         for (const part of key.split(".")) {
+            if (!node || typeof node !== "object" || !(part in node)) {
+               return false;
+            }
+            node = (node as Record<string, unknown>)[part];
+         }
+         return isSet(node);
+      };
+      for (const retired of RETIRED_SETTINGS) {
+         const names = [
+            ...retired.env.filter((name) => isSet(this.env[name])),
+            ...this.retiredFlags
+               .filter((hit) => hit.retired === retired)
+               .map((hit) => hit.name),
+            ...(fileHas(retired.file)
+               ? [
+                    `"${retired.file}" in ${this.configPath ?? PUBLISHER_CONFIG_NAME}`,
+                 ]
+               : []),
+         ];
+         for (const name of names) {
+            this.warnings.push({
+               message: retiredSettingWarning(name, retired),
+            });
+         }
+      }
    }
 
    /**
     * A key the file holds that no setting reads: a typo (`adminApiEnable`), or
-    * a setting read from the file only from a later step. Checked at the top
-    * level and in each section that holds settings; a structured setting's
-    * own keys are its parser's to check.
+    * a launch or `fileForbidden` setting, which the file cannot give. Checked at the top level and
+    * in each section that holds settings; a structured setting's own keys are
+    * its parser's to check.
     */
    private warnAboutFileKeys(): void {
-      const read = this.registry.flatMap((entry) => entry.aliases.file ?? []);
+      const read = this.registry.flatMap((entry) =>
+         this.filePaths(entry).map(({ path }) => path),
+      );
       const whole = new Set(
          this.registry
             .filter((entry) => entry.kind === "structured")
-            .flatMap((entry) => entry.aliases.file ?? []),
+            .flatMap((entry) => this.filePaths(entry).map(({ path }) => path)),
       );
       const file = this.configPath ?? PUBLISHER_CONFIG_NAME;
+      // Settings with no file key, so `read` holds none of them. A section
+      // holding one is still visited, so the key is reported as one the file
+      // cannot give rather than its whole section as unknown.
+      const unfiled = this.registry
+         .filter((entry) => entry.kind === "launch" || entry.fileForbidden)
+         .map((entry) => entry.key);
+      // The names that do set it: its variable, and its flag where it has one.
+      const otherNames = (entry: RegisteredSetting): string =>
+         entry.noFlag
+            ? `a variable only (${derivedEnvName(entry.key)})`
+            : `a variable or a flag only (${derivedEnvName(entry.key)}, ${derivedFlagName(entry.key)})`;
       const visit = (node: Record<string, unknown>, prefix: string) => {
          for (const [name, value] of Object.entries(node)) {
             const key = prefix ? `${prefix}.${name}` : name;
             if (whole.has(key) || read.includes(key)) continue;
-            if (read.some((path) => path.startsWith(`${key}.`))) {
+            if (RETIRED_SETTINGS.some((r) => r.file === key)) continue;
+            // A section holding settings, or one a retired setting lived in.
+            if (
+               read.some((path) => path.startsWith(`${key}.`)) ||
+               unfiled.some((path) => path.startsWith(`${key}.`)) ||
+               RETIRED_SETTINGS.some((r) => r.file.startsWith(`${key}.`))
+            ) {
                if (
                   value &&
                   typeof value === "object" &&
@@ -344,15 +652,16 @@ class Loader {
                }
                continue;
             }
-            const later = this.registry.find(
-               (entry) => entry.key === key || entry.key.startsWith(`${key}.`),
-            );
-            if (later) {
+            const launch = this.byKey.get(key);
+            if (launch?.kind === "launch") {
                this.warnings.push({
-                  message:
-                     later.key === key
-                        ? `"${key}" in ${file} is not read from the file before a later release, so it is ignored; ${todayNames(later)}.`
-                        : `"${key}" in ${file} holds settings that are not read from the file before a later release, so it is ignored; set them by their variables or flags.`,
+                  message: `"${key}" in ${file} is ignored: it decides which file is read, or must not come from one, so it is ${otherNames(launch)}.`,
+               });
+               continue;
+            }
+            if (launch?.fileForbidden) {
+               this.warnings.push({
+                  message: `"${key}" in ${file} is ignored: it is never read from a config file, so it is ${otherNames(launch)}.`,
                });
                continue;
             }
@@ -400,148 +709,215 @@ class Loader {
       return slot;
    }
 
+   /**
+    * One precedence for every setting: flag, then variable, then file, then
+    * the default. A value given under an old name and a different one under a
+    * new name fails, rather than one silently winning.
+    */
    private read(entry: RegisteredSetting): Slot {
-      const today = entry.aliases.today ?? {};
-      const candidates = this.candidates(entry);
-
-      if (today.defaultFromFlags) {
-         const fallback = this.defaultOf(entry, true);
-         if (fallback === true) {
+      const parsed: Array<{ candidate: Candidate; value: unknown }> = [];
+      for (const candidate of this.candidates(entry)) {
+         const result = this.parseCandidate(entry, candidate);
+         if ("error" in result) {
+            // A file value whose ${VAR} is unset gives nothing. It fails
+            // startup only when no flag or variable gives the setting.
+            if (
+               result.error instanceof UnsetReference &&
+               parsed.some(({ candidate }) => candidate.kind !== "file")
+            ) {
+               continue;
+            }
+            return { error: result.error, source: sourceOf(candidate) };
+         }
+         parsed.push({ candidate, value: result.value });
+      }
+      for (const { candidate } of parsed) {
+         if (candidate.old) this.warnDeprecated(entry, candidate);
+      }
+      // A repeated flag builds one list, so that list is what is compared.
+      const compared =
+         entry.type instanceof ListType ? joinListFlags(parsed) : parsed;
+      const olds = compared.filter(({ candidate }) => candidate.old);
+      const currents = compared.filter(({ candidate }) => !candidate.old);
+      for (const old of olds) {
+         const differing = currents.find(
+            (current) => !sameValue(entry, current.value, old.value),
+         );
+         if (differing) {
             return {
-               value: true,
-               source: { kind: "default" },
-               shadowed: this.parsedQuietly(entry, candidates),
+               error: conflict(entry, old, differing),
+               source: sourceOf(differing.candidate),
             };
          }
       }
-
-      if (today.flagsAppend) {
-         const flags = candidates.filter((c) => c.kind === "flag");
-         if (flags.length > 0) {
-            const fromEnv = candidates.find((c) => c.kind === "env");
-            const listed = fromEnv
-               ? (this.parse(entry, fromEnv) as string[])
-               : [];
-            return {
-               value: [
-                  ...listed,
-                  ...flags.flatMap((c) => this.parse(entry, c) as string[]),
-               ],
-               source: { kind: "flag", name: flags[flags.length - 1].name },
-               shadowed: [],
-            };
-         }
+      for (const kind of ["flag", "env", "file"] as const) {
+         const given = parsed.filter(
+            ({ candidate }) => candidate.kind === kind,
+         );
+         if (given.length === 0) continue;
+         // A repeated flag adds to a list; elsewhere the last one wins, and a
+         // current name over an old one that agrees with it.
+         const winner =
+            [...given].reverse().find(({ candidate }) => !candidate.old) ??
+            given[given.length - 1];
+         return {
+            value:
+               entry.type instanceof ListType && kind === "flag"
+                  ? given.flatMap(({ value }) => value as string[])
+                  : winner.value,
+            source: sourceOf(winner.candidate),
+            shadowed: parsed
+               .filter(({ candidate }) => candidate.kind !== kind)
+               .map(({ candidate, value }) => ({
+                  source: sourceOf(candidate),
+                  value,
+               })),
+         };
       }
-
-      const [first, ...rest] = candidates;
-      if (!first) {
+      try {
          return {
             value: this.defaultOf(entry),
             source: { kind: "default" },
             shadowed: [],
          };
-      }
-      const source = sourceOf(first);
-      if (this.readsBooleanAsToday(entry, first)) {
-         return this.readBoolean(entry, first, rest);
-      }
-      try {
-         return {
-            value: this.parse(entry, first),
-            source,
-            shadowed: this.parsedQuietly(entry, rest),
-         };
       } catch (error) {
-         if (!(error instanceof Mismatch)) {
-            return { error: error as Error, source };
-         }
+         // A default that reads another setting carries that setting's error.
+         return { error: error as Error, source: { kind: "default" } };
+      }
+   }
+
+   /** Every source that gave the setting: flags, variables, the file. */
+   private candidates(entry: RegisteredSetting): Candidate[] {
+      const flags = this.flags.get(entry.key) ?? [];
+      const env: Candidate[] = [];
+      for (const { name, old, today } of this.envNames(entry)) {
+         const raw = this.env[name];
+         // Blank is unset, so `-e NAME=` undoes a value an image sets.
+         if (raw === undefined || raw.trim() === "") continue;
+         env.push({ kind: "env", name, raw, old, today });
+      }
+      const file: Candidate[] = [];
+      for (const { path: key, old } of this.filePaths(entry)) {
+         const { value: raw, notObject } = valueAt(this.file, key);
+         if (notObject !== undefined) this.notAnObject(notObject);
+         if (raw === undefined || raw === null) continue;
+         if (typeof raw === "string" && raw.trim() === "") continue;
+         file.push({
+            kind: "file",
+            name: this.configPath ?? PUBLISHER_CONFIG_NAME,
+            path: key,
+            raw,
+            old,
+            // Only a key the file held before step 1 keeps today's reading.
+            today: (entry.aliases.file ?? []).includes(key),
+         });
+      }
+      return [...flags, ...env, ...file];
+   }
+
+   /** Read one source's value; a name read as it always was keeps that reading. */
+   private parseCandidate(
+      entry: RegisteredSetting,
+      candidate: Candidate,
+   ): Parsed {
+      const today = entry.aliases.today ?? {};
+      const source = sourceOf(candidate);
+      if (
+         entry.secret &&
+         candidate.kind === "file" &&
+         !(
+            typeof candidate.raw === "string" &&
+            WHOLE_REFERENCE.test(candidate.raw.trim())
+         )
+      ) {
+         return {
+            error: new Error(
+               `${entry.key} from ${source.kind === "default" ? "" : source.name}: a secret in the file must be one \${VAR} reference and nothing else, not the value itself or part of it`,
+            ),
+         };
+      }
+      const readsAsToday =
+         candidate.today &&
+         entry.type instanceof BooleanType &&
+         (candidate.kind === "file"
+            ? today.file !== undefined
+            : candidate.kind === "env" && today.reads !== undefined);
+      if (readsAsToday) return this.readBoolean(entry, candidate);
+      try {
+         const value =
+            candidate.kind === "file"
+               ? this.parseFileValue(entry, candidate.raw, candidate.today)
+               : typeof candidate.raw === "boolean"
+                 ? candidate.raw
+                 : entry.type.fromString(candidate.raw as string);
+         return { value: this.negate(entry, candidate, value) };
+      } catch (error) {
+         if (!(error instanceof Mismatch)) return { error: error as Error };
          const mismatch = new SettingError(
             entry.key,
             source,
-            this.expected(entry, first),
-            first.raw,
+            this.typeExpected(entry, candidate),
+            candidate.raw,
             entry.secret,
+            serviceLinkHint(candidate),
          );
-         if (today.invalid === "warn") {
+         if (candidate.today && today.invalid === "warn") {
             const fallback = this.defaultOf(entry);
             this.warnings.push({
                key: entry.key,
                message: `${mismatch.message}; using its default, ${JSON.stringify(fallback)}.`,
             });
-            return {
-               value: fallback,
-               source: { kind: "default" },
-               shadowed: [],
-            };
+            return { value: fallback };
          }
-         return { error: mismatch, source };
+         return { error: mismatch };
       }
    }
 
-   /** Whether this source's value is a boolean that today reads its own way. */
-   private readsBooleanAsToday(
-      entry: RegisteredSetting,
-      candidate: Candidate,
-   ): boolean {
-      const today = entry.aliases.today ?? {};
-      if (!(entry.type instanceof BooleanType)) return false;
-      return candidate.kind === "file"
-         ? today.file !== undefined
-         : typeof candidate.raw === "string" && today.reads !== undefined;
-   }
-
    /**
-    * Step 1's rule for a boolean today reads its own way: a value the common
-    * reader does not accept fails; one today's reader refuses is still
-    * refused; and where the two read it differently, today's meaning stays,
-    * with a warning that a later release refuses the value.
+    * Step 1's rule for a boolean today reads its own way, still in force for
+    * today's names: a value the common reader does not accept fails; one
+    * today's reader refuses is still refused; and where the two read it
+    * differently, today's meaning stays, with a warning.
     */
-   private readBoolean(
-      entry: RegisteredSetting,
-      first: Candidate,
-      rest: Candidate[],
-   ): Slot {
-      const source = sourceOf(first);
-      const refusal = (expected: string): Slot => ({
+   private readBoolean(entry: RegisteredSetting, candidate: Candidate): Parsed {
+      const source = sourceOf(candidate);
+      const refusal = (expected: string): Parsed => ({
          error: new SettingError(
             entry.key,
             source,
             expected,
-            first.raw,
+            candidate.raw,
             entry.secret,
          ),
-         source,
       });
       let common: boolean;
       let today: boolean;
       try {
-         common = this.commonBoolean(entry, first);
+         common = this.commonBoolean(entry, candidate);
       } catch (error) {
-         if (!(error instanceof Mismatch))
-            return { error: error as Error, source };
-         return refusal(this.typeExpected(entry, first));
+         if (!(error instanceof Mismatch)) return { error: error as Error };
+         return refusal(this.typeExpected(entry, candidate));
       }
       try {
-         today = this.parseRaw(entry, first) as boolean;
+         today = this.parseToday(entry, candidate) as boolean;
       } catch (error) {
-         if (!(error instanceof Mismatch))
-            return { error: error as Error, source };
+         if (!(error instanceof Mismatch)) return { error: error as Error };
          if (entry.aliases.today?.invalid !== "warn") {
-            return refusal(this.expected(entry, first));
+            return refusal(this.expected(entry, candidate));
          }
-         today = this.unnegated(entry, first, this.defaultOf(entry) as boolean);
+         today = this.negate(
+            entry,
+            candidate,
+            this.defaultOf(entry),
+         ) as boolean;
       }
       if (today !== common) {
          this.warnings.push({
             key: entry.key,
-            message: disagreement(entry.key, first, today, common),
+            message: disagreement(entry.key, candidate, today, common),
          });
       }
-      return {
-         value: this.negate(entry, first, today),
-         source,
-         shadowed: this.parsedQuietly(entry, rest),
-      };
+      return { value: this.negate(entry, candidate, today) };
    }
 
    /** The value as every boolean setting without a reading of its own reads it. */
@@ -559,83 +935,12 @@ class Loader {
          : type.fromString(candidate.raw as string);
    }
 
-   /** A negated variable (`PUBLISHER_NO_MCP_CONFIG`) says the opposite of its setting. */
-   private negate(
-      entry: RegisteredSetting,
-      candidate: Candidate,
-      value: unknown,
-   ): unknown {
-      return entry.aliases.negated && candidate.kind === "env" ? !value : value;
-   }
-
-   private unnegated(
-      entry: RegisteredSetting,
-      candidate: Candidate,
-      value: boolean,
-   ): boolean {
-      return this.negate(entry, candidate, value) as boolean;
-   }
-
-   /** A section of the file that should hold settings but is not an object. */
-   private notAnObject(section: string): void {
-      const message = `Invalid "${section}" in ${PUBLISHER_CONFIG_NAME}: expected an object. Ignoring.`;
-      if (!this.warnings.some((warning) => warning.message === message)) {
-         this.warnings.push({ message });
+   /** A boolean's value as today's reader reads it, before any negation. */
+   private parseToday(entry: RegisteredSetting, candidate: Candidate): unknown {
+      if (candidate.kind === "file") {
+         return this.parseFileValue(entry, candidate.raw, true);
       }
-   }
-
-   /** Every source that gave the setting, highest precedence first. */
-   private candidates(entry: RegisteredSetting): Candidate[] {
-      const today = entry.aliases.today ?? {};
-      const hits = this.flags.get(entry.key) ?? [];
-      const flags: Candidate[] = today.flagsAppend
-         ? hits.map((hit) => ({ kind: "flag" as const, ...hit }))
-         : hits.slice(-1).map((hit) => ({ kind: "flag" as const, ...hit }));
-
-      const env: Candidate[] = [];
-      for (const name of entry.aliases.env ?? []) {
-         const raw = this.env[name];
-         // Blank is unset, so `-e NAME=` undoes a value an image sets.
-         if (raw === undefined || raw.trim() === "") continue;
-         env.push({ kind: "env", name, raw });
-         break;
-      }
-
-      const file: Candidate[] = [];
-      for (const key of entry.aliases.file ?? []) {
-         const { value: raw, notObject } = valueAt(this.file, key);
-         if (notObject !== undefined) this.notAnObject(notObject);
-         if (raw === undefined || raw === null) continue;
-         if (typeof raw === "string" && raw.trim() === "") continue;
-         file.push({
-            kind: "file",
-            name: this.configPath ?? PUBLISHER_CONFIG_NAME,
-            raw,
-         });
-         break;
-      }
-
-      return today.fileFirst
-         ? [...file, ...flags, ...env]
-         : [...flags, ...env, ...file];
-   }
-
-   /** Read one source's value as today's reader reads it. Throws {@link Mismatch}. */
-   private parse(entry: RegisteredSetting, candidate: Candidate): unknown {
-      return this.negate(entry, candidate, this.parseRaw(entry, candidate));
-   }
-
-   /** As {@link parse}, before a negated variable is turned around. */
-   private parseRaw(entry: RegisteredSetting, candidate: Candidate): unknown {
-      return candidate.kind === "file"
-         ? this.parseFileValue(entry, candidate.raw)
-         : typeof candidate.raw === "boolean"
-           ? candidate.raw
-           : this.parseString(entry, candidate.raw);
-   }
-
-   private parseString(entry: RegisteredSetting, raw: string): unknown {
-      const type = entry.type;
+      const raw = candidate.raw as string;
       switch (entry.aliases.today?.reads) {
          case "exactly-true":
             return raw === "true";
@@ -648,14 +953,57 @@ class Loader {
             throw new Mismatch();
          }
          default:
-            return type.fromString(raw);
+            return entry.type.fromString(raw);
       }
    }
 
-   private parseFileValue(entry: RegisteredSetting, raw: unknown): unknown {
+   /** An old negated variable (`PUBLISHER_NO_MCP_CONFIG`) says the opposite of its setting. */
+   private negate(
+      entry: RegisteredSetting,
+      candidate: Candidate,
+      value: unknown,
+   ): unknown {
+      return entry.aliases.negated && candidate.kind === "env" && candidate.old
+         ? !value
+         : value;
+   }
+
+   private warnDeprecated(
+      entry: RegisteredSetting,
+      candidate: Candidate,
+   ): void {
+      const name = candidate.kind === "file" ? candidate.path! : candidate.name;
+      if (this.deprecated.has(name)) return;
+      this.deprecated.add(name);
+      const instead =
+         candidate.kind === "flag"
+            ? `use ${derivedFlagName(entry.key)}`
+            : candidate.kind === "env"
+              ? `set ${derivedEnvName(entry.key)}`
+              : `write "${entry.key}"`;
+      this.warnings.push({
+         key: entry.key,
+         kind: "deprecated",
+         message: `${candidate.kind === "file" ? `"${name}" in ${candidate.name}` : name} is deprecated: ${instead} instead (${entry.key}). A later release stops reading it.`,
+      });
+   }
+
+   /** A section of the file that should hold settings but is not an object. */
+   private notAnObject(section: string): void {
+      const message = `Invalid "${section}" in ${PUBLISHER_CONFIG_NAME}: expected an object. Ignoring.`;
+      if (!this.warnings.some((warning) => warning.message === message)) {
+         this.warnings.push({ message });
+      }
+   }
+
+   private parseFileValue(
+      entry: RegisteredSetting,
+      raw: unknown,
+      today: boolean,
+   ): unknown {
       const substituted =
          typeof raw === "string" ? this.substitute(entry, raw) : raw;
-      switch (entry.aliases.today?.file) {
+      switch (today ? entry.aliases.today?.file : undefined) {
          case "truthy":
             return Boolean(substituted);
          case "boolean-or-reference":
@@ -680,7 +1028,7 @@ class Loader {
       return raw.replace(VAR_REFERENCE, (_match, name: string) => {
          const value = this.env[name];
          if (value === undefined) {
-            throw new Error(
+            throw new UnsetReference(
                `${entry.key} from ${this.configPath ?? PUBLISHER_CONFIG_NAME}: \${${name}} is not set`,
             );
          }
@@ -688,33 +1036,13 @@ class Loader {
       });
    }
 
-   /** Lower-precedence values, for reporting; one that does not parse is kept raw. */
-   private parsedQuietly(
-      entry: RegisteredSetting,
-      candidates: Candidate[],
-   ): ShadowedValue[] {
-      return candidates.map((candidate) => {
-         let value: unknown;
-         try {
-            value = this.parse(entry, candidate);
-         } catch {
-            value = candidate.raw;
-         }
-         return { source: sourceOf(candidate), value };
-      });
-   }
-
-   private defaultOf(entry: RegisteredSetting, flagsOnly = false): unknown {
+   private defaultOf(entry: RegisteredSetting): unknown {
       const fallback = (entry as Setting).default;
       if (typeof fallback !== "function") return fallback;
       const resolving: Resolving = {
          get: (key) => this.valueOf(key),
-         isSet: (key) => {
-            const slot = this.resolve(this.byKey.get(key)!);
-            return flagsOnly
-               ? slot.source.kind === "flag"
-               : slot.source.kind !== "default";
-         },
+         isSet: (key) =>
+            this.resolve(this.byKey.get(key)!).source.kind !== "default",
          env: (name) => this.env[name],
       };
       return (fallback as (resolving: Resolving) => unknown)(resolving);
@@ -742,6 +1070,103 @@ class Loader {
 }
 
 /**
+ * Whether two parsed values are the same setting value. An unordered list's
+ * are compared as sets: `a,b` and `b,a` agree.
+ */
+function sameValue(entry: RegisteredSetting, a: unknown, b: unknown): boolean {
+   if (
+      entry.type instanceof ListType &&
+      !entry.type.ordered &&
+      Array.isArray(a) &&
+      Array.isArray(b)
+   ) {
+      const members = (list: unknown[]) => [...new Set(list)].sort();
+      return JSON.stringify(members(a)) === JSON.stringify(members(b));
+   }
+   return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * A list's flags as the one list they build, once for its current names and
+ * once for its old ones, beside its variables and file values.
+ */
+function joinListFlags(
+   parsed: Array<{ candidate: Candidate; value: unknown }>,
+): Array<{ candidate: Candidate; value: unknown }> {
+   const joined: Array<{ candidate: Candidate; value: unknown }> = [];
+   for (const old of [true, false]) {
+      const flags = parsed.filter(
+         ({ candidate }) => candidate.kind === "flag" && candidate.old === old,
+      );
+      if (flags.length === 0) continue;
+      joined.push({
+         candidate: {
+            ...flags[0].candidate,
+            name: [
+               ...new Set(flags.map(({ candidate }) => candidate.name)),
+            ].join(", "),
+         },
+         value: flags.flatMap(({ value }) => value as string[]),
+      });
+   }
+   return [
+      ...joined,
+      ...parsed.filter(({ candidate }) => candidate.kind !== "flag"),
+   ];
+}
+
+/** Whether an argument after a switch reads as a boolean: `--x false`. */
+function readsAsBoolean(entry: RegisteredSetting, next: string): boolean {
+   try {
+      (entry.type as BooleanType).fromString(next);
+      return true;
+   } catch {
+      return false;
+   }
+}
+
+/**
+ * Kubernetes gives every pod a `<SERVICE>_PORT=tcp://<ip>:<port>` variable for
+ * each Service in its namespace unless the pod sets `enableServiceLinks:
+ * false`, so a Service named `publisher-mcp` sets `PUBLISHER_MCP_PORT`. "Expected
+ * an integer" alone would not lead anyone there.
+ */
+function serviceLinkHint(candidate: Candidate): string | undefined {
+   if (candidate.kind !== "env" || !candidate.name.endsWith("_PORT")) {
+      return undefined;
+   }
+   if (
+      typeof candidate.raw !== "string" ||
+      !/^tcp:\/\/[^\s/]+:\d+$/.test(candidate.raw.trim())
+   ) {
+      return undefined;
+   }
+   const service = candidate.name
+      .slice(0, -"_PORT".length)
+      .toLowerCase()
+      .replace(/_/g, "-");
+   return `That is the variable Kubernetes sets for a Service named "${service}" in the pod's namespace: set enableServiceLinks: false in the pod spec, or rename the Service.`;
+}
+
+/** The failure for a setting given different values under an old and a new name. */
+function conflict(
+   entry: RegisteredSetting,
+   old: { candidate: Candidate; value: unknown },
+   current: { candidate: Candidate; value: unknown },
+): Error {
+   const shown = (side: { candidate: Candidate; value: unknown }) => {
+      const where =
+         side.candidate.kind === "file"
+            ? `"${side.candidate.path}" in ${side.candidate.name}`
+            : side.candidate.name;
+      return entry.secret ? where : `${where} (${JSON.stringify(side.value)})`;
+   };
+   return new Error(
+      `${entry.key} is given different values under its old and new names: ${shown(old)} and ${shown(current)}. Remove the old one.`,
+   );
+}
+
+/**
  * The warning for a boolean today reads differently from every other boolean
  * setting: `INITIALIZE_STORAGE=1`, `"frozenConfig": "false"`.
  */
@@ -762,15 +1187,6 @@ function disagreement(
       `though other boolean settings read ${raw} as ${onOff(common)}. ` +
       `Write true or false: a later release refuses ${raw} here.`
    );
-}
-
-/** How to give a setting today, for a name that is read only from a later release. */
-function todayNames(entry: RegisteredSetting): string {
-   const flags = entry.aliases.flags ?? [];
-   const env = entry.aliases.env ?? [];
-   if (flags.length > 0) return `until then use ${flags[0]}`;
-   if (env.length > 0) return `until then set ${env[0]}`;
-   return `until then set it in ${PUBLISHER_CONFIG_NAME}`;
 }
 
 function parentOf(key: string): string {
@@ -848,3 +1264,8 @@ function valueAt(
 
 /** How a source reads in a message; re-exported for the config code's notices. */
 export { describeSource };
+
+/** Whether a command-line argument names `flag`: alone, or as `flag=value`. */
+function namesFlag(arg: string): (flag: string) => boolean {
+   return (flag) => arg === flag || arg.startsWith(`${flag}=`);
+}

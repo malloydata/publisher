@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-checklists-2023",
+ "truthQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024'; aggregate: value is count(SUB_ID) }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2024'; group_by: SUB_ID } -> { aggregate: value is count() }",
+ "truthRows": [
+  {
+   "value": 233750
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 233750
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-08",
+ "truthPackage": "feederwatch-truth"
+}

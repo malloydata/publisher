@@ -9,8 +9,9 @@ import {
 import { Connection } from "@malloydata/malloy";
 import { components } from "../api";
 import { ConnectionOrigin, getS3CredentialChainPolicy } from "../config";
+import { BadRequestError } from "../errors";
 import { logger } from "../logger";
-import { runIntrospectionSQL, sqlLiteral } from "./introspection_sql";
+import { runIntrospectionSQL, sqlLiteralForType } from "./introspection_sql";
 
 type ApiTable = components["schemas"]["Table"];
 type CloudStorageType = "gcs" | "s3";
@@ -114,9 +115,9 @@ export interface CloudStorageCredentials {
    // with; `chain` is the provider order to try.
    provider?: "config" | "credential_chain";
    chain?: string;
-   // The URL prefix the secret is restricted to (`SCOPE`); unset keeps DuckDB's
+   // The URL prefixes the secret is restricted to (`SCOPE`); unset keeps DuckDB's
    // default scope, the whole scheme.
-   scope?: string;
+   scope?: string[];
 }
 
 interface CloudStorageBucket {
@@ -185,14 +186,16 @@ export function validateS3ProviderShape(
          typeof provider !== "string" ||
          !S3_PROVIDERS.includes(provider as (typeof S3_PROVIDERS)[number])
       ) {
-         throw new Error(
+         throw new BadRequestError(
             `S3 provider must be one of ${S3_PROVIDERS.join(", ")} for: ${connectionName}`,
          );
       }
    }
    const chain = s3Connection.chain as unknown;
    if (chain !== undefined && typeof chain !== "string") {
-      throw new Error(`S3 chain must be a string for: ${connectionName}`);
+      throw new BadRequestError(
+         `S3 chain must be a string for: ${connectionName}`,
+      );
    }
 
    if (provider === "credential_chain") {
@@ -205,9 +208,9 @@ export function validateS3ProviderShape(
          policy === "off" ||
          (policy === "destinations-only" && origin === "connection")
       ) {
-         throw new Error(
+         throw new BadRequestError(
             `S3 provider 'credential_chain' is not permitted for: ${connectionName}` +
-               ` (S3_CREDENTIAL_CHAIN_POLICY=${policy}). It resolves the host's own` +
+               ` (PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN=${policy}). It resolves the host's own` +
                ` credentials; supply an accessKeyId and secretAccessKey instead.`,
          );
       }
@@ -219,13 +222,13 @@ export function validateS3ProviderShape(
          s3Connection.secretAccessKey ||
          s3Connection.sessionToken
       ) {
-         throw new Error(
+         throw new BadRequestError(
             `S3 accessKeyId, secretAccessKey, and sessionToken must not be set when provider is 'credential_chain' for: ${connectionName}`,
          );
       }
    } else if (s3Connection.chain) {
       // The mirror case: a chain under key-based auth misstates what grants access.
-      throw new Error(
+      throw new BadRequestError(
          `S3 chain is only valid when provider is 'credential_chain' for: ${connectionName}`,
       );
    }
@@ -485,16 +488,16 @@ async function getTableSchema(
 
       switch (fileType) {
          case "csv":
-            describeQuery = `DESCRIBE SELECT * FROM read_csv('${sqlLiteral(uri, "duckdb")}', auto_detect=true) LIMIT 1`;
+            describeQuery = `DESCRIBE SELECT * FROM read_csv(${sqlLiteralForType(uri, "duckdb")}, auto_detect=true) LIMIT 1`;
             break;
          case "parquet":
-            describeQuery = `DESCRIBE SELECT * FROM read_parquet('${sqlLiteral(uri, "duckdb")}') LIMIT 1`;
+            describeQuery = `DESCRIBE SELECT * FROM read_parquet(${sqlLiteralForType(uri, "duckdb")}) LIMIT 1`;
             break;
          case "json":
-            describeQuery = `DESCRIBE SELECT * FROM read_json('${sqlLiteral(uri, "duckdb")}', auto_detect=true) LIMIT 1`;
+            describeQuery = `DESCRIBE SELECT * FROM read_json(${sqlLiteralForType(uri, "duckdb")}, auto_detect=true) LIMIT 1`;
             break;
          case "jsonl":
-            describeQuery = `DESCRIBE SELECT * FROM read_json('${sqlLiteral(uri, "duckdb")}', format='newline_delimited', auto_detect=true) LIMIT 1`;
+            describeQuery = `DESCRIBE SELECT * FROM read_json(${sqlLiteralForType(uri, "duckdb")}, format='newline_delimited', auto_detect=true) LIMIT 1`;
             break;
          default:
             logger.warn(`Unsupported file type for ${fileKey}`);

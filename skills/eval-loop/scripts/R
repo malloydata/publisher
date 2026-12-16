@@ -1,0 +1,23 @@
+#!/bin/sh
+# R VERB [FLAG ...]: record.py with this run's --set and --out.
+#
+# Set R_SET to the set folder and R_OUT to the folder R keeps its state in
+# (<work>/opt in optimizing-locally.md). The verb comes first, as record.py
+# wants it, so `R measure --select focus` runs
+#   python3 record.py measure --set "$R_SET" --out "$R_OUT" --select focus
+#
+# A script rather than a shell variable holding the command: zsh does not
+# split an unquoted variable into words, so `$R measure` fails there.
+set -eu
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+case "${1:-}" in
+  "" | -h | --help) exec python3 "$here/record.py" "$@" ;;
+esac
+if [ -z "${R_SET:-}" ] || [ -z "${R_OUT:-}" ]; then
+  echo "R: R_SET and R_OUT are not both set, so R cannot tell which set and state folder to use." >&2
+  echo "Fix: export R_SET=<set> R_OUT=<work>/opt, or start Claude Code with both set." >&2
+  exit 2
+fi
+verb=$1
+shift
+exec python3 "$here/record.py" "$verb" --set "$R_SET" --out "$R_OUT" "$@"

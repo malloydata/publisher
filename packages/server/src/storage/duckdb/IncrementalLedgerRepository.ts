@@ -6,7 +6,11 @@ import {
    IncrementalStrategy,
    LedgerTableIdentity,
 } from "../DatabaseInterface";
-import { DuckDBConnection } from "./DuckDBConnection";
+import {
+   readMarkRule,
+   type MarkRule,
+} from "../../service/materialization/domain/watermark";
+import type { CatalogDriver } from "../catalog_driver";
 
 /**
  * DuckDB-backed store for the incremental `covered_through` boundaries.
@@ -19,7 +23,7 @@ import { DuckDBConnection } from "./DuckDBConnection";
  * address and package name are recorded but are NOT keys, so a table shared across
  * package versions keeps one boundary (see the schema comment).
  *
- * The key includes the STORE: a colocated table and a destination table with the
+ * The key includes the STORE: a database table and a destination table with the
  * same name are different tables. Without it they would share one row and each
  * would overwrite the other, so both would re-seed forever.
  *
@@ -29,8 +33,17 @@ import { DuckDBConnection } from "./DuckDBConnection";
  * Writes are upserts because a boundary has one current value; a retried advance
  * lands on the same row and is a no-op.
  */
+/**
+ * The `storage_destination_name` every row's key holds: '' for a table in its
+ * connection's own warehouse, the only place a stored table lives since the
+ * storage tier was retired (the key cannot carry a NULL; see the schema).
+ * The column stays, so a row an older release wrote in a destination is
+ * never read as this table's.
+ */
+const DATABASE_PLACE = "";
+
 export class IncrementalLedgerRepository {
-   constructor(private db: DuckDBConnection) {}
+   constructor(private db: CatalogDriver) {}
 
    async get(
       environmentId: string,
@@ -43,9 +56,7 @@ export class IncrementalLedgerRepository {
          [
             environmentId,
             table.connectionName,
-            // '' is the colocated sentinel the key stores; see the schema comment
-            // for why the key cannot carry a NULL.
-            table.storageDestinationName ?? "",
+            DATABASE_PLACE,
             table.physicalTableName,
          ],
       );
@@ -68,11 +79,11 @@ export class IncrementalLedgerRepository {
       const rows = await this.db.all<Record<string, unknown>>(
          `INSERT INTO incremental_ledger (
              environment_id, package_name, source_entity_id,
-             covered_through_value, covered_through_type,
+             covered_through_value, covered_through_type, mark_rule,
              watermark_dimension, merge_key_dimensions, derived_strategy,
              physical_table_name, connection_name, storage_destination_name,
              advanced_by_materialization_id, advanced_at, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT (environment_id, connection_name,
                        storage_destination_name, physical_table_name)
           DO UPDATE SET
@@ -80,6 +91,7 @@ export class IncrementalLedgerRepository {
              source_entity_id = EXCLUDED.source_entity_id,
              covered_through_value = EXCLUDED.covered_through_value,
              covered_through_type = EXCLUDED.covered_through_type,
+             mark_rule = EXCLUDED.mark_rule,
              watermark_dimension = EXCLUDED.watermark_dimension,
              merge_key_dimensions = EXCLUDED.merge_key_dimensions,
              derived_strategy = EXCLUDED.derived_strategy,
@@ -93,12 +105,13 @@ export class IncrementalLedgerRepository {
             entry.sourceEntityId,
             entry.coveredThroughValue,
             entry.coveredThroughType,
+            entry.markRule ?? null,
             entry.watermarkDimension,
             JSON.stringify(entry.mergeKeyDimensions),
             entry.derivedStrategy,
             entry.physicalTableName,
             entry.connectionName,
-            entry.storageDestinationName ?? "",
+            DATABASE_PLACE,
             entry.advancedByMaterializationId,
             now,
             now,
@@ -126,7 +139,7 @@ export class IncrementalLedgerRepository {
          [
             environmentId,
             table.connectionName,
-            table.storageDestinationName ?? "",
+            DATABASE_PLACE,
             table.physicalTableName,
          ],
       );
@@ -139,20 +152,16 @@ export class IncrementalLedgerRepository {
       );
    }
 
-   /**
-    * Forget every boundary tagged with a package, for when that package is
-    * deleted. Best-effort because the package is not part of the key: the tag
-    * names whoever last advanced a row, so a table shared across versions keeps
-    * its boundary if another version wrote it last. That costs at most one seed.
-    */
-   async deleteByPackage(
+   /** Whether any boundary is tagged with a package (see deleteByPackage). */
+   async hasAnyForPackage(
       environmentId: string,
       packageName: string,
-   ): Promise<void> {
-      await this.db.run(
-         "DELETE FROM incremental_ledger WHERE environment_id = ? AND package_name = ?",
+   ): Promise<boolean> {
+      const row = await this.db.get<{ one: number }>(
+         "SELECT 1 AS one FROM incremental_ledger WHERE environment_id = ? AND package_name = ? LIMIT 1",
          [environmentId, packageName],
       );
+      return row !== null;
    }
 }
 
@@ -163,16 +172,12 @@ function mapRow(row: Record<string, unknown>): IncrementalLedgerEntry {
       sourceEntityId: row.source_entity_id as string,
       coveredThroughValue: row.covered_through_value as string,
       coveredThroughType: row.covered_through_type as string,
+      ...optionalMarkRule(row.mark_rule),
       watermarkDimension: row.watermark_dimension as string,
       mergeKeyDimensions: parseNameList(row.merge_key_dimensions),
       derivedStrategy: row.derived_strategy as IncrementalStrategy,
       physicalTableName: row.physical_table_name as string,
       connectionName: row.connection_name as string,
-      storageDestinationName:
-         typeof row.storage_destination_name === "string" &&
-         row.storage_destination_name.length > 0
-            ? row.storage_destination_name
-            : undefined,
       advancedByMaterializationId:
          row.advanced_by_materialization_id != null
             ? (row.advanced_by_materialization_id as string)
@@ -180,6 +185,12 @@ function mapRow(row: Record<string, unknown>): IncrementalLedgerEntry {
       advancedAt: new Date(row.advanced_at as string),
       createdAt: new Date(row.created_at as string),
    };
+}
+
+/** The row's rule, absent when it names none (an earlier release's row). */
+function optionalMarkRule(value: unknown): { markRule?: MarkRule } {
+   const markRule = readMarkRule(value);
+   return markRule ? { markRule } : {};
 }
 
 /**

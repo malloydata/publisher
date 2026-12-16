@@ -1,16 +1,30 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, test, expect, mock, beforeEach } from "bun:test";
+import { EOL } from "os";
+import {
+  describe,
+  test,
+  expect,
+  mock,
+  beforeEach,
+  afterEach,
+  spyOn,
+} from "bun:test";
 import { PublisherClient } from "../api/client";
 import * as packageCommands from "../commands/packages";
 
 describe("Package Commands", () => {
-  let consoleLogSpy: any;
+  // logOutput writes through a winston Console transport, which goes straight
+  // to process.stdout.write, not through console.log, so capture stdout.
+  let stdoutSpy: ReturnType<typeof spyOn>;
 
   beforeEach(() => {
-    consoleLogSpy = mock(() => {});
-    console.log = consoleLogSpy as any;
+    stdoutSpy = spyOn(process.stdout, "write").mockImplementation(() => true);
+  });
+
+  afterEach(() => {
+    stdoutSpy.mockRestore();
   });
 
   test("listPackages should call listPackages API", async () => {
@@ -49,7 +63,7 @@ describe("Package Commands", () => {
     await packageCommands.getPackage(mockClient, "proj", "pkg-1");
 
     expect(mockClient.getPackage).toHaveBeenCalledWith("proj", "pkg-1");
-    expect(consoleLogSpy).toHaveBeenCalledWith(JSON.stringify(pkg, null, 2));
+    expect(stdoutSpy).toHaveBeenCalledWith(JSON.stringify(pkg, null, 2) + EOL);
   });
 
   test("createPackage should call API with correct arguments", async () => {
@@ -93,19 +107,29 @@ describe("Package Commands", () => {
     );
   });
 
-  test("updatePackage should call update API with location", async () => {
+  test("updatePackage refuses a location, naming the publish that replaces it", async () => {
     const mockClient = {
       updatePackage: mock(() => Promise.resolve()),
     } as unknown as PublisherClient;
 
-    await packageCommands.updatePackage(mockClient, "proj", "pkg-1", {
-      location: "/new/location",
-    });
+    await expect(
+      packageCommands.updatePackage(mockClient, "proj", "pkg-1", {
+        location: "/new/location",
+      }),
+    ).rejects.toThrow(/create package --environment proj --package pkg-1/);
+    expect(mockClient.updatePackage).not.toHaveBeenCalled();
 
-    expect(mockClient.updatePackage).toHaveBeenCalledWith("proj", "pkg-1", {
-      name: "pkg-1",
-      location: "/new/location",
-    });
+    // `--package` omitted: the command names a placeholder, not "undefined".
+    await expect(
+      packageCommands.updatePackage(
+        mockClient,
+        "proj",
+        undefined as unknown as string,
+        {
+          location: "/new/location",
+        },
+      ),
+    ).rejects.toThrow(/--package <package> --location/);
   });
 
   test("updatePackage should call update API with description", async () => {

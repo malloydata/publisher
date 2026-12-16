@@ -1,0 +1,7 @@
+import { agent_turns } from '../latency/turns.malloy'
+import { tool_calls } from '../tool_calls/tool_calls.malloy'
+
+source: turn_activity is agent_turns extend {
+   join_many: turn_tool_calls is tool_calls on turn_tool_calls.request_id = request_id
+   measure: calls is turn_tool_calls.count()
+}

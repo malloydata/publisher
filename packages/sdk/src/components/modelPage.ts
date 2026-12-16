@@ -2,11 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The model page a server asks for, its `PUBLISHER_MODEL_PAGE`. The Explorer
- * writes the queries it builds back to Malloy text with string values unescaped
- * (`escapeString` in `@malloydata/malloy-interfaces` is a TODO), so a drilled
- * value holding a double quote rewrites its query; `viewer` shows a page that
- * builds none.
+ * The model page a server asks for, its `PUBLISHER_MODEL_PAGE`: `explorer`
+ * builds queries, `viewer` shows a page that builds none.
  */
 export type ModelPage = "explorer" | "viewer";
 
@@ -36,13 +33,11 @@ export function modelPageOf(
 export function modelPageState(query: {
    data: { modelPage?: unknown } | undefined;
    isPending: boolean;
-   isError: boolean;
+   isLoadingError: boolean;
 }): { modelPage: ModelPage; isLoadingStatus: boolean } {
    return {
-      modelPage: modelPageOf(
-         query.data,
-         query.isError && query.data === undefined,
-      ),
+      // Only a status never read: a failed refetch keeps the page it read.
+      modelPage: modelPageOf(query.data, query.isLoadingError),
       isLoadingStatus: query.isPending,
    };
 }

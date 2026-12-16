@@ -9,9 +9,11 @@ import {
    withRetry,
 } from "../../service/http_retry";
 import { loadedRetrievalConfig } from "../config";
+import { credentialStatus, type CredentialStatus } from "./credential_file";
 import { EMBEDDING_BATCH_TIMEOUT_MS } from "./embedding_http";
 import { createEmbeddingModel } from "./registry";
 import type { EmbeddingModel } from "./types";
+import { assertTestSeam } from "../../test_seam";
 
 export {
    EMBEDDING_BATCH_TIMEOUT_MS,
@@ -98,14 +100,36 @@ export function getEmbeddingProvider(): EmbeddingModel | null {
    return cached.provider;
 }
 
+/**
+ * What the embedding credential file says now (a stat, and a parse only when
+ * it changed), or undefined when no file is configured, the settings do not
+ * resolve, or a spec forced the provider.
+ */
+export function embeddingCredential(): CredentialStatus | undefined {
+   if (testOverride) return undefined;
+   let settings;
+   try {
+      settings = getEmbeddingSettings(loadedRetrievalConfig()?.embedding);
+   } catch {
+      return undefined;
+   }
+   if (!settings?.credentialFile) return undefined;
+   return credentialStatus(settings.credentialFile, "embedding", {
+      fallbackKey: settings.apiKey,
+      keyless: settings.provider === "ollama",
+   });
+}
+
 /** Test seam: force the provider (or null). Undo with _clear...(). */
 export function _setEmbeddingProviderForTests(
    provider: EmbeddingModel | null,
 ): void {
+   assertTestSeam("_setEmbeddingProviderForTests");
    testOverride = { provider };
 }
 
 export function _clearEmbeddingProviderForTests(): void {
+   assertTestSeam("_clearEmbeddingProviderForTests");
    testOverride = null;
    cached = null;
 }

@@ -1,0 +1,32 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# The FeederWatch latency example: no questions, one workload (workloads/team.jsonl) of 32
+# queries a team runs, 444 runs a day, ten of them the dashboard's tiles. The model under test
+# is feederwatch-slow; the loop edits it in place. Run
+# examples/feederwatch/scripts/fetch.sh --all first, then link its data into the package
+# (../README.md says how). Times are local: compare them before and after on one machine.
+
+[model]
+environment = "local"
+package     = "feederwatch-slow"
+repo        = "../feederwatch-slow"
+port        = 4941
+mcp_port    = 4942
+
+[truth]
+# A latency run scores no questions, so it reads no key; the set names a truth package all the same.
+environment = "truth"
+package_dir = "../../../feederwatch-truth"
+port        = 4983
+mcp_port    = 4984
+
+[paths]
+publisher_version = "0.23.0"
+
+[storage]
+kind = "local"
+
+[performance]
+serving   = "warehouse"
+objective = "latency"

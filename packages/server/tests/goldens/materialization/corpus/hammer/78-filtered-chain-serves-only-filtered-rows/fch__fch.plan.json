@@ -1,0 +1,255 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"deals\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "fch.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"fch_deals_tbl\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "deals"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"pipeline_now\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "fch.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"fch_open_tbl\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "pipeline_now"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "deals@<hammer>/fch/fch.malloy": [],
+          "pipeline_now@<hammer>/fch/fch.malloy": []
+        },
+        "order": [
+          "deals@<hammer>/fch/fch.malloy",
+          "pipeline_now@<hammer>/fch/fch.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "deals@<hammer>/fch/fch.malloy": "materialize",
+      "pipeline_now@<hammer>/fch/fch.malloy": "materialize"
+    },
+    "materializePlans": {
+      "deals@<hammer>/fch/fch.malloy": {
+        "buildSourceName": "deals__mat",
+        "columns": [
+          {
+            "column": "deal_id",
+            "computed": false,
+            "dimension": "deal_id"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "is_deleted",
+            "computed": false,
+            "dimension": "is_deleted"
+          },
+          {
+            "column": "is_open",
+            "computed": false,
+            "dimension": "is_open"
+          }
+        ],
+        "persist": {
+          "name": "fch_deals_tbl"
+        },
+        "persistSynonym": true,
+        "sourceID": "deals@<hammer>/fch/fch.malloy",
+        "sourceName": "deals",
+        "storedColumns": [
+          {
+            "name": "deal_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "is_deleted",
+            "type": "BOOLEAN"
+          },
+          {
+            "name": "is_open",
+            "type": "BOOLEAN"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "pipeline_now@<hammer>/fch/fch.malloy": {
+        "buildSourceName": "pipeline_now__mat",
+        "columns": [
+          {
+            "column": "deal_id",
+            "computed": false,
+            "dimension": "deal_id"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "is_deleted",
+            "computed": false,
+            "dimension": "is_deleted"
+          },
+          {
+            "column": "is_open",
+            "computed": false,
+            "dimension": "is_open"
+          }
+        ],
+        "persist": {
+          "name": "fch_open_tbl"
+        },
+        "persistSynonym": true,
+        "sourceID": "pipeline_now@<hammer>/fch/fch.malloy",
+        "sourceName": "pipeline_now",
+        "storedColumns": [
+          {
+            "name": "deal_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "is_deleted",
+            "type": "BOOLEAN"
+          },
+          {
+            "name": "is_open",
+            "type": "BOOLEAN"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "deals@<hammer>/fch/fch.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "pipeline_now@<hammer>/fch/fch.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "deals@<hammer>/fch/fch.malloy": "fch.malloy",
+      "pipeline_now@<hammer>/fch/fch.malloy": "fch.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "deals@<hammer>/fch/fch.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "pipeline_now@<hammer>/fch/fch.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "deals@<hammer>/fch/fch.malloy": {
+        "annotationFields": {
+          "name": "fch_deals_tbl"
+        },
+        "columns": [
+          {
+            "name": "deal_id",
+            "type": "number"
+          },
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "is_deleted",
+            "type": "boolean"
+          },
+          {
+            "name": "is_open",
+            "type": "boolean"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "fch.malloy",
+        "name": "deals",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "236df6a74f584bdafe1071b6d0692bc163b8b7624800d74054b385d11d24afad",
+        "sourceID": "deals@<hammer>/fch/fch.malloy",
+        "sql": "sha256:becc8d0f65a9021d"
+      },
+      "pipeline_now@<hammer>/fch/fch.malloy": {
+        "annotationFields": {
+          "name": "fch_open_tbl"
+        },
+        "columns": [
+          {
+            "name": "deal_id",
+            "type": "number"
+          },
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "is_deleted",
+            "type": "boolean"
+          },
+          {
+            "name": "is_open",
+            "type": "boolean"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "fch.malloy",
+        "name": "pipeline_now",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "3cf1e97a12cdd2c16a7efae6a0df2f0dd4aba0fdf914b73e31a0ac03ed725260",
+        "sourceID": "pipeline_now@<hammer>/fch/fch.malloy",
+        "sql": "sha256:becc8d0f65a9021d"
+      }
+    }
+  }
+}

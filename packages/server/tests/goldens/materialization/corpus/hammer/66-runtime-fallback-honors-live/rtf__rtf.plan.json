@@ -1,0 +1,119 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/rtf/rtf.malloy": []
+        },
+        "order": [
+          "daily@<hammer>/rtf/rtf.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "daily@<hammer>/rtf/rtf.malloy": "materialize"
+    },
+    "materializePlans": {
+      "daily@<hammer>/rtf/rtf.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "freshness.fallback": "live",
+          "name": "rtf_daily"
+        },
+        "sourceID": "daily@<hammer>/rtf/rtf.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "daily@<hammer>/rtf/rtf.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "daily@<hammer>/rtf/rtf.malloy": "rtf.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/rtf/rtf.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "daily@<hammer>/rtf/rtf.malloy": {
+        "annotationFields": {
+          "name": "rtf_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": {
+          "fallback": "live"
+        },
+        "modelPath": "rtf.malloy",
+        "name": "daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.rtf_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "26be0139ba7b00cfe1acaed71f4263a445483115d9ee1d565226b9a94740c79d",
+        "sourceID": "daily@<hammer>/rtf/rtf.malloy",
+        "sql": "sha256:fa860ebdaa9ca067"
+      }
+    }
+  }
+}

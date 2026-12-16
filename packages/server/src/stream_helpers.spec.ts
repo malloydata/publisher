@@ -9,7 +9,12 @@ import type {
 import { describe, expect, it } from "bun:test";
 
 import { PayloadTooLargeError } from "./errors";
-import { isStreamingConnection, streamSqlWithBudget } from "./stream_helpers";
+import { PUBLISHER_QUERY_TIMEOUT_REASON } from "./query_timeout";
+import {
+   isStreamingConnection,
+   streamSqlWithBudget,
+   UnreadableRowError,
+} from "./stream_helpers";
 
 /**
  * Build a fake StreamingConnection backed by a fixed row array. The
@@ -37,8 +42,16 @@ function fakeStreamingConnection(opts: {
     * `rowLimit` (and the abortSignal it wired in).
     */
    capturedOptions?: { value: RunSQLOptions | undefined };
+   /** Stats the fake reports through `onRunStats` once its rows are out. */
+   runStats?: { queryCostBytes?: number };
 }): StreamingConnection {
-   const { rows, honorRowLimit = true, abortObserved, capturedOptions } = opts;
+   const {
+      rows,
+      honorRowLimit = true,
+      abortObserved,
+      capturedOptions,
+      runStats,
+   } = opts;
    return {
       canStream(): true {
          return true;
@@ -59,6 +72,9 @@ function fakeStreamingConnection(opts: {
                : rows.length;
          for (let i = 0; i < Math.min(rows.length, limit); i += 1) {
             yield rows[i];
+         }
+         if (runStats) {
+            options?.onRunStats?.(runStats);
          }
       },
    } as unknown as StreamingConnection;
@@ -85,6 +101,33 @@ describe("isStreamingConnection", () => {
 });
 
 describe("streamSqlWithBudget", () => {
+   it("carries the stats the driver reported, as runSQL's answer does", async () => {
+      const result = await streamSqlWithBudget(
+         fakeStreamingConnection({
+            rows: [{ a: 1 }],
+            runStats: { queryCostBytes: 1234 },
+         }),
+         "SELECT 1",
+         {},
+         { maxRows: 10, maxBytes: 0 },
+      );
+      expect(result).toEqual({
+         rows: [{ a: 1 }],
+         totalRows: 1,
+         runStats: { queryCostBytes: 1234 },
+      });
+   });
+
+   it("carries no stats when the driver reports none", async () => {
+      const result = await streamSqlWithBudget(
+         fakeStreamingConnection({ rows: [{ a: 1 }] }),
+         "SELECT 1",
+         {},
+         { maxRows: 10, maxBytes: 0 },
+      );
+      expect(result).toEqual({ rows: [{ a: 1 }], totalRows: 1 });
+   });
+
    it("returns all rows when both budgets are comfortably above the stream", async () => {
       const rows: QueryRecord[] = [{ a: 1 }, { a: 2 }, { a: 3 }];
       const conn = fakeStreamingConnection({ rows });
@@ -279,5 +322,48 @@ describe("streamSqlWithBudget", () => {
             { maxRows: 10, maxBytes: 1_000 },
          ),
       ).rejects.toThrow("connection reset");
+   });
+
+   it("rejects when the stream ends quietly because the caller's signal aborted", async () => {
+      const callerAc = new AbortController();
+      const conn = {
+         canStream(): true {
+            return true;
+         },
+         // Like db-postgres and db-duckdb: an abort ends the stream with no error.
+         async *runSQLStream(
+            _sql: string,
+            options?: RunSQLOptions,
+         ): AsyncIterableIterator<QueryRecord> {
+            yield { a: 1 };
+            callerAc.abort(PUBLISHER_QUERY_TIMEOUT_REASON);
+            if (options?.abortSignal?.aborted) return;
+            yield { a: 2 };
+         },
+      } as unknown as StreamingConnection;
+      await expect(
+         streamSqlWithBudget(
+            conn,
+            "SELECT 1",
+            { abortSignal: callerAc.signal },
+            { maxRows: 10, maxBytes: 1_000 },
+         ),
+      ).rejects.toBe(PUBLISHER_QUERY_TIMEOUT_REASON);
+   });
+
+   it("refuses a row the driver yields as undefined by name", async () => {
+      // Malloy's Postgres driver yields `row.row`, which is undefined for a
+      // statement whose rows have no `row` column (SHOW, EXPLAIN).
+      const conn = fakeStreamingConnection({
+         rows: [undefined as unknown as QueryRecord],
+      });
+      for (const budget of [
+         { maxRows: 10, maxBytes: 1_000 },
+         { maxRows: 0, maxBytes: 0 },
+      ]) {
+         await expect(
+            streamSqlWithBudget(conn, "SHOW search_path", {}, budget),
+         ).rejects.toBeInstanceOf(UnreadableRowError);
+      }
    });
 });

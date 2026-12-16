@@ -19,13 +19,11 @@ rebound parent, and that text names `$REGION`; a model that does not declare
 carry — refused outright under `strictUpstreams` — for a source whose only
 sin is standing next to a given.
 
-So the chained build declares the author model's givens, as the serve shape
-does, and `rollup` is built from `daily`'s table: `reused`, and stale after
-the warehouse changes.
+So the chained build declares the author model's givens, as the served copy
+does by being the author's own model text, and `rollup` is built from `daily`'s
+table: `reused`, and stale after the warehouse changes.
 
 ## Publisher
-
-- PERSIST_STORAGE_MODE: on
 
 ## Data orders_pg.cig_orders
 
@@ -44,7 +42,7 @@ given: REGION :: string
 
 source: orders is orders_pg.table('public.cig_orders')
 
-#@ persist name="cig_daily" storage=lake
+#@ persist name="cig_daily"
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total is amount.sum()
@@ -54,7 +52,7 @@ source: daily_wide is daily -> { select: * } extend {
   dimension: is_focus is pick 'yes' when region = $REGION else 'no'
 }
 
-#@ persist name="cig_rollup" storage=lake
+#@ persist name="cig_rollup"
 source: rollup is daily_wide -> {
   aggregate: grand_total is total.sum()
 }
@@ -62,8 +60,8 @@ source: rollup is daily_wide -> {
 
 ## Publish
 
-expect binding: daily -> lake
-expect binding: rollup -> lake
+expect binding: daily -> orders_pg
+expect binding: rollup -> orders_pg
 expect upstreams: rollup -> reused
 
 ## Query rollup
@@ -84,12 +82,12 @@ Expect:
 | ------------ | --------------- | ----------- | ---------- |
 | 99           | 2026-01-03      | east        | 1000       |
 
-## Build (orchestrated, strict, pkg=cig)
+## Build (orchestrated, pkg=cig)
 
 Strict: `rollup` alone over the stored `daily`, through the intermediate that
 reads the given. Succeeds, from the table.
 
-- rollup -> cig_rollup__g2 @ lake (reused)
+- rollup -> cig_rollup__g2 (reused)
   reference: daily
 
 ## Bind cig

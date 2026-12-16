@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Tests for run_baseline's recording decisions: which query an attempt is
-credited with, which retriever answered, what was actually re-executed, and
-when an attempt is unjudgeable."""
+"""Tests for run_baseline.py, the command over the answer run's Measure and
+Score: what a run pins and records, its golden and retrieval checks, its
+summary, recovery and rebuilds. The answerer's and the judge's own tests are
+beside them, in boxes/measure_answer_test.py and boxes/score_answer_test.py."""
 import argparse
+import contextlib
+import io
 import json
+import time
 import os
 import pathlib
 import shutil
@@ -15,151 +19,10 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_baseline as rb  # noqa: E402
-
-
-class NamedQuery(unittest.TestCase):
-    def test_view_on_a_source(self):
-        self.assertEqual(
-            rb.named_query({"sourceName": "order_items", "queryName": "yoy"}),
-            "run: order_items -> yoy")
-
-    def test_model_level_query_has_no_source(self):
-        self.assertEqual(rb.named_query({"queryName": "top_categories"}),
-                         "run: top_categories")
-
-    def test_snake_case_keys_are_the_same_call(self):
-        self.assertEqual(
-            rb.named_query({"source_name": "s", "query_name": "v"}),
-            "run: s -> v")
-
-    def test_ad_hoc_call_names_nothing(self):
-        self.assertIsNone(rb.named_query({"query": "run: x -> y"}))
-
-
-class FinalQuery(unittest.TestCase):
-    def setUp(self):
-        self.qs = ["run: a -> answer", "run: a -> probe"]
-        # The two queries ran against DIFFERENT model files, which is the case
-        # that matters: a package holds many, and the probe is the last call.
-        self.calls = [
-            {"tool": "execute_query", "query": "run: a -> answer",
-             "modelPath": "answer.malloy", "error": None},
-            {"tool": "execute_query", "query": "run: a -> probe",
-             "modelPath": "probe.malloy", "error": None},
-        ]
-
-    def test_the_answer_names_its_query(self):
-        text = "The total is 4744743.45.\n\n```malloy\nrun: a -> answer\n```"
-        self.assertEqual(rb.pick_final_query(self.qs, self.calls, text),
-                         ("run: a -> answer", "declared", "answer.malloy"))
-
-    def test_the_file_follows_the_query_not_the_transcript(self):
-        # The last modelPath in the transcript is the probe's. Sending the
-        # answer's query to that file is `Reference to undefined object` for a
-        # source that plainly exists, and the case scores as a model failure.
-        text = "```malloy\nrun: a -> answer\n```"
-        self.assertEqual(rb.pick_final_query(self.qs, self.calls, text)[2],
-                         "answer.malloy")
-
-    def test_a_retry_is_credited_to_the_file_that_answered(self):
-        # One query, two files: the retry is how an answerer recovers from
-        # naming the wrong one, and re-executing the failed call reproduces
-        # the error rather than the answer.
-        calls = [
-            {"tool": "execute_query", "query": "run: a -> answer",
-             "modelPath": "wrong.malloy",
-             "error": "Reference to undefined object"},
-            {"tool": "execute_query", "query": "run: a -> answer",
-             "modelPath": "answer.malloy", "error": None},
-        ]
-        text = "```malloy\nrun: a -> answer\n```"
-        self.assertEqual(
-            rb.pick_final_query(["run: a -> answer"] * 2, calls, text)[2],
-            "answer.malloy")
-
-    def test_a_semicolon_inside_a_literal_is_not_a_separator(self):
-        # Two queries that both ran, one filtering on 'Books;Media' and one on
-        # 'Books Media', must stay two queries, or the declared block resolves
-        # to whichever ran later.
-        a = "run: t -> { where: cat = 'Books;Media'; aggregate: n }"
-        b = "run: t -> { where: cat = 'Books Media'; aggregate: n }"
-        self.assertNotEqual(rb._norm(a), rb._norm(b))
-        self.assertEqual(rb._norm("run: t -> { where: x = 1; aggregate: n }"),
-                         rb._norm("run: t -> {\n  where: x = 1\n  aggregate: n\n}"))
-
-    def test_an_escaped_quote_does_not_end_the_string(self):
-        # `'O\'Brien'`: the loop used to read the escaped quote as the end of
-        # the string, the real closing quote opened one that never closed, and
-        # a later `;` was kept as quoted text -- so the printed form (newlines)
-        # and the executed form (semicolons) normalised differently.
-        ran = "run: customers -> { where: last_name = 'O\\'Brien'; aggregate: n is count() }"
-        printed = "run: customers -> {\n  where: last_name = 'O\\'Brien'\n  aggregate: n is count()\n}"
-        self.assertEqual(rb._norm(ran), rb._norm(printed))
-
-    def test_an_apostrophe_in_a_comment_opens_no_string(self):
-        ran = "run: t -> { // it's the filtered one\n where: x = 1; aggregate: n }"
-        printed = "run: t -> { // it's the filtered one\n where: x = 1\n aggregate: n }"
-        self.assertEqual(rb._norm(ran), rb._norm(printed))
-        dashed = "run: t -> { -- don't\n where: x = 1; aggregate: n }"
-        self.assertEqual(rb._norm(dashed), rb._norm("run: t -> { -- don't\n where: x = 1\n aggregate: n }"))
-
-    def test_double_quotes_and_backticks_are_strings_too(self):
-        self.assertNotEqual(rb._norm('run: t -> { where: cat = "Books;Media"; aggregate: n }'),
-                            rb._norm('run: t -> { where: cat = "Books Media"; aggregate: n }'))
-        self.assertNotEqual(rb._norm("run: t -> { group_by: `a;b`; aggregate: n }"),
-                            rb._norm("run: t -> { group_by: `a b`; aggregate: n }"))
-
-    def test_a_declared_query_matches_however_it_was_laid_out(self):
-        # The executed query is one line with semicolons; the answer prints the
-        # same query on several lines. Before, they never compared equal and
-        # the harness graded the probe that ran last.
-        ran = "run: a -> { where: x = 1; aggregate: n is count() }"
-        calls = [
-            {"tool": "execute_query", "query": ran,
-             "modelPath": "m.malloy", "error": None},
-            {"tool": "execute_query", "query": "run: a -> probe",
-             "modelPath": "p.malloy", "error": None},
-        ]
-        text = ("The filtered total.\n\n```malloy\nrun: a -> {\n  where: x = 1\n"
-                "  aggregate: n is count()\n}\n```")
-        self.assertEqual(
-            rb.pick_final_query([ran, "run: a -> probe"], calls, text),
-            (ran, "declared", "m.malloy"))
-
-    def test_a_call_that_named_no_file_reports_none(self):
-        # The server resolved the file from its own default, so the run's
-        # default is the closer guess than a file another call named.
-        calls = [{"tool": "execute_query", "query": "run: a -> answer",
-                  "error": None},
-                 {"tool": "execute_query", "query": "run: a -> probe",
-                  "modelPath": "probe.malloy", "error": None}]
-        text = "```malloy\nrun: a -> answer\n```"
-        self.assertIsNone(rb.pick_final_query(self.qs, calls, text)[2])
-
-    def test_a_fenced_block_it_never_ran_is_not_credited(self):
-        text = "```malloy\nrun: a -> invented\n```"
-        q, how, mp = rb.pick_final_query(self.qs, self.calls, text)
-        self.assertEqual(how, "last_ok")
-
-    def test_whitespace_does_not_defeat_the_match(self):
-        text = "```\nrun:   a\n  -> answer\n```"
-        self.assertEqual(rb.pick_final_query(["run: a -> answer"],
-                                             self.calls[:1], text)[1],
-                         "declared")
-
-    def test_the_last_error_is_skipped(self):
-        calls = [self.calls[0],
-                 {"tool": "execute_query", "query": "run: a -> probe",
-                  "modelPath": "probe.malloy", "error": "no such field"}]
-        self.assertEqual(rb.pick_final_query(self.qs, calls, "no fence"),
-                         ("run: a -> answer", "last_ok", "answer.malloy"))
-
-    def test_with_no_results_it_falls_back_to_the_last_query(self):
-        self.assertEqual(rb.pick_final_query(self.qs, [], "no fence"),
-                         ("run: a -> probe", "last", None))
-
-    def test_no_queries_at_all(self):
-        self.assertEqual(rb.pick_final_query([], [], ""), (None, None, None))
+from boxes import pin_rules  # noqa: E402
+import agent_harness  # noqa: E402
+from boxes import measure_answer as ma  # noqa: E402
+from boxes import score_answer as sa  # noqa: E402
 
 
 class Retrieval(unittest.TestCase):
@@ -282,127 +145,34 @@ class ReExecution(unittest.TestCase):
         self.assertEqual((got["notJudged"], got["missing"]), (0, 1))
 
 
-class JudgeGate(unittest.TestCase):
-    """The gate decides what is unjudgeable, and it is not `submitted`."""
+class RunProvenance(unittest.TestCase):
+    """A run is only as quotable as its poorest source."""
 
-    def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp())
-        # rebuild without rejudge returns before any model call, so reaching
-        # `no_saved_verdict` proves the attempt got past the gate.
-        self.a = argparse.Namespace(rebuild=True, rejudge=False)
+    def test_all_spawned_is_spawned_t3(self):
+        self.assertEqual(rb.run_provenance([{}, {}]), ("spawned", "T3"))
 
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+    def test_one_logged_attempt_makes_the_run_logs(self):
+        # A mixed run cannot be read as a spawned one.
+        src, tier = rb.run_provenance(
+            [{}, {"host_log": False, "answer_captured": True}])
+        self.assertEqual(src, "logs")
 
-    def judge(self, att, golden=None):
-        # A verified golden, so this class tests the submission gate alone. An
-        # empty `golden` is its own refusal now (GoldenStatusGate below), and
-        # leaving it empty here made these tests pass through the wrong gate.
-        case = {"qid": "q", "question": "?",
-                "golden": golden if golden is not None
-                else {"status": "verified", "value": 1}}
-        return rb.run_judge(case, att, self.a, self.tmp, "", "", False)
+    def test_the_tier_is_the_weakest_not_the_most_common(self):
+        # Reporting T2 for a set where one session kept no prose puts a pass
+        # rate on a denominator that silently excluded it.
+        _src, tier = rb.run_provenance([
+            {"host_log": False, "answer_captured": True},
+            {"host_log": False, "answer_captured": True},
+            {"host_log": False, "answer_captured": False}])
+        self.assertEqual(tier, "T1")
 
-    def test_neither_text_nor_query_is_not_submitted(self):
-        v = self.judge({"answer_text": "", "submitted": False})
-        self.assertEqual(v["reason"], "not_submitted")
-        self.assertIsNone(v["verdict"])
+    def test_logged_with_prose_throughout_is_t2(self):
+        _src, tier = rb.run_provenance([
+            {"host_log": False, "answer_captured": True}])
+        self.assertEqual(tier, "T2")
 
-    def test_prose_with_no_query_is_still_judged(self):
-        # A confident refusal on an answerable case has to be scorable, or the
-        # answerable-sounds-unanswerable cases measure nothing.
-        v = self.judge({"answer_text": "I cannot answer that.",
-                        "submitted": False})
-        self.assertEqual(v["reason"], "no_saved_verdict")
-
-    def test_a_query_with_no_prose_is_still_judged(self):
-        v = self.judge({"answer_text": "", "submitted": True})
-        self.assertEqual(v["reason"], "no_saved_verdict")
-
-    def test_an_unstamped_golden_still_reaches_the_judge(self):
-        # Sets that predate `golden.status` are unguarded, not unscorable.
-        # Refusing them would zero the pass rate of every set that has one.
-        v = self.judge({"answer_text": "1830000", "submitted": True},
-                       golden={"value": 1830000})
-        self.assertEqual(v["reason"], "no_saved_verdict")
-
-
-class VerdictObject(unittest.TestCase):
-    """Finding the judge's verdict in a reply that holds other braces.
-
-    The old read spanned from the FIRST brace in the document to the last, so a
-    judge that quoted a Malloy snippet on its way to deciding handed
-    `json.loads` a blob starting mid-query. The case then counted in no bucket
-    at all and left the denominator the pass rate is printed over.
-    """
-
-    GOOD = '{"why": "the figures agree", "verdict": "match", "confidence": 9}'
-
-    def test_a_quoted_malloy_query_does_not_break_the_read(self):
-        # The reproduction: a fenced query, then the verdict.
-        text = ("```malloy\nrun: orders -> { aggregate: n is count() }\n```\n"
-                f"Looks right.\n{self.GOOD}")
-        self.assertEqual(rb.parse_verdict(text)["verdict"], "match")
-
-    def test_the_last_verdict_object_wins(self):
-        # The judge is told to end with the object, and prose reasoning toward
-        # it may quote a draft on the way.
-        text = ('{"why": "draft", "verdict": "near_match", "confidence": 6}\n'
-                f"On reflection:\n{self.GOOD}")
-        v = rb.parse_verdict(text)
-        self.assertEqual(v["verdict"], "match")
-        self.assertEqual(v["reason"], "the figures agree")
-
-    def test_a_nested_object_still_parses(self):
-        text = ('{"why": "a", "verdict": "match", "confidence": 9, '
-                '"column_pairing": {"gold": "pred"}}')
-        self.assertEqual(rb.parse_verdict(text)["column_pairing"],
-                         {"gold": "pred"})
-
-    def test_prose_around_the_object_is_fine(self):
-        self.assertEqual(
-            rb.parse_verdict(f"Here you go:\n{self.GOOD}\nHope that helps"
-                             )["verdict"], "match")
-
-    def test_a_reply_with_no_object_is_unparseable(self):
-        # The shape five cases across three runs actually produced: the judge
-        # reasons to the point of deciding and the process ends.
-        v = rb.parse_verdict("I have what I need to decide.")
-        self.assertIsNone(v["verdict"])
-        self.assertEqual(v["reason"], "judge_unparseable")
-
-    def test_braces_without_a_verdict_are_not_a_verdict(self):
-        v = rb.parse_verdict('{"note": "no verdict here"}')
-        self.assertEqual(v["reason"], "judge_unparseable")
-
-    def test_the_retry_predicate_agrees_with_the_parser(self):
-        # `judge_unusable` reuses `parse_verdict` rather than re-deciding what
-        # parseable means, so a reply this now reads must not be re-rolled.
-        text = f"```malloy\nrun: x -> {{ aggregate: n is count() }}\n```\n{self.GOOD}"
-        self.assertFalse(rb.judge_unusable([{"type": "assistant"}], text))
-
-
-class JudgePrompt(unittest.TestCase):
-    """What the judge is SHOWN, and whether a run can say which version of it.
-
-    The tests cover the code paths; the defect that ran for three arms was in
-    the text the model reads. These are about that text.
-    """
-
-    def test_the_prompt_is_pinned_separately_from_the_skill(self):
-        # `rubricSha` hashes eval-judge/SKILL.md. The prompt template lives
-        # here and carries the golden rendering and the tie-breaking rules, so
-        # a run that names only the skill cannot say which judge it ran.
-        import ledger
-        self.assertIn("judgePromptSha", ledger.RUN_OPTIONAL)
-
-    def test_a_stale_rubric_figure_loses_to_the_golden(self):
-        # An answer holding the golden's own figures was failed against a
-        # rubric still quoting the previous morning's. Stated as a rule the
-        # judge applies at any precision, rather than a regex over prose.
-        self.assertIn("Where the CASE RUBRIC quotes a figure that the GOLDEN "
-                      "contradicts", rb.JUDGE_PROMPT)
-        self.assertIn("the rubric's figure is stale prose", rb.JUDGE_PROMPT)
+    def test_no_attempts_at_all_does_not_claim_a_logged_run(self):
+        self.assertEqual(rb.run_provenance([]), ("spawned", "T3"))
 
 
 class JudgeCostAcrossARebuild(unittest.TestCase):
@@ -435,7 +205,7 @@ class JudgeCostAcrossARebuild(unittest.TestCase):
         # and the fix silently does nothing.
         src = pathlib.Path(rb.__file__).read_text()
         self.assertLess(src.index("prior_judge = prior_judge_cost(a.out)"),
-                        src.index('(a.out / "run.json").write_text'))
+                        src.index("pin_rules.write_pins(a.out"))
 
     def test_a_missing_or_unreadable_run_json_is_none(self):
         tmp = pathlib.Path(tempfile.mkdtemp())
@@ -447,85 +217,42 @@ class JudgeCostAcrossARebuild(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
-class TruncatedAttempt(unittest.TestCase):
-    """An attempt the turn cap cut off is not judged.
-
-    Measured on a 29-case customer arm: four attempts ended at exactly 31 turns
-    with `error_max_turns`, and each went to the judge as a complete answer.
-    One of them was a planning fragment -- "Let me build the correct monthly
-    trend query" -- which the judge scored `no_match` at confidence 9, where it
-    counted in the pass rate as if the model had got the question wrong.
-    """
+class HeldOutKeysAreScored(unittest.TestCase):
+    """A holdout or test golden lives in the set's sealed folder, not its working
+    copy (ledger.seal_set), and is still scored with its golden."""
 
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.set = self.tmp / "set"
+        (self.set / "rows").mkdir(parents=True)
+        (self.set / "rows" / "q-rows.csv").write_text("region,n\nNorth,1830001\n")
+        cases = [{"qid": "q-hold", "question": "How many?", "split": "holdout",
+                  "golden": {"kind": "scalar", "status": "verified", "value": {"n": 4711931}}},
+                 {"qid": "q-rows", "question": "By region?", "split": "test",
+                  "golden": {"kind": "rows", "status": "verified", "path": "rows/q-rows.csv"}}]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        rb.ledger.seal_set(self.set)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def judge(self, att, *, rebuild=True, rejudge=False, golden=None):
-        a = argparse.Namespace(rebuild=rebuild, rejudge=rejudge)
-        return rb.run_judge(
-            {"qid": "q", "question": "?",
-             "golden": golden if golden is not None else {"status": "verified",
-                                                          "value": 1}},
-            att, a, self.tmp, "", "", False)
-
-    def test_a_truncated_attempt_is_refused_and_says_so(self):
-        v = self.judge({"answer_text": "Let me build the correct query.",
-                        "submitted": True, "error": "error_max_turns"})
-        self.assertIsNone(v["verdict"])
-        self.assertEqual(v["reason"], "answerer_truncated")
-
-    def test_it_is_decided_before_a_saved_verdict_is_reused(self):
-        # The point of putting it first: `--rebuild` over the runs that
-        # motivated this re-derives the right ledger from their transcripts,
-        # rather than restoring the verdict the truncated attempt was given.
-        (self.tmp / "q").mkdir(parents=True)
-        (self.tmp / "q" / "judge.md").write_text(
-            '{"why": "trails off", "verdict": "no_match", "confidence": 9}')
-        v = self.judge({"answer_text": "frag", "submitted": True,
-                        "error": "error_max_turns"})
-        self.assertEqual(v["reason"], "answerer_truncated")
-        self.assertIsNone(v["verdict"])
-
-    def test_it_is_decided_before_the_golden_gate(self):
-        # Order matters the other way too: a truncated attempt against a
-        # provisional key is truncated. Both refuse, and the one that names
-        # the harness's own setting is the one a conductor can act on.
-        v = self.judge({"answer_text": "frag", "submitted": True,
-                        "error": "error_max_turns"},
-                       golden={"status": "provisional", "value": 1})
-        self.assertEqual(v["reason"], "answerer_truncated")
-
-    def test_any_other_harness_failure_is_also_refused(self):
-        # The four-strikes abort does NOT cover this: it stops the arm and
-        # still judges what it collected. Measured on a live run, four attempts
-        # whose text was the CLI's own "model not found" message were scored
-        # `no_match` for $0.29, and the run printed `passed 0 of 4 decided
-        # (0%)` about a model no answerer had reached.
-        v = self.judge({"answer_text": "Error: model not found",
-                        "submitted": False, "error": "error_during_execution"})
-        self.assertIsNone(v["verdict"])
-        self.assertTrue(v["reason"].startswith("environment_failure"))
-        # The cap keeps its own word, because the remedy differs: re-run those
-        # cases at a higher cap, versus fix the environment and re-run the arm.
-        self.assertNotIn("truncated", v["reason"])
-
-    def test_the_cli_reporting_subtype_success_on_an_error_still_refuses(self):
-        # Observed exactly: `is_error` true with subtype "success", so the
-        # attempt carried `run_error: "success"`. Testing the VALUE would have
-        # let every one of those through; the test is that an error was
-        # reported at all.
-        v = self.judge({"answer_text": "Error: model not found",
-                        "submitted": False, "error": "success"})
-        self.assertIsNone(v["verdict"])
-        self.assertTrue(v["reason"].startswith("environment_failure"))
-
-    def test_a_clean_attempt_is_unaffected(self):
-        v = self.judge({"answer_text": "4.2M", "submitted": True,
-                        "error": None})
-        self.assertEqual(v["reason"], "no_saved_verdict")
+    def test_a_holdout_question_is_still_scored_with_its_key(self):
+        working = (self.set / "cases.jsonl").read_text()
+        self.assertNotIn("4711931", working)
+        self.assertFalse((self.set / "rows" / "q-rows.csv").exists())
+        cases = {c["qid"]: c for c in rb.ledger.read_cases(self.set)}  # as main() reads the set
+        self.assertIn("4711931", sa.golden_for_judge(cases["q-hold"]["golden"], self.set, "q-hold"))
+        self.assertIn("1830001", sa.golden_for_judge(cases["q-rows"]["golden"], self.set, "q-rows"))
+        # The saved verdict is reached, so the golden passed the golden gate.
+        art = self.tmp / "art"
+        (art / "q-hold").mkdir(parents=True)
+        (art / "q-hold" / "judge.md").write_text('{"why": "same", "verdict": "match", "confidence": 9}')
+        v = sa.run_judge(cases["q-hold"], {"answer_text": "4,711,931", "submitted": True},
+                         argparse.Namespace(rebuild=True, rejudge=False, set_dir=self.set), art, "", "", False)
+        self.assertEqual(v["verdict"], "match")
+        # main() reads the set through ledger.read_cases, never the raw file.
+        src = (pathlib.Path(__file__).resolve().parent / "run_baseline.py").read_text()
+        self.assertNotIn('read_jsonl(a.set_dir / "cases.jsonl")', src)
 
 
 class ContaminatedVerdict(unittest.TestCase):
@@ -541,12 +268,8 @@ class ContaminatedVerdict(unittest.TestCase):
     def void(self, verdict, breaches, *, vetoed=False):
         """The real nulling, not a copy of it: `main` calls this same
         function, so a change there cannot pass these tests by drifting."""
-        v = dict(verdict)
-        if vetoed:
-            # What the mustNotUse veto does just above the call site.
-            v["judge_verdict"] = v["verdict"]
-            v["verdict"] = "no_match"
-        return rb.void_contaminated(v, breaches)
+        v = sa.vetoed(["X"]) if vetoed else dict(verdict)
+        return sa.void_contaminated(v, breaches)
 
     def test_a_voided_verdict_names_contamination(self):
         v = self.void({"verdict": "match", "reason": "the figures agree",
@@ -558,13 +281,14 @@ class ContaminatedVerdict(unittest.TestCase):
         # here and the null looked like a bug.
         self.assertEqual(v["judge_verdict"], "match")
 
-    def test_a_veto_that_is_also_contaminated_keeps_the_judges_read(self):
-        # Two overrides on one case. `judge_verdict` is for what the JUDGE
-        # said, so the veto's own `no_match` must not displace it.
-        v = self.void({"verdict": "match", "reason": "ok", "confidence": 8},
-                      ["mcp server 'malloy' failed"], vetoed=True)
+    def test_a_veto_that_is_also_contaminated_names_no_judge(self):
+        # The veto decides before any judge is asked, so there is no judge's
+        # read to keep: `judge_verdict` stays empty rather than taking the
+        # veto's own `no_match`.
+        v = self.void({}, ["mcp server 'malloy' failed"], vetoed=True)
         self.assertIsNone(v["verdict"])
-        self.assertEqual(v["judge_verdict"], "match")
+        self.assertEqual(v["reason"], "contaminated")
+        self.assertIsNone(v["judge_verdict"])
 
     def test_a_clean_attempt_keeps_its_verdict_and_reason(self):
         v = self.void({"verdict": "match", "reason": "the figures agree",
@@ -577,8 +301,10 @@ class ContaminatedVerdict(unittest.TestCase):
         # reason also has a verdict, or an explicit unreadable marker"): a null
         # verdict must always name which of the known causes it was, so no
         # future nulling can be silent the way contamination was.
-        schema = (pathlib.Path(rb.__file__).parent.parent.parent
-                  / "eval-answer" / "reference" / "ledger-schema.md").read_text()
+        reference = (pathlib.Path(rb.__file__).parent.parent.parent
+                     / "eval-answer" / "reference")
+        schema = "".join((reference / name).read_text() for name in
+                         ("ledger-schema.md", "ledger-schema-events.md"))
         for reason in ("not_submitted", "contaminated", "answerer_truncated",
                        "judge_unparseable", "no_saved_verdict"):
             with self.subTest(reason):
@@ -586,7 +312,7 @@ class ContaminatedVerdict(unittest.TestCase):
 
 
 class GoldenStatusGate(unittest.TestCase):
-    """A verdict is refused against a key nobody has established.
+    """A verdict is refused against a golden nobody has established.
 
     `skill:eval-answer` has said since it was written that no verdict issues
     "when the golden is missing, provisional, invalid, or ambiguous". Only the
@@ -603,7 +329,7 @@ class GoldenStatusGate(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def judge(self, golden):
-        return rb.run_judge({"qid": "q", "question": "?", "golden": golden},
+        return sa.run_judge({"qid": "q", "question": "?", "golden": golden},
                             {"answer_text": "4.2M", "submitted": True},
                             self.a, self.tmp, "", "", False)
 
@@ -614,9 +340,10 @@ class GoldenStatusGate(unittest.TestCase):
         v = self.judge({"status": "provisional", "value": 4200000})
         self.assertIsNone(v["verdict"])
         self.assertEqual(v["reason"], "golden_provisional")
-        # NOT carried into `gold_status`: that field is documented in the
-        # judge's vocabulary, which has no `provisional`. The reason says it.
-        self.assertIsNone(v["gold_status"])
+        # The golden's own status goes in `golden_status`, never in `judge_doubt`,
+        # which holds only the judge's word about the golden.
+        self.assertEqual(v["golden_status"], "provisional")
+        self.assertNotIn("judge_doubt", v)
 
     def test_invalid_and_ambiguous_are_refused(self):
         for st in ("invalid", "ambiguous"):
@@ -661,52 +388,32 @@ class GoldenStatusGate(unittest.TestCase):
         v = self.judge({"status": "provisional", "value": 1})
         self.assertEqual(v["reason"], "golden_provisional")
 
-    def test_the_refusals_are_exactly_the_documented_four(self):
+    def test_the_refusals_are_exactly_the_documented_five(self):
         # Pinned against the contract's own sentence rather than restated.
         skill = (pathlib.Path(rb.__file__).parent.parent.parent
                  / "eval-answer" / "SKILL.md").read_text()
-        self.assertIn("missing, provisional, invalid, or ambiguous", skill)
-        self.assertEqual(rb.GOLDEN_UNSCORABLE,
-                         ("provisional", "invalid", "ambiguous"))
+        self.assertIn("missing, provisional, invalid, ambiguous,\nor needs review", skill)
+        # Golden's one rule: every status but the scored ones is refused.
+        from boxes import golden_rules
+        self.assertEqual({s for s in golden_rules.STATUSES if sa.golden_refusal({"status": s})},
+                         {"provisional", "invalid", "ambiguous", "needs_review", "verified_wrong"})
+        self.assertEqual(sa.golden_refusal({"value": 1}), "golden_provisional")
 
+    def test_a_call_past_the_package_voids_the_attempt(self):
+        import tempfile
+        events = [{"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "mcp__publisher__get_context",
+             "input": {"scopes": [{"environment": "box", "package": "feederwatch"}]}},
+            {"type": "tool_use", "name": "mcp__publisher__execute_query",
+             "input": {"packageName": "feederwatch-opt", "query": "run: goldens -> {select: *}"}}]}}]
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.assertEqual(ma.path_breaches(events, d, "feederwatch"),
+                         ["mcp__publisher__execute_query named package feederwatch-opt, not feederwatch"])
+        self.assertEqual(ma.path_breaches(events, d), [])
 
-class GoldenForJudge(unittest.TestCase):
-    """What the GOLDEN line of the judge prompt says, per kind.
-
-    A `criteria` golden rendered as "unanswerable" is a contradiction the judge
-    can see, and one called it rather than scoring the case.
-    """
-
-    def test_criteria_never_says_unanswerable(self):
-        line = rb.golden_for_judge(
-            {"kind": "criteria", "rubric": "names the channels"})
-        self.assertNotIn("unanswerable", line)
-        self.assertIn("CASE RUBRIC", line)
-
-    def test_unanswerable_says_so(self):
-        self.assertIn("unanswerable",
-                      rb.golden_for_judge({"kind": "unanswerable"}))
-
-    def test_a_scalar_renders_its_value(self):
-        self.assertEqual(
-            rb.golden_for_judge({"kind": "scalar", "value": {"total": 12.5}}),
-            '{"total": 12.5}')
-
-    def test_rows_render_the_list(self):
-        self.assertEqual(
-            rb.golden_for_judge({"kind": "rows", "value": [{"a": 1}]}),
-            '[{"a": 1}]')
-
-    def test_an_explicit_null_value_is_a_refusal_case(self):
-        # How the ecommerce set's four refusal cases say there is no number.
-        self.assertIn("unanswerable",
-                      rb.golden_for_judge({"kind": "scalar", "value": None}))
-
-    def test_a_golden_with_no_kind_is_unchanged(self):
-        # Sets predating the field must read exactly as they did.
-        self.assertEqual(rb.golden_for_judge({"value": 7}), "7")
-        self.assertIn("unanswerable", rb.golden_for_judge({}))
-        self.assertIn("unanswerable", rb.golden_for_judge(None))
+    def test_a_key_that_needs_review_is_not_scored(self):
+        self.assertEqual(sa.golden_refusal({"kind": "scalar", "value": {"n": 1}, "status": "needs_review"}),
+                         "golden_needs_review")
 
 
 class AnUnreadableVerdictIsNotLost(unittest.TestCase):
@@ -720,40 +427,55 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
     def test_the_retry_predicate_reaches_run_cli(self):
         # `claude` accepted `retry_when` and then passed `no_events` literally,
         # so the judge's predicate never arrived and the judge never retried.
-        with mock.patch.object(rb, "run_cli",
+        with mock.patch.object(agent_harness, "run_cli",
                                return_value=([], "", "", 1, 0.0)) as run:
-            rb.claude("q", str(pathlib.Path(__file__).parent), "sonnet",
-                      mcp=None, retry_when=rb.judge_unusable)
-        self.assertIs(run.call_args.kwargs["retry_when"], rb.judge_unusable)
+            agent_harness.claude("q", str(pathlib.Path(__file__).parent), "sonnet",
+                      mcp=None, retry_when=sa.judge_unusable)
+        self.assertIs(run.call_args.kwargs["retry_when"], sa.judge_unusable)
 
     def test_the_answerer_still_defaults_to_no_events(self):
         # Re-rolling a bad ANSWER would put a second sample where the run
         # records one. Only the default was ever meant to be the answerer's.
-        with mock.patch.object(rb, "run_cli",
+        with mock.patch.object(agent_harness, "run_cli",
                                return_value=([], "", "", 1, 0.0)) as run:
-            rb.claude("q", str(pathlib.Path(__file__).parent), "sonnet",
+            agent_harness.claude("q", str(pathlib.Path(__file__).parent), "sonnet",
                       mcp=None)
-        self.assertIs(run.call_args.kwargs["retry_when"], rb.no_events)
+        self.assertIs(run.call_args.kwargs["retry_when"], agent_harness.no_events)
+
+    def test_builtins_become_the_only_cli_tools_and_lose_read_without_skills(self):
+        def argv(**kw):
+            with mock.patch.object(agent_harness, "run_cli",
+                                   return_value=([], "", "", 1, 0.0)) as run:
+                agent_harness.claude("q", str(pathlib.Path(__file__).parent), "sonnet",
+                          mcp=None, **kw)
+            cmd = run.call_args.args[0]
+            return cmd[cmd.index("--tools") + 1:] if "--tools" in cmd else None
+        self.assertIsNone(argv())
+        got = argv(builtins=("Read", "Skill"))
+        self.assertEqual(got[:2], ["Read", "Skill"])
+        got = argv(builtins=("Read", "Skill"), skills=False)
+        self.assertEqual(got[0], "Skill")
+        self.assertNotIn("Read", got[:1])
 
     def test_unparseable_prose_is_retried(self):
-        self.assertTrue(rb.judge_unusable([{"type": "assistant"}],
+        self.assertTrue(sa.judge_unusable([{"type": "assistant"}],
                                           "The answer looks right to me."))
 
     def test_no_text_at_all_is_retried(self):
-        self.assertTrue(rb.judge_unusable([], ""))
+        self.assertTrue(sa.judge_unusable([], ""))
 
     def test_a_good_verdict_is_not_retried(self):
-        self.assertFalse(rb.judge_unusable([{"type": "assistant"}], self.GOOD))
+        self.assertFalse(sa.judge_unusable([{"type": "assistant"}], self.GOOD))
 
     def test_a_verdict_wrapped_in_prose_is_not_retried(self):
         # `parse_verdict` finds the object inside prose, so this is readable
         # and re-rolling it would just cost a judge call.
-        self.assertFalse(rb.judge_unusable(
+        self.assertFalse(sa.judge_unusable(
             [{"type": "assistant"}], f"Here you go:\n{self.GOOD}\nHope that helps"))
 
     def summary(self, **kw):
         base = dict(out=pathlib.Path("r"), set_dir=pathlib.Path("s"),
-                    events_n=0, attempted=10, decided=8, passed=4, near=0,
+                    events_n=0, attempted=10, decided=8, passed=4,
                     human=0, doubted=[], vetoed=[], alt_path=0, unscorable=0,
                     retrieval_mode="semantic",
                     tally={"semantic": 1, "lexical": 0, "unreported": 0},
@@ -770,6 +492,16 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
         # not have to know the line exists to notice it is missing.
         body = self.summary()
         self.assertIn("unreadable    0", body)
+
+    def test_the_score_line_says_what_the_app_says(self):
+        # Live storefront run: R printed "passed 8 of 10 decided (80%)" and the
+        # app "Answers right: 8 of 12"; both now print one line.
+        body = self.summary(attempted=12, decided=10, passed=8, human=2)
+        self.assertIn("  score         8 of 12 right; the rate is 8 of 10 (80%); left out of the rate: 2 unsure\n",
+                      body + "\n")
+        self.assertIn("  score         4 of 10 right; the rate is 4 of 8 (no rate); left out of the rate: "
+                      "0 unsure  -- INCOMPLETE: the arm ABORTED; no pass rate until re-run",
+                      self.summary(aborted=True))
 
     def test_an_aborted_arm_suppresses_the_pass_rate(self):
         # The four-strikes abort fires, `run.json` says `aborted`, and the
@@ -790,11 +522,39 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
         self.assertNotIn("(50%)", body)   # 4 of 8 would have printed this
 
     def test_it_names_the_command_that_finishes_the_arm(self):
-        # Four cases, not a whole arm: the answers already paid for are kept
-        # and only the truncated ones are re-run, at twice the cap.
+        # The answers already paid for are kept and only the voided cases are
+        # answered again. The command this replaced (`--from ... --only ...
+        # --max-turns 60`) re-scored the cut-off transcripts and answered
+        # nothing: `--from` implies `--rebuild`.
         body = self.summary(truncated=["cq-05", "cq-01"], max_turns=30)
-        self.assertIn("--only cq-01,cq-05", body)
-        self.assertIn("--max-turns 60", body)
+        self.assertIn("eval.py run --set s --label r --rebuild --recover", body)
+        self.assertNotIn("--from", body)
+
+    def test_the_command_carries_the_flags_run_json_records(self):
+        body = self.summary(truncated=["cq-01"], max_turns=40,
+                            rerun_flags="--max-turns 40 --effort high")
+        self.assertIn("--rebuild --recover --max-turns 40 --effort high", body)
+
+    def test_only_settings_moved_off_their_default_are_carried(self):
+        argv = ["--set", "s", "--max-turns", "40", "--model", "opus",
+                "--label", "r", "--parallel", "8", "--no-answerer-skills"]
+        with mock.patch.object(rb, "resolve_config",
+                               side_effect=SystemExit("stop")) as stop:
+            with self.assertRaises(SystemExit):
+                rb.main(argv)
+        a = stop.call_args.args[0]
+        self.assertEqual(a.rerun_flags, "--model opus --no-answerer-skills --max-turns 40")
+
+    def test_cases_voided_after_a_second_attempt_are_left_out_and_the_rate_prints(self):
+        body = self.summary(truncated=["cq-01"], left_out=True, recovered=["cq-01", "cq-02"])
+        self.assertIn("(50%)", body)
+        self.assertIn("1 voided after a second attempt, left out of the rate", body)
+        self.assertNotIn("INCOMPLETE", body)
+        self.assertIn("recovered     2 answered a second time", body)
+        self.assertNotIn("--rebuild --recover", body)   # already tried
+
+    def test_an_aborted_arm_is_never_left_out(self):
+        self.assertIn("INCOMPLETE", self.summary(aborted=True, left_out=True))
 
     def test_a_contaminated_case_suppresses_it_too(self):
         body = self.summary(contaminated=["cq-03"])
@@ -824,7 +584,7 @@ class AnUnreadableVerdictIsNotLost(unittest.TestCase):
     def test_it_is_not_folded_into_unscorable(self):
         # `unscorable` is a DATASET state no answerer can change. This is the
         # harness failing to read its own judge. Counting them together would
-        # send someone to fix answer keys that are fine.
+        # send someone to fix goldens that are fine.
         body = self.summary(unscorable=3, unparseable=["cq-02"])
         self.assertIn("unscorable    3", body)
         self.assertIn("unreadable    1", body)
@@ -909,7 +669,7 @@ class UnscorablePreflight(unittest.TestCase):
     """A set of bare questions is a supported set, not a set to refuse.
 
     `skill:eval-import`: "A question with no golden is a case, not a reject...
-    the answers it produces are what the keys get derived from." An earlier
+    the answers it produces are what the goldens get derived from." An earlier
     version of this guard refused to start on exactly that set, which broke the
     documented way to bootstrap keys.
     """
@@ -925,12 +685,12 @@ class UnscorablePreflight(unittest.TestCase):
         self.assertIsNone(self.refuse(None, None, None))
 
     def test_one_bare_question_among_underived_keys_still_runs(self):
-        # That one case gets an answer a key can be derived from, which is the
+        # That one case gets an answer a golden can be derived from, which is the
         # whole reason not to refuse.
         prov = {"status": "provisional", "value": 1}
         self.assertIsNone(self.refuse(prov, prov, None))
 
-    def test_a_set_of_wholly_underived_keys_is_refused(self):
+    def test_a_set_of_wholly_underived_keys_is_warned_about(self):
         prov = {"status": "provisional", "value": 1}
         self.assertIsNotNone(self.refuse(prov, prov))
 
@@ -959,6 +719,60 @@ class UnscorablePreflight(unittest.TestCase):
         self.assertEqual(derivable, ["q1"])
 
 
+class UnscorableSetWarns(unittest.TestCase):
+    """A set of wholly underived keys is warned about, not refused: its
+    answers and transcripts can still be what the run is for."""
+
+    def test_it_warns_and_goes_ahead(self):
+        prov = {"status": "provisional", "value": 1}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            unscorable, derivable = rb.say_unscorable(
+                [{"qid": "q1", "golden": prov}, {"qid": "q2", "golden": prov}], "s")
+        self.assertEqual((unscorable, derivable), (["q1", "q2"], []))
+        self.assertIn("warning: every one of the 2 goldens", out.getvalue())
+        self.assertIn("goes ahead", out.getvalue())
+
+
+class UnscorableCasesAreNotAnswered(unittest.TestCase):
+    """A case whose golden cannot be scored is left out of a run, and counted.
+
+    No answer to it can take a verdict, so answering it only spends an
+    answerer: a provisional question was answered 13 times in one night.
+    """
+
+    def cases(self, *goldens):
+        return [{"qid": f"q{i}", "golden": g}
+                for i, g in enumerate(goldens, 1)]
+
+    def test_each_kind_of_unscorable_key_is_left_out_with_its_reason(self):
+        ok = {"status": "verified", "value": 1}
+        kept, skipped = rb.skip_unscorable(self.cases(
+            ok, {"status": "provisional", "value": 2}, {"status": "needs_review", "value": 3}, None,
+            {"status": "invalid", "value": 4}, ok))
+        self.assertEqual([c["qid"] for c in kept], ["q1", "q6"])
+        self.assertEqual(skipped, {"q2": "golden_provisional", "q3": "golden_needs_review",
+                                   "q4": "golden_missing", "q5": "golden_invalid"})
+
+    def test_a_scorable_set_is_answered_whole(self):
+        ok = {"status": "verified", "value": 1}
+        cases = self.cases(ok, {"kind": "unanswerable", "status": "verified"}, {"status": "repaired", "value": 2})
+        self.assertEqual(rb.skip_unscorable(cases), (cases, {}))
+
+    def test_a_set_with_no_scorable_case_is_left_whole(self):
+        # A set being bootstrapped is answered so its goldens can be derived, and
+        # a set of wholly underived keys is refused by the preflight: neither
+        # is a run with a few gaps.
+        cases = self.cases(None, {"status": "provisional", "value": 1})
+        self.assertEqual(rb.skip_unscorable(cases), (cases, {}))
+
+    def test_the_run_says_how_many_it_skipped_and_a_flag_asks_for_them(self):
+        src = pathlib.Path(rb.__file__).read_text()
+        self.assertIn("--include-unscorable", src)
+        self.assertIn("skippedUnscorable=skipped_unscorable", src)
+        self.assertIn("case(s) whose golden cannot be scored", src)
+
+
 class GoldenCheckDoesNotClaimZero(unittest.TestCase):
     """`goldenCheck` may not assert a clean result for a check that never ran.
 
@@ -968,102 +782,33 @@ class GoldenCheckDoesNotClaimZero(unittest.TestCase):
     the stale names it did not look for.
     """
 
-    def test_the_stale_count_reaches_the_claim(self):
+    def test_the_count_without_routes_reaches_the_claim(self):
         self.assertIn(
-            "2 stale entity name(s)",
-            rb.golden_check_note("49 ok, 0 drifted, 0 other finding(s)",
-                                 ["shipped_at", "total_sales_2021"], True))
+            "2 question(s) with no route on this model version",
+            rb.golden_check_note("49 ok, 0 drifted, 0 other finding(s)", ["q1", "q2"]))
 
     def test_a_clean_lint_says_zero_rather_than_nothing(self):
         # Silence would read the same as the bug: the point is that the field
         # now says which check produced the zero.
         self.assertIn(
-            "0 stale entity name(s)",
-            rb.golden_check_note("49 ok, 0 drifted, 0 other finding(s)",
-                                 [], True))
+            "0 question(s) with no route on this model version",
+            rb.golden_check_note("49 ok, 0 drifted, 0 other finding(s)", []))
 
     def test_the_rubric_audit_is_named_as_not_run(self):
-        # The missing `--model` silences check 4 as well as check 5, and only
-        # check 5 has an in-arm substitute. A zero must not stand for check 4.
-        got = rb.golden_check_note("49 ok, 0 drifted, 0 other finding(s)",
-                                   [], True)
+        # Nothing in-arm stands in for the rubric-claim audit. A zero must not stand for it.
+        got = rb.golden_check_note("49 ok, 0 drifted, 0 other finding(s)", [])
         self.assertIn("rubric-claim audit not run", got)
 
-    def test_no_model_text_says_neither_audit_ran(self):
-        got = rb.golden_check_note("49 ok, 0 drifted, 0 other finding(s)",
-                                   [], False)
-        self.assertIn("model-text audits not run", got)
-        self.assertNotIn("stale entity name(s)", got)
+    def test_an_unknown_model_version_says_the_routes_were_not_checked(self):
+        got = rb.golden_check_note("49 ok, 0 drifted, 0 other finding(s)", None)
+        self.assertIn("routes not checked", got)
+        self.assertNotIn("with no route on this model version", got)
 
     def test_a_check_that_already_says_it_did_not_run_is_left_alone(self):
         for gc in ("skipped", "skipped by --skip-golden-check",
                    "not run (rebuild)"):
             with self.subTest(gc):
-                self.assertEqual(rb.golden_check_note(gc, ["x"], True), gc)
-
-
-class PredictionCacheKey(unittest.TestCase):
-    """The cache is keyed on the query, because `--rebuild` changes the query.
-
-    `--rebuild` re-derives `final_query` from the saved transcript, so a fix to
-    the derivation is exactly a change that makes a recorded attempt's query go
-    from null to a real one -- the named-view capture is that fix. Keyed on the
-    qid alone the old file won, and the judge was handed "the answerer ran no
-    query" for an attempt that now has one.
-    """
-
-    def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp())
-        self.a = argparse.Namespace(
-            publisher="http://localhost:1", environment="e", package="p",
-            model_path="model.malloy")
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def cached(self, query, rendered):
-        d = self.tmp / "q"
-        d.mkdir(parents=True, exist_ok=True)
-        (d / "prediction.json").write_text(
-            json.dumps({"query": query, "rendered": rendered}))
-
-    def ask(self, final_query, reexec=False):
-        return rb.prediction_for({"qid": "q"}, {"final_query": final_query},
-                                 self.a, self.tmp, reexec)
-
-    def test_the_same_query_reuses_the_cache(self):
-        # The reason the cache exists: a re-judge must not need the server up,
-        # and re-running one query per rubric iteration is waste.
-        self.cached("run: a", "| total |")
-        self.assertEqual(self.ask("run: a"), "| total |")
-
-    def test_a_newly_derived_query_does_not_reuse_a_no_query_file(self):
-        self.cached(None, "(the answerer ran no query, so there is nothing "
-                          "to re-execute)")
-        got = self.ask("run: order_items -> sales_summary_yoy")
-        self.assertNotIn("ran no query", got)
-        self.assertIn("not re-executed", got)
-
-    def test_a_changed_query_does_not_reuse_the_old_rows(self):
-        self.cached("run: a", "| total |\n| 1 |")
-        self.assertNotIn("| 1 |", self.ask("run: b"))
-
-    def test_a_file_from_before_the_key_existed_is_not_reused(self):
-        d = self.tmp / "q"
-        d.mkdir(parents=True)
-        (d / "prediction.json").write_text(json.dumps({"rendered": "| old |"}))
-        self.assertNotIn("| old |", self.ask("run: a"))
-
-    def test_no_query_either_side_still_reuses(self):
-        self.cached(None, "(the answerer ran no query, so there is nothing "
-                          "to re-execute)")
-        self.assertIn("ran no query", self.ask(None))
-
-    def test_the_rewritten_file_records_the_query_it_holds(self):
-        self.cached(None, "(nothing to re-execute)")
-        self.ask("run: a")
-        c = json.loads((self.tmp / "q" / "prediction.json").read_text())
-        self.assertEqual(c["query"], "run: a")
+                self.assertEqual(rb.golden_check_note(gc, ["x"]), gc)
 
 
 class PlatformMcpUrl(unittest.TestCase):
@@ -1093,7 +838,6 @@ class PlatformMcpUrl(unittest.TestCase):
     def test_a_local_run_keeps_the_default(self):
         self.assertIsNone(
             rb.platform_url_error("local", rb.LOCAL_MCP_URL, "hosted"))
-
 
 
 class ResolveConfig(unittest.TestCase):
@@ -1144,6 +888,47 @@ class ResolveConfig(unittest.TestCase):
         self.assertIsNone(a.truth_publisher)
         self.assertIsNone(a.truth_environment)
 
+    def test_two_truth_servers_are_refused(self):
+        d = self.set_dir('[model]\nenvironment = "e"\npackage = "p"\n')
+        with self.assertRaises(SystemExit) as e:
+            rb.resolve_config(self.ns(d, out=d / "o",
+                                      truth_publisher="http://localhost:4881",
+                                      truth_mcp_url="https://h/mcp"))
+        self.assertIn("--truth-mcp-url and --truth-publisher name two truth "
+                      "servers", str(e.exception))
+
+    def test_a_truth_server_from_eval_toml_also_counts(self):
+        d = self.set_dir('[model]\nenvironment = "e"\npackage = "p"\n[truth]\n')
+        with self.assertRaises(SystemExit) as e:
+            rb.resolve_config(self.ns(d, out=d / "o",
+                                      truth_mcp_url="https://h/mcp"))
+        self.assertIn("[truth] section of eval.toml", str(e.exception))
+
+    def test_the_answerer_manifest_comes_from_the_file_and_reaches_the_workspace(self):
+        d = self.set_dir('[model]\nenvironment = "e"\npackage = "p"\n'
+                         '[answerer]\nmanifest = "publisher-local#modeling"\n')
+        a = self.ns(d, out=d / "o")
+        rb.resolve_config(a)
+        self.assertEqual(a.answerer_manifest, "publisher-local#modeling")
+        skills = rb.manifest_skills(a.answerer_manifest, rb.REPO_ROOT)
+        work = agent_harness.build_workspace(skills, rb.skills_roots(), None)
+        try:
+            installed = {p.name for p in (work / ".claude" / "skills").iterdir()}
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        self.assertIn("malloy-modeling", installed)
+        self.assertFalse([n for n in installed if n.startswith("eval-")])
+        # The flag wins over the file.
+        a = self.ns(d, out=d / "o", answerer_manifest="publisher-local#analysis")
+        rb.resolve_config(a)
+        self.assertEqual(a.answerer_manifest, "publisher-local#analysis")
+
+    def test_a_hosted_truth_alone_is_accepted(self):
+        d = self.set_dir('[model]\nenvironment = "e"\npackage = "p"\n')
+        a = self.ns(d, out=d / "o", truth_mcp_url="https://h/mcp")
+        rb.resolve_config(a)
+        self.assertIsNone(a.truth_publisher)
+
     def test_a_platform_run_never_takes_its_organization_from_the_file(self):
         d = self.set_dir('[model]\nenvironment = "e"\npackage = "p"\n')
         with self.assertRaises(SystemExit) as e:
@@ -1172,7 +957,12 @@ class RetrievalPrecisionIsReportedHonestly(unittest.TestCase):
         text = "\n".join(self.lines(rs=self.rs()))
         self.assertIn("entity precision mean 7.3%", text)
         self.assertIn("no case authored `acceptable`", text)
-        self.assertIn("breadth, not as a verdict", text)
+        # 0% read as a finding is the misreading this guards against.
+        self.assertIn("precision is not meaningful for this set", text)
+        self.assertIn("not a finding", text)
+        text = "\n".join(self.lines(rs=self.rs(mean_precision=0.0)))
+        self.assertIn("entity precision mean 0.0%", text)
+        self.assertIn("precision is not meaningful for this set", text)
 
     def test_breadth_does_not_depend_on_authoring(self):
         text = "\n".join(self.lines(rs=self.rs()))
@@ -1248,26 +1038,6 @@ class NoLocalShadowsAnImportedModule(unittest.TestCase):
         self.assertEqual(bad, [], "; ".join(bad))
 
 
-class UsageFields(unittest.TestCase):
-    """The ledger must be able to reprice a run from its own token columns."""
-
-    def test_all_four_token_counts_are_captured(self):
-        u = {"input_tokens": 224, "output_tokens": 31507,
-             "cache_read_input_tokens": 2435273,
-             "cache_creation_input_tokens": 900000}
-        self.assertEqual(rb.usage_fields(u), {
-            "input_tokens": 224, "output_tokens": 31507,
-            "cache_read_tokens": 2435273, "cache_write_tokens": 900000})
-
-    def test_cache_writes_were_the_missing_column(self):
-        # The one the ledger never held. On one analysed run it was 44% of the
-        # agent's cost; cost_usd carried it and the breakdown could not.
-        self.assertIn("cache_write_tokens", rb.usage_fields({}))
-
-    def test_absent_usage_is_all_null_not_a_crash(self):
-        self.assertEqual(set(rb.usage_fields(None).values()), {None})
-
-
 class RunSummary(unittest.TestCase):
     """The end-of-run report is three layers, and the order is the point.
 
@@ -1280,7 +1050,7 @@ class RunSummary(unittest.TestCase):
     def lines(self, **over):
         args = dict(
             out=pathlib.Path("results/r1"), set_dir=pathlib.Path("evals/e"),
-            events_n=10, attempted=69, decided=49, passed=36, near=10, human=3,
+            events_n=10, attempted=69, decided=49, passed=36, human=3,
             doubted=[], vetoed=[], alt_path=0, unscorable=0,
             retrieval_mode="semantic",
             tally={"semantic": 5, "lexical": 0, "unreported": 2},
@@ -1293,6 +1063,54 @@ class RunSummary(unittest.TestCase):
 
     def index_of(self, lines, needle):
         return next(i for i, l in enumerate(lines) if needle in l)
+
+    def test_by_tag_counts_decided_verdicts_under_every_tag(self):
+        cases = [{"qid": "a", "tags": ["join"]}, {"qid": "b", "tags": ["join", "rank"]},
+                 {"qid": "c", "tags": ["rank"]}, {"qid": "d", "tags": ["join"]}]
+        scored = {"a": {"verdict": "match"}, "b": {"verdict": "no_match"},
+                  "c": {"verdict": "match"}, "d": {"verdict": "needs_human"}}
+        by_tag = rb.tag_breakdown(cases, scored)
+        self.assertEqual(by_tag, {"join": (1, 2), "rank": (1, 2)})
+        self.assertIn("  by tag        join 1/2, rank 1/2", self.lines(by_tag=by_tag))
+
+    def test_by_tag_is_withheld_with_the_headline_on_an_incomplete_arm(self):
+        body = "\n".join(self.lines(by_tag={"join": (1, 2)}, truncated=["q1"]))
+        self.assertNotIn("by tag", body)
+
+    def test_a_logged_run_does_not_blame_skills_it_never_granted(self):
+        body = "\n".join(self.lines(
+            source="logs", skill_uses={"attempts": 3, "with_skill": 0}))
+        self.assertNotIn("none of the granted skills was read", body)
+        self.assertIn("not measured  logged sessions ran with the host's skills",
+                      body)
+
+    def test_a_logged_run_names_the_packages_that_answered_it(self):
+        body = "\n".join(self.lines(source="logs", queried={
+            "samples/storefront": 2, "samples/ecommerce": 1}))
+        self.assertIn("queried       samples/storefront (2), samples/ecommerce (1)",
+                      body)
+        self.assertIn("answered from more than one package", body)
+
+    def test_a_logged_run_does_not_call_unreported_retrieval_lexical(self):
+        body = "\n".join(self.lines(source="logs",
+                                     retrieval_mode="unreported"))
+        self.assertNotIn("Local retrieval degrades to lexical", body)
+        self.assertIn("do not say which retriever ranked them", body)
+
+    def test_a_spawned_run_keeps_both_warnings(self):
+        body = "\n".join(self.lines(
+            retrieval_mode="lexical",
+            skill_uses={"attempts": 3, "with_skill": 0}))
+        self.assertIn("none of the granted skills was read", body)
+        self.assertIn("Local retrieval degrades to lexical", body)
+
+    def test_a_doubted_golden_still_says_who_declared_it(self):
+        # The loop variable once shared the name of the `source` parameter.
+        body = "\n".join(self.lines(
+            source="logs",
+            doubted=[("q1", "verified_wrong", "set")]))
+        self.assertIn("(the set declares)", body)
+        self.assertIn("not measured  logged sessions", body)
 
     def test_a_consumed_coverage_report_is_named_not_pointed_at(self):
         # With a report given, "not measured here" is false and must not print.
@@ -1342,7 +1160,7 @@ class RunSummary(unittest.TestCase):
         self.assertIn("cascade       49 cases", text)
         self.assertIn("covered?      41 yes, 6 no (model gap), 2 unmeasured", text)
         # 43 rows carried a recall (49 less the 6 coverage gaps), 5 fell short.
-        # The rung counts what recall MEASURED, not what the funnel let through.
+        # The step counts what recall MEASURED, not what the funnel let through.
         self.assertIn("retrieved?    38 yes, 5 no (the entity exists and did "
                       "not come back", text)
         self.assertNotIn("(documentation", text)
@@ -1352,15 +1170,15 @@ class RunSummary(unittest.TestCase):
                         self.index_of(lines, "  retrieval "))
 
 
-    def test_unmeasured_coverage_does_not_zero_the_retrieval_rung(self):
+    def test_unmeasured_coverage_does_not_zero_the_retrieval_step(self):
         """check_coverage is a separate spend, so most runs have none.
 
         `cascade()` is an elif chain: a row whose coverage was never measured
-        stops at the first rung and never reaches the recall check, so
+        stops at the first step and never reaches the recall check, so
         `not retrieved` is structurally 0. A display that subtracted it from a
         denominator therefore reported EVERY retrieval as a success -- 12
         cases, three at recall 0.5, printing "retrieved? 12 yes, 0 no". The
-        rung reads a tally kept outside the chain.
+        step reads a tally kept outside the chain.
         """
         text = "\n".join(self.lines(cascade=self.rows([
             ("unknown", 1.0, False, 10),
@@ -1383,27 +1201,57 @@ class RunSummary(unittest.TestCase):
         self.assertLess(self.index_of(lines, "COVERAGE & RETRIEVAL"),
                         self.index_of(lines, "DEEP DIVE"))
 
+    def test_a_run_r_conducts_ends_without_the_commands_its_conductor_does_not_run(self):
+        """Paid run 8, items 11 and 15. Each R measure ended with the diagnose and package commands and the
+        run folder's path, which the workflow tells the conductor not to run or open. A rerun inside R
+        decide said "Route via the golden side door" of a golden R decide then counted by its results."""
+        doubted = [("q7", "suspect", "judge")]
+        alone = "\n".join(self.lines(doubted=doubted))
+        self.assertIn("DEEP DIVE", alone)
+        self.assertIn("Route via the golden side door", alone)
+        text = "\n".join(self.lines(doubted=doubted, conducted=True))
+        for gone in ("DEEP DIVE", "eval.py diagnose", "eval.py package", "events.jsonl", "golden side door"):
+            self.assertNotIn(gone, text)
+        self.assertIn("! 1 golden(s) not believed", text)
+        self.assertIn("do nothing about these from this line", text)
+        self.assertIn("R check and R decide say", text)
+        # The score and the cost are still there.
+        self.assertIn("RESULTS", text)
+        self.assertIn("cost ", text)
+
+    def test_what_search_found_comes_before_the_pass_rate(self):
+        split = rb.split_counts([(1.0, "pass", 2, 2)] * 30 + [(1.0, "fail", 2, 2)] * 6
+                                + [(0.5, "pass", 1, 2)] * 6 + [(0.0, "fail", 0, 2)] * 7)
+        lines = self.lines(split=split)
+        found = lines[self.index_of(lines, "Search found")]
+        self.assertIn("Search found 80% of the entities the answers needed (78 of 98, over 49 cases). "
+                      "It found every one for 36 cases; 30 of those were answered right.", found)
+        self.assertLess(self.index_of(lines, "Search found"), self.index_of(lines, "  score  "))
+        # Withheld with the pass rate when the arm did not finish.
+        self.assertNotIn("Search found", "\n".join(self.lines(split=split, truncated=["q1"])))
+        self.assertNotIn("Search found", "\n".join(self.lines()))
+
     def test_the_headline_carries_the_score(self):
         lines = self.lines()
-        headline = lines[self.index_of(lines, "passed")]
+        headline = lines[self.index_of(lines, "  score  ")]
         self.assertIn("36 of 49", headline)
         self.assertIn("73%", headline)
 
     def test_an_untrustworthy_score_is_flagged_above_the_detail(self):
         # A doubted golden is a DATASET problem. Read after the retrieval
         # numbers it looks like one more measurement.
-        lines = self.lines(doubted=[("q7", "suspect", "note", "judge")])
+        lines = self.lines(doubted=[("q7", "suspect", "judge")])
         self.assertLess(self.index_of(lines, "not believed"),
                         self.index_of(lines, "COVERAGE & RETRIEVAL"))
         self.assertIn("NOT model failures",
                       lines[self.index_of(lines, "not believed")])
 
     def test_each_doubted_golden_says_who_doubted_it(self):
-        # A status the SET declared is a key somebody already settled, not an
+        # A status the SET declared is a golden somebody already settled, not an
         # opinion the judge formed this run. Attributing both to the judge
         # claimed a judgement that never happened.
-        judged = self.lines(doubted=[("q7", "suspect", "n", "judge")])
-        declared = self.lines(doubted=[("q7", "verified_wrong", "n", "set")])
+        judged = self.lines(doubted=[("q7", "suspect", "judge")])
+        declared = self.lines(doubted=[("q7", "verified_wrong", "set")])
         self.assertIn("the judge says",
                       judged[self.index_of(judged, "q7")])
         self.assertIn("the set declares",
@@ -1467,7 +1315,6 @@ class QuestionSha(unittest.TestCase):
         a = rb.question_sha({"question": "the frequency distribution"})
         b = rb.question_sha({"question": "the reach frequency distribution"})
         self.assertNotEqual(a, b)
-
 
 
 class RunLabels(unittest.TestCase):
@@ -1709,7 +1556,7 @@ class CoverageByDefault(unittest.TestCase):
     It answers the first of the four questions a run reports -- can the model
     express an answer at all -- and it is the one that says whether a failure
     was ever winnable. Left to a follow-up command it went unrun, and the
-    covered? rung came back blank on every real run.
+    covered? step came back blank on every real run.
     """
 
     def ns(self, **kw):
@@ -1750,39 +1597,11 @@ class CoverageByDefault(unittest.TestCase):
         self.assertIn("q1,q2", cmd)
 
     def test_a_failure_does_not_kill_the_arm(self):
-        """Losing one rung must not cost the answerers."""
+        """Losing one step must not cost the answerers."""
         a = self.ns()
         with mock.patch.object(rb, "subprocess") as sp:
             sp.run.return_value = argparse.Namespace(returncode=1)
             self.assertIsNone(rb.measure_coverage(a))
-
-
-class OffloadedToolResult(unittest.TestCase):
-    """A response spilled to a file is not an empty response.
-
-    A get_context result too large for the model's context is written to a
-    file and replaced by a notice naming the path. The answerer reads the file
-    and is unaffected; the ledger used to parse the notice, find no JSON, and
-    record an empty entity list -- a total retrieval miss on a call that
-    returned in full. One arm printed 86.4% recall against an actual 95%, and
-    diagnose then explained the phantom miss with an index-readiness story
-    that was false.
-    """
-
-    def test_the_body_is_read_back_from_the_named_file(self):
-        with tempfile.TemporaryDirectory() as d:
-            p = pathlib.Path(d) / "big.txt"
-            p.write_text(json.dumps({"sources": [], "retrieval": "semantic"}))
-            out = rb.offloaded_json(
-                f"Error: result exceeds maximum allowed tokens. "
-                f"Output has been saved to {p}")
-        self.assertEqual(out, {"sources": [], "retrieval": "semantic"})
-
-    def test_an_unreadable_path_is_none_not_empty(self):
-        self.assertIsNone(rb.offloaded_json("saved to /nope/does-not-exist.txt"))
-
-    def test_an_ordinary_result_is_not_mistaken_for_an_offload(self):
-        self.assertIsNone(rb.offloaded_json('{"sources": []}'))
 
 
 class NarrowedRebuildKeepsTheLedger(unittest.TestCase):
@@ -1795,7 +1614,8 @@ class NarrowedRebuildKeepsTheLedger(unittest.TestCase):
         self.old = [{"kind": "attempt", "qid": "a", "sample": 1},
                     {"kind": "score", "qid": "a", "verdict": "match"},
                     {"kind": "attempt", "qid": "b", "sample": 1},
-                    {"kind": "score", "qid": "b", "verdict": "no_match"}]
+                    {"kind": "score", "qid": "b", "verdict": "no_match"},
+                    {"kind": "candidate", "qid": "b", "id": "i1"}]
         self.path.write_text("".join(json.dumps(e) + "\n" for e in self.old))
 
     def tearDown(self):
@@ -1806,13 +1626,190 @@ class NarrowedRebuildKeepsTheLedger(unittest.TestCase):
                {"kind": "score", "qid": "b", "verdict": "match"}]
         rb.store_events(self.path, new, replaced_qids={"b"})
         got = [json.loads(l) for l in self.path.read_text().splitlines()]
-        self.assertEqual(got, self.old[:2] + new)
+        self.assertEqual(got, self.old[:2] + [self.old[4]] + new)
 
-    def test_a_full_write_still_replaces_everything(self):
-        new = [{"kind": "attempt", "qid": "c", "sample": 1}]
-        rb.store_events(self.path, new, None)
+    def test_a_full_write_keeps_another_stages_events(self):
+        # eval-diagnose's `issue` events survive a full rebuild.
+        new = [{"kind": "attempt", "qid": "a", "sample": 1}, {"kind": "attempt", "qid": "b", "sample": 1}]
+        rb.store_events(self.path, new, {"a", "b"})
         got = [json.loads(l) for l in self.path.read_text().splitlines()]
-        self.assertEqual(got, new)
+        self.assertEqual(got, [self.old[4]] + new)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["events.jsonl"])  # no temp file left
+
+
+CLOSED = "http://127.0.0.1:9"  # the discard port: nothing answers a unit test
+
+
+class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
+    """A narrowed rebuild in place rewrote run.json from the named cases: a run
+    with one truncated case of three read as a complete one-case run, at the
+    one case's cost, and `--limit` cut events.jsonl to that case. Driven through
+    main() over a hand-written run, so no model is called."""
+
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.set = self.root / "set"
+        self.set.mkdir()
+        (self.set / "set.json").write_text('{"name": "s"}')
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "question": f"question {q}?", "split": "dev",
+             "golden": {"kind": "rubric", "rubric": "anything", "status": "verified"}}) + "\n"
+            for q in "abc"))
+        self.out = self.root / "run"
+        for q, cost, cut in (("a", 0.1, False), ("b", 0.2, False), ("c", 0.4, True)):
+            d = self.out / "artifacts" / q
+            d.mkdir(parents=True)
+            result = {"type": "result", "subtype": "error_max_turns" if cut else "success",
+                      "result": "x", "num_turns": 3, "total_cost_usd": cost}
+            if cut:
+                result["is_error"] = True
+            (d / "answerer.jsonl").write_text(json.dumps(
+                {"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}) + "\n"
+                + json.dumps({"type": "assistant", "message": {
+                    "content": [{"type": "text", "text": "It is 5."}]}}) + "\n"
+                + json.dumps(result) + "\n")
+            (d / "answer.md").write_text("x")
+            (d / "judge.md").write_text('{"verdict": "match", "reason": "ok", "confidence": 9}')
+        self.main("--rebuild")
+        # What later stages add: a judge cost per score, and an improve candidate.
+        ev = [json.loads(l) for l in (self.out / "events.jsonl").read_text().splitlines()]
+        for e in ev:
+            if e["kind"] == "score":
+                e["judge_cost_usd"] = {"a": 0.01, "b": 0.02, "c": 0.04}[e["qid"]]
+        ev.append({"kind": "candidate", "qid": "b", "id": "i1"})
+        (self.out / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+
+    def main(self, *flags):
+        # A port nothing listens on: a rebuild asks the server what it serves, and
+        # the set's default port (config.py, 4811) may be a person's own server.
+        with contextlib.redirect_stdout(io.StringIO()):
+            return rb.main(["--set", str(self.set), "--out", str(self.out), "--no-coverage",
+                            "--environment", "e", "--package", "p", "--publisher", CLOSED,
+                            "--mcp-url", f"{CLOSED}/mcp", *flags])
+
+    def state(self):
+        ev = [json.loads(l) for l in (self.out / "events.jsonl").read_text().splitlines()]
+        r = json.loads((self.out / "run.json").read_text())
+        return (sorted({(e["kind"], e.get("qid")) for e in ev}),
+                {k: r.get(k) for k in ("status", "truncated", "answererCostUsd")})
+
+    WHOLE = ([("attempt", "a"), ("attempt", "b"), ("attempt", "c"), ("candidate", "b"),
+              ("score", "a"), ("score", "b"), ("score", "c")],
+             {"status": "incomplete", "truncated": ["c"], "answererCostUsd": 0.7})
+
+    def test_only_a_limit_and_a_full_rebuild_each_keep_the_whole_run(self):
+        for flags in (("--only", "a"), ("--limit", "1"), ()):
+            self.main("--rebuild", *flags)
+            self.assertEqual(self.state(), self.WHOLE, flags)
+
+    def test_a_narrowed_rejudge_judges_only_the_named_case(self):
+        real = sa.run_judge
+        judged = []
+
+        def judge(case, att, a, *rest):
+            if a.rejudge:
+                judged.append(case["qid"])
+                return {"verdict": "no_match", "reason": "new", "confidence": 9,
+                        "judge_cost_usd": 0.05}
+            return real(case, att, a, *rest)
+        with mock.patch.object(sa, "run_judge", side_effect=judge):
+            self.main("--rejudge", "--only", "a")
+        self.assertEqual(judged, ["a"])
+        self.assertEqual(self.state(), self.WHOLE)
+        scores = {e["qid"]: e for e in map(json.loads, (self.out / "events.jsonl").read_text().splitlines())
+                  if e["kind"] == "score"}
+        self.assertEqual((scores["a"]["verdict"], scores["b"]["verdict"]), ("no_match", "match"))
+        # The verdicts standing now cost 0.05 (a, judged again) + 0.02 + 0.04.
+        self.assertEqual(json.loads((self.out / "run.json").read_text())["judgeCostUsd"], 0.11)
+
+
+class ARebuildAfterACrashKeepsTheJudgesCost(unittest.TestCase):
+    """Paid run 6, item 1: a run crashed after every answer and verdict was paid for, before it wrote its
+    ledger. The rebuild from the saved transcripts and replies recorded `judgeCostUsd: 0`. What judging
+    each answer cost is now kept beside the judge's saved replies as each vote is paid for, and a rebuild
+    reads it from there. Driven through main() over a hand-written run, so no model is called."""
+
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.set = self.root / "set"
+        self.set.mkdir()
+        (self.set / "set.json").write_text('{"name": "s"}')
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "question": f"question {q}?", "split": "dev",
+             "golden": {"kind": "rubric", "rubric": "anything", "status": "verified"}}) + "\n" for q in "ab"))
+        self.out = self.root / "run"
+        for q, cost in (("a", 0.1), ("b", 0.2)):
+            d = self.out / "artifacts" / q
+            d.mkdir(parents=True)
+            (d / "answerer.jsonl").write_text(
+                json.dumps({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}) + "\n"
+                + json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "5."}]}})
+                + "\n" + json.dumps({"type": "result", "subtype": "success", "result": "x", "num_turns": 3,
+                                      "total_cost_usd": cost}) + "\n")
+            (d / "answer.md").write_text("x")
+            (d / "judge.md").write_text('{"verdict": "match", "reason": "ok", "confidence": 9}')
+
+    def test_each_vote_keeps_what_it_cost_beside_its_reply(self):
+        d = self.out / "artifacts" / "a"
+        sa.keep_judge_cost(d, 0.04)
+        sa.keep_judge_cost(d, 0.05)  # a second vote
+        sa.keep_judge_cost(d, None)
+        self.assertEqual(sa.saved_judge_cost(d), 0.09)
+        self.assertIsNone(sa.saved_judge_cost(self.out / "artifacts" / "b"))
+
+    def test_the_rebuilt_run_records_the_cost_the_judging_was_paid(self):
+        # The crashed run left the replies and what each cost, and no events.jsonl.
+        sa.keep_judge_cost(self.out / "artifacts" / "a", 0.04)
+        sa.keep_judge_cost(self.out / "artifacts" / "b", 0.07)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rb.main(["--set", str(self.set), "--out", str(self.out), "--no-coverage", "--environment", "e",
+                     "--package", "p", "--publisher", CLOSED, "--mcp-url", f"{CLOSED}/mcp", "--rebuild"])
+        run = json.loads((self.out / "run.json").read_text())
+        self.assertEqual((run["status"], run["judgeCostUsd"]), ("complete", 0.11))
+        scores = {e["qid"]: e.get("judge_cost_usd")
+                  for e in map(json.loads, (self.out / "events.jsonl").read_text().splitlines())
+                  if e["kind"] == "score"}
+        self.assertEqual(scores, {"a": 0.04, "b": 0.07})
+
+
+class EveryAnswerFailed(unittest.TestCase):
+    """Three answers, each failed on the environment (the CLI errored). A
+    failed answer is void like a truncated one (measure_rules.void_kind), so
+    the run is incomplete and names them; it used to read `complete` with a
+    rate of 0 of 0. Driven through main() over a hand-written run."""
+
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.set = self.root / "set"
+        self.set.mkdir()
+        (self.set / "set.json").write_text('{"name": "s"}')
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "question": f"question {q}?", "split": "dev",
+             "golden": {"kind": "rubric", "rubric": "anything", "status": "verified"}}) + "\n"
+            for q in "abc"))
+        self.out = self.root / "run"
+        for q in "abc":
+            d = self.out / "artifacts" / q
+            d.mkdir(parents=True)
+            (d / "answerer.jsonl").write_text(json.dumps(
+                {"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}) + "\n"
+                + json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                              "result": "", "num_turns": 1, "total_cost_usd": 0.01}) + "\n")
+
+    def test_the_run_is_incomplete_and_names_the_failed_answers(self):
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            rb.main(["--set", str(self.set), "--out", str(self.out), "--no-coverage", "--rebuild",
+                     "--environment", "e", "--package", "p", "--publisher", CLOSED,
+                     "--mcp-url", f"{CLOSED}/mcp"])
+        run = json.loads((self.out / "run.json").read_text())
+        self.assertEqual((run["status"], run.get("failed")), ("incomplete", ["a", "b", "c"]))
+        self.assertIn("INCOMPLETE: 3 failed; no pass rate until re-run", printed.getvalue())
+        scores = [json.loads(l) for l in (self.out / "events.jsonl").read_text().splitlines()]
+        self.assertEqual({e["contaminated"] for e in scores if e["kind"] == "score"}, {False})
 
 
 class AttemptEventCarriesGivens(unittest.TestCase):
@@ -1833,120 +1830,6 @@ class AttemptEventCarriesGivens(unittest.TestCase):
                (tmp / "events.jsonl").read_text().splitlines()]
         self.assertEqual(got[0]["final_givens"], {"region": "West"})
         self.assertEqual(got[0]["final_query"], "run: s -> { aggregate: n }")
-
-
-class JudgeSeesEachQuerysGivens(unittest.TestCase):
-    """The judge saw each query's text without its givens, beside rows the
-    givens had filtered, and could fail a correct answer for it."""
-
-    def test_a_query_is_shown_with_its_givens(self):
-        att = {"queries": ["run: s -> { aggregate: n }", "run: s -> { x }"],
-               "query_givens": [{"region": "West"}, None]}
-        self.assertEqual(
-            rb.queries_for_judge(att),
-            '[1] run: s -> { aggregate: n }\n    givens: {"region": "West"}'
-            "\n\n[2] run: s -> { x }")
-
-    def test_one_text_under_two_givens_shows_each_its_own(self):
-        q = "run: s -> { aggregate: n }"
-        att = {"queries": [q, q],
-               "query_givens": [{"region": "West"}, {"region": "East"}],
-               "calls": [{"tool": "execute_query", "query": q,
-                          "givens": {"region": "West"}},
-                         {"tool": "execute_query", "query": q,
-                          "givens": {"region": "East"}}]}
-        self.assertEqual(
-            rb.queries_for_judge(att),
-            f'[1] {q}\n    givens: {{"region": "West"}}'
-            f'\n\n[2] {q}\n    givens: {{"region": "East"}}')
-
-    def test_without_per_query_givens_the_final_query_shows_final_givens(self):
-        # A judge fixture carries the final query's givens and nothing else.
-        att = {"queries": ["run: s -> { x }", "run: s -> { aggregate: n }"],
-               "final_query": "run: s -> { aggregate: n }",
-               "final_givens": {"region": "West"}}
-        self.assertEqual(
-            rb.queries_for_judge(att),
-            "[1] run: s -> { x }\n\n[2] run: s -> { aggregate: n }"
-            '\n    givens: {"region": "West"}')
-
-    def test_no_queries_reads_none(self):
-        self.assertEqual(rb.queries_for_judge({}), "(none)")
-
-
-class PersistedStubIsTheResult(unittest.TestCase):
-    """Above a size the CLI decides, a tool result reaches the answerer as a
-    stub naming a file. Reading the stub as the payload scored 14 of 74
-    get_context calls on one arm as zero entities delivered."""
-
-    def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp())
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def block(self, text):
-        return {"content": [{"type": "text", "text": text}]}
-
-    def test_the_persisted_output_stub_resolves_to_the_saved_blocks(self):
-        saved = self.tmp / "r.json"
-        saved.write_text(json.dumps([{"type": "text", "text": "ranked: a, b, c"}]))
-        stub = (f"<persisted-output>\nFull output saved to: {saved}\n\n"
-                f"Preview (first 2KB):\nranked: a")
-        self.assertEqual(rb.result_text(self.block(stub)), "ranked: a, b, c")
-
-    def test_the_token_cap_spelling_resolves_to_the_saved_text(self):
-        saved = self.tmp / "r.txt"
-        saved.write_text("ranked: a, b, c")
-        stub = ("Error: result (68,820 characters across 1 line) exceeds maximum "
-                f"allowed tokens. Output has been saved to {saved}.")
-        self.assertEqual(rb.result_text(self.block(stub)), "ranked: a, b, c")
-
-    def test_a_stub_whose_file_is_gone_is_left_as_it_was(self):
-        stub = f"<persisted-output>\nFull output saved to: {self.tmp / 'gone.json'}\n"
-        self.assertEqual(rb.result_text(self.block(stub)), stub)
-
-    def test_a_missing_file_is_reported_as_unmeasured_not_zero(self):
-        # A rebuild after the CLI's temporary file is gone: both spellings,
-        # with the colon and with the trailing period, name a file, and the
-        # caller must record no summary rather than an empty one.
-        for note, named in (
-                (f"<persisted-output>\nFull output saved to: {self.tmp / 'gone.json'}\n\nPreview", "gone.json"),
-                (f"Error: result exceeds maximum allowed tokens. Output has been saved to {self.tmp / 'gone.txt'}.", "gone.txt")):
-            with self.subTest(note=note[:30]):
-                path, body = rb.saved_result(note)
-                self.assertEqual(path, self.tmp / named)
-                self.assertIsNone(body)
-                self.assertIsNone(rb.offloaded_json(note))
-
-    def test_the_colon_spelling_is_read_back_too(self):
-        saved = self.tmp / "r.json"
-        saved.write_text(json.dumps({"sources": [], "retrieval": "semantic"}))
-        self.assertEqual(rb.offloaded_json(f"<persisted-output>\nFull output saved to: {saved}\n"),
-                         {"sources": [], "retrieval": "semantic"})
-
-    def test_a_result_that_mentions_a_real_path_is_left_alone(self):
-        # A source doc inside an ordinary JSON result says a file is written
-        # somewhere real. That is a result, not a note: it comes back as it is,
-        # and the file is never read in its place.
-        real = self.tmp / "extract.txt"; real.write_text("not the result")
-        result = json.dumps({"sources": [{"docs": f"Nightly extract is written to {real} for downstream jobs."}], "retrieval": "semantic"})
-        self.assertEqual(rb.result_text(self.block(result)), result)
-        self.assertIsNone(rb.saved_result(f"Nightly extract is written to {real}")[0])
-
-    def test_only_the_clis_own_note_names_a_saved_result(self):
-        saved = self.tmp / "r.json"; saved.write_text(json.dumps([{"type": "text", "text": "body"}]))
-        self.assertEqual(rb.result_text(self.block(f"see {saved} for details")), f"see {saved} for details")
-        self.assertEqual(rb.result_text(self.block(f"<persisted-output>\nFull output saved to: {saved}\n")), "body")
-
-    def test_an_unreadable_file_is_not_read_twice(self):
-        # The path is a directory: the read raises OSError, and the note comes
-        # back as it was instead of a second read raising out of the handler.
-        stub = f"<persisted-output>\nFull output saved to: {self.tmp}\n"
-        self.assertEqual(rb.result_text(self.block(stub)), stub)
-
-    def test_an_ordinary_result_is_unchanged(self):
-        self.assertEqual(rb.result_text(self.block("{\"sources\": []}")), "{\"sources\": []}")
 
 
 class RejudgeImpliesRebuild(unittest.TestCase):
@@ -1974,65 +1857,6 @@ class RejudgeImpliesRebuild(unittest.TestCase):
         self.assertTrue(a.rebuild and a.only)
 
 
-class AnErroredGetContextIsUnmeasured(unittest.TestCase):
-    """A get_context call the server refused (an answerer that left out
-    `scopes` gets an MCP validation error) is no ranking at all. Recorded as
-    an empty rankedSummary it scored as a search that found nothing, and the
-    retrieval score counted a refusal as a miss the run never observed."""
-
-    def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp())
-        self.set_dir = self.tmp / "set"
-        self.set_dir.mkdir()
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def rebuild(self, blocks):
-        d = self.tmp / "art" / "q1"
-        d.mkdir(parents=True)
-        events = [{"type": kind, "message": {"content": content}}
-                  for kind, content in blocks]
-        events.append({"type": "result", "subtype": "success",
-                       "is_error": False, "usage": {}, "num_turns": 1})
-        (d / "answerer.jsonl").write_text(
-            "\n".join(json.dumps(e) for e in events) + "\n")
-        a = argparse.Namespace(rebuild=True, target="local",
-                               set_dir=self.set_dir)
-        return rb.run_answerer({"qid": "q1", "question": "how many?"},
-                               a, self.tmp / "art")
-
-    def use(self, tid):
-        return {"type": "tool_use", "id": tid,
-                "name": "mcp__publisher__get_context",
-                "input": {"searchTerms": ["orders"]}}
-
-    def res(self, tid, text, err):
-        return {"type": "tool_result", "tool_use_id": tid,
-                "content": text, "is_error": err}
-
-    def test_a_refused_call_carries_no_summary_and_its_error(self):
-        got = self.rebuild([
-            ("assistant", [self.use("t1")]),
-            ("user", [self.res("t1", "MCP error -32602: scopes required", True)]),
-            ("assistant", [{"type": "text", "text": "I could not search."}])])
-        self.assertEqual(got["n_get_context"], 1)
-        [call] = got["calls"]
-        self.assertIsNone(call["rankedSummary"])
-        self.assertIn("scopes required", call["error"])
-
-    def test_a_call_that_answered_still_ranks(self):
-        # The guard on the errored path must not swallow the ordinary one.
-        body = json.dumps({"sources": [{"name": "orders", "relevance": 0.9}]})
-        got = self.rebuild([
-            ("assistant", [self.use("t1")]),
-            ("user", [self.res("t1", body, False)]),
-            ("assistant", [{"type": "text", "text": "Orders it is."}])])
-        [call] = got["calls"]
-        self.assertIsNotNone(call["rankedSummary"])
-        self.assertIsNone(call["error"])
-
-
 class NothingIsDefinedBelowTheMainGuard(unittest.TestCase):
     """CI runs this file as a script, `python3 <file>`, and `unittest.main()`
     runs what is defined so far and exits. A test class written below the
@@ -2049,188 +1873,70 @@ class NothingIsDefinedBelowTheMainGuard(unittest.TestCase):
         self.assertEqual(below, [], f"defined below the main guard: {below}")
 
 
+class ATaggedVerdictIsWritten(unittest.TestCase):
+    """The judge says how a wrong answer was wrong (`wrong_tag`) and whether an
+    unclear question was handled as the set asks (`policy`). Both ride on the
+    score event the run writes; the ledger refused them as unknown fields, so
+    a run with one tagged answer raised after every answer and verdict was
+    paid for."""
 
-class ExpectedEntityLint(unittest.TestCase):
-    """The lint reads the compiled model, not the model text.
+    def event(self, reply: str) -> dict:
+        v = sa.tally_votes([sa.parse_verdict(reply)])
+        sc = {k: x for k, x in v.items() if k not in sa.VOTE_ONLY_KEYS}
+        return rb.ledger.event("score", qid="q", sample=None, phase="baseline", **sc)
 
-    On the storefront tour the text search reported `retail_price`,
-    `signup_date` and `customers.customer_id` as a stale set: two columns the
-    sources expose without declaring, and a joined field named by its path.
-    All three exist, and the message told the reader to edit the set.
-    """
+    def test_a_wrong_answers_tag_reaches_the_score_event(self):
+        e = self.event('{"why": "x", "verdict": "no_match", "wrong_tag": "another_population", '
+                       '"policy": null, "confidence": 9}')
+        self.assertEqual((e["verdict"], e["wrong_tag"]), ("no_match", "another_population"))
 
-    CASES = [{"qid": "q1", "expectedEntities": {"required": [
-        "dimension:order_items:customers.customer_id",
-        "dimension:customers:signup_date",
-        "measure:order_items:total_sales"]}}]
-    # A joined field is recorded under its path, as compiled_entities does.
-    DECLARED = {"order_items": {"source:order_items", "join:customers",
-                                "dimension:customers.customer_id",
-                                "measure:total_sales"},
-                "customers": {"source:customers", "dimension:customer_id",
-                              "dimension:signup_date"}}
-
-    def test_implicit_columns_and_join_paths_are_not_stale(self):
-        stale, lines = rb.expected_entity_lint(self.CASES, self.DECLARED, "")
-        self.assertEqual((stale, lines), ([], []))
-
-    def test_an_id_the_model_lacks_is_named_with_why(self):
-        cases = [{"qid": "q2", "expectedEntities": {"required": [
-            "dimension:customers:shipped_at"]}}]
-        stale, lines = rb.expected_entity_lint(cases, self.DECLARED, "")
-        self.assertEqual(stale, ["dimension:customers:shipped_at"])
-        self.assertIn("1 expected entity the served model does not declare",
-                      lines[0])
-        self.assertIn("declares no field 'shipped_at'", lines[1])
-
-    def test_without_the_compiled_model_the_text_search_says_it_may_be_wrong(self):
-        stale, lines = rb.expected_entity_lint(
-            self.CASES, None, "source: order_items is x extend { measure: total_sales is 1 }")
-        self.assertEqual(stale, ["customers.customer_id", "signup_date"])
-        self.assertIn("The compiled model could not be read", lines[0])
-
-    def test_nothing_to_lint_against_is_none_not_empty(self):
-        self.assertEqual(rb.expected_entity_lint(self.CASES, None, ""), (None, []))
+    def test_a_policy_reply_reaches_the_score_event(self):
+        e = self.event('{"why": "x", "verdict": "match", "wrong_tag": null, "policy": "followed", '
+                       '"confidence": 9}')
+        self.assertEqual(e["policy"], "followed")
 
 
-class FinalQueryGivens(unittest.TestCase):
-    """The answerer scopes a query with Publisher `givens`, passed beside the
-    query text. Re-running the text alone returns unfiltered rows, so the judge
-    compares the wrong rows with the golden."""
+class RoutesLint(unittest.TestCase):
+    """Before a dollar is spent, the run says which questions have no route on
+    the served model version. What an answer needs is its routes for that
+    version (golden_routes.py), so a question without one has its route left
+    unchecked and its search not scored; a list of ids written once on the
+    case (`expectedEntities`) is no longer read."""
 
-    def setUp(self):
-        self.tmp = pathlib.Path(tempfile.mkdtemp())
-        self.set_dir = self.tmp / "set"
-        self.set_dir.mkdir()
-        self.a = argparse.Namespace(
-            publisher="http://localhost:1", environment="e", package="p",
-            model_path="model.malloy", rebuild=True, target="local",
-            set_dir=self.set_dir)
+    MODEL = "a" * 64
+    CASES = [{"qid": "q1", "golden": {"value": 1}, "expectedEntities": {"required": ["measure:x:gone"]}},
+             {"qid": "q2", "golden": {"value": 2}}, {"qid": "q3", "golden": {"value": 3}},
+             {"qid": "q4"}]
 
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+    def lint(self, lines, sha=MODEL):
+        with tempfile.TemporaryDirectory() as d:
+            (pathlib.Path(d) / "routes.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+            return rb.routes_lint(self.CASES, pathlib.Path(d), sha)
 
-    def attempt(self, calls, final_text):
-        d = self.tmp / "art" / "q1"
-        d.mkdir(parents=True)
-        blocks = []
-        for i, inp in enumerate(calls):
-            blocks.append(("assistant", [{
-                "type": "tool_use", "id": f"t{i}",
-                "name": "mcp__publisher__execute_query", "input": inp}]))
-            blocks.append(("user", [{
-                "type": "tool_result", "tool_use_id": f"t{i}",
-                "content": json.dumps({"rows": []}), "is_error": False}]))
-        blocks.append(("assistant", [{"type": "text", "text": final_text}]))
-        events = [{"type": k, "message": {"content": c}} for k, c in blocks]
-        events.append({"type": "result", "subtype": "success",
-                       "is_error": False, "usage": {}, "num_turns": 1})
-        (d / "answerer.jsonl").write_text(
-            "\n".join(json.dumps(e) for e in events) + "\n")
-        return rb.run_answerer({"qid": "q1", "question": "how many?"},
-                               self.a, self.tmp / "art")
+    def route(self, qid, state="reproduces", missing=(), model=MODEL):
+        return {"qid": qid, "model": model, "missing": list(missing),
+                "routes": [] if missing else [{"needs": ["measure:order_items:total_sales"], "state": state}]}
 
-    GIVENS = {"region": "West", "period": "2026-07-01 to 2026-10-01"}
+    def test_a_route_that_reproduces_and_a_missing_definition_are_both_fine(self):
+        without, lines = self.lint([self.route("q1"), self.route("q2"),
+                                    self.route("q3", missing=[{"term": "summer", "why": "no field"}])])
+        self.assertEqual((without, lines), ([], []))
 
-    def test_the_final_calls_givens_are_recorded(self):
-        got = self.attempt(
-            [{"query": "run: sales -> { aggregate: n }",
-              "modelPath": "sales.malloy", "givens": self.GIVENS}],
-            "Total is 5.\n\n```malloy\nrun: sales -> { aggregate: n }\n```")
-        self.assertEqual(got["final_givens"], self.GIVENS)
-        self.assertEqual(got["final_model_path"], "sales.malloy")
+    def test_a_question_with_no_route_on_this_version_is_named_with_the_fix(self):
+        # q2's only route is for another model version; q3's no longer gives the value.
+        without, lines = self.lint([self.route("q1"), self.route("q2", model="b" * 64),
+                                    self.route("q3", state="differs")])
+        self.assertEqual(without, ["q2", "q3"])
+        self.assertIn("2 of 3 question(s) have no route that reproduces their golden", lines[0])
+        self.assertIn("q2, q3", lines[0])
+        self.assertIn(rb.score_rules.NO_ROUTES, lines[1])
 
-    def test_givens_follow_the_chosen_call_not_the_last_probe(self):
-        got = self.attempt(
-            [{"query": "run: sales -> { aggregate: n }",
-              "modelPath": "sales.malloy", "givens": self.GIVENS},
-             {"query": "run: sales -> { aggregate: m }",
-              "modelPath": "sales.malloy", "givens": {"region": "East"}}],
-            "```malloy\nrun: sales -> { aggregate: n }\n```")
-        self.assertEqual(got["final_givens"], self.GIVENS)
+    def test_a_question_with_no_golden_is_not_counted(self):
+        without, _ = self.lint([])
+        self.assertEqual(without, ["q1", "q2", "q3"])
 
-    def test_each_query_keeps_the_givens_it_was_sent_with(self):
-        q = "run: sales -> { aggregate: n }"
-        got = self.attempt(
-            [{"query": q, "modelPath": "sales.malloy",
-              "givens": {"region": "West"}},
-             {"query": q, "modelPath": "sales.malloy",
-              "givens": {"region": "East"}}],
-            "West is 5.")
-        self.assertEqual(got["queries"], [q, q])
-        self.assertEqual(got["query_givens"],
-                         [{"region": "West"}, {"region": "East"}])
-        self.assertEqual(
-            rb.queries_for_judge(got),
-            f'[1] {q}\n    givens: {{"region": "West"}}'
-            f'\n\n[2] {q}\n    givens: {{"region": "East"}}')
-
-    def test_a_call_with_no_givens_records_none(self):
-        got = self.attempt([{"query": "run: sales -> { aggregate: n }"}],
-                           "no fence")
-        self.assertIsNone(got["final_givens"])
-
-    def test_every_call_the_harness_captures_passes_the_ledger(self):
-        """The class of bug: a field the harness puts on a call that the
-        ledger's field list does not know. `run_baseline` writes each captured
-        call with `ledger.event("tool_call", ...)`, which rejects any field not
-        in the schema, so a run whose answerer passed `givens` died at write
-        time. This pushes the real captured calls through the real writer."""
-        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
-                               / "eval-answer" / "scripts"))
-        import ledger
-        got = self.attempt(
-            [{"query": "run: sales -> { aggregate: n }",
-              "modelPath": "sales.malloy", "givens": self.GIVENS}],
-            "```malloy\nrun: sales -> { aggregate: n }\n```")
-        base = {"qid": "q1", "sample": None, "phase": "baseline"}
-        events = [ledger.event("tool_call", **base, **call, traceId=None)
-                  for call in got["calls"]]
-        self.assertEqual(events[0]["givens"], self.GIVENS)
-
-    def test_the_rerun_sends_the_givens(self):
-        with mock.patch.object(rb, "try_query",
-                               return_value=([{"n": 5}], None)) as tq:
-            rb.prediction_for(
-                {"qid": "q"},
-                {"final_query": "run: s -> { aggregate: n }",
-                 "final_model_path": "sales.malloy",
-                 "final_givens": self.GIVENS},
-                self.a, self.tmp, True)
-        self.assertEqual(tq.call_args.kwargs.get("givens"), self.GIVENS)
-
-    def test_an_old_record_without_givens_reruns_as_before(self):
-        with mock.patch.object(rb, "try_query",
-                               return_value=([{"n": 5}], None)) as tq:
-            rb.prediction_for(
-                {"qid": "q"}, {"final_query": "run: s -> { aggregate: n }"},
-                self.a, self.tmp, True)
-        self.assertIsNone(tq.call_args.kwargs.get("givens"))
-
-    def test_a_cached_unscoped_run_is_not_reused_once_givens_exist(self):
-        d = self.tmp / "q"
-        d.mkdir()
-        (d / "prediction.json").write_text(json.dumps(
-            {"query": "run: s -> { aggregate: n }", "rendered": "| unfiltered |"}))
-        with mock.patch.object(rb, "try_query",
-                               return_value=([{"n": 5}], None)):
-            got = rb.prediction_for(
-                {"qid": "q"},
-                {"final_query": "run: s -> { aggregate: n }",
-                 "final_givens": self.GIVENS},
-                self.a, self.tmp, True)
-        self.assertNotIn("unfiltered", got)
-
-    def test_the_cache_records_the_givens_it_ran_with(self):
-        with mock.patch.object(rb, "try_query",
-                               return_value=([{"n": 5}], None)):
-            rb.prediction_for(
-                {"qid": "q"},
-                {"final_query": "run: s -> { aggregate: n }",
-                 "final_givens": self.GIVENS},
-                self.a, self.tmp, True)
-        c = json.loads((self.tmp / "q" / "prediction.json").read_text())
-        self.assertEqual(c["givens"], self.GIVENS)
+    def test_an_unknown_model_version_is_none_not_empty(self):
+        self.assertEqual(self.lint([self.route("q1")], sha=None), (None, []))
 
 
 class McpCallToolErrors(unittest.TestCase):
@@ -2290,7 +1996,7 @@ class McpCallToolErrors(unittest.TestCase):
         # The shape `jsonToolError` builds for get_context's retrieval
         # failure: the JSON payload as an embedded resource, then the prose.
         payload = {"error": "Semantic search is unavailable: 401",
-                   "suggestions": ["check the key"], "sources": [],
+                   "suggestions": ["check the golden"], "sources": [],
                    "retrieval": "error", "retrieval_reason": "provider-error"}
         result = {"isError": True, "content": [
             {"type": "resource",
@@ -2308,11 +2014,56 @@ class McpCallToolErrors(unittest.TestCase):
 
         with self.reply(result), \
                 mock.patch.object(rb, "mcp_call", counted), \
-                mock.patch.object(rb.time, "sleep", lambda s: None):
-            ready, said = rb.wait_retrieval_ready(a)
+                mock.patch.object(time, "sleep", lambda s: None):
+            ready, said, _ = pin_rules.ready(lambda: rb.retrieval_probe(a))
         self.assertFalse(ready)
         self.assertEqual(len(calls), 1)
         self.assertEqual(said, rb.retrieval_error_message("provider-error"))
+
+    def test_a_server_with_no_embedding_provider_is_ready(self):
+        # It answers `retrieval: "lexical"` with no reason. The gate used to
+        # call that an unrecognised value and refuse the run and the replay.
+        a = argparse.Namespace(mcp_url="http://x/mcp", environment="e",
+                               package="p")
+        for payload in ({"sources": [], "retrieval": "lexical",
+                         "judge_model": "off"},
+                        {"sources": []}):
+            result = {"isError": False, "content": [
+                {"type": "text", "text": json.dumps(payload)}]}
+            with self.reply(result), \
+                    mock.patch.object(time, "sleep", lambda s: None):
+                ready, said, _ = pin_rules.ready(lambda: rb.retrieval_probe(a))
+            self.assertTrue(ready, payload)
+            self.assertEqual(said, "no embedding provider configured, so "
+                                   "every call is lexical; the run is "
+                                   "consistent")
+
+    def test_a_bare_lexical_from_a_server_that_names_no_models_is_refused(self):
+        # An old server could answer so while a configured provider warmed.
+        a = argparse.Namespace(mcp_url="http://x/mcp", environment="e",
+                               package="p")
+        result = {"isError": False, "content": [
+            {"type": "text",
+             "text": json.dumps({"sources": [], "retrieval": "lexical"})}]}
+        with self.reply(result), \
+                mock.patch.object(time, "sleep", lambda s: None):
+            ready, said, _ = pin_rules.ready(lambda: rb.retrieval_probe(a))
+        self.assertFalse(ready)
+        self.assertIn("unrecognised retrieval value 'lexical'", said)
+
+    def test_a_lexical_answer_with_a_reason_is_still_refused(self):
+        # A withheld key is not "no provider": waiting does not supply one.
+        a = argparse.Namespace(mcp_url="http://x/mcp", environment="e",
+                               package="p")
+        payload = {"sources": [], "retrieval": "lexical",
+                   "retrieval_reason": "credential-withheld"}
+        result = {"isError": False, "content": [
+            {"type": "text", "text": json.dumps(payload)}]}
+        with self.reply(result), \
+                mock.patch.object(time, "sleep", lambda s: None):
+            ready, said, _ = pin_rules.ready(lambda: rb.retrieval_probe(a))
+        self.assertFalse(ready)
+        self.assertEqual(said, rb.withheld_key_message("credential-withheld"))
 
     def test_an_error_reply_without_a_retrieval_error_still_raises(self):
         a = argparse.Namespace(mcp_url="http://x/mcp", environment="e",
@@ -2345,7 +2096,7 @@ class RowsGoldenInAFile(unittest.TestCase):
     G = {"kind": "rows", "path": "gold/q1.csv"}
 
     def test_the_rows_in_the_file_reach_the_judge(self):
-        line = rb.golden_for_judge(self.G, self.tmp, "q1")
+        line = sa.golden_for_judge(self.G, self.tmp, "q1")
         self.assertNotIn("unanswerable", line)
         self.assertEqual(json.loads(line),
                          [{"region": "West", "total": 12},
@@ -2353,35 +2104,35 @@ class RowsGoldenInAFile(unittest.TestCase):
 
     def test_value_wins_over_the_file(self):
         g = {**self.G, "value": [{"region": "North", "total": 1}]}
-        self.assertEqual(json.loads(rb.golden_for_judge(g, self.tmp, "q1")),
+        self.assertEqual(json.loads(sa.golden_for_judge(g, self.tmp, "q1")),
                          [{"region": "North", "total": 1}])
 
     def test_a_long_file_is_cut_and_the_cut_is_stated(self):
         rows = "".join(f"r{i},{i}\n" for i in range(600))
         (self.tmp / "gold" / "big.csv").write_text("region,total\n" + rows)
-        line = rb.golden_for_judge({"kind": "rows", "path": "gold/big.csv"},
+        line = sa.golden_for_judge({"kind": "rows", "path": "gold/big.csv"},
                                    self.tmp, "big")
         self.assertIn("first 500 of 600 rows", line)
 
     def test_a_missing_file_is_an_error_naming_case_and_path(self):
         with self.assertRaises(ValueError) as cm:
-            rb.golden_for_judge({"kind": "rows", "path": "gold/gone.csv"},
+            sa.golden_for_judge({"kind": "rows", "path": "gold/gone.csv"},
                                 self.tmp, "q9")
         self.assertIn("q9", str(cm.exception))
         self.assertIn("gold/gone.csv", str(cm.exception))
 
     def test_a_path_outside_the_set_is_refused(self):
         with self.assertRaises(ValueError):
-            rb.golden_for_judge({"kind": "rows", "path": "../x.csv"},
+            sa.golden_for_judge({"kind": "rows", "path": "../x.csv"},
                                 self.tmp, "q1")
 
     def test_a_rows_golden_with_neither_still_says_unanswerable(self):
         self.assertIn("unanswerable",
-                      rb.golden_for_judge({"kind": "rows"}, self.tmp, "q1"))
+                      sa.golden_for_judge({"kind": "rows"}, self.tmp, "q1"))
 
     def test_the_preflight_names_every_unreadable_file_before_any_spend(self):
         cases = [{"qid": "q1", "golden": self.G},
-                 {"qid": "q2", "golden": {"kind": "rows", "path": "gold/no.csv"}}]
+                 {"qid": "q2", "golden": {"kind": "rows", "status": "verified", "path": "gold/no.csv"}}]
         problems = rb.rows_golden_problems(cases, self.tmp)
         self.assertEqual(len(problems), 1)
         self.assertIn("q2", problems[0])
@@ -2402,6 +2153,323 @@ class RowsGoldenInAFile(unittest.TestCase):
         self.assertFalse(rb.renders_goldens(ns(no_judge=True)))
         self.assertFalse(rb.renders_goldens(ns(rebuild=True)))
         self.assertTrue(rb.renders_goldens(ns(rebuild=True, rejudge=True)))
+
+
+class VersionPin(unittest.TestCase):
+    """Which package version answered, and the refusals that keep that true."""
+
+    def ns(self, **kw):
+        base = dict(target="publisher", target_version=None, publisher="http://x",
+                    environment="e", package="p")
+        base.update(kw)
+        return argparse.Namespace(**base)
+
+    def pin(self, pv, base=None, **kw):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        if base:
+            (tmp / "publisher.json").write_text(json.dumps({"version": base}))
+        with mock.patch.object(rb, "package_version", return_value=pv), \
+                mock.patch.object(rb, "served_package_dir", return_value=tmp):
+            return rb.version_pin(self.ns(**kw))
+
+    def test_a_working_copy_records_no_id_and_its_base_version(self):
+        self.assertEqual(self.pin({"id": None}, base="1.4.0"),
+                         {"id": None, "contentHash": None, "latest": None,
+                          "served": "publisher", "baseVersion": "1.4.0"})
+
+    def test_a_published_latest_is_recorded_with_its_hash(self):
+        got = self.pin({"id": "1.4.0", "latest": True, "contentHash": "abc"},
+                       target_version="1.4.0")
+        self.assertEqual((got["id"], got["contentHash"], got["latest"]), ("1.4.0", "abc", True))
+
+    def test_a_version_that_is_not_latest_is_refused_with_the_fix(self):
+        with self.assertRaises(SystemExit) as e:
+            self.pin({"id": "1.4.0", "latest": True}, target_version="1.3.0")
+        msg = str(e.exception)
+        self.assertIn("got 1.3.0 while latest is 1.4.0", msg)
+        self.assertIn('packages/p/latest {"version": "1.3.0"}', msg)
+
+    def test_a_version_on_an_unversioned_package_is_refused(self):
+        with self.assertRaises(SystemExit) as e:
+            self.pin({"id": None}, target_version="1.0.0")
+        self.assertIn("PUBLISHER_PACKAGE_VERSIONING=on", str(e.exception))
+
+    def test_an_unreadable_server_records_nothing_unless_a_version_was_asked_for(self):
+        self.assertIsNone(self.pin({}))
+        with self.assertRaises(SystemExit):
+            self.pin({}, target_version="1.0.0")
+
+    def test_a_platform_run_records_its_target_version(self):
+        self.assertEqual(rb.version_pin(self.ns(target="platform", target_version="0.0.58")),
+                         {"id": "0.0.58", "served": "platform"})
+
+    def test_latest_moving_mid_run_is_named(self):
+        a = self.ns()
+        with mock.patch.object(rb, "package_version", return_value={"id": "1.5.0"}):
+            self.assertEqual(rb.version_moved(a, {"id": "1.4.0"}), "1.5.0")
+        with mock.patch.object(rb, "package_version", return_value={"id": "1.4.0"}):
+            self.assertIsNone(rb.version_moved(a, {"id": "1.4.0"}))
+        # A working copy has no published version to move away from.
+        self.assertIsNone(rb.version_moved(a, {"id": None}))
+
+
+class TheRunSaysWhyItStopped(unittest.TestCase):
+    """Paid run 10: the CLI refused every answer (the account's spend limit) and the run's log said only "4
+    answers in a row failed". The line that stops the run says what the failed answers themselves said."""
+
+    def test_four_failures_in_a_row_say_what_the_answers_said(self):
+        said = "Claude usage limit reached. Your limit will reset at 9pm."
+
+        def answer(case, a, art):
+            return {"qid": case["qid"], "submitted": False, "final_query": None, "answer_text": said, "calls": [],
+                    "error": "error_during_execution", "cost_usd": 0.0}
+        a = argparse.Namespace(parallel=1, max_cost_usd=None)
+        out = io.StringIO()
+        with mock.patch.object(ma, "run_answerer", side_effect=answer), contextlib.redirect_stdout(out):
+            attempts, aborted, why = ma.answer_all([{"qid": f"q{i}"} for i in range(6)], a, pathlib.Path("."))
+        self.assertEqual((aborted, why), (True, "four_strikes"))
+        self.assertIn("4 answers in a row failed", out.getvalue())
+        self.assertIn(f"What they said: error_during_execution: {said}", out.getvalue())
+        # An answer with no text of its own says its error alone, once.
+        self.assertEqual(ma.failures_said([{"error": "error_max_turns"}, {"error": "error_max_turns", "answer_text": ""}]),
+                         "error_max_turns")
+
+
+class Recovery(unittest.TestCase):
+    """`--recover`: a voided case is answered once more, and what that makes the run."""
+
+    def setUp(self):
+        self.out = pathlib.Path(tempfile.mkdtemp())
+        self.art = self.out / "artifacts"
+        self.a = argparse.Namespace(out=self.out, max_turns=30, parallel=2,
+                                    rebuild=True, rejudge=False)
+        self.cases = [{"qid": q} for q in ("ok", "cut", "dirty", "ok2")]
+        self.attempts = {
+            "ok": {"qid": "ok", "cost_usd": 0.1},
+            "ok2": {"qid": "ok2", "cost_usd": 0.1},
+            "cut": {"qid": "cut", "error": "error_max_turns", "cost_usd": 0.5, "num_turns": 31},
+            "dirty": {"qid": "dirty", "breaches": ["host tool available to the answerer: Bash"]}}
+        for q in self.attempts:
+            (self.art / q).mkdir(parents=True)
+            (self.art / q / "answerer.jsonl").write_text("first\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.out, ignore_errors=True)
+
+    def recover(self, result=None, dead=False):
+        seen = {}
+
+        def answer(case, a, art):
+            seen[case["qid"]] = (a.max_turns, a.rebuild)
+            (art / case["qid"]).mkdir(parents=True, exist_ok=True)
+            if not dead:
+                (art / case["qid"] / "answerer.jsonl").write_text("second\n")
+            return dict((result or {}).get(case["qid"], {"qid": case["qid"], "cost_usd": 0.2}))
+        with mock.patch.object(ma, "run_answerer", side_effect=answer), \
+                contextlib.redirect_stdout(io.StringIO()):
+            done = ma.recover_voided(self.cases, self.attempts, self.a, self.art)
+        return done, seen
+
+    def test_why_an_attempt_is_voided(self):
+        self.assertEqual([ma.voided_reason(self.attempts[q]) for q in ("ok", "cut", "dirty")],
+                         [None, "truncated", "contaminated"])
+
+    def test_an_answer_whose_search_was_served_unpicked_is_answered_once_more_and_is_not_void(self):
+        # The paid proof run: 3 of 88 answers of a run had their fields served unpicked, and nothing answered
+        # them again. The pass that answers a void answer once more takes them too: one answer each, in the
+        # run, before anything is compared. They are not void: an answer served unpicked a second time is
+        # judged, marked by Score, and its question is set aside by Compare.
+        call = lambda picked: {"tool": "get_context", "picked": picked}  # noqa: E731
+        self.attempts["dirty"] = {"qid": "dirty", "cost_usd": 0.1}  # two of four to answer again, not most of them
+        self.attempts["ok2"] = {"qid": "ok2", "cost_usd": 0.1, "calls": [call("model"), call("degraded")]}
+        self.assertEqual((ma.voided_reason(self.attempts["ok2"]), ma.recovery_reason(self.attempts["ok2"])),
+                         (None, "unpicked"))
+        self.assertEqual(ma.recovery_reason(self.attempts["cut"]), "truncated")
+        self.assertIsNone(ma.recovery_reason(self.attempts["ok"]))
+        done, seen = self.recover(result={"ok2": {"qid": "ok2", "cost_usd": 0.2, "calls": [call("model")]}})
+        self.assertIn("ok2", done)
+        self.assertEqual(seen["ok2"], (30, False))  # the same settings: only the truncated one gets more turns
+        self.assertEqual(json.loads((self.out / "voided" / "ok2" / "recovered.json").read_text())["reason"], "unpicked")
+        self.assertEqual(self.attempts["ok2"]["recovered_from"]["reason"], "unpicked")
+        # Once per question, ever: unpicked again, it stays as it is, judged.
+        self.attempts["ok2"]["calls"] = [call("degraded")]
+        again, _ = self.recover()
+        self.assertNotIn("ok2", again)
+
+    def test_a_dead_server_is_failed_never_contaminated(self):
+        # The server died before the answer: an error and a breach that says
+        # so. The error is read first, so it is the environment's.
+        dead = {"qid": "d", "error": ma.SERVER_DEAD,
+                "breaches": ["server unreachable before the attempt"]}
+        self.assertEqual(ma.voided_reason(dead), "failed")
+        # No error, and the only breach is the MCP server not connecting.
+        self.assertEqual(ma.voided_reason({"qid": "m", "breaches": ["mcp server 'publisher' failed"]}),
+                         "failed")
+        # With a breach that is a way to the golden as well, it is contaminated.
+        self.assertEqual(ma.voided_reason({"qid": "x", "breaches": [
+            "mcp server 'publisher' failed", "Read touched /set/cases.jsonl"]}), "contaminated")
+        v = {"verdict": None, "reason": "environment_failure: server_dead"}
+        sa.settle_verdict(v, {"qid": "d", "golden": {}}, dead)
+        self.assertEqual(v["reason"], "environment_failure: server_dead")
+
+    def test_a_failed_run_is_voided_and_answered_again_at_the_same_cap(self):
+        # The answerer errored (the CLI exited with an error, or the server
+        # was dead): run_judge gives it no verdict, so it is answered again.
+        # A finished attempt, judged wrong, is never voided.
+        self.attempts["ok2"] = {"qid": "ok2", "error": "error_during_execution", "cost_usd": 0.1}
+        self.assertEqual(ma.voided_reason(self.attempts["ok2"]), "failed")
+        self.assertIsNone(ma.voided_reason({"qid": "x", "submitted": True, "verdict": "no_match"}))
+        for q in ("ok3", "ok4"):  # three voided of six: at most half
+            self.cases.append({"qid": q})
+            self.attempts[q] = {"qid": q}
+            (self.art / q).mkdir(parents=True)
+        done, seen = self.recover()
+        self.assertEqual(done, ["cut", "dirty", "ok2"])
+        self.assertEqual(seen["ok2"], (30, False))
+        self.assertEqual(ma.recovery_marker(self.out, "ok2")["reason"], "failed")
+
+    def test_only_voided_cases_are_answered_again_fresh_and_a_truncated_one_at_double_the_cap(self):
+        done, seen = self.recover()
+        self.assertEqual(done, ["cut", "dirty"])
+        # rebuild is off for the second attempt: on, it would re-read the
+        # cut-off transcript and answer nothing.
+        self.assertEqual(seen, {"cut": (60, False), "dirty": (30, False)})
+
+    def test_the_first_attempt_is_kept_outside_artifacts_with_why_and_its_cost(self):
+        self.recover()
+        self.assertEqual((self.out / "voided" / "cut" / "answerer.jsonl").read_text(), "first\n")
+        marker = ma.recovery_marker(self.out, "cut")
+        self.assertEqual((marker["reason"], marker["cost_usd"], marker["max_turns"]),
+                         ("truncated", 0.5, 60))
+        self.assertEqual(self.attempts["cut"]["recovered_from"], marker)
+        self.assertNotIn("voided", [d.name for d in self.art.iterdir()])
+
+    def test_a_case_is_answered_twice_at_most(self):
+        again = {"cut": {"qid": "cut", "error": "error_max_turns"}}
+        self.recover(again)
+        done, seen = self.recover(again)
+        self.assertEqual((done, seen), ([], {}))
+
+    def test_an_attempt_no_answerer_started_for_is_not_a_second_attempt(self):
+        # The server was down. The first attempt goes back where it was, so a
+        # rebuild still finds the case and it can be recovered once it is up.
+        done, _ = self.recover(dead=True)
+        self.assertEqual(done, [])
+        self.assertEqual((self.art / "cut" / "answerer.jsonl").read_text(), "first\n")
+        self.assertFalse((self.out / "voided").exists())
+        self.assertNotIn("recovered_from", self.attempts["cut"])
+        done, _ = self.recover()
+        self.assertEqual(done, ["cut", "dirty"])
+
+    def test_more_than_half_voided_is_the_harness_and_nothing_is_answered_again(self):
+        self.attempts["ok"]["breaches"] = ["PublishPlugin"]
+        done, seen = self.recover()
+        self.assertEqual((done, seen), ([], {}))
+        self.assertFalse((self.out / "voided").exists())
+
+    def test_the_attempt_event_says_it_was_recovered(self):
+        att = {"submitted": True, "final_query": None, "n_get_context": 0, "n_execute": 0,
+               "n_execute_errors": 0, "host_tool_uses": 0, "transcriptPath": None,
+               "answer_text": "x", "recovered_from": {"reason": "truncated"}}
+        e = rb.attempt_event({"qid": "cut", "question": "q"}, att, "baseline", {})
+        self.assertEqual(e["recovered_from"], {"reason": "truncated"})
+        del att["recovered_from"]
+        self.assertNotIn("recovered_from",
+                         rb.attempt_event({"qid": "cut", "question": "q"}, att, "baseline", {}))
+
+    def test_the_cost_cap_stops_a_run_only_while_cases_remain(self):
+        f = ma.over_cost_cap
+        self.assertFalse(f(100.0, None, 1, 10))     # no cap
+        self.assertFalse(f(4.99, 5.0, 1, 10))
+        self.assertTrue(f(5.0, 5.0, 1, 10))
+        self.assertFalse(f(9.0, 5.0, 10, 10))       # the last case is in: nothing to stop
+
+    def test_answerers_still_running_when_the_cap_trips_are_kept_and_counted(self):
+        # Two workers. "fast" trips the cap while "slow" runs. The answerers
+        # still running are held until the abort has cancelled the queue, so
+        # none of them can start another case after it. Whether "fast"'s
+        # freed worker took "mid" before the abort is a race between threads
+        # (50 of 50 tries: 3.12 never took it, 3.14 always did); both are right,
+        # and a started "mid" is kept and paid for like "slow".
+        import threading
+        cancelled = threading.Event()
+
+        class Pool(rb.futures.ThreadPoolExecutor):
+            def shutdown(self, *args, **kw):
+                if kw.get("cancel_futures"):
+                    super().shutdown(wait=False, cancel_futures=True)
+                    cancelled.set()
+                return super().shutdown(*args, **kw)
+
+        def answer(case, a, art):
+            if case["qid"] in ("slow", "mid"):
+                cancelled.wait(5)
+                return {"qid": case["qid"], "submitted": True, "cost_usd": 0.25}
+            return {"qid": case["qid"], "submitted": True, "cost_usd": 1.0}
+        a = argparse.Namespace(parallel=2, max_cost_usd=0.5)
+        cases = [{"qid": q} for q in ("slow", "fast", "mid", "never")]
+        with mock.patch.object(ma, "run_answerer", side_effect=answer), \
+                mock.patch.object(rb.futures, "ThreadPoolExecutor", Pool), \
+                contextlib.redirect_stdout(io.StringIO()):
+            attempts, aborted, why = ma.answer_all(cases, a, pathlib.Path("x"))
+        self.assertTrue(cancelled.is_set())
+        self.assertEqual((aborted, why), (True, "max_cost"))
+        self.assertIn(sorted(attempts), (["fast", "slow"], ["fast", "mid", "slow"]))
+        self.assertEqual(sum(t["cost_usd"] for t in attempts.values()),
+                         1.0 + 0.25 * (len(attempts) - 1))
+
+    def test_what_may_be_left_out(self):
+        f = rb.may_leave_out
+        self.assertTrue(f(["a"], ["a", "b"], 4))
+        self.assertFalse(f(["a"], [], 4))                     # no second attempt yet
+        self.assertFalse(f(["a", "b"], ["a"], 4))             # one of them has had none
+        self.assertFalse(f(["a", "b", "c"], ["a", "b", "c"], 4))   # more than half
+        self.assertTrue(f(["a", "b"], ["a", "b"], 4))         # exactly half
+        self.assertFalse(f([], [], 4))
+
+    def test_the_status_a_run_records(self):
+        f = rb.run_status
+        self.assertEqual(f(False, None, [], False), "complete")
+        self.assertEqual(f(False, None, ["a"], False), "incomplete")
+        self.assertEqual(f(False, None, ["a"], True), "complete")
+        self.assertEqual(f(False, "1.0.1", ["a"], True), "incomplete")   # latest moved
+        self.assertEqual(f(True, None, ["a"], True), "aborted")
+        # Judge errors count with the voided cases.
+        self.assertEqual(f(False, None, [], False, ["a", "b"], 2), "incomplete")
+        self.assertEqual(f(False, None, [], False, ["a"], 2), "complete")     # exactly half
+        self.assertEqual(f(False, None, ["c"], True, ["a", "b"], 4), "incomplete")
+
+
+class PreviousOutcomes(unittest.TestCase):
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_with(self, name, started, scores):
+        d = self.tmp / name
+        d.mkdir()
+        (d / "run.json").write_text(json.dumps({"started": started}))
+        (d / "events.jsonl").write_text("".join(
+            json.dumps({"kind": "score", "qid": q, "verdict": v, "golden_revision": r}) + "\n"
+            for q, v, r in scores))
+        return d
+
+    def test_the_latest_other_run_and_only_the_same_key(self):
+        self.run_with("old", "2026-12-01", [("a", "no_match", 1)])
+        self.run_with("new", "2026-12-02", [("a", "match", 1), ("b", "no_match", 1),
+                                            ("c", "needs_human", 1)])
+        me = self.tmp / "me"
+        me.mkdir()
+        (me / "run.json").write_text(json.dumps({"started": "2026-12-03"}))
+        a = argparse.Namespace(out=me, previous_run=None)
+        got = rb.previous_outcomes(a, [{"qid": "a", "goldenRevision": 1},
+                                       {"qid": "b", "goldenRevision": 2},
+                                       {"qid": "c", "goldenRevision": 1}])
+        # b's key moved. c's verdict was neither, which is an outcome too: a
+        # first vote that passes or fails it is a changed verdict.
+        self.assertEqual(got, {"a": "pass", "c": "neither"})
 
 
 if __name__ == "__main__":

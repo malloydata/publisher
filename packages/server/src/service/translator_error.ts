@@ -4,12 +4,12 @@
 import { type LogMessage, MalloyError } from "@malloydata/malloy";
 
 const TRANSLATOR_FRAME = /[\\/]@malloydata[\\/]malloy[\\/]dist[\\/]lang[\\/]/;
-const RANGE_COMPARISON_MESSAGE = "mysterious error in range computation";
 
 /**
  * Malloy's translator throws a plain Error, with no problem list, on some
- * inputs it did not expect (`order_date ~ @2025` reaches "mysterious error in
- * range computation"). This turns such an Error into one compile problem, as
+ * inputs it did not expect (through Malloy 0.0.438, `order_date ~ @2025`
+ * reached "mysterious error in range computation"; 0.0.439 reads it as a range
+ * test). This turns such an Error into one compile problem, as
  * Malloy's own runtime does, so the caller gets a compile error rather than a
  * 500 or a retryable 503.
  *
@@ -29,17 +29,10 @@ export function translatorInvariantProblem(
       .split("\n")
       .find((line) => line.trimStart().startsWith("at "));
    if (!topFrame || !TRANSLATOR_FRAME.test(topFrame)) return undefined;
-   const hint =
-      error.message === RANGE_COMPARISON_MESSAGE
-         ? " This comes from comparing a date or timestamp to a date literal such as " +
-           "@2025 with `~`, which Malloy cannot compile. Use `=` to match the whole " +
-           "year, month or day (`order_date = @2025`), or an explicit range " +
-           "(`order_date ? @2025-01-01 to @2026-01-01`)."
-         : "";
    return {
       code: "translator-error",
       severity: "error",
-      message: `Malloy could not compile this query: ${error.message}.` + hint,
+      message: `Malloy could not compile this query: ${error.message}.`,
    } as LogMessage;
 }
 

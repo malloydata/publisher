@@ -1,0 +1,116 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/cesame/ce.malloy": []
+        },
+        "order": [
+          "daily@<hammer>/cesame/ce.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "daily@<hammer>/cesame/ce.malloy": "materialize"
+    },
+    "materializePlans": {
+      "daily@<hammer>/cesame/ce.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "ce_daily"
+        },
+        "sourceID": "daily@<hammer>/cesame/ce.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "daily@<hammer>/cesame/ce.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "daily@<hammer>/cesame/ce.malloy": "ce.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/cesame/ce.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "daily@<hammer>/cesame/ce.malloy": {
+        "annotationFields": {
+          "name": "ce_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "ce.malloy",
+        "name": "daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.ce_orders_e1"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "20c39c49f643704e8f6fbeb6fbc33f8337a34fb57c85ba7cf6033b3acb1b12ae",
+        "sourceID": "daily@<hammer>/cesame/ce.malloy",
+        "sql": "sha256:ee1b9161fcec24ec"
+      }
+    }
+  }
+}

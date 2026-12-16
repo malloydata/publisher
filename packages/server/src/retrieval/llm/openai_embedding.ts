@@ -32,6 +32,7 @@ export class EmbeddingProvider extends BatchEmbeddingModel {
             model: config.model,
             dimensions: config.dimensions,
             fetchFn,
+            ...(config.headers ? { headers: config.headers } : {}),
          }),
       );
    }

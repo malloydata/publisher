@@ -3,11 +3,10 @@
 
 import {
    MalloyTranslator,
-   payloadOf,
-   routeOf,
    type LogMessage,
    type ModelDef,
 } from "@malloydata/malloy";
+import { payloadOfNote, routeOfNote } from "./annotation_reader";
 import { type AnnotationNote } from "./annotations";
 import { docCommentText } from "./motly";
 
@@ -74,10 +73,8 @@ const ARTIFACT_NOTE = {
 /** The note route whose payload is markdown: a floating cell at `##`, a cell's own prose at `#`. */
 export const MARKDOWN_ROUTE = "markdown";
 
-/** Malloy's own routing for one note: its route, empty for a plain tag, `undefined` when the prefix is malformed. */
-export function routeOfNote(text: string): string | undefined {
-   return routeOf({ value: text.trimStart() } as Parameters<typeof routeOf>[0]);
-}
+/** Malloy's own routing for one note (see annotation_reader.ts). */
+export { routeOfNote };
 
 /** Whether a note is on the `(markdown)` route, at either level and in either form. */
 export function isMarkdownNote(text: string): boolean {
@@ -198,7 +195,7 @@ export function artifactNoteOfText(text: string): string | undefined {
 
 export type NotebookCellKind = "markdown" | "query" | "definition";
 
-/** One cell of a served notebook, as the reader sliced it from the file. */
+/** One cell of a linear `.malloy` report, as the reader sliced it from the file. */
 export interface NotebookCellSpan {
    kind: NotebookCellKind;
    type: "markdown" | "code";
@@ -215,8 +212,6 @@ export interface NotebookCellSpan {
    /** 1-based and inclusive. */
    startLine: number;
    endLine: number;
-   /** A query cell's index into `modelDef.queryList` and `modelInfo.anonymous_queries`. */
-   queryIndex?: number;
 }
 
 /**
@@ -331,6 +326,36 @@ export function parseNotebookText(
    }
 }
 
+/**
+ * Whether a report tile's `query` is one query expression and nothing else.
+ * A tile runs as `run: <query>`, so text past the expression (an import, a
+ * second statement, a definition) would compile as part of the tile, outside
+ * what the report's model declares. Text that does not parse is left to the
+ * tile's compile, which refuses it.
+ */
+export function isOneTileQuery(query: string): boolean {
+   // malloy-text: a report tile's query, the author's Malloy, parsed as it runs
+   const { problems, parse } = translateToParse(`run: ${query}`);
+   if (problems.some((p) => p.code === "syntax-error")) return true;
+   const root = parse?.root as ParseNode | undefined;
+   if (!root || typeof root.getChild !== "function") return false;
+   const vocabulary = (parse?.tokenStream as TokenStreamShape | undefined)
+      ?.tokenSource?.vocabulary;
+   let statements = 0;
+   for (let i = 0; i < (root.childCount ?? 0); i++) {
+      const child = root.getChild(i);
+      if (isRuleNode(child)) {
+         statements++;
+         if (callAccessor(child, "runStatement") === undefined) return false;
+         continue;
+      }
+      const name =
+         child?.symbol && vocabulary?.getSymbolicName(child.symbol.type);
+      if (name !== "EOF" && name !== "SEMI") return false;
+   }
+   return statements === 1;
+}
+
 /** The parse step's tree and tokens, kept even when the text has syntax errors, so a lint can still read a broken file. */
 export function translateToParse(text: string): {
    problems: LogMessage[];
@@ -413,9 +438,7 @@ type ReaderItem =
 
 /** A `(markdown)` block's body: text on its opener line is prose too, except a lone bare word, which names it. */
 function markdownBlockBody(opener: string, bodyLines: string[]): string {
-   const rest = payloadOf({ value: opener } as Parameters<
-      typeof payloadOf
-   >[0]).trim();
+   const rest = payloadOfNote(opener).trim();
    // Only a `(markdown)` or `(text)` opener names its block; a `"` opener's text is always prose.
    const onOpener =
       routeOfNote(opener) !== '"' && TEXT_BLOCK_NAME.test(rest) ? "" : rest;
@@ -426,16 +449,13 @@ function markdownBlockBody(opener: string, bodyLines: string[]): string {
 
 /** A `(markdown)` line note's prose: what follows the route and its one separator. */
 function markdownLineBody(noteText: string): string {
-   return normalizeNewlines(
-      payloadOf({ value: noteText } as Parameters<typeof payloadOf>[0]),
-   ).replace(/\n$/, "");
+   return normalizeNewlines(payloadOfNote(noteText)).replace(/\n$/, "");
 }
 
 /**
- * A served notebook's cells, read off Malloy's parse tree and token stream.
+ * A linear report's cells, read off Malloy's parse tree and token stream.
  * Pure over its inputs. `modelDef` is the compile of the same `text`, used only
- * to check that every `run:` the reader found is one Malloy compiled, so the
- * k-th query cell is `queryList[k]`.
+ * to check that every `run:` the reader found is one Malloy compiled.
  *
  * All-or-nothing: a top-level construct the reader cannot classify, or a
  * default-channel token outside every recognized statement and note, refuses
@@ -762,7 +782,7 @@ export function readNotebookCells(
       return refuse({
          line: 1,
          message:
-            "Line 1: this notebook has no ## artifact note, so its header cannot be told from its cells. Fix: add `## artifact { layout=linear tiles=[…] }` after the ##! line.",
+            'Line 1: this notebook has no ## artifact note, so its header cannot be told from its cells. Fix: add `## artifact { layout="linear" tiles=[…] }` after the ##! line.',
       });
    }
 
@@ -773,7 +793,7 @@ export function readNotebookCells(
    if (modelDef && runCount !== modelDef.queryList.length) {
       return refuse({
          line: 1,
-         message: `Line 1: the notebook reader found ${runCount} run: statements where Malloy compiled ${modelDef.queryList.length}, so its query cells cannot be matched to their results. Fix: none in the file; report it, since the reader and the compiler disagree.`,
+         message: `Line 1: the notebook reader and the Malloy compiler disagree on the number of run: statements. The reader found ${runCount} and the compiler ${modelDef.queryList.length}. Fix: none in the file; report it.`,
       });
    }
 
@@ -781,13 +801,11 @@ export function readNotebookCells(
    const annotations: string[] = [];
    // The markdown cell a contiguous `##(markdown)` run is building, which the next adjacent line joins.
    let lineRun: NotebookCellSpan | undefined;
-   let runsSeen = 0;
    items.forEach((item, index) => {
       const belowTag = index > artifactAt;
       if (item.kind === "statement") {
          lineRun = undefined;
-         const queryIndex = item.run ? runsSeen++ : undefined;
-         // A `run:` above the tag is header, so a definition cell, but it still holds its queryList slot.
+         // A `run:` above the tag is header, so a definition cell.
          const pushed: NotebookCellSpan =
             item.run && belowTag
                ? {
@@ -804,7 +822,6 @@ export function readNotebookCells(
                     }),
                     startLine: item.startLine,
                     endLine: item.endLine,
-                    queryIndex,
                  }
                : {
                     kind: "definition",
@@ -868,9 +885,7 @@ export function parseMarkdownOpener(
    const route = routeOfNote(line);
    if (route !== MARKDOWN_ROUTE && !(sigil[1] === "##" && route === "text"))
       return undefined;
-   const rest = payloadOf({ value: line } as Parameters<
-      typeof payloadOf
-   >[0]).trim();
+   const rest = payloadOfNote(line).trim();
    return {
       level: sigil[1].length as 1 | 2,
       route,
@@ -940,7 +955,7 @@ export function readMarkdownBlocks(
 }
 
 /** The code of the finding for a linear report whose cells the reader refuses. */
-export const CELLS_UNREADABLE = "notebook-cells-unreadable";
+export const CELLS_UNREADABLE = "report-cells-unreadable";
 
 /** The reader's refusal as a compile problem at its line, wherever it is reported. */
 export function cellsUnreadableProblem(

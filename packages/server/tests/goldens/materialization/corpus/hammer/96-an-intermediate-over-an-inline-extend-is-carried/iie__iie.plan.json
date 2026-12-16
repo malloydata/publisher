@@ -1,0 +1,306 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "iie.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"iie_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"regions_kept\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "iie.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"iie_regions_t\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "regions_kept"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "iie.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"iie_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "daily@<hammer>/iie/iie.malloy": [],
+          "regions_kept@<hammer>/iie/iie.malloy": [],
+          "rollup@<hammer>/iie/iie.malloy": []
+        },
+        "order": [
+          "daily@<hammer>/iie/iie.malloy",
+          "regions_kept@<hammer>/iie/iie.malloy",
+          "rollup@<hammer>/iie/iie.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "daily@<hammer>/iie/iie.malloy": "materialize",
+      "regions_kept@<hammer>/iie/iie.malloy": "materialize",
+      "rollup@<hammer>/iie/iie.malloy": "materialize"
+    },
+    "materializePlans": {
+      "daily@<hammer>/iie/iie.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "region_id",
+            "computed": false,
+            "dimension": "region_id"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "iie_daily"
+        },
+        "persistSynonym": true,
+        "sourceID": "daily@<hammer>/iie/iie.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "region_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "regions_kept@<hammer>/iie/iie.malloy": {
+        "buildSourceName": "regions_kept__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "region_id",
+            "computed": false,
+            "dimension": "region_id"
+          }
+        ],
+        "persist": {
+          "name": "iie_regions_t"
+        },
+        "persistSynonym": true,
+        "sourceID": "regions_kept@<hammer>/iie/iie.malloy",
+        "sourceName": "regions_kept",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "region_id",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/iie/iie.malloy": {
+        "buildSourceName": "rollup__mat",
+        "columns": [
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          }
+        ],
+        "persist": {
+          "name": "iie_rollup"
+        },
+        "persistSynonym": true,
+        "sourceID": "rollup@<hammer>/iie/iie.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "daily@<hammer>/iie/iie.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "regions_kept@<hammer>/iie/iie.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "rollup@<hammer>/iie/iie.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "daily@<hammer>/iie/iie.malloy": "iie.malloy",
+      "regions_kept@<hammer>/iie/iie.malloy": "iie.malloy",
+      "rollup@<hammer>/iie/iie.malloy": "iie.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/iie/iie.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "regions_kept@<hammer>/iie/iie.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "rollup@<hammer>/iie/iie.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "daily@<hammer>/iie/iie.malloy": {
+        "annotationFields": {
+          "name": "iie_daily"
+        },
+        "columns": [
+          {
+            "name": "region_id",
+            "type": "number"
+          },
+          {
+            "name": "total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "iie.malloy",
+        "name": "daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.iie_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "ac1cb5568b19bda1d9472ea4e97ec242e757ea623b8155df506cea8602f06df2",
+        "sourceID": "daily@<hammer>/iie/iie.malloy",
+        "sql": "sha256:19c703df3eb94b5c"
+      },
+      "regions_kept@<hammer>/iie/iie.malloy": {
+        "annotationFields": {
+          "name": "iie_regions_t"
+        },
+        "columns": [
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "region_id",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "iie.malloy",
+        "name": "regions_kept",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.iie_regions"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "040a61d03225555b2a8bc5216a1b0bbd245b84185b194929736b1eeb664fd11f",
+        "sourceID": "regions_kept@<hammer>/iie/iie.malloy",
+        "sql": "sha256:9fa137a0d56ca501"
+      },
+      "rollup@<hammer>/iie/iie.malloy": {
+        "annotationFields": {
+          "name": "iie_rollup"
+        },
+        "columns": [
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "grand_total",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "iie.malloy",
+        "name": "rollup",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.iie_orders"
+          },
+          {
+            "connectionName": "orders_pg",
+            "table": "public.iie_regions"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "33a0a8a71a03697f7e667ee6b75e9c0a964f7608fb06f7717431b5f1ce167150",
+        "sourceID": "rollup@<hammer>/iie/iie.malloy",
+        "sql": "sha256:4882ed161ff98e8c"
+      }
+    }
+  }
+}

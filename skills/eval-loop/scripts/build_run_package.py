@@ -4,15 +4,16 @@
   python build_run_package.py --run <workdir>/runs/sonnet --run <workdir>/runs/opus \
       --set <set-dir>      # --out defaults to <workdir>/packages/eval-<run>
 
-Writes CSVs, a Malloy model over them, a notebook for the analytical tables and
-an in-package HTML app for the case matrix.
+Writes CSVs, a Malloy model over them, a report (`run_report.malloy`) for the
+analytical tables and an in-package HTML app for the case matrix. Query replays
+go to build_speed_package.py instead, which writes the same three parts.
 
-WHY BOTH A NOTEBOOK AND AN APP
+WHY BOTH A REPORT AND AN APP
 
 They are not redundant, and the split is not stylistic. Publisher renders a
-`.malloy` notebook natively, so the aggregate tables -- pass rate, effort, most-missed
+`.malloy` report natively, so the aggregate tables -- pass rate, effort, most-missed
 entities, the backlog -- are best expressed as Malloy and left alone: no
-JavaScript to drift out of step with the model. What a notebook cannot do is
+JavaScript to drift out of step with the model. What a report cannot do is
 open a drawer, and reading an eval is mostly drilling into one case. So the
 matrix and its drawer are an HTML app, and both read the same model, which is
 what keeps the two from disagreeing.
@@ -23,6 +24,7 @@ fixed for -- a report whose two tables disagreed about how many failures there
 were.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
 import csv
@@ -32,6 +34,7 @@ import pathlib
 import shlex
 import shutil
 import sys
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -41,8 +44,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
 import config  # noqa: E402
 import golden_rows  # noqa: E402
+import ledger  # noqa: E402
 from score_retrieval import delivery, groups, score_case  # noqa: E402
-from flip_table import counts_toward_score, outcome  # noqa: E402  (same directory)
+from boxes.score_rules import counts, outcome  # noqa: E402  (Score's rules, one home)
+from boxes import golden_rules, score_rules  # noqa: E402
 
 
 def read_jsonl(path: pathlib.Path) -> list[dict[str, Any]]:
@@ -138,7 +143,7 @@ _IDENT = re.compile(r"(?<![A-Za-z0-9_])[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?![A-Za-z0-
 # its detail and no result count. run_baseline.result_text reads the file back
 # when it is still there; when it is gone the note stays, and the summary the
 # ledger recorded (none, for an unmeasured call) is what the viewer shows.
-from run_baseline import result_text as _result_text  # noqa: E402  (same directory)
+from boxes.measure_answer import result_text as _result_text  # noqa: E402  (same directory)
 
 
 def _payload(text: str) -> Any:
@@ -250,12 +255,31 @@ def walk_transcript(path: pathlib.Path) -> tuple[list[dict[str, Any]], str]:
     return steps, "\n".join(docs)
 
 
+def try_columns(s: dict[str, Any], case: dict[str, Any], set_dir: pathlib.Path) -> dict[str, Any]:
+    """One try's outcome and, when wrong, its tag, each with the words a
+    reader sees: Score's rule (score_rules.try_outcome) over what the run
+    folder holds. The judge's tag and policy reply are on the score event; a
+    script's veto is a forbidden field. The route is not in a run folder (the
+    record keeps it), so a right answer reads plain right here, as the rule
+    says of a route nobody checked. The words are Score's lists, so the page
+    types none."""
+    from boxes import score_answer
+    golden = case.get("golden") if isinstance(case.get("golden"), dict) else {}
+    try_out, tag = score_rules.try_outcome(
+        s.get("verdict"), counts=counts(s), route="forbidden" if s.get("must_not_use_hits") else "unchecked",
+        policy_applies=score_answer.policy_for_judge(golden, set_dir)[0], policy=s.get("policy"),
+        tag=s.get("wrong_tag"))
+    words = {o["name"]: o["words"] for o in score_rules.TRY_OUTCOMES.values()}
+    return {"try_outcome": try_out, "try_outcome_words": words.get(try_out),
+            "wrong_tag": tag, "wrong_tag_words": score_rules.WRONG_TAGS.get(tag)}
+
+
 def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
           out: pathlib.Path) -> dict[str, int]:
     data = out / "data"
     data.mkdir(parents=True, exist_ok=True)
 
-    cases = read_jsonl(set_dir / "cases.jsonl")
+    cases = ledger.read_cases(set_dir)
     by_qid = {c["qid"]: c for c in cases}
 
     case_rows = []
@@ -279,7 +303,7 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
             "golden_display": golden_display(g, file_rows),
             "golden_value": json.dumps(shown)[:40000]
             if shown is not None else "",
-            "rubric": (g.get("rubric") or "")[:2000],
+            "rubric": golden_rules.rubric_text(g)[:2000],
             "must_state": g.get("mustState"),
             "n_required": len(exp.get("required") or []),
             "required_entities": sorted(exp.get("required") or []),
@@ -333,15 +357,15 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
 
         # issues.csv is keyed by `qid` and carries a `status`, but the issue
         # event has neither: the schema gives it `qids` (a LIST of affected
-        # cases, ledger-schema.md:260) and keeps status in separate
-        # `issue_status` events whose latest wins for an issue_id (:272).
-        # Copying the raw event left both columns blank, i.e. the backlog with
-        # no case linkage and no open/closed state.
+        # cases) and keeps status in separate `issue_status` events whose
+        # latest wins for an issue_id (both in ledger-schema-events.md).
+        # Both are in the run's findings.jsonl (ledger.read_findings).
+        findings = ledger.read_findings(rd)
         latest_status: dict[str, str] = {}
-        for e in events:
+        for e in findings:
             if e.get("kind") == "issue_status" and e.get("issue_id"):
                 latest_status[e["issue_id"]] = e.get("status")
-        for e in events:
+        for e in findings:
             if e.get("kind") != "issue":
                 continue
             row = {"run_id": run_id, **e,
@@ -386,8 +410,9 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
                            # the same function run_baseline.py uses before it
                            # prints one. Written as a column so the measures
                            # read the rule rather than restating it.
-                           "counts": counts_toward_score(s.get("gold_status")),
-                           **s})
+                           "counts": counts(s),
+                           **s,
+                           **try_columns(s, case, set_dir)})
 
             mine = tool_calls.get(kk, [])
             for i, t in enumerate(mine, 1):
@@ -447,7 +472,7 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
             # storefront set's twelve cases carry such a group.
             RANK = {"exact": 0, "alias": 1, "in_docs": 2, "missing": 3}
             for g in sorted(required_groups, key=lambda g: sorted(g)[0]):
-                best = min(((delivery(e, set(got), tokens), e) for e in g),
+                best = min(((delivery(e, set(got)), e) for e in g),
                            key=lambda p: RANK.get(p[0], 3))
                 status, eid = best
                 required_rows.append({
@@ -467,7 +492,7 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
                 # in the same export -- inflating the missing counts and the
                 # backlog built from them.
                 roles += [(eid, "missing") for eid in sorted(required)
-                          if delivery(eid, set(got), tokens) == "missing"]
+                          if delivery(eid, set(got)) == "missing"]
                 roles += [(eid, "noise") for eid in sorted(got.keys() - acceptable)]
             for eid, role in roles:
                 kind, src, name = split_entity(eid)
@@ -531,8 +556,9 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
         "attempt_key", "run_id", "qid", "entity_id", "status"])
     write_csv(data / "scores.csv", scores, [
         "attempt_key", "run_id", "qid", "sample", "phase", "verdict", "outcome",
+        "try_outcome", "try_outcome_words", "wrong_tag", "wrong_tag_words",
         "counts", "reason", "confidence",
-        "judge_version", "rubric_sha", "golden_revision", "gold_status",
+        "judge_version", "rubric_sha", "golden_revision", "judge_doubt",
         "contaminated", "judge_verdict", "must_not_use_hits", "artifactPath"])
     write_csv(data / "retrieval.csv", retr, [
         "attempt_key", "run_id", "qid", "sample", "phase", "coverage", "verdict", "failed",
@@ -552,11 +578,11 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
         "n_cases", "proposed_edit", "evidence", "confidence"])
     write_csv(data / "cluster_members.csv", member_rows, ["cluster_id", "qid"])
 
-    for name in ("publisher.json", "eval_run.malloy"):
-        if (TEMPLATE / name).exists():
-            shutil.copy(TEMPLATE / name, out / name)
-    if (TEMPLATE / "notebooks").exists():
-        shutil.copytree(TEMPLATE / "notebooks", out / "notebooks", dirs_exist_ok=True)
+    for name in ("publisher.json", "eval_run.malloy", "run_report.malloy"):
+        src = TEMPLATE / f"{name}.tmpl"
+        if src.exists():
+            shutil.copy(src, out / name)
+    stamp_version(out / "publisher.json")
     if (TEMPLATE / "public").exists():
         shutil.copytree(TEMPLATE / "public", out / "public", dirs_exist_ok=True)
 
@@ -566,12 +592,34 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
             "steps": len(steps_rows)}
 
 
+def stamp_version(manifest: pathlib.Path) -> None:
+    """Give this build a version of its own, higher than any earlier build's.
+
+    Publisher publishes a package from its location as the version its
+    publisher.json declares, and refuses different content under a version it
+    already holds (409). A version per build lets a rebuilt report replace the
+    one served: the highest version becomes `latest`. The patch is the time in
+    milliseconds, and above any version already in the file, so a second stamp
+    in the same millisecond still rises. Builds from different machines rely
+    on their clocks: one whose clock runs behind publishes a lower version,
+    which does not become `latest`.
+    """
+    if not manifest.exists():
+        return
+    body = json.loads(manifest.read_text())
+    previous = str(body.get("version", "")).rsplit(".", 1)[-1]
+    floor = int(previous) + 1 if previous.isdigit() else 0
+    body["version"] = f"1.0.{max(time.time_ns() // 1_000_000, floor)}"
+    manifest.write_text(json.dumps(body, indent=4) + "\n")
+
+
 def serving_lines(cfg: config.Config, run_dirs: list[pathlib.Path],
-                  out: pathlib.Path, on_model_server: bool = False) -> list[str]:
+                  out: pathlib.Path, on_model_server: bool = False,
+                  report: str = "run_report") -> list[str]:
     """The registration command and both URLs, which are in different path spaces.
 
     Registered on the truth server when the set has one. The package holds the
-    answer key, and the truth server is the one the answerer has no route to.
+    golden, and the truth server is the one the answerer has no route to.
     With no truth server the only Publisher is the answerer's, so the command
     is printed only when asked for, and with the DELETE that must follow it.
     """
@@ -582,7 +630,7 @@ def serving_lines(cfg: config.Config, run_dirs: list[pathlib.Path],
     if not base and not on_model_server:
         return [f"# not registered: {cfg.file_hint} has no [truth] section, so the",
                 "# only Publisher is the model server, and this package holds the",
-                "# answer key. Registered there, the next run's answerer can read it.",
+                "# golden. Registered there, the next run's answerer can read it.",
                 "# Fix: add [truth] and start it with `eval.py serve truth`, then",
                 "# package again. Or pass --on-model-server for the command, and",
                 "# DELETE the package before the next run."]
@@ -590,23 +638,25 @@ def serving_lines(cfg: config.Config, run_dirs: list[pathlib.Path],
     if not base:
         base = run.get("publisher") or cfg.model_publisher()
         env = run.get("environment") or cfg.get("model", "environment") or "<env>"
-        note = ["# this is the MODEL server: the package holds the answer key,",
+        note = ["# this is the MODEL server: the package holds the golden,",
                 "# so delete it before the next run answers from this server"]
         tail = [f"curl -sS -X DELETE {base}/api/v0/environments/{env}/packages/{name}"]
     body = json.dumps({"name": name, "location": str(out.resolve())})
     return [*note,
             f"curl -sS -X POST {base}/api/v0/environments/{env}/packages \\",
             f"    -H 'content-type: application/json' -d {shlex.quote(body)}",
-            f"# case matrix: {base}/environments/{env}/packages/{name}/",
-            f"# notebook:    {base}/{env}/{name}/notebooks/eval_run",
+            f"# data app:    {base}/environments/{env}/packages/{name}/",
+            f"# report:      {base}/{env}/{name}/{report}",
             *tail]
 
 
 def register(base: str, env: str, out: pathlib.Path) -> str | None:
     """Register the built package on `base`, or return why it could not be.
 
-    A POST for a name the server already has re-copies the package, so a
-    rebuilt report replaces the one it served; no delete is needed first.
+    A POST publishes the build as the version stamp_version gave it, so a
+    rebuilt report becomes the package's `latest` and replaces the one it
+    served; no delete is needed first. (An older server with versioning off
+    re-copies the package instead, to the same effect.)
     """
     body = json.dumps({"name": out.name, "location": str(out.resolve())}).encode()
     req = urllib.request.Request(
@@ -624,7 +674,8 @@ def register(base: str, env: str, out: pathlib.Path) -> str | None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", action="append", required=True, type=pathlib.Path,
-                    help="run directory with events.jsonl; repeat for an A/B")
+                    help="run directory with events.jsonl; repeat for an A/B. eval.py package takes "
+                         "--label L instead, for <workdir>/runs/L")
     ap.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
     ap.add_argument("--out", type=pathlib.Path, default=None,
                     help="default: <workdir>/packages/eval-<run>, outside the "
@@ -642,7 +693,15 @@ def main(argv: list[str] | None = None) -> int:
                          "register the report on the truth server")
     a = ap.parse_args(argv)
     cfg = config.load(a.set_dir)
-    out = a.out or cfg.workdir() / "packages" / f"eval-{a.run[0].name}"
+    import build_speed_package as speed
+    replays = [r for r in a.run if speed.is_replay(r)]
+    if replays and len(replays) != len(a.run):
+        raise SystemExit(
+            "these runs mix query replays and answer runs: "
+            + ", ".join(r.name for r in a.run) + ". Fix: package the replays "
+            "together and the answer runs together, as two packages")
+    out = a.out or cfg.workdir() / "packages" / (
+        f"speed-{a.run[-1].name}" if replays else f"eval-{a.run[0].name}")
 
     outer = config.enclosing_package(out)
     if outer:
@@ -651,15 +710,16 @@ def main(argv: list[str] | None = None) -> int:
             f"that package into loadErrors. Fix: pass an --out outside any "
             f"package, or omit it for {cfg.workdir() / 'packages'}")
     undiagnosed = [r for r in a.run if not (r / "clusters.jsonl").exists()]
-    if undiagnosed and not a.without_diagnosis:
+    if undiagnosed and not a.without_diagnosis and not replays:
         raise SystemExit(
             "no clusters.jsonl in " + ", ".join(str(r) for r in undiagnosed)
             + ": the report's cluster views would be empty. Fix: run "
               "`eval.py diagnose` on each run first, or pass "
               "--without-diagnosis")
 
-    counts = build(a.run, a.set_dir, out)
-    lines = serving_lines(cfg, a.run, out, a.on_model_server)
+    counts = speed.build(a.run, out) if replays else build(a.run, a.set_dir, out)
+    lines = serving_lines(cfg, a.run, out, a.on_model_server,
+                          "speed_report" if replays else "run_report")
     (out / "README.md").write_text(
         "# Serving this report\n\n```bash\n" + "\n".join(lines) + "\n```\n")
     print(f"{out}")

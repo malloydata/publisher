@@ -76,19 +76,16 @@ const ENTITY_TYPE_TO_KIND: Record<string, string> = {
    [EntityTypeEnum.View]: "view",
 };
 
-function getFieldKind(field: Field, docString: string): string | null {
+function getFieldKind(field: Field): string | null {
    if (isFieldHidden(field)) {
       return null;
    }
-   const entityType = inferType(field, docString);
+   const entityType = inferType(field);
    return ENTITY_TYPE_TO_KIND[entityType] ?? null;
 }
 
-function serializeField(
-   field: Field,
-   docString: string,
-): SourceInfoField | null {
-   const kind = getFieldKind(field, docString);
+function serializeField(field: Field): SourceInfoField | null {
+   const kind = getFieldKind(field);
    if (!kind) {
       return null;
    }
@@ -109,7 +106,7 @@ function serializeField(
 
    if (field.isExploreField()) {
       const nestedExplore = field as unknown as Explore;
-      const nestedFields = serializeFields(nestedExplore, docString);
+      const nestedFields = serializeFields(nestedExplore);
       if (nestedFields.length > 0) {
          result.schema = { fields: nestedFields };
       }
@@ -119,7 +116,7 @@ function serializeField(
       try {
          const queryField = field as unknown as Explore;
          if (queryField.allFields) {
-            const nestedFields = serializeFields(queryField, docString);
+            const nestedFields = serializeFields(queryField);
             if (nestedFields.length > 0) {
                result.schema = { fields: nestedFields };
             }
@@ -132,16 +129,13 @@ function serializeField(
    return result;
 }
 
-function serializeFields(
-   explore: Explore,
-   docString: string,
-): SourceInfoField[] {
+function serializeFields(explore: Explore): SourceInfoField[] {
    const fields: SourceInfoField[] = [];
    for (const field of explore.allFields) {
       if (getAccessModifier(field) !== AccessModifierEnum.Public) {
          continue;
       }
-      const serialized = serializeField(field, docString);
+      const serialized = serializeField(field);
       if (serialized) {
          fields.push(serialized);
       }
@@ -152,12 +146,9 @@ function serializeFields(
 /**
  * Serialize a Malloy Explore into the SourceInfo JSON format.
  */
-export function serializeExploreToSourceInfo(
-   explore: Explore,
-   docString: string,
-): SourceInfo {
+export function serializeExploreToSourceInfo(explore: Explore): SourceInfo {
    const annotations = getExploreAnnotations(explore);
-   const fields = serializeFields(explore, docString);
+   const fields = serializeFields(explore);
 
    return {
       name: explore.name,

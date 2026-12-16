@@ -1,0 +1,344 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"counts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "dcr.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"dcr_counts\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "counts"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "dcr.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"dcr_daily\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "dcr.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"dcr_rollup\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "counts@<hammer>/dcr/dcr.malloy": [],
+          "daily@<hammer>/dcr/dcr.malloy": [],
+          "rollup@<hammer>/dcr/dcr.malloy": [
+            "daily@<hammer>/dcr/dcr.malloy"
+          ]
+        },
+        "order": [
+          "counts@<hammer>/dcr/dcr.malloy",
+          "daily@<hammer>/dcr/dcr.malloy",
+          "rollup@<hammer>/dcr/dcr.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "counts@<hammer>/dcr/dcr.malloy": "materialize",
+      "daily@<hammer>/dcr/dcr.malloy": "materialize",
+      "rollup@<hammer>/dcr/dcr.malloy": "materialize"
+    },
+    "materializePlans": {
+      "counts@<hammer>/dcr/dcr.malloy": {
+        "buildSourceName": "counts__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "order_count",
+            "computed": false,
+            "dimension": "order_count"
+          }
+        ],
+        "persist": {
+          "name": "dcr_counts"
+        },
+        "persistSynonym": true,
+        "sourceID": "counts@<hammer>/dcr/dcr.malloy",
+        "sourceName": "counts",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "order_count",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "daily@<hammer>/dcr/dcr.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "dcr_daily"
+        },
+        "persistSynonym": true,
+        "sourceID": "daily@<hammer>/dcr/dcr.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "rollup@<hammer>/dcr/dcr.malloy": {
+        "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 16
+              },
+              "start": {
+                "character": 8,
+                "line": 11
+              }
+            },
+            "url": "<hammer>/dcr/dcr.malloy"
+          },
+          "mode": {},
+          "path": [],
+          "sourceID": "daily@<hammer>/dcr/dcr.malloy",
+          "sourceName": "daily"
+        },
+        "columns": [
+          {
+            "column": "grand_total",
+            "computed": false,
+            "dimension": "grand_total"
+          },
+          {
+            "column": "orders",
+            "computed": false,
+            "dimension": "orders"
+          }
+        ],
+        "joinedStored": [
+          {
+            "declaration": {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 8
+                },
+                "start": {
+                  "character": 8,
+                  "line": 5
+                }
+              },
+              "url": "<hammer>/dcr/dcr.malloy"
+            },
+            "sourceID": "counts@<hammer>/dcr/dcr.malloy",
+            "sourceName": "counts"
+          }
+        ],
+        "persist": {
+          "name": "dcr_rollup"
+        },
+        "persistSynonym": true,
+        "sourceID": "rollup@<hammer>/dcr/dcr.malloy",
+        "sourceName": "rollup",
+        "storedColumns": [
+          {
+            "name": "grand_total",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "orders",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "counts@<hammer>/dcr/dcr.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "daily@<hammer>/dcr/dcr.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "rollup@<hammer>/dcr/dcr.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "counts@<hammer>/dcr/dcr.malloy": "dcr.malloy",
+      "daily@<hammer>/dcr/dcr.malloy": "dcr.malloy",
+      "rollup@<hammer>/dcr/dcr.malloy": "dcr.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "counts@<hammer>/dcr/dcr.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "daily@<hammer>/dcr/dcr.malloy"
+            },
+            {
+              "dependsOn": [
+                "daily@<hammer>/dcr/dcr.malloy"
+              ],
+              "sourceID": "rollup@<hammer>/dcr/dcr.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "counts@<hammer>/dcr/dcr.malloy": {
+        "annotationFields": {
+          "name": "dcr_counts"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "order_count",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "dcr.malloy",
+        "name": "counts",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.dcr_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "9649ac4da618f5bf43b41ba01ae55ea8b1bc4b58c0b17c888f1f64ad1e93bb30",
+        "sourceID": "counts@<hammer>/dcr/dcr.malloy",
+        "sql": "sha256:583d5080a9f06233"
+      },
+      "daily@<hammer>/dcr/dcr.malloy": {
+        "annotationFields": {
+          "name": "dcr_daily"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "total_amount",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "dcr.malloy",
+        "name": "daily",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.dcr_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "4670d7babf11d94680862c23003c6f6982bdf24affcc6e0a1c8e38be88a7d40a",
+        "sourceID": "daily@<hammer>/dcr/dcr.malloy",
+        "sql": "sha256:a542db75f3078817"
+      },
+      "rollup@<hammer>/dcr/dcr.malloy": {
+        "annotationFields": {
+          "name": "dcr_rollup"
+        },
+        "columns": [
+          {
+            "name": "grand_total",
+            "type": "number"
+          },
+          {
+            "name": "orders",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "dcr.malloy",
+        "name": "rollup",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.dcr_orders"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "7198faaf8672ba01060bb77f1ae48c2820d856f5a172a1d9962efdb8094e749e",
+        "sourceID": "rollup@<hammer>/dcr/dcr.malloy",
+        "sql": "sha256:fe160456df315afe"
+      }
+    }
+  }
+}

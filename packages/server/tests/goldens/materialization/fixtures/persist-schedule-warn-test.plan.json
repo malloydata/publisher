@@ -1,0 +1,146 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "duckdb",
+        "dependsOn": {
+          "order_summary@<pkg>/persist_warn_test.malloy": []
+        },
+        "order": [
+          "order_summary@<pkg>/persist_warn_test.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "order_summary@<pkg>/persist_warn_test.malloy": "materialize"
+    },
+    "materializePlans": {
+      "order_summary@<pkg>/persist_warn_test.malloy": {
+        "buildSourceName": "order_summary__mat",
+        "columns": [
+          {
+            "column": "category",
+            "computed": false,
+            "dimension": "category"
+          },
+          {
+            "column": "total_orders",
+            "computed": false,
+            "dimension": "total_orders"
+          },
+          {
+            "column": "total_revenue",
+            "computed": false,
+            "dimension": "total_revenue"
+          }
+        ],
+        "persist": {
+          "name": "order_summary"
+        },
+        "sourceID": "order_summary@<pkg>/persist_warn_test.malloy",
+        "sourceName": "order_summary",
+        "storedColumns": [
+          {
+            "name": "category",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total_orders",
+            "type": "BIGINT"
+          },
+          {
+            "name": "total_revenue",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "order_summary@<pkg>/persist_warn_test.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "order_summary@<pkg>/persist_warn_test.malloy": "persist_warn_test.malloy"
+    }
+  },
+  "loadWarnings": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "duckdb",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "order_summary@<pkg>/persist_warn_test.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "order_summary@<pkg>/persist_warn_test.malloy": {
+        "annotationFields": {
+          "name": "order_summary"
+        },
+        "columns": [
+          {
+            "name": "category",
+            "type": "string"
+          },
+          {
+            "name": "total_orders",
+            "type": "number"
+          },
+          {
+            "name": "total_revenue",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "persist_warn_test.malloy",
+        "name": "order_summary",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "duckdb",
+            "table": "'data/orders.csv'"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "fe3ccaa32921132a9eeda4f81bedc33ab70b928054177ea9c7f95732b70eaff9",
+        "sourceID": "order_summary@<pkg>/persist_warn_test.malloy",
+        "sql": "sha256:60a8e1c6e23dcd29",
+        "upstreamSchemas": [
+          {
+            "columns": [
+              {
+                "name": "category",
+                "nativeType": "VARCHAR"
+              },
+              {
+                "name": "amount",
+                "nativeType": "BIGINT"
+              }
+            ],
+            "connectionName": "duckdb",
+            "dialect": "duckdb",
+            "table": "'data/orders.csv'"
+          }
+        ]
+      }
+    }
+  }
+}

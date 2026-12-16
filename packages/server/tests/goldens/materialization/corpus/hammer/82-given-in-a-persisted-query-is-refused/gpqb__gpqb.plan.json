@@ -1,0 +1,189 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"outside\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "gpqb.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"gpqb_outside\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "outside"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "outside@<hammer>/gpqb/gpqb.malloy": []
+        },
+        "order": [
+          "outside@<hammer>/gpqb/gpqb.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "outside@<hammer>/gpqb/gpqb.malloy": "materialize"
+    },
+    "materializePlans": {
+      "outside@<hammer>/gpqb/gpqb.malloy": {
+        "buildSourceName": "outside__mat",
+        "columns": [
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "org_id",
+            "computed": false,
+            "dimension": "org_id"
+          }
+        ],
+        "declaration": {
+          "range": {
+            "end": {
+              "character": 74,
+              "line": 6
+            },
+            "start": {
+              "character": 8,
+              "line": 6
+            }
+          },
+          "url": "<hammer>/gpqb/gpqb.malloy"
+        },
+        "givenDeclarations": [
+          {
+            "name": "ORG_ID",
+            "url": "<hammer>/gpqb/gpqb.malloy"
+          }
+        ],
+        "persist": {
+          "name": "gpqb_outside"
+        },
+        "persistSynonym": true,
+        "readTimeTerms": [
+          {
+            "at": [
+              {
+                "range": {
+                  "end": {
+                    "character": 62,
+                    "line": 6
+                  },
+                  "start": {
+                    "character": 56,
+                    "line": 6
+                  }
+                },
+                "url": "<hammer>/gpqb/gpqb.malloy"
+              },
+              {
+                "range": {
+                  "end": {
+                    "character": 72,
+                    "line": 6
+                  },
+                  "start": {
+                    "character": 65,
+                    "line": 6
+                  }
+                },
+                "url": "<hammer>/gpqb/gpqb.malloy"
+              }
+            ],
+            "code": "org_id = $ORG_ID",
+            "columns": [
+              "org_id"
+            ],
+            "givens": [
+              "ORG_ID"
+            ],
+            "kind": "given"
+          }
+        ],
+        "sourceID": "outside@<hammer>/gpqb/gpqb.malloy",
+        "sourceName": "outside",
+        "storedColumns": [
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "org_id",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "outside@<hammer>/gpqb/gpqb.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "outside@<hammer>/gpqb/gpqb.malloy": "gpqb.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "outside@<hammer>/gpqb/gpqb.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "outside@<hammer>/gpqb/gpqb.malloy": {
+        "annotationFields": {
+          "name": "gpqb_outside"
+        },
+        "columns": [
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "org_id",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "gpqb.malloy",
+        "name": "outside",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "942f2859572fa2acb5ad81db6a9b1b5b23d38353818b53407289545b4e2fe3fc",
+        "sourceID": "outside@<hammer>/gpqb/gpqb.malloy",
+        "sql": "sha256:072cc90a3a0d7ee8",
+        "strippedTerms": [
+          {
+            "code": "org_id = $ORG_ID",
+            "givens": [
+              "ORG_ID"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

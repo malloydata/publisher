@@ -10,16 +10,13 @@ SPDX-License-Identifier: MIT
 
 # A package served from its configuration is published as its version
 
-With package versioning on, a package the server loads with its environment is
-published from its location as the version its publisher.json declares, exactly
+A package the server loads with its environment is published from its location as the version its publisher.json declares, exactly
 as a publish from that location would be (the harness writes `1.0.0`). It is the
 package's latest, a request naming it is answered, and a version it does not
 have is refused rather than answered from another.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-- PUBLISHER_PACKAGE_VERSIONING: on
 
 ## Model sales/sales.malloy
 

@@ -1,0 +1,98 @@
+{
+  "extracts": [
+    {
+      "target": "credible.pv_base",
+      "targetKind": "source",
+      "queryName": "pv_base",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    },
+    {
+      "target": "credible.pv_base_by_region",
+      "targetKind": "view",
+      "queryName": "pv_base.by_region",
+      "modelPath": "m.malloy",
+      "origin": "credible (duckdb)",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "total",
+          "type": "number"
+        }
+      ],
+      "upstreams": [
+        "credible.pv_base"
+      ]
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "the view called",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "total": 885
+          },
+          {
+            "region": "north",
+            "total": 1316
+          },
+          {
+            "region": "south",
+            "total": 1257.5
+          },
+          {
+            "region": "west",
+            "total": 1112.5
+          },
+          {
+            "region": null,
+            "total": 71.5
+          }
+        ]
+      },
+      {
+        "query": "the persisted source itself",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "status": "placed",
+            "total": 1658.25
+          },
+          {
+            "status": "returned",
+            "total": 1347.5
+          },
+          {
+            "status": "shipped",
+            "total": 1636.75
+          }
+        ]
+      }
+    ]
+  ]
+}

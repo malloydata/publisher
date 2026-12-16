@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-site-max-species-2023",
+ "truthQuery": "run: t_observations extend { join_one: s is t_species extend { dimension: full_code is pick alt_full_spp_code when alt_full_spp_code is not null pick null when american_english_name ~ r'/|\\(hybrid\\)| sp\\.' else species_code } on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024'; group_by: LOC_ID; aggregate: n is count(s.full_code) } -> { aggregate: value is n.max() }",
+ "verifyQuery": "run: t_observations extend { join_one: s is t_species extend { dimension: full_code is pick alt_full_spp_code when alt_full_spp_code is not null pick null when american_english_name ~ r'/|\\(hybrid\\)| sp\\.' else species_code } on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024' and s.full_code is not null; group_by: LOC_ID, c is s.full_code } -> { group_by: LOC_ID; aggregate: value is count() } -> { select: value; order_by: value desc; limit: 1 }",
+ "truthRows": [
+  {
+   "value": 70
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 70
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-09",
+ "truthPackage": "feederwatch-truth"
+}

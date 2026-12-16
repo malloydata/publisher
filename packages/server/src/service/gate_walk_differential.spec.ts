@@ -23,6 +23,12 @@
  * source DERIVED from a composite (`qs is combo -> {...}`) has its branch
  * resolved at compile time, and there all three agree.
  *
+ * Beside them, `anyAuthorizeNoteIn` (./governance/query_governor.ts) is the
+ * whole-model sweep that lets an ungated model skip the routed-answer
+ * row-level veto. It is not a walk of `gatePlan`, so it must answer `true` for
+ * every model in which A finds a gate on any source; a sweep that missed one
+ * would serve a stored copy past a row filter.
+ *
  * All three are now thin adapters over one walk, `gatePlan`
  * (./governance/gate_plan.ts); this spec is its guardrail. Where the
  * adapters still disagree beyond the composite rule, the disagreement is
@@ -53,6 +59,7 @@ import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
 import { resolveGates, type GateStructDef } from "./entities/access_gates";
 import { collectEntryPointGates } from "./gate_classification";
 import { gateExprsForRoute } from "./gate_registry_walk";
+import { anyAuthorizeNoteIn } from "./governance/query_governor";
 
 const ROOT = "file:///gate-walk-differential/";
 const ROUTES = [AUTHORIZE_ROUTE, ACCESS_FILTER_ROUTE] as const;
@@ -66,6 +73,8 @@ interface SourceVerdict {
    A: WalkResult;
    B: WalkResult;
    C: WalkResult;
+   /** `anyAuthorizeNoteIn` over the model this source was compiled in. */
+   sweep: boolean;
 }
 
 const norm = (expr: string) => expr.replace(/\s+/g, " ").trim();
@@ -114,6 +123,7 @@ async function verdictsFor(
       model.explores.map((e) => [e.name, e.structDef as GateStructDef]),
    );
    const out = new Map<string, SourceVerdict>();
+   const sweep = anyAuthorizeNoteIn(modelDef);
    for (const explore of model.explores) {
       const struct = modelDef.contents[explore.name] as SourceDef | undefined;
       if (!struct) continue;
@@ -141,7 +151,7 @@ async function verdictsFor(
             gates.filter((g) => g.route === route).map((g) => g.expr),
          );
       });
-      out.set(explore.name, { A, B, C });
+      out.set(explore.name, { A, B, C, sweep });
    }
    return out;
 }
@@ -242,6 +252,25 @@ describe("gate walk differential", () => {
          )
          .map(([key, v]) => ({ key, ...v }));
       expect(disagreements).toEqual([]);
+   });
+
+   it("the whole-model sweep finds a gate wherever the request path's walk does", async () => {
+      const missed = [...verdicts.entries()]
+         .filter(
+            ([, { A, sweep }]) =>
+               !sweep &&
+               (!("authorize" in A) ||
+                  A.authorize.length + A.access_filter.length > 0),
+         )
+         .map(([key]) => key);
+      expect(missed).toEqual([]);
+      // Control: the sweep is not trivially true.
+      const ungated = await verdictsFor(
+         duckdb,
+         { "open.malloy": "source: open is duckdb.sql('SELECT 1 AS x')" },
+         "open.malloy",
+      );
+      expect(ungated.get("open")?.sweep).toBe(false);
    });
 
    it("composite rule: on a bare composite C reports the first gated member, A and B the composite's own gate", () => {

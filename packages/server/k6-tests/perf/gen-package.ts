@@ -331,7 +331,7 @@ export { ${exported.join(", ")} }
 function gridReport(first: string): string {
    return `${HEADER}##! experimental.givens
 ##" A generated grid report over ${first}.
-## artifact { layout=grid title="Generated overview" tiles=["${first} -> kpis", "${first} -> by_month_status", "${first} -> by_category_region", "${first} -> overview"] } dashboard { columns=12 }
+## artifact { layout="grid" title="Generated overview" tiles=["${first} -> kpis", "${first} -> by_month_status", "${first} -> by_category_region", "${first} -> overview"] } dashboard { columns=12 }
 import { ${first} } from "model_01.malloy"
 `;
 }
@@ -339,7 +339,7 @@ import { ${first} } from "model_01.malloy"
 function linearReport(first: string, second: string): string {
    return `${HEADER}##! experimental.givens
 ##" A generated linear report reading two sources top to bottom.
-## artifact { layout=linear title="Generated story" tiles=["${first} -> kpis", "${first} -> by_category_region", "${second} -> by_month_status"] }
+## artifact { layout="linear" title="Generated story" tiles=["${first} -> kpis", "${first} -> by_category_region", "${second} -> by_month_status"] }
 import { ${first}, ${second} } from "model_01.malloy"
 `;
 }
@@ -361,8 +361,10 @@ export async function generatePackage(opts: {
    name?: string;
    /** Reuse Parquet already written here instead of generating it. */
    dataFrom?: string;
+   /** A shape of its own, overriding the preset's (the preset still names it). */
+   shape?: PackageShape;
 }): Promise<GeneratedPackage> {
-   const shape = PRESETS[opts.preset];
+   const shape = opts.shape ?? PRESETS[opts.preset];
    if (!shape) {
       throw new Error(
          `unknown preset "${opts.preset}" (expected ${Object.keys(PRESETS).join(", ")})`,

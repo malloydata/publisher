@@ -95,6 +95,21 @@ export const DEFAULT_RETRY: RetryPolicy = {
    random: Math.random,
 };
 
+/**
+ * The wait before retry `n` (from 1) under `policy`: `baseDelayMs * 2^(n-1)`,
+ * capped at `maxDelayMs`, jittered over its upper half.
+ */
+export function backoffDelayMs(
+   policy: Pick<RetryPolicy, "baseDelayMs" | "maxDelayMs" | "random">,
+   n: number,
+): number {
+   const exponential = Math.min(
+      policy.maxDelayMs,
+      policy.baseDelayMs * 2 ** (n - 1),
+   );
+   return exponential / 2 + (policy.random() * exponential) / 2;
+}
+
 /** True for the statuses that can clear on their own. */
 export function isRetryableStatus(status: number): boolean {
    return status === 429 || status === 408 || status >= 500;
@@ -134,12 +149,10 @@ export async function withRetry<T>(
          ) {
             throw error;
          }
-         const exponential = Math.min(
-            policy.maxDelayMs,
-            policy.baseDelayMs * 2 ** (n - 1),
+         const delay = Math.max(
+            backoffDelayMs(policy, n),
+            error.retryAfterMs ?? 0,
          );
-         const jittered = exponential / 2 + (policy.random() * exponential) / 2;
-         const delay = Math.max(jittered, error.retryAfterMs ?? 0);
          if (
             delay > policy.maxDelayMs ||
             waited + delay > policy.maxTotalDelayMs

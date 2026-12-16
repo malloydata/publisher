@@ -1,0 +1,155 @@
+{
+  "internal": {
+    "annotationFindings": [],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "all_rows@<hammer>/dt/dt.malloy": []
+        },
+        "order": [
+          "all_rows@<hammer>/dt/dt.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "all_rows@<hammer>/dt/dt.malloy": "materialize"
+    },
+    "materializePlans": {
+      "all_rows@<hammer>/dt/dt.malloy": {
+        "buildSourceName": "all_rows__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "d",
+            "computed": false,
+            "dimension": "d"
+          },
+          {
+            "column": "amt",
+            "computed": false,
+            "dimension": "amt"
+          },
+          {
+            "column": "flag",
+            "computed": false,
+            "dimension": "flag"
+          },
+          {
+            "column": "label",
+            "computed": false,
+            "dimension": "label"
+          }
+        ],
+        "persist": {
+          "name": "dt_all"
+        },
+        "sourceID": "all_rows@<hammer>/dt/dt.malloy",
+        "sourceName": "all_rows",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "d",
+            "type": "DATE"
+          },
+          {
+            "name": "amt",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "flag",
+            "type": "BOOLEAN"
+          },
+          {
+            "name": "label",
+            "type": "VARCHAR"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "all_rows@<hammer>/dt/dt.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "all_rows@<hammer>/dt/dt.malloy": "dt.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "all_rows@<hammer>/dt/dt.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "all_rows@<hammer>/dt/dt.malloy": {
+        "annotationFields": {
+          "name": "dt_all"
+        },
+        "columns": [
+          {
+            "name": "id",
+            "type": "number"
+          },
+          {
+            "name": "d",
+            "type": "date"
+          },
+          {
+            "name": "amt",
+            "type": "number"
+          },
+          {
+            "name": "flag",
+            "type": "boolean"
+          },
+          {
+            "name": "label",
+            "type": "string"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "dt.malloy",
+        "name": "all_rows",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "orders_pg",
+            "table": "public.dt_rows"
+          }
+        ],
+        "refresh": null,
+        "sourceEntityId": "06523427c8f8157db74bd97e46b3ac417e328daf1306343633c25d9160362d94",
+        "sourceID": "all_rows@<hammer>/dt/dt.malloy",
+        "sql": "sha256:01fdc003e33f01e8"
+      }
+    }
+  }
+}

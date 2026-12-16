@@ -8,7 +8,7 @@ import type { EnvironmentStore } from "../../service/environment_store";
 import {
    EnvironmentNotFoundError,
    PackageNotFoundError,
-   ServiceUnavailableError,
+   AdmissionRefusedError,
 } from "../../errors";
 import { CompileController } from "../../controller/compile.controller";
 
@@ -187,7 +187,7 @@ describe("compile_model tool", () => {
                   'given "DEPARTMENT" suggests options from "sales -> ' +
                   'products.department", but that source has no field ' +
                   '"products.department".',
-               code: "dashboard-lint",
+               code: "report-givens-suggest-dimension-missing",
                model: "dashboards/x.malloy",
             },
          ]),
@@ -203,7 +203,7 @@ describe("compile_model tool", () => {
          "Compile failed with 1 error (positions are 0-based):\n\n" +
             '- dashboards/x.malloy: given "DEPARTMENT" suggests options from ' +
             '"sales -> products.department", but that source has no field ' +
-            '"products.department". [dashboard-lint]',
+            '"products.department". [report-givens-suggest-dimension-missing]',
       );
    });
 
@@ -311,7 +311,7 @@ describe("compile_model tool", () => {
    it("reports back-pressure as retryable, not as a Malloy syntax problem", async () => {
       const handler = captureHandler({
          getEnvironment: async () => {
-            throw new ServiceUnavailableError("Memory limit reached");
+            throw new AdmissionRefusedError("Memory limit reached");
          },
       });
       const parsed = parse(await handler(args));

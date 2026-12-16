@@ -3,9 +3,7 @@
 
 /**
  * The exact 400 bodies the routes answer for a malformed parameter, before any
- * controller runs. Most are `{ code, message }`; two deprecated or older
- * routes keep a shape of their own, pinned here so a shared parser cannot
- * quietly change them.
+ * controller runs, each `{ code, message }`.
  */
 
 import { describe, expect, it, spyOn } from "bun:test";
@@ -47,16 +45,51 @@ describe("a malformed boolean query param answers { code, message }", () => {
       ["GET", `${PKG}/models/m.malloy`, "includeHiddenFilesAndSources"],
       ["GET", `${PKG}/entities`, "includeHiddenFilesAndSources"],
       ["POST", `${ENV}/packages`, "dryRun"],
-      ["DELETE", `${PKG}/materializations/m1`, "dropTables"],
       ["GET", PROJECT, "reload"],
       ["GET", LEGACY_PKG, "reload"],
-      ["DELETE", `${LEGACY_PKG}/materializations/m1`, "dropTables"],
    ])("%s %s?%s=1", async (method, path, name) => {
       const res = await request(app)
          [method.toLowerCase() as "get"](`${path}?${name}=1`)
          .send({});
       expect(res.status).toBe(400);
       expect(res.body).toEqual(invalidBoolean(name, "1", method, path));
+   });
+});
+
+describe("dropTables=true on a materialization delete answers { code, message }", () => {
+   it.each([`${PKG}/materializations/m1`, `${LEGACY_PKG}/materializations/m1`])(
+      "DELETE %s?dropTables=true",
+      async (path) => {
+         const res = await request(app).delete(`${path}?dropTables=true`);
+         expect(res.status).toBe(400);
+         expect(res.body).toEqual({
+            code: 400,
+            message:
+               "dropTables=true is no longer supported: deleting a " +
+               "materialization is record-only and never drops a table. " +
+               "Delete without dropTables, and drop any table you want gone " +
+               "yourself through its connection, after checking that no " +
+               "remaining run, of any version, names a table with that name in " +
+               "any place.",
+         });
+      },
+   );
+});
+
+describe("a malformed dropTables answers a fix that omits it", () => {
+   it.each([
+      [`${PKG}/materializations/m1`, "1"],
+      [`${LEGACY_PKG}/materializations/m1`, "yes"],
+   ])("DELETE %s?dropTables=%s", async (path, value) => {
+      const res = await request(app).delete(`${path}?dropTables=${value}`);
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({
+         code: 400,
+         message:
+            `Invalid dropTables value "${value}": a materialization delete ` +
+            `is record-only and takes no dropTables. Fix: DELETE ${path} ` +
+            `(omit dropTables, or send dropTables=false).`,
+      });
    });
 });
 
@@ -87,57 +120,66 @@ it("givens that are not one JSON object answer { code, message }", async () => {
    });
 });
 
-it("an agent's bad skills value answers { message } without a code", async () => {
-   const res = await request(app).get(`${PKG}/agents/a?skills=some`);
+it("a workflow's bad skills value answers { code, message }", async () => {
+   const res = await request(app).get(`${PKG}/workflows/a?skills=some`);
    expect(res.status).toBe(400);
    expect(res.body).toEqual({
+      code: 400,
       message: `'skills' must be 'full' or 'summary', got "some".`,
    });
 });
 
-describe("a notebook cell refusal answers { error }", () => {
-   const cell = (pkg: string, index: string, query = "") =>
-      `${pkg}/notebooks/n.malloynb/cells/${index}${query}`;
-
-   it.each([PKG, LEGACY_PKG])(
-      "%s: a cell index that is not a number",
-      async (pkg) => {
-         const res = await request(app).get(cell(pkg, "abc"));
-         expect(res.status).toBe(400);
-         expect(res.body).toEqual({ error: "Invalid cell index" });
-      },
-   );
-
-   it.each([PKG, LEGACY_PKG])(
-      "%s: filter_params that are not JSON",
-      async (pkg) => {
-         const res = await request(app).get(
-            cell(pkg, "0", "?filter_params=%7B"),
-         );
-         expect(res.status).toBe(400);
-         expect(res.body).toEqual({
-            error: "Invalid filter_params: must be valid JSON",
-         });
-      },
-   );
-
-   it("givens that are not JSON", async () => {
-      const res = await request(app).get(cell(PKG, "0", "?givens=%7B"));
-      expect(res.status).toBe(400);
-      expect(res.body).toEqual({ error: "Invalid givens: must be valid JSON" });
+it("a skill set's bad skills value answers { code, message }", async () => {
+   const res = await request(app).get(`${PKG}/skill-sets/s?skills=some`);
+   expect(res.status).toBe(400);
+   expect(res.body).toEqual({
+      code: 400,
+      message: `'skills' must be 'full' or 'summary', got "some".`,
    });
+});
 
-   it.each([PKG, LEGACY_PKG])(
-      "%s: a bad bypass_filters keeps { code, message }",
-      async (pkg) => {
-         const path = cell(pkg, "0");
-         const res = await request(app).get(`${path}?bypass_filters=maybe`);
-         expect(res.status).toBe(400);
-         expect(res.body).toEqual(
-            invalidBoolean("bypass_filters", "maybe", "GET", path),
-         );
-      },
+it("a repeated skills value is refused with the repeated values named", async () => {
+   const res = await request(app).get(
+      `${PKG}/workflows/a?skills=full&skills=summary`,
    );
+   expect(res.status).toBe(400);
+   expect(res.body).toEqual({
+      code: 400,
+      message: `'skills' must be 'full' or 'summary', got ["full","summary"].`,
+   });
+});
+
+it("a workflow's skills are read through its sets, so the per-workflow skill routes are gone", async () => {
+   for (const path of [
+      `${PKG}/workflows/a/skills/s/SKILL.md`,
+      `${PKG}/workflows/a/skills/s/SKILL.md?skillSet=x`,
+   ]) {
+      const res = await request(app).get(path);
+      expect(res.status).toBe(404);
+   }
+});
+
+it("a malformed skills value on a set or a workflow is logged as a refusal", async () => {
+   const warn = spyOn(logger, "warn");
+   try {
+      await request(app).get(
+         `${API_PREFIX}/environments/workflow-marker/packages/pkg/skill-sets/a?skills=some`,
+      );
+      await request(app).get(
+         `${API_PREFIX}/environments/workflow-marker/packages/pkg/workflows/a?skills=some`,
+      );
+      expect(
+         linesMentioning(warn, "workflow-marker").map(([message, fields]) => [
+            message,
+            (fields as { status: number }).status,
+         ]),
+      ).toEqual([
+         ["Request refused", 400],
+         ["Request refused", 400],
+      ]);
+   } finally {
+      warn.mockRestore();
+   }
 });
 
 it("a malformed param is logged once as a refusal", async () => {

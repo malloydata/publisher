@@ -9,8 +9,12 @@
  * installed, listed or swapped in for the package already served.
  */
 
-import { MAX_CONCURRENT_DRY_RUNS } from "../../../src/constants";
+import {
+   MAX_CONCURRENT_DRY_RUNS,
+   PUBLISHER_DATA_DIR,
+} from "../../../src/constants";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { createHash, randomUUID } from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -19,7 +23,6 @@ import { logger } from "../../../src/logger";
 import { Package } from "../../../src/service/package";
 import { startRestE2E } from "../../harness/rest_e2e";
 import { bootMainServer } from "../../harness/main_server";
-import { installVariables } from "../../../src/test_helpers/settings_env";
 import { parseEnvironmentName } from "../../../src/service/identity";
 
 const ENV_NAME = "package-dry-run-env";
@@ -30,11 +33,15 @@ describe("a dry-run publish", () => {
    let api: string;
    let tempDir: string;
 
-   const writePackage = (name: string, files: Record<string, string>) => {
+   const writePackage = (
+      name: string,
+      files: Record<string, string>,
+      version = "1.0.0",
+   ) => {
       const dir = fs.mkdtempSync(path.join(tempDir, `${name}-`));
       fs.writeFileSync(
          path.join(dir, "publisher.json"),
-         JSON.stringify({ name }),
+         JSON.stringify({ name, version }),
       );
       for (const [file, text] of Object.entries(files)) {
          fs.writeFileSync(path.join(dir, file), text);
@@ -108,6 +115,279 @@ describe("a dry-run publish", () => {
       ).toBe(404);
    }, 60_000);
 
+   // ms2data/service#7090: what a publish would build and serve, before it.
+   it("previews what the package would build and serve, and the status of a published one agrees", async () => {
+      const files = {
+         "orders.malloy": `##! experimental.persistence
+#(materialize) name="orders_t"
+source: orders is ${ROWS} -> { select: * }
+
+#(materialize) name="staging_t"
+source: staging is ${ROWS} -> { group_by: channel }
+
+source: orders_public is orders extend { measure: n is count() }
+`,
+         "index.malloy": `import "orders.malloy"\nexport { orders, orders_public }\n`,
+      };
+      const { status, json } = await post(
+         "preview",
+         writePackage("preview", files),
+         true,
+      );
+      expect(status).toBe(200);
+      const verdicts = json.serveVerdicts as {
+         sourceName: string;
+         verdict: string;
+         reason?: string;
+      }[];
+      const staging = verdicts.find((v) => v.sourceName === "staging");
+      expect(staging).toMatchObject({ verdict: "live", reason: "unreachable" });
+      expect(verdicts.find((v) => v.sourceName === "orders")?.verdict).toBe(
+         "awaiting_build",
+      );
+      const plan = json.buildPlan as {
+         sources: Record<string, unknown>;
+         omittedSources?: unknown[];
+         omittedFiles?: unknown[];
+      };
+      expect(Object.keys(plan.sources).length).toBe(verdicts.length);
+      // Every source planned: a complete plan says so.
+      expect(plan.omittedSources).toEqual([]);
+      expect(plan.omittedFiles).toEqual([]);
+      expect(await listed()).not.toContain("preview");
+
+      // Published, its serving state carries the same verdicts.
+      expect(
+         (await post("preview", writePackage("preview", files), false)).status,
+      ).toBe(200);
+      const served = (
+         await get(`/environments/${ENV_NAME}/packages/preview/status`)
+      ).json;
+      expect(
+         (
+            served.serveVerdicts as { sourceName: string; reason?: string }[]
+         ).map((v) => [v.sourceName, v.reason]),
+      ).toEqual(verdicts.map((v) => [v.sourceName, v.reason]));
+      // And each item its summary names reads as the dry run's line for it.
+      type Line = { sourceID: string; state: string; serves: string };
+      const line = (item: Line) => [item.sourceID, item.state, item.serves];
+      const dryItems = (json.materializationSummary as { items: Line[] }).items;
+      const servedItems = (served.materializationSummary as { items: Line[] })
+         .items;
+      expect(servedItems.length).toBeGreaterThan(0);
+      for (const item of servedItems) {
+         expect(
+            line(dryItems.find((d) => d.sourceID === item.sourceID)!),
+         ).toEqual(line(item));
+      }
+   }, 60_000);
+
+   /**
+    * Every file a dry run could write, with its content hash, and every row
+    * of every table publisher.db holds: what a write by the dry run would
+    * change. A dry run stages, loads and discards the tree inside its
+    * environment's folder under `publisher_data/`, and reads the location it
+    * is given, so those two trees are walked rather than the whole server
+    * root: in tests the server root is `packages/server` itself, where other
+    * suites, in this process and in others running at the same time, add and
+    * remove files of their own.
+    */
+   const snapshot = async () => {
+      const { environmentStore } = await bootMainServer();
+      const storage = path.join(
+         environmentStore.serverRootPath,
+         PUBLISHER_DATA_DIR,
+         ENV_NAME,
+      );
+      const files: Record<string, string> = {};
+      const walk = (root: string, label: string, dir = root) => {
+         // A folder the server retires in the background can vanish
+         // mid-walk; its absence is read by the next snapshot.
+         let entries: fs.Dirent[];
+         try {
+            entries = fs.readdirSync(dir, { withFileTypes: true });
+         } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+            throw err;
+         }
+         for (const entry of entries) {
+            const full = path.join(dir, entry.name);
+            const rel = path.join(label, path.relative(root, full));
+            if (entry.isDirectory()) walk(root, label, full);
+            else {
+               try {
+                  if (entry.isSymbolicLink())
+                     files[rel] = fs.readlinkSync(full);
+                  else if (entry.isFile()) {
+                     files[rel] = createHash("sha256")
+                        .update(fs.readFileSync(full))
+                        .digest("hex");
+                  }
+               } catch (err) {
+                  if ((err as NodeJS.ErrnoException).code !== "ENOENT")
+                     throw err;
+               }
+            }
+         }
+      };
+      walk(storage, "storage");
+      walk(tempDir, "locations");
+      const db = environmentStore.storageManager.getDuckDbConnection();
+      const tables = await db.all<{ name: string }>(
+         "SELECT schema_name || '.' || table_name AS name FROM duckdb_tables() ORDER BY 1",
+      );
+      const rows: Record<string, string> = {};
+      for (const { name } of tables) {
+         const all = await db.all(`SELECT * FROM ${name}`);
+         rows[name] = JSON.stringify(all, (_k, v) =>
+            typeof v === "bigint" ? v.toString() : v,
+         );
+      }
+      return { files, rows };
+   };
+   /**
+    * Every path under the whole server root, file, folder or link, whose
+    * relative path names `name`: the "nowhere else" check the scoped
+    * snapshot cannot make. Other suites add and remove files there too, so
+    * the caller compares only paths that name its own package.
+    */
+   const entriesNaming = async (name: string) => {
+      const { environmentStore } = await bootMainServer();
+      const root = environmentStore.serverRootPath;
+      const found = new Set<string>();
+      const walk = (dir: string) => {
+         let entries: fs.Dirent[];
+         try {
+            entries = fs.readdirSync(dir, { withFileTypes: true });
+         } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+            throw err;
+         }
+         for (const entry of entries) {
+            const full = path.join(dir, entry.name);
+            const rel = path.relative(root, full);
+            if (rel.includes(name)) found.add(rel);
+            if (entry.isDirectory()) walk(full);
+         }
+      };
+      walk(root);
+      return found;
+   };
+   /**
+    * A snapshot once nothing else is writing: an earlier publish indexes its
+    * catalog in the background, so wait for two equal reads in a row.
+    */
+   const settledSnapshot = async () => {
+      let last = await snapshot();
+      for (let i = 0; i < 50; i++) {
+         await Bun.sleep(200);
+         const next = await snapshot();
+         if (JSON.stringify(next) === JSON.stringify(last)) return next;
+         last = next;
+      }
+      throw new Error("the environment's storage never stopped changing");
+   };
+
+   it("summarizes each materialized item as the publish would leave it, writing nothing", async () => {
+      const MZ_ROWS = `duckdb.sql("""SELECT * FROM (VALUES (1, 'A', 10), (2, 'B', 20), (3, 'A', 5)) AS t(id, category, amount)""")`;
+      // Unique, so the walk of the whole server root matches no path another
+      // suite owns (several write a summary.malloy under publisher_data).
+      const name = `dry-run-summary-${randomUUID().slice(0, 8)}`;
+      const location = writePackage(name, {
+         "model.malloy": `##! experimental { persistence composite_sources }
+source: raw is ${MZ_ROWS}
+
+#(materialize)
+source: whole is raw extend { dimension: small is amount < 6 }
+
+#@ persist refresh="incremental" watermark="id"
+source: inc is raw -> { group_by: id, category; calculate: prev is lag(id) }
+
+source: totals is raw extend {
+  #(rollup) grain=["category"]
+  measure: total is amount.sum()
+}
+`,
+      });
+      const before = await settledSnapshot();
+      const namedBefore = await entriesNaming(name);
+      const { status, json } = await post(name, location, true);
+      // Time for any write the dry run left in the background to land.
+      await Bun.sleep(1_000);
+      const after = await snapshot();
+      const namedAfter = await entriesNaming(name);
+      expect(status).toBe(200);
+      // Nothing written: no file in the environment's storage or the
+      // location, no publisher.db row, and nothing naming the package
+      // anywhere else under the server root.
+      expect(after).toEqual(before);
+      expect([...namedAfter].filter((p) => !namedBefore.has(p))).toEqual([]);
+      expect(await listed()).not.toContain(name);
+
+      type Item = {
+         name: string;
+         kind: string;
+         state: string;
+         serves: string;
+         reason?: string;
+         sourceEntityId?: string;
+         facts?: unknown[];
+      };
+      const summary = json.materializationSummary as {
+         mode: string;
+         counts: Record<string, number>;
+         items: Item[];
+      };
+      expect(summary).toBeDefined();
+      const byName = Object.fromEntries(
+         summary.items.map((item) => [item.name, item]),
+      );
+      const wholeId = byName.whole.sourceEntityId;
+      const rollupId = summary.items.find(
+         (item) => item.kind === "rollup",
+      )?.sourceEntityId;
+      expect(byName.whole).toMatchObject({
+         kind: "materialize",
+         state: "awaiting_build",
+         serves: "after_build",
+      });
+      expect(byName.inc).toMatchObject({
+         kind: "materialize", // `#@ persist` on a source is `#(materialize)`'s synonym.
+         state: "refused",
+         serves: "not_judged",
+      });
+      expect(byName.inc.reason).toBeDefined();
+      const rollup = summary.items.find((item) => item.kind === "rollup");
+      expect(rollup).toMatchObject({ state: "awaiting_build" });
+      // A dry run builds and binds nothing: no item claims a table.
+      for (const item of summary.items) {
+         expect(item.state).not.toBe("bound");
+         expect(item.serves).not.toBe("serves");
+         expect(item.facts).toBeUndefined();
+      }
+      expect(summary.counts.bound).toBe(0);
+      expect(summary.counts.refused).toBe(1);
+      // The planned items' content addresses are the plan's.
+      const planned = Object.values(
+         (
+            json.buildPlan as {
+               sources: Record<string, { sourceEntityId: string }>;
+            }
+         ).sources,
+      ).map((source) => source.sourceEntityId);
+      expect(planned).toContain(wholeId!);
+      expect(planned).toContain(rollupId!);
+   }, 60_000);
+
+   it("carries no summary for a package that materializes nothing", async () => {
+      const location = writePackage("nosummary", {
+         "orders.malloy": `source: orders is ${ROWS}\n`,
+      });
+      const { status, json } = await post("nosummary", location, true);
+      expect(status).toBe(200);
+      expect(json.materializationSummary).toBeUndefined();
+   }, 60_000);
+
    it("answers a tree that does not compile with the refusal a publish would give", async () => {
       const location = writePackage("broken", {
          "orders.malloy": `source: orders is ${ROWS} extend { dimension: x is nope }\n`,
@@ -135,10 +415,14 @@ describe("a dry-run publish", () => {
          await get(`/environments/${ENV_NAME}/packages/live/models`)
       ).json;
 
-      const next = writePackage("live", {
-         "orders.malloy": `source: orders is ${ROWS}\n`,
-         "extra.malloy": `source: extra is ${ROWS}\n`,
-      });
+      const next = writePackage(
+         "live",
+         {
+            "orders.malloy": `source: orders is ${ROWS}\n`,
+            "extra.malloy": `source: extra is ${ROWS}\n`,
+         },
+         "1.1.0",
+      );
       expect((await post("live", next, true)).status).toBe(200);
       const after = (
          await get(`/environments/${ENV_NAME}/packages/live/models`)
@@ -159,23 +443,18 @@ describe("a dry-run publish", () => {
    }, 30_000);
 
    /**
-    * Counts `shutdown("close")` on every package's connections while `run`
-    * runs: a dry run's package is never served, so it must close its own.
+    * Counts `releaseConnections()` on every package while `run` runs: a dry
+    * run's package is never served, so it must close its own connections.
     */
    const closesDuring = async (run: () => Promise<unknown>) => {
       let closed = 0;
-      const original = Package.prototype.getMalloyConfig;
+      const original = Package.prototype.releaseConnections;
       const spy = spyOn(
          Package.prototype,
-         "getMalloyConfig",
+         "releaseConnections",
       ).mockImplementation(function (this: Package) {
-         const config = original.call(this);
-         const shutdown = config.shutdown.bind(config);
-         config.shutdown = async (...args: Parameters<typeof shutdown>) => {
-            if (args[0] === "close") closed++;
-            return shutdown(...args);
-         };
-         return config;
+         closed++;
+         return original.call(this);
       });
       try {
          await run();
@@ -201,7 +480,11 @@ describe("a dry-run publish", () => {
       });
       fs.writeFileSync(
          path.join(dir, "publisher.json"),
-         JSON.stringify({ name: "refused", explores: ["missing.malloy"] }),
+         JSON.stringify({
+            name: "refused",
+            version: "1.0.0",
+            explores: ["missing.malloy"],
+         }),
       );
       const closed = await closesDuring(async () =>
          expect((await post("refused", dir, true)).status).toBe(400),
@@ -247,8 +530,9 @@ describe("a dry-run publish", () => {
          expect(refused).toBeLessThan(500);
          const named = recorded.mock.calls.filter(
             (call) =>
-               (call[1] as { malloy_package_name?: string })
-                  ?.malloy_package_name === "quiet",
+               (call[1] as { "malloy.package"?: string })?.[
+                  "malloy.package"
+               ] === "quiet",
          );
          expect(named).toEqual([]);
          const loadErrors = errorLog.mock.calls.filter((call) =>
@@ -295,26 +579,18 @@ describe("a dry-run publish", () => {
       expect((await post("other", source, true)).status).toBe(200);
    }, 60_000);
 
-   describe("with package versioning on", () => {
-      // Settings are read once at startup, so the in-process server gets the
-      // variable as a restart with it would.
-      let restoreSettings: (() => void) | undefined;
-      beforeAll(() => {
-         restoreSettings = installVariables({
-            PUBLISHER_PACKAGE_VERSIONING: "on",
-         });
-      });
-      afterAll(() => {
-         restoreSettings?.();
-      });
-
+   describe("of a versioned publish", () => {
       it("refuses a tree whose publisher.json declares no version, as a versioned publish does", async () => {
          const location = writePackage("unversioned", {
             "orders.malloy": `source: orders is ${ROWS}\n`,
          });
+         fs.writeFileSync(
+            path.join(location, "publisher.json"),
+            JSON.stringify({ name: "unversioned" }),
+         );
          const dry = await post("unversioned", location, true);
          expect(dry.status).toBe(400);
-         expect(dry.json.reason).toBe("MANIFEST_VERSION_MISSING");
+         expect(dry.json.reason).toBe("PACKAGE_VERSION_MISSING");
          const real = await post("unversioned", location, false);
          expect(real.status).toBe(dry.status);
          expect(real.json.reason).toBe(dry.json.reason);

@@ -1,0 +1,62 @@
+{
+  "extracts": [
+    {
+      "target": "credible.gated",
+      "targetKind": "source",
+      "queryName": "gated",
+      "modelPath": "m.malloy",
+      "origin": "pg (postgres)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "an analyst, two regions",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "total": 354
+          },
+          {
+            "region": "north",
+            "total": 440
+          }
+        ]
+      },
+      {
+        "query": "an analyst, another region and status",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "west",
+            "total": 331.75
+          }
+        ]
+      },
+      {
+        "query": "a caller the gate denies",
+        "refused": "Access denied for source \"gated\"."
+      }
+    ]
+  ]
+}

@@ -1,0 +1,113 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { describe, expect, it } from "bun:test";
+import type { components } from "../../../api";
+import { assembleEnvironmentConnections } from "../../connection_config";
+import { dropStorageTableSql } from "../run/storage_admin";
+import {
+   destinationSchemaOf,
+   storageTablePath,
+   tableNamesFoldCase,
+} from "./storage_table_path";
+
+type ApiConnection = components["schemas"]["Connection"];
+
+function destination(destinationSchema?: string): ApiConnection {
+   return {
+      name: "lake",
+      type: "ducklake",
+      ducklakeConnection: {
+         storage: { bucketUrl: "gs://b/ds_x" },
+         catalog: {
+            postgresConnection: { host: "h", databaseName: "d", userName: "u" },
+            metadataSchema: "ds_x",
+         },
+         ...(destinationSchema === undefined ? {} : { destinationSchema }),
+      },
+   } as ApiConnection;
+}
+
+describe("storageTablePath", () => {
+   it("keeps the two-part path for a destination that declares no schema or main", () => {
+      expect(storageTablePath("lake", "daily_g003")).toBe("lake.daily_g003");
+      expect(storageTablePath("lake", "daily_g003", "main")).toBe(
+         "lake.daily_g003",
+      );
+      expect(storageTablePath("lake", "daily_g003", "")).toBe(
+         "lake.daily_g003",
+      );
+   });
+
+   it("puts the table in the destination's schema", () => {
+      expect(storageTablePath("lake", "daily_g003", "materialized")).toBe(
+         "lake.materialized.daily_g003",
+      );
+   });
+
+   it("keeps an author's schema-qualified name as written, never four parts", () => {
+      expect(
+         storageTablePath("lake", "analytics.daily_orders", "materialized"),
+      ).toBe("lake.analytics.daily_orders");
+   });
+
+   it("reads the schema off a destination, defaulting to main", () => {
+      expect(destinationSchemaOf(destination())).toBe("main");
+      expect(destinationSchemaOf(destination("materialized"))).toBe(
+         "materialized",
+      );
+      expect(destinationSchemaOf(undefined)).toBe("main");
+   });
+});
+
+describe("the drop names the table the build wrote", () => {
+   it("drops the table the build wrote, in the destination's schema", () => {
+      expect(dropStorageTableSql("lake", "daily_g003")).toBe(
+         'DROP TABLE IF EXISTS "lake"."daily_g003"',
+      );
+      expect(dropStorageTableSql("lake", "daily_g003", "materialized")).toBe(
+         'DROP TABLE IF EXISTS "lake"."materialized"."daily_g003"',
+      );
+   });
+});
+
+describe("destinationSchema validation", () => {
+   it("accepts a plain identifier and refuses anything else", () => {
+      expect(() =>
+         assembleEnvironmentConnections(
+            [destination("materialized")],
+            "/tmp/env",
+         ),
+      ).not.toThrow();
+      for (const bad of [
+         'x"; DROP',
+         "dotted.name",
+         "",
+         true as unknown as string,
+      ]) {
+         expect(() =>
+            assembleEnvironmentConnections([destination(bad)], "/tmp/env"),
+         ).toThrow(/destinationSchema must be a plain identifier/);
+      }
+   });
+});
+
+describe("which table names fold case", () => {
+   it("the dialects that resolve names case-insensitively", () => {
+      for (const dialect of [
+         "duckdb",
+         "trino",
+         "presto",
+         "databricks",
+         "sqlserver",
+      ]) {
+         expect(tableNamesFoldCase(dialect)).toBe(true);
+      }
+      // MySQL depends on lower_case_table_names; Postgres, Snowflake and
+      // BigQuery keep the case Publisher quotes.
+      for (const dialect of ["mysql", "postgres", "snowflake", "standardsql"]) {
+         expect(tableNamesFoldCase(dialect)).toBe(false);
+      }
+      expect(tableNamesFoldCase(undefined)).toBe(false);
+   });
+});

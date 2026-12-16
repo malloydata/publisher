@@ -6,13 +6,19 @@
  * `../model.ts` verbatim. It owns every gate a query passes through after the
  * query boundary admits it — locks, caller joins, the row-level graft and its
  * proof, the bind guards and the `#(carries)` ceiling — and is the only code
- * that mints a {@link GovernedRunnable}.
+ * that mints a {@link CallerRunnable}.
  *
  * It reads the model it governs through {@link GovernorHost}, never by
  * importing `../model.ts` (lint rule R3); gate classification goes through
  * {@link GateClassificationDeps}.
  */
 
+import {
+   surfaceOf,
+   currentSurfaceRule,
+   type SurfaceRule,
+   withHeldSources,
+} from "../surface_view";
 import type { QueryBoundaryPolicy } from "../model_policy";
 import {
    GivenValue,
@@ -45,11 +51,10 @@ import {
 } from "../annotations";
 import {
    containsAuthorizeAnnotationTag,
-   referencedGivenNames,
    type RowLevelGateRejectionCause,
 } from "../authorize";
+import { gateGivens } from "./gate";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "../authorize_routes";
-import { type NotebookFormat } from "../../notebook_metrics";
 import { OracleGuard } from "./oracle_guard";
 import { parseFilterAnnotation, type FilterDefinition } from "../filter";
 import {
@@ -59,11 +64,13 @@ import {
    collectIdentifierNames,
    extractRunTargetSourceName,
    extractRunTargetSourceNames,
+   namesOnlyAsPathHeads,
    stripMalloyCommentsAndLiterals,
 } from "../query_text";
 import {
    CallerJoinWalkError,
    collectCallerJoins,
+   declaredSourceJoinAliases,
    derivationTerminals,
    locateCallerJoin,
    resolveCallerJoin,
@@ -78,19 +85,34 @@ import {
    preparedQueryView,
    readPreparedQuery,
    resolveStructRef,
+   runTargetSourceOf,
    sqlTargetRef,
-   structRefName,
+   queryGivenUsageIds,
 } from "./ir/prepared_query";
 import {
-   mintGovernedRunnable,
-   type GovernedRunnable,
+   callerMaterializer,
+   mintBuildRunnable,
+   mintCallerRunnable,
+   mintCheckedRunnable,
+   type BuildRunnable,
+   type CallerRunnable,
+   type CheckedRunnable,
 } from "./governed_runnable";
 import { derivedStructsReachable } from "./ir/source_graph";
+import { givenWhereCodes } from "./ir/compiled_model";
+import {
+   arrayQueryJoinRefusal,
+   arrayQueryJoins,
+   governsAccess,
+} from "./ir/array_query";
 import {
    assertFilterDimensionBindsToDeclaringSource,
    assertGraftedGateBindsToDeclaringSource,
+   graftedGateRebindByModel,
    assertInheritedSourceFiltersBind,
    findFilterAnnotationDeclaringSource,
+   InheritedFilterUnverifiedError,
+   inheritedFilterReasonOf,
    type DocumentLocationLike,
    type SiblingModelDefResolver,
    type StageLike,
@@ -102,7 +124,9 @@ import {
    collectEntryPointGates as collectEntryPointGatesImpl,
    createGateClassificationDeps,
    resolveGateShape as resolveGateShapeImpl,
+   derivationLevel,
    resolveGraftTarget as resolveGraftTargetImpl,
+   type DerivationLanding,
    type GateClassificationDeps,
    type GateEntry,
    type GraftScope,
@@ -113,18 +137,12 @@ import {
    recordLockDecision,
    recordRowLevelGateDecision,
    recordRowLevelGateRejected,
+   recordInheritedFilterUnverified,
    type AuthorizeBypassEntryPoint,
    type AuthorizeGateSite,
 } from "../../authorize_metrics";
-import { decideLock } from "../authorize_lock";
-import {
-   type HydrationMaterializer,
-   type HydrationRuntime,
-} from "../model_runtime";
-import {
-   type CellDeclaredGivens,
-   type RunnableNotebookCell,
-} from "../model_notebook_cell";
+import { decideLock, type LockOutcome } from "../authorize_lock";
+import { type HydrationRuntime } from "../model_runtime";
 
 /** One caller join the live query reaches, and what it resolves to. */
 type ResolvedCallerJoin = {
@@ -171,7 +189,15 @@ function denyUnlessAdmitted(
          outcome === "unresolvable" ? "denied_unresolvable" : "denied_by_lock",
          site,
       );
-      throw AccessDeniedError.forSource(label);
+      if (outcome === "unresolvable") {
+         // The caller's 403 is the same `ACCESS_DENIED` either way; the log
+         // and the metric are where a gate that could not be decided shows.
+         logger.info("A lock could not be decided; denying", {
+            source: label,
+            site,
+         });
+      }
+      throw AccessDeniedError.forSource(label, "lock");
    }
    recordLockDecision("denied_unresolvable", site);
    // Also booked on the row-level counter: a gate refused at shape resolution
@@ -179,7 +205,31 @@ function denyUnlessAdmitted(
    // `cause` is a finer label, not a substitute.
    recordRowLevelGateDecision("denied_by_gate", site);
    if (resolution.cause) recordRowLevelGateRejected(resolution.cause);
-   throw AccessDeniedError.forSource(label);
+   logger.info("A gate could not be resolved; denying", {
+      source: label,
+      site,
+      ...(resolution.cause ? { cause: resolution.cause } : {}),
+   });
+   // Booked as a row filter's refusal, as the row-level metric books it.
+   throw AccessDeniedError.forSource(label, "row_filter");
+}
+
+/**
+ * Whether two {@link EnforcedGates} hold the same gates: per route, the same
+ * set of expressions. A gate reached twice (own and inherited, or by two
+ * checks) counts once; order does not matter. Givens are read by name from
+ * the expression text and bound from the one request, so equal text is the
+ * same gate with the same givens.
+ */
+export function sameGateSet(a: EnforcedGates, b: EnforcedGates): boolean {
+   const same = (x: readonly string[], y: readonly string[]) => {
+      const xs = new Set(x);
+      const ys = new Set(y);
+      return xs.size === ys.size && [...xs].every((e) => ys.has(e));
+   };
+   return (
+      same(a.authorize, b.authorize) && same(a.accessFilter, b.accessFilter)
+   );
 }
 
 /**
@@ -197,6 +247,27 @@ export const REQUEST_CHAIN_MAX_NAMES = 64;
 /** The one sentence a gated model answers a hidden, hidden-and-locked or absent name with. */
 const GENERIC_NOT_QUERYABLE = "Query target is not queryable.";
 
+/** A run target's given-reading terms, its own and each join's, by text. */
+interface GivenTerms {
+   own: string[];
+   joins: ReadonlyMap<string, string[]>;
+}
+
+/**
+ * Whether a routed compile applies the live one's given-reading terms: its
+ * run target's exactly, and each join it declares exactly as live's join of
+ * that name (a join live does not have differs).
+ */
+function sameGivenTerms(live: GivenTerms, routed: GivenTerms): boolean {
+   const same = (a: readonly string[], b: readonly string[] | undefined) =>
+      b !== undefined && a.join("\u0000") === b.join("\u0000");
+   if (!same(live.own, routed.own)) return false;
+   for (const [name, codes] of routed.joins) {
+      if (!same(codes, live.joins.get(name))) return false;
+   }
+   return true;
+}
+
 /**
  * One request to {@link QueryGovernor.govern}: who is asking (givens and
  * privileges), and what the caller wrote.
@@ -209,8 +280,7 @@ export interface GovernRequest {
    /**
     * The compiled half of the query boundary, for an admission the early
     * check DEFERRED (see `Model.assertQueryBoundaryEarly`). Absent when the
-    * boundary is already settled: cleared early, lifted by privilege, or (a
-    * notebook cell) checked by the caller before anything ran.
+    * boundary is already settled: cleared early, or lifted by privilege.
     */
    boundary?: { compiledSource: string | undefined; query?: string };
    /**
@@ -225,13 +295,30 @@ export interface GovernRequest {
       materializer: ModelMaterializer,
       grafts: ReadonlyArray<{
          graftTarget: string;
+         landing?: DerivationLanding;
          condition: FilterCondition;
       }>,
    ) => QueryMaterializer;
    /** See `authorizeAndBindRunnable`'s options. */
-   proveGraft?: (recompiled: QueryMaterializer) => Promise<void>;
-   /** See `authorizeAndBindRunnable`'s options. */
    graftScope?: GraftScope;
+   /**
+    * The router let `compiled.runnable`, a variant that keeps the author's
+    * text (the served copy, R3), past a gate on the query's entry point. The
+    * veto read the gate off the LIVE compile; this re-proves it on the routed
+    * one: the request must carry that variant's own `graftScope` and the
+    * `live` compile, and governing must enforce there exactly the gates the
+    * live entry point carries (see `sameGateSet`), or the query is denied.
+    */
+   routedPastEntryPointGate?: boolean;
+   /**
+    * The routed compile writes again the run target's given-reading `where:`
+    * terms its stored table left out (a `#(rollup)` rollup's variant).
+    * Re-proven on that compile: its run target must apply exactly the
+    * given-reading terms the live run target does, by text, or the query is
+    * denied, so a variant that lost one never answers with every caller's
+    * rows.
+    */
+   reprovesGivenTerms?: boolean;
    /** See `authorizeAndBindRunnable`'s options. */
    bypassAlreadyNoted?: boolean;
    /**
@@ -251,8 +338,17 @@ export interface GovernRequest {
    ceiling?: {
       audit: QueryAudit;
       source: (
-         governed: GovernedRunnable,
+         governed: CallerRunnable,
       ) => string | undefined | Promise<string | undefined>;
+      /**
+       * `"served_copy"` when the router answered from the served copy (the
+       * author's text re-rooted on stored tables), so the ceiling is read on
+       * {@link CompiledQuery.runnable}, the compile that answers. The live
+       * compile is still checked whenever it compiles. Any other
+       * routed shape carries no annotations to read a ceiling from, so it
+       * stays on the live compile.
+       */
+      answeredBy?: "served_copy";
    };
 }
 
@@ -293,17 +389,21 @@ export interface GovernorHost {
    readonly modelPath: string;
    /** See `ModelState.gateRuntime`: absent, every row-level gate denies. */
    readonly gateRuntime: HydrationRuntime | undefined;
+   /**
+    * Whether a compiled entry point is a table the package's extracts bind
+    * (`<connection>:<path>` of a declared target): the copy is built for no
+    * caller (a gated extract query is refused at load), so reading it is
+    * model-declared, not a request laundering a gated source.
+    */
+   isExtractTable?(entryPoint: string): boolean;
    modelDef(): ModelDef | undefined;
    modelMaterializer(): ModelMaterializer | undefined;
    sources(): ApiSource[] | undefined;
    queries(): ApiQuery[] | undefined;
    givens(): ApiGiven[] | undefined;
    filterMap(): Map<string, FilterDefinition[]>;
-   runnableNotebookCells(): RunnableNotebookCell[] | undefined;
    siblingModelDefResolver(): SiblingModelDefResolver | undefined;
    queryBoundary(): QueryBoundaryPolicy;
-   isNotebook(): boolean;
-   notebookFormat(): NotebookFormat;
    isCuratedSource(name: string): boolean;
    isCuratedQuery(name: string): boolean;
    derivesFromCurated(
@@ -333,6 +433,50 @@ export interface GovernorHost {
    ): Promise<void>;
 }
 
+/** The info line an unverified inherited filter is logged under, by kind. */
+const INHERITED_FILTER_DENY_LINE = {
+   where: "Inherited where: could not be verified; denying",
+   access_filter: "Inherited access filter could not be verified; denying",
+} as const;
+
+/**
+ * A grafted gate whose condition the model's own text rebinds: the guard's
+ * refusal, and the label of the graft it failed on, which the denial names.
+ */
+class ReboundGraft extends Error {
+   constructor(
+      readonly refusal: InheritedFilterUnverifiedError,
+      readonly label: string,
+   ) {
+      super(refusal.message);
+      this.name = "ReboundGraft";
+   }
+}
+
+/**
+ * The file an unverified filter's declaration is in, for the log: `/compile`
+ * append scope compiles the saved model and the caller's text as one virtual
+ * file (`__compile_check.malloy`), so a declaration there is the saved
+ * model's when it starts before the caller's text, and the request's own
+ * otherwise. Empty when it cannot be told.
+ */
+export function declaringFileOf(
+   filter: { declaringFile?: string; declaringLine?: number } | undefined,
+   region: CallerRegion | undefined,
+): { declaringFile?: string } {
+   const file = filter?.declaringFile;
+   if (file === undefined) return {};
+   if (region?.kind !== "span" || file !== region.url) {
+      return { declaringFile: file };
+   }
+   const line = filter?.declaringLine;
+   if (line === undefined) return {};
+   if (line >= region.fromLine) return { declaringFile: "<request text>" };
+   return region.savedUrl !== undefined
+      ? { declaringFile: region.savedUrl }
+      : {};
+}
+
 export class QueryGovernor {
    private get packageName(): string {
       return this.host.packageName;
@@ -358,20 +502,11 @@ export class QueryGovernor {
    private get filterMap(): Map<string, FilterDefinition[]> {
       return this.host.filterMap();
    }
-   private get runnableNotebookCells(): RunnableNotebookCell[] | undefined {
-      return this.host.runnableNotebookCells();
-   }
    private get siblingModelDefResolver(): SiblingModelDefResolver | undefined {
       return this.host.siblingModelDefResolver();
    }
    private get queryBoundary(): QueryBoundaryPolicy {
       return this.host.queryBoundary();
-   }
-   private isNotebook(): boolean {
-      return this.host.isNotebook();
-   }
-   private notebookFormat(): NotebookFormat {
-      return this.host.notebookFormat();
    }
    private isCuratedSource(name: string): boolean {
       return this.host.isCuratedSource(name);
@@ -413,14 +548,54 @@ export class QueryGovernor {
       return this.host.ensureSharedQueryModel(materializer);
    }
 
-   /** Given names (`$NAME`) referenced by any authorize gate reachable in this
-    *  model, own or inherited (the walk {@link assertAuthorizedForAllSources}
-    *  runs). Computed at construction for {@link filterGivensToModelSurface}. */
+   /**
+    * Given names (`$NAME`) a gate reachable in this model reads, own or
+    * inherited (the walk {@link assertAuthorizedForAllSources} runs), that are
+    * on the model's given surface: the names a caller can send for a gate
+    * here, which {@link unboundGateDenial} reads. Computed at construction.
+    * A name off the surface (a gate an importer renamed the given of, or one
+    * declared more than one import hop away) can never be bound here, so a
+    * caller who leaves it out has not left out a gate's given.
+    */
    public readonly authorizeReferencedGivenNames: Set<string> = new Set();
+   /**
+    * The gates' given names off the model's given surface, which
+    * {@link filterGivensToModelSurface} drops rather than forwards.
+    */
+   private gateGivenNamesOffSurface: Set<string> = new Set();
    /** Entry-point gates per declared source name — see
     *  {@link computeEntryPointGatesBySource}. The one answer that
     *  `sources[].authorize`, {@link getAuthorize} and the early gate all read. */
-   private entryPointGatesBySource: Map<string, GateEntry[]> = new Map();
+   private allEntryPointGatesBySource: Map<string, GateEntry[]> = new Map();
+   /**
+    * {@link allEntryPointGatesBySource} as caller text sees the model: under a
+    * request's surface rule (surface_view.ts), a source off the surface is
+    * not in it, so a name the caller declares itself is never read as that
+    * source. The model-wide questions (does any source carry a gate, which
+    * givens do gates read) read the whole map.
+    */
+   private get entryPointGatesBySource(): ReadonlyMap<string, GateEntry[]> {
+      const rule = currentSurfaceRule();
+      if (!rule) return this.allEntryPointGatesBySource;
+      let gates = this.surfaceGatesBySource.get(rule);
+      if (!gates) {
+         gates = new Map(
+            [...this.allEntryPointGatesBySource].filter(
+               ([name]) => !this.offSurface(name),
+            ),
+         );
+         this.surfaceGatesBySource.set(rule, gates);
+      }
+      return gates;
+   }
+   private readonly surfaceGatesBySource = new WeakMap<
+      SurfaceRule,
+      ReadonlyMap<string, GateEntry[]>
+   >();
+   /** True when {@link entryPointGatesBySource} could not be built: it is
+    *  then empty, and a reader that would read "no gate" from it answers as
+    *  if every source were gated. */
+   private entryPointGatesUnresolved = false;
    /**
     * The runtime that produced this model, retained ONLY so a row-level gate
     * can be enforced by grafting its condition onto a copied `ModelDef` (see
@@ -450,7 +625,8 @@ export class QueryGovernor {
     * A graft never depends on a caller's givens or query text (those bind at
     * `run()`), so requests hitting the same gate set share the expensive
     * `structuredClone`. `cacheScope` is in the key so a graft built against
-    * one notebook cell's modelDef is never served for another scope.
+    * one scope's modelDef, such as a served copy's or a rollup's, is never
+    * served for another scope.
     */
    private graftedMaterializerCache: Map<string, ModelMaterializer> = new Map();
    /**
@@ -492,40 +668,36 @@ export class QueryGovernor {
    constructor(private readonly host: GovernorHost) {
       this.gateRuntime = host.gateRuntime;
       this.oracle = new OracleGuard({
-         assertAuthorized: (sourceName, givens, bypassAuthorize, graftScope) =>
+         assertAuthorized: (
+            sourceName,
+            givens,
+            bypassAuthorize,
+            graftScope,
+            wholeModel,
+         ) =>
             this.assertAuthorized(
                sourceName,
                givens,
                bypassAuthorize,
                graftScope,
+               wholeModel,
             ),
-         assertCallerJoinBasesEarly: (
-            query,
-            givens,
-            phase,
-            decided,
-            includeHiddenFilesAndSources,
-         ) =>
-            this.assertCallerJoinBasesEarly(
-               query,
-               givens,
-               phase,
-               decided,
-               includeHiddenFilesAndSources,
-            ),
+         offSurface: (name) => this.offSurface(name),
+         assertCallerJoinBasesEarly: (query, givens, decided) =>
+            this.assertCallerJoinBasesEarly(query, givens, decided),
          assertLocksOnAppearingNames: (
             text,
             givens,
             bypassAuthorize,
             decided,
-            includeHiddenFilesAndSources,
+            admittedRunTarget,
          ) =>
             this.assertLocksOnAppearingNames(
                text,
                givens,
                bypassAuthorize,
                decided,
-               includeHiddenFilesAndSources,
+               admittedRunTarget,
             ),
          assertLocksOnRequestDeclaredBases: (
             entryPoint,
@@ -539,8 +711,6 @@ export class QueryGovernor {
                givens,
                bypassAuthorize,
             ),
-         probeEntryPointGates: (runnable, givens, graftScope) =>
-            this.probeEntryPointGates(runnable, givens, graftScope),
          sources: () => this.sources,
          queries: () => this.queries,
       });
@@ -551,9 +721,15 @@ export class QueryGovernor {
       // locked_src -> {...}`) would read as ungated. Computed here because
       // both load paths (in-process and worker) reach the constructor.
       try {
-         this.entryPointGatesBySource = this.computeEntryPointGatesBySource();
-      } catch {
-         this.entryPointGatesBySource = new Map();
+         this.allEntryPointGatesBySource =
+            this.computeEntryPointGatesBySource();
+      } catch (error) {
+         this.allEntryPointGatesBySource = new Map();
+         this.entryPointGatesUnresolved = true;
+         logger.error(
+            "Could not read the entry-point gates; discovery hides every source of this model",
+            { error },
+         );
       }
       // Make introspection agree with enforcement: downstream enforcers read
       // `sources[].authorize`/`accessFilter`, and the narrower extraction-time
@@ -562,7 +738,7 @@ export class QueryGovernor {
       // route so the two wire fields cannot disagree.
       for (const source of this.sources ?? []) {
          if (!source.name) continue;
-         const gates = this.entryPointGatesBySource.get(source.name);
+         const gates = this.allEntryPointGatesBySource.get(source.name);
          const exprsForRoute = (route: string): string[] | undefined => {
             const exprs = gates
                ?.filter((g) => g.route === route)
@@ -577,10 +753,20 @@ export class QueryGovernor {
       // A malformed gate reachable only through a join/derivation must not
       // throw out of the constructor.
       try {
-         this.authorizeReferencedGivenNames =
-            this.computeAuthorizeReferencedGivenNames();
-      } catch {
-         this.authorizeReferencedGivenNames = new Set();
+         const surface = new Set((this.givens ?? []).map((g) => g.name));
+         for (const name of this.computeAuthorizeReferencedGivenNames()) {
+            (surface.has(name)
+               ? this.authorizeReferencedGivenNames
+               : this.gateGivenNamesOffSurface
+            ).add(name);
+         }
+      } catch (error) {
+         this.authorizeReferencedGivenNames.clear();
+         this.gateGivenNamesOffSurface.clear();
+         logger.warn(
+            "Could not read the gates' given names; a missing gate given answers Malloy's error rather than the opaque 403",
+            { modelPath: this.modelPath, error },
+         );
       }
    }
 
@@ -600,13 +786,40 @@ export class QueryGovernor {
     *  6. ceiling: the `#(carries)` ceiling (not under the bypass).
     *
     * Steps 2-5 are {@link authorizeAndBindRunnable}, the one minter of a
-    * {@link GovernedRunnable}. Any step refuses by throwing. The pre-compile
+    * {@link CallerRunnable}. Any step refuses by throwing. The pre-compile
     * checks ({@link OracleGuard}) are advisory and never replace a step here.
     */
    public async govern(
+      request: Omit<GovernRequest, "checkOnly">,
+      compiled: CompiledQuery,
+   ): Promise<{ runnable: CallerRunnable; decision: GovernDecision }> {
+      // Never check-only: a check admits a decidable row filter ungrafted,
+      // and what comes back here is run. A check is {@link check}'s.
+      return this.decide({ ...request, checkOnly: false }, compiled);
+   }
+
+   /**
+    * {@link govern} for a caller that will NEVER run what comes back
+    * (`/compile`): every gate decided, and a row filter whose givens the
+    * caller supplied admitted without its graft, since nothing runs. Its
+    * result is a {@link CheckedRunnable}, which only `compiledSQL` accepts.
+    */
+   public async check(
+      request: Omit<GovernRequest, "checkOnly">,
+      compiled: CompiledQuery,
+   ): Promise<CheckedRunnable> {
+      const { runnable } = await this.decide(
+         { ...request, checkOnly: true },
+         compiled,
+      );
+      return mintCheckedRunnable(callerMaterializer(runnable));
+   }
+
+   /** {@link govern} and {@link check}: the one decision, in a fixed sequence. */
+   private async decide(
       request: GovernRequest,
       compiled: CompiledQuery,
-   ): Promise<{ runnable: GovernedRunnable; decision: GovernDecision }> {
+   ): Promise<{ runnable: CallerRunnable; decision: GovernDecision }> {
       const { live } = compiled;
       if (request.boundary) {
          this.host.assertQueryBoundaryCompiled(
@@ -618,14 +831,38 @@ export class QueryGovernor {
             await this.assertCallerJoinsQueryable(live, request.callerRegion);
          }
       }
-      const runnable = await this.authorizeAndBindRunnable(
+      if (
+         request.routedPastEntryPointGate &&
+         !request.bypassAuthorize &&
+         !request.graftScope
+      ) {
+         // Grafting on the author's scope would recompile against the live
+         // model and silently answer live under a routed answer record.
+         await this.denyRoutedPastGate(compiled.runnable, "no_graft_scope");
+      }
+      if (
+         request.routedPastEntryPointGate &&
+         !request.bypassAuthorize &&
+         (!live || (await this.liveHasDerivationBaseRowGate(live)))
+      ) {
+         // A row filter the live entry point inherits through `->` filters
+         // the base's rows before the derivation runs. A routed variant keeps
+         // gates on its own output only, so it cannot answer that: the plan
+         // never builds such a source, and this refuses one that slipped by.
+         await this.denyRoutedPastGate(
+            compiled.runnable,
+            "derivation_base_row_gate",
+         );
+      }
+      const governed = await this.authorizeAndBindRunnable(
          compiled.runnable,
          request.givens ?? {},
          {
             recompile: request.recompile,
-            proveGraft: request.proveGraft,
             bypassAuthorize: request.bypassAuthorize,
             graftScope: request.graftScope,
+            routedVariant:
+               request.routedPastEntryPointGate && !request.bypassAuthorize,
             skipOwnSourceGate: request.skipOwnSourceGate,
             compileCallerText: request.compileCallerText,
             callerQueryText: request.callerQueryText,
@@ -637,18 +874,82 @@ export class QueryGovernor {
             bypassAlreadyNoted: request.bypassAlreadyNoted,
          },
       );
+      // The runnable just decided, read by the proofs below; only `governed`
+      // leaves this method.
+      const runnable = callerMaterializer(governed);
+      if (request.routedPastEntryPointGate && !request.bypassAuthorize) {
+         // The routed compile must enforce EXACTLY the gates the live entry
+         // point does, by route and expression, own and inherited. One gate
+         // found is not the gate set: a routed form that kept the lock but
+         // lost the filter would answer rows live refuses. A live set that
+         // cannot be read, or is empty, denies too.
+         const expected = live
+            ? await this.liveEntryPointGateSet(live)
+            : undefined;
+         const enforced = this.enforcedGatesByRunnable.get(runnable);
+         if (!expected || !enforced) {
+            await this.denyRoutedPastGate(compiled.runnable, "no_gate_found");
+         } else if (!sameGateSet(expected, enforced)) {
+            await this.denyRoutedPastGate(
+               compiled.runnable,
+               "gate_set_differs",
+            );
+         }
+         // Each grafted row filter must also bind on the LIVE entry point as
+         // live proves it. The routed compile re-roots the source on a
+         // stored table, where a field the author's `extend` chain redefines
+         // (renames away, or excepts and re-adds) is a plain stored column of
+         // the same name, so the proof on the routed compile alone would
+         // admit a filter live refuses (`redefined_field`).
+         const rebound = live
+            ? await this.graftsBindOnLive(
+                 live,
+                 runnable,
+                 request.givens ?? {},
+                 request.callerRegion,
+              )
+            : true;
+         // Live's own denial, in live's words, when live would refuse it.
+         if (rebound instanceof AccessDeniedError) throw rebound;
+         if (rebound === false) {
+            await this.denyRoutedPastGate(
+               compiled.runnable,
+               "gate_rebinds_live",
+            );
+         }
+      }
+      // Model semantics, not authorization: checked under the bypass too.
+      if (request.reprovesGivenTerms) {
+         const [expected, written] = await Promise.all([
+            live ? this.runTargetGivenTerms(live) : undefined,
+            this.runTargetGivenTerms(compiled.runnable),
+         ]);
+         if (!expected || !written || !sameGivenTerms(expected, written)) {
+            await this.denyGivenTermsDiffer(compiled.runnable);
+         }
+      }
+      // The compile that runs: live, or the served copy when it answers.
+      await this.assertNoArrayQueryJoin(runnable);
       if (request.ceiling && !request.bypassAuthorize) {
-         await this.assertWithinCarriesCeiling(
-            request.ceiling.audit,
-            live ?? runnable,
+         const source = await request.ceiling.source(governed);
+         for (const target of await this.ceilingTargets(
+            request.ceiling,
+            compiled,
             runnable,
-            await request.ceiling.source(runnable),
-            request.givens,
-            request.callerRegion,
-         );
+         )) {
+            await this.assertWithinCarriesCeiling(
+               request.ceiling.audit,
+               target.compile,
+               runnable,
+               source,
+               request.givens,
+               request.callerRegion,
+               target.servedCopy,
+            );
+         }
       }
       return {
-         runnable,
+         runnable: governed,
          decision: {
             enforced: this.enforcedGatesByRunnable.get(runnable),
             grafts: this.rowLevelFilteredRunnables.get(runnable) ?? [],
@@ -657,13 +958,242 @@ export class QueryGovernor {
    }
 
    /**
+    * Govern a BUILD's query: SQL that fills a table for every caller (an
+    * extract over a stored source, `ModelServing.compileStoredRoute`), so
+    * there are no givens and no caller to decide a gate for. It FAILS CLOSED
+    * and grafts nothing: a query whose run target carries any gate
+    * (`#(access_filter)` or `#(authorize)`, own, inherited or on a
+    * derivation's base), whose gate walk cannot decide, or whose compile
+    * reads a given or cannot say which, is refused with
+    * {@link BuildQueryCallerDependentError}. Otherwise the routed runnable
+    * comes back as is, branded a `BuildRunnable`, which only
+    * `../build_statement.ts` turns into SQL. The planner's
+    * own refusal of such a query (`extract-caller-dependent`) is the early
+    * one; this is the backstop that holds whatever the planner missed.
+    */
+   public async governBuild(
+      compiled: CompiledQuery,
+   ): Promise<BuildRunnable<QueryMaterializer>> {
+      return this.decideBuild(
+         compiled.runnable,
+         compiled.live ?? compiled.runnable,
+      );
+   }
+
+   /** {@link governBuild}'s decision: the governor's one build brand. */
+   private async decideBuild(
+      runnable: QueryMaterializer,
+      live: QueryMaterializer,
+   ): Promise<BuildRunnable<QueryMaterializer>> {
+      const label = async () =>
+         (await this.resolveAuthorizeSourceFromRunnable(live)) ?? "its query";
+      // Route-blind and fail-closed, as the router's veto: any gate, on the
+      // LIVE compile, where the author's annotations are.
+      const veto = await this.rowLevelGateVeto(live);
+      if (veto !== "none") {
+         throw new BuildQueryCallerDependentError(
+            veto === "unproven" ? "unproven" : "gate",
+            await label(),
+         );
+      }
+      // Both compiles: a routed form writes terms of its own (a rollup's
+      // variant writes back the given-reading terms its build left out).
+      for (const compile of runnable === live ? [live] : [live, runnable]) {
+         let usage: string[] | undefined;
+         try {
+            usage = queryGivenUsageIds(await compile.getPreparedQuery());
+         } catch {
+            usage = undefined;
+         }
+         if (usage === undefined) {
+            throw new BuildQueryCallerDependentError("unproven", await label());
+         }
+         if (usage.length > 0) {
+            throw new BuildQueryCallerDependentError("given", await label());
+         }
+      }
+      return mintBuildRunnable(runnable);
+   }
+
+   /**
+    * Deny a routed answer that {@link GovernRequest.routedPastEntryPointGate}
+    * could not re-prove; opaque to the caller, like every gate denial.
+    */
+   private async denyRoutedPastGate(
+      routed: QueryMaterializer,
+      why:
+         | "no_graft_scope"
+         | "no_gate_found"
+         | "gate_set_differs"
+         | "derivation_base_row_gate"
+         | "gate_rebinds_live",
+   ): Promise<never> {
+      const source = await this.resolveAuthorizeSourceFromRunnable(routed);
+      recordRowLevelGateDecision("denied_by_gate", "entry_point");
+      logger.warn(
+         "A routed answer past an entry-point gate could not be re-proven on its own compile; denying",
+         { modelPath: this.modelPath, source, why },
+      );
+      throw AccessDeniedError.forSource(source ?? "unknown");
+   }
+
+   /**
+    * Whether every row filter grafted on a routed answer binds on the LIVE
+    * entry point to the field it was written against, by the proof live
+    * runs on its own graft ({@link assertGraftedGatesBind}): the live run
+    * target as the model compiled it is both the entry point and the site.
+    * A caller-join graft, and one landed on a derivation's base (refused
+    * routed above), are not entry-point grafts. `true` when every one binds;
+    * live's own denial when the model's text rebinds one
+    * ({@link modelRebindDenial}, `redefined_field`); `false` for anything
+    * else that fails or cannot be read.
+    */
+   private async graftsBindOnLive(
+      live: QueryMaterializer,
+      routed: QueryMaterializer,
+      givens: Record<string, GivenValue>,
+      region: CallerRegion | undefined,
+   ): Promise<boolean | AccessDeniedError> {
+      const grafts = (this.rowLevelFilteredRunnables.get(routed) ?? []).filter(
+         (g) => !g.callerJoinPath,
+      );
+      if (grafts.length === 0) return true;
+      if (grafts.some((g) => g.landing !== undefined)) return false;
+      let struct: SourceDef | undefined;
+      let site: SourceDef | undefined;
+      let modelDef: ModelDef | undefined;
+      try {
+         const resolved = await this.resolveRunTargetStruct(live);
+         struct = resolved.struct;
+         site = resolved.compositeResolvedSourceDef ?? resolved.struct;
+         modelDef = resolved.modelDef;
+      } catch {
+         return false;
+      }
+      if (!site || !modelDef) return false;
+      for (const { graftTarget, condition, label } of grafts) {
+         // The live graft target, when the name is the live run target's
+         // (or its resolved composite member's) own; else the run target.
+         const named = modelDef.contents[graftTarget];
+         const entryPoint =
+            named &&
+            isSourceDef(named) &&
+            [struct, site].some((s) => s?.sourceID === named.sourceID)
+               ? named
+               : site;
+         try {
+            assertGraftedGateBindsToDeclaringSource(
+               entryPoint,
+               site,
+               condition,
+               modelDef,
+               this.siblingModelDefResolver,
+            );
+         } catch {
+            const refusal = graftedGateRebindByModel(
+               entryPoint,
+               site,
+               condition,
+               modelDef,
+               this.siblingModelDefResolver,
+            );
+            if (!refusal) return false;
+            return (
+               this.modelRebindDenial(
+                  new ReboundGraft(refusal, label),
+                  grafts,
+                  givens,
+                  region,
+               ) ?? false
+            );
+         }
+      }
+      return true;
+   }
+
+   /**
+    * The run target's given-reading `where:` terms, by text, and each of its
+    * joins' (a join re-pointed at a stored table must carry its source's);
+    * undefined fails closed.
+    */
+   private async runTargetGivenTerms(
+      runnable: QueryMaterializer,
+   ): Promise<GivenTerms | undefined> {
+      try {
+         const { struct } = await this.resolveRunTargetStruct(runnable);
+         const own = struct ? givenWhereCodes(struct) : undefined;
+         if (!own) return undefined;
+         const joins = new Map<string, string[]>();
+         for (const f of (struct?.fields ?? []) as {
+            join?: unknown;
+            name?: string;
+            as?: string;
+         }[]) {
+            if (f.join === undefined) continue;
+            const codes = givenWhereCodes(f);
+            if (!codes) return undefined;
+            joins.set(f.as ?? f.name ?? "", codes);
+         }
+         return { own, joins };
+      } catch {
+         return undefined;
+      }
+   }
+
+   /**
+    * Deny a routed answer whose given-reading `where:` terms differ from
+    * live's ({@link GovernRequest.reprovesGivenTerms}); opaque to the caller.
+    * Not a gate decision, so no gate metric counts it: its error-level log
+    * line is the signal.
+    */
+   private async denyGivenTermsDiffer(
+      routed: QueryMaterializer,
+   ): Promise<never> {
+      const source = await this.resolveAuthorizeSourceFromRunnable(routed);
+      logger.error(
+         "A routed answer's given-reading where: terms differ from the live query's on its own compile; denying",
+         { modelPath: this.modelPath, source },
+      );
+      throw AccessDeniedError.forSource(source ?? "unknown");
+   }
+
+   /**
+    * Whether the live entry point carries a row filter read on a `->`
+    * derivation's base; undefined gates read as true (fail closed).
+    */
+   private async liveHasDerivationBaseRowGate(
+      live: QueryMaterializer,
+   ): Promise<boolean> {
+      const walked = await this.entryPointGatesInForce(live);
+      if (!walked) return true;
+      return walked.some((g) => g.route !== AUTHORIZE_ROUTE && g.baseHops > 0);
+   }
+
+   /**
+    * The gates governing the LIVE compile would evaluate on its entry point:
+    * the walk ({@link entryPointGatesInForce}: own, inherited, a derivation's
+    * base, a composite's resolved branch) plus this model's on-disk gates for
+    * the run target's name, which {@link probeEntryPointGates} folds in the
+    * same way. `undefined` (deny) when the walk cannot read the run target or
+    * finds no gate, since a routed answer past a gate implies live has one.
+    */
+   private async liveEntryPointGateSet(
+      live: QueryMaterializer,
+   ): Promise<EnforcedGates | undefined> {
+      const walked = await this.entryPointGatesInForce(live);
+      if (!walked) return undefined;
+      const name = await this.resolveAuthorizeSourceFromRunnable(live);
+      const onDisk = name ? (this.entryPointGatesBySource.get(name) ?? []) : [];
+      const gates = enforcedGatesOf([...walked, ...onDisk]);
+      return gates.authorize.length + gates.accessFilter.length === 0
+         ? undefined
+         : gates;
+   }
+
+   /**
     * The graft scope for the query path and the compile-time probe backstop:
     * this model's cumulative (modelDef, modelMaterializer), scoped `"model"`.
     * `undefined` for a compilation-failure placeholder (callers fail closed).
-    *
-    * A notebook cell never uses this (see {@link resolveNotebookCellGraftScope}):
-    * the cumulative model already holds the cell's own declarations, so
-    * recompiling the cell against it fails with "Cannot redefine".
     */
    private defaultGraftScope(): GraftScope | undefined {
       if (!this.modelDef || !this.modelMaterializer) return undefined;
@@ -671,94 +1201,8 @@ export class QueryGovernor {
          modelDef: this.modelDef,
          materializer: this.modelMaterializer,
          cacheScope: "model",
+         runtime: this.gateRuntime,
       };
-   }
-
-   /**
-    * The EARLIER-scope half of a notebook cell's row-level graft: the nearest
-    * earlier code cell's own (modelDef, modelMaterializer), skipping markdown.
-    * Never this cell's own scope nor the cumulative {@link defaultGraftScope}
-    * ("Cannot redefine"). `undefined` when no earlier code cell exists;
-    * {@link resolveNotebookCellGraftScope} then falls back to
-    * {@link selfGraftScopeForCell}.
-    *
-    * `cacheScope` is keyed on the SUPPLYING cell's index, so later cells
-    * sharing one earlier cell share a cache entry, and cells with different
-    * earlier cells never collide on a same-named source.
-    */
-   private graftScopeForCell(cellIndex: number): GraftScope | undefined {
-      const cells = this.runnableNotebookCells;
-      if (!cells) return undefined;
-      for (let i = cellIndex - 1; i >= 0; i--) {
-         const prior = cells[i];
-         if (
-            prior.type === "code" &&
-            prior.modelDef &&
-            prior.modelMaterializer
-         ) {
-            return {
-               modelDef: prior.modelDef,
-               materializer: prior.modelMaterializer,
-               cacheScope: `cell:${i}`,
-            };
-         }
-      }
-      return undefined;
-   }
-
-   /**
-    * The {@link GraftScope} built from `cellIndex`'s OWN post-declaration
-    * model: the fallback for a cell that declares a gated source and runs it
-    * in the same cell, so no earlier scope holds it. Safe only because the
-    * paired bind (`_loadQueryFromQueryDef` in `executeNotebookCell`) repoints
-    * the compiled queryDef and never recompiles the cell's text, so "Cannot
-    * redefine" cannot arise.
-    */
-   private selfGraftScopeForCell(cellIndex: number): GraftScope | undefined {
-      const cell = this.runnableNotebookCells?.[cellIndex];
-      if (!cell?.modelDef || !cell.modelMaterializer) return undefined;
-      return {
-         modelDef: cell.modelDef,
-         materializer: cell.modelMaterializer,
-         cacheScope: `cell-self:${cellIndex}`,
-      };
-   }
-
-   /**
-    * The {@link GraftScope} for a notebook cell's row-level gate and, via
-    * `usesOwnScope`, how the caller must bind against it. Decided by where the
-    * RUN TARGET resolves, never by the cell's index (a later cell can declare
-    * and run its own gated source just like cell 0):
-    *  - the target resolves against the EARLIER scope: use it and recompile the
-    *    cell text normally (the earlier scope lacks this cell's declarations,
-    *    so redeclaring succeeds);
-    *  - otherwise: the cell's OWN scope (`usesOwnScope: true`); the caller must
-    *    repoint the compiled queryDef, not recompile.
-    *
-    * Reachability uses {@link resolveGraftTarget}, the same check
-    * {@link resolveGateShape} applies later, so the two cannot disagree.
-    */
-   public async resolveNotebookCellGraftScope(
-      cellIndex: number,
-      runnable: QueryMaterializer,
-   ): Promise<{ graftScope: GraftScope | undefined; usesOwnScope: boolean }> {
-      // A served notebook's query cell is a bare `run:` over the whole compiled file, so it declares nothing to collide with.
-      if (this.isNotebook() && this.notebookFormat() === "malloy") {
-         return { graftScope: this.defaultGraftScope(), usesOwnScope: false };
-      }
-      const selfScope = this.selfGraftScopeForCell(cellIndex);
-      const earlierScope = this.graftScopeForCell(cellIndex);
-      if (!earlierScope) return { graftScope: selfScope, usesOwnScope: true };
-
-      const { struct, modelDef } = await this.resolveRunTargetStruct(runnable);
-      if (
-         struct &&
-         modelDef &&
-         this.resolveGraftTarget(struct, modelDef, earlierScope.modelDef)
-      ) {
-         return { graftScope: earlierScope, usesOwnScope: false };
-      }
-      return { graftScope: selfScope, usesOwnScope: true };
    }
 
    /**
@@ -774,7 +1218,7 @@ export class QueryGovernor {
     * `unreachable_given` and re-checks this on every accepted classification).
     *
     * Only drops a name both off the surface ({@link givens}) and referenced by
-    * a reachable gate ({@link authorizeReferencedGivenNames}). Any other
+    * a reachable gate ({@link gateGivenNamesOffSurface}). Any other
     * unknown name still reaches the query and fails closed via Malloy's
     * "unknown given", rather than silently binding a declared default
     * (over-exposure).
@@ -784,42 +1228,23 @@ export class QueryGovernor {
     * the query's closure), dropping would bind that declaration's default, so
     * a name in `queryReadNames` ({@link givenNamesReadByQuery}) is forwarded
     * and Malloy decides: it 400s a name off the entry surface.
-    *
-    * `cellDeclared` (a notebook cell's declared set) also drops a surface name
-    * the cell's closure never declares, i.e. one only a later cell imports.
-    * Nothing the cell runs can reference such a name, so no default can bind.
-    * Match by id as well as name: an aliased import (`import { T is TENANT }`)
-    * surfaces `T` while the registry keeps the declaration name `TENANT`.
-    * Do NOT instead scope the gate-only rule to the cell's surface: a name
-    * declared deep in the cell would be dropped while its `where:` still reads
-    * it, binding the default where the cell must 400.
     */
    public filterGivensToModelSurface(
       givens: Record<string, GivenValue> | undefined,
       queryReadNames: ReadonlySet<string>,
-      cellDeclared?: CellDeclaredGivens,
    ): Record<string, GivenValue> | undefined {
       if (!givens) return givens;
-      const surfaceNames = new Set((this.givens ?? []).map((g) => g.name));
       const filtered: Record<string, GivenValue> = {};
       for (const [name, value] of Object.entries(givens)) {
          const authorizeOnly =
             this.isGateOnlyGivenName(name) && !queryReadNames.has(name);
-         const outOfCellScope =
-            cellDeclared !== undefined &&
-            surfaceNames.has(name) &&
-            !cellDeclared.names.has(name) &&
-            !this.cellDeclaresGivenId(name, cellDeclared);
-         if (!authorizeOnly && !outOfCellScope) filtered[name] = value;
+         if (!authorizeOnly) filtered[name] = value;
       }
       return filtered;
    }
 
    private isGateOnlyGivenName(name: string): boolean {
-      return (
-         !(this.givens ?? []).some((g) => g.name === name) &&
-         this.authorizeReferencedGivenNames.has(name)
-      );
+      return this.gateGivenNamesOffSurface.has(name);
    }
 
    /**
@@ -861,12 +1286,12 @@ export class QueryGovernor {
       } catch {
          return names;
       }
-      const usage = prepared._query?.givenUsage;
+      const usage = queryGivenUsageIds(prepared);
       if (!usage) {
          for (const name of candidates) names.add(name);
          return names;
       }
-      const usedIds = new Set(usage.map((g) => g.id));
+      const usedIds = new Set(usage);
       const namedIds = new Set<string>();
       const modelDef = prepared._modelDef ?? this.modelDef;
       // Separate visited sets: a struct seen outside a source argument must
@@ -917,29 +1342,17 @@ export class QueryGovernor {
       return names;
    }
 
-   // The id/name OR is safe only because Malloy refuses a second given of one
-   // name across a notebook's extendModel chain, so it never picks between two.
-   private cellDeclaresGivenId(
-      surfaceName: string,
-      cellDeclared: CellDeclaredGivens,
-   ): boolean {
-      const entry = this.modelDef?.contents[surfaceName];
-      return entry?.type === "given" && cellDeclared.ids.has(entry.id);
-   }
-
    /**
-    * Compute {@link authorizeReferencedGivenNames} via
+    * Every given name a gate reads, via
     * {@link collectEntryPointGates} rooted at every top-level source — the
     * traversal {@link assertAuthorizedForAllSources} runs per query.
     */
    private computeAuthorizeReferencedGivenNames(): Set<string> {
       const names = new Set<string>();
       const addExprs = (exprs: string[]) => {
-         for (const expr of exprs) {
-            for (const name of referencedGivenNames(expr)) names.add(name);
-         }
+         for (const name of gateGivens(exprs)) names.add(name);
       };
-      for (const gates of this.entryPointGatesBySource.values()) {
+      for (const gates of this.allEntryPointGatesBySource.values()) {
          for (const entry of gates) {
             addExprs(entry.exprs);
          }
@@ -977,74 +1390,15 @@ export class QueryGovernor {
    private anyAuthorizeNote: boolean | undefined;
 
    /**
-    * Whether this model carries an `#(authorize)` annotation ANYWHERE, so an
-    * ungated deployment with pre-aggregation skips a per-query live compile
-    * (see `runQuery`'s routing pre-check).
-    *
-    * Deliberately wider than {@link hasAuthorize}, which reads only top-level
-    * sources' extracted gates and can miss an inherited one. This sweeps the
-    * IR — sources, fields and `annotations.inherits` chains across `contents`
-    * u `sourceRegistry` — and must be a superset of what
-    * {@link collectEntryPointGates} reaches. That requires following two links
-    * that land outside both collections ({@link derivedStructsReachable}):
-    *  - a `query_source`'s base imported from another file is an INLINE
-    *    `SourceDef` on `query.structRef`, not a name in `contents`;
-    *  - a composite's resolved member (`query.compositeResolvedSourceDef`) is
-    *    synthesized and in neither collection.
-    * Unreadable IR returns `true`, so inexactness errs toward walking.
+    * Whether this model carries a gate annotation ANYWHERE, so an ungated
+    * deployment with pre-aggregation skips a per-query live compile (see
+    * `runQuery`'s routing pre-check). See {@link anyAuthorizeNoteIn}.
     */
    public hasAnyAuthorizeNote(): boolean {
       if (this.anyAuthorizeNote !== undefined) return this.anyAuthorizeNote;
-      this.anyAuthorizeNote = ((): boolean => {
-         const modelDef = this.modelDef;
-         if (!modelDef) return false;
-         try {
-            for (const struct of this.reachableStructsForNoteSweep(modelDef)) {
-               // `annotationTexts` (whole chain), not `ownLevelNoteTexts`: a
-               // stray annotation on the deriving statement demotes the gate
-               // to `annotations.inherits`.
-               if (
-                  containsAuthorizeAnnotationTag(
-                     annotationTexts(struct.annotations) ?? [],
-                  )
-               ) {
-                  return true;
-               }
-               for (const field of struct.fields) {
-                  if (
-                     containsAuthorizeAnnotationTag(
-                        annotationTexts(field.annotations) ?? [],
-                     )
-                  ) {
-                     return true;
-                  }
-               }
-            }
-            return false;
-         } catch {
-            return true;
-         }
-      })();
+      const modelDef = this.modelDef;
+      this.anyAuthorizeNote = modelDef ? anyAuthorizeNoteIn(modelDef) : false;
       return this.anyAuthorizeNote;
-   }
-
-   /**
-    * Every struct {@link hasAnyAuthorizeNote} sweeps: top-level sources,
-    * non-reference `sourceRegistry` entries, and everything reachable from
-    * them through a derivation hop.
-    */
-   private reachableStructsForNoteSweep(modelDef: ModelDef): SourceDef[] {
-      const structs: SourceDef[] = [];
-      for (const obj of Object.values(modelDef.contents)) {
-         if (isSourceDef(obj)) structs.push(obj);
-      }
-      for (const value of Object.values(modelDef.sourceRegistry ?? {})) {
-         const entry = value.entry;
-         if (entry.type === "source_registry_reference") continue;
-         if (isSourceDef(entry)) structs.push(entry);
-      }
-      structs.push(...derivedStructsReachable(structs, modelDef));
-      return structs;
    }
 
    /**
@@ -1060,8 +1414,14 @@ export class QueryGovernor {
       givens: Record<string, GivenValue>,
       bypassAuthorize = false,
       /** The scope a row-level gate classifies against; defaults to the
-       *  model-wide scope (a notebook cell passes its own). */
+       *  model-wide scope. */
       graftScope: GraftScope | undefined = this.defaultGraftScope(),
+      /**
+       * `sourceName` is the model's own source whatever caller text can name:
+       * one an exported query reads, reached through that query. Otherwise
+       * it is read as caller text sees the model (surface_view.ts).
+       */
+      wholeModel = false,
    ): Promise<void> {
       if (bypassAuthorize) {
          this.noteAuthorizeBypass("source", sourceName);
@@ -1072,7 +1432,10 @@ export class QueryGovernor {
       // wrongly admitted caller would see compile errors (`'no_such_field' is
       // not defined`) the backstop would have denied.
       const gates = sourceName
-         ? this.entryPointGatesBySource.get(sourceName)
+         ? (wholeModel
+              ? this.allEntryPointGatesBySource
+              : this.entryPointGatesBySource
+           ).get(sourceName)
          : undefined;
       if (gates) {
          for (const entry of gates) {
@@ -1092,8 +1455,55 @@ export class QueryGovernor {
       }
       // Not a declared top-level source: nothing gates it here. A caller
       // cannot reach the warehouse through an inline source without restricted
-      // mode refusing it first (see `runQuery`); a notebook cell's
-      // inline source is author-written.
+      // mode refusing it first (see `runQuery`).
+   }
+
+   /**
+    * What the `#(authorize)` locks on `sourceName` decide for a caller holding
+    * `givens`, from the same gate shapes and the same {@link decideLock}
+    * {@link assertAuthorized} uses, so discovery and the query route cannot
+    * disagree. Row filters scope rows, not schema, and are skipped. A gate the
+    * load could not resolve is `"unresolvable"`, as the query would refuse it.
+    *
+    * `secureOnly`: a term on a given that is not `#(secure)` counts as
+    * admitted. Discovery passes it, since a caller can send any value for a
+    * plain given; it decides on what the trusted tier set.
+    */
+   public async lockOutcome(
+      sourceName: string,
+      givens: Readonly<Record<string, GivenValue>>,
+      options: { secureOnly?: boolean } = {},
+   ): Promise<LockOutcome> {
+      if (this.entryPointGatesUnresolved) return "unresolvable";
+      const gates = this.entryPointGatesBySource.get(sourceName);
+      if (!gates) return "admit";
+      const modelDef = this.modelDef;
+      if (!modelDef) return "unresolvable";
+      const secure = new Set(
+         (this.givens ?? [])
+            .filter((g) => g.secure === true)
+            .map((g) => g.name),
+      );
+      const assumeAdmitted = options.secureOnly
+         ? (name: string) => !secure.has(name)
+         : undefined;
+      for (const entry of gates) {
+         const resolution = await this.resolveGateShape(
+            entry,
+            modelDef,
+            this.defaultGraftScope(),
+         );
+         if (resolution.shape === "row_level") continue;
+         if (resolution.shape === "rejected") return "unresolvable";
+         const outcome = decideLock(
+            resolution.condition.e,
+            (id) => resolution.givenNamesById.get(id),
+            givens,
+            assumeAdmitted,
+         );
+         if (outcome !== "admit") return outcome;
+      }
+      return "admit";
    }
 
    /**
@@ -1129,31 +1539,32 @@ export class QueryGovernor {
     * has published it. A join the CALLER wrote is gated like an extra run
     * target when `options.callerRegion` locates caller text (`./caller_joins`).
     *
-    * Runs unconditionally — never guarded by {@link hasAuthorize}, which misses
-    * gates inherited from a non-top-level base.
+    * Runs unconditionally, so a gate inherited from a non-top-level base is
+    * never skipped.
     */
    public async assertAuthorizedForAllSources(
       runnable: { getPreparedQuery(): Promise<unknown> },
       givens: Record<string, GivenValue>,
       bypassAuthorize = false,
       options?: { checkOnly?: boolean; callerRegion?: CallerRegion },
-   ): Promise<void> {
-      // Check-only: there is no runnable to swap in, so a row-level gate
-      // denies here rather than admitting unfiltered. The caller's joins are
-      // found in this same runnable (`live`).
-      await this.govern(
-         {
-            givens,
-            bypassAuthorize,
-            checkOnly: options?.checkOnly,
-            compileCallerText: options?.callerRegion?.text,
-            callerRegion: options?.callerRegion,
-         },
-         {
-            runnable: runnable as QueryMaterializer,
-            live: runnable as QueryMaterializer,
-         },
-      );
+   ): Promise<CheckedRunnable> {
+      // There is no runnable to swap in: a row-level gate denies here rather
+      // than admitting unfiltered, unless check-only. The caller's joins are
+      // found in this same runnable (`live`). What comes back is a
+      // CheckedRunnable either way: never run, `/compile`'s SQL at most.
+      const request = {
+         givens,
+         bypassAuthorize,
+         compileCallerText: options?.callerRegion?.text,
+         callerRegion: options?.callerRegion,
+      };
+      const compiled = {
+         runnable: runnable as QueryMaterializer,
+         live: runnable as QueryMaterializer,
+      };
+      if (options?.checkOnly) return this.check(request, compiled);
+      const { runnable: governed } = await this.govern(request, compiled);
+      return mintCheckedRunnable(callerMaterializer(governed));
    }
 
    /**
@@ -1335,9 +1746,9 @@ export class QueryGovernor {
    public async assertAuthorizedFromCompiledRunnable(
       runnable: { getPreparedQuery(): Promise<unknown> },
       givens: Record<string, GivenValue>,
-   ): Promise<void> {
-      await this.govern(
-         { givens, skipOwnSourceGate: true, checkOnly: true },
+   ): Promise<CheckedRunnable> {
+      return this.check(
+         { givens, skipOwnSourceGate: true },
          { runnable: runnable as QueryMaterializer },
       );
    }
@@ -1359,11 +1770,12 @@ export class QueryGovernor {
     * 400 into a 403.
     */
    public unboundGateDenial(
-      runnable: QueryMaterializer,
+      governed: CallerRunnable,
       givens: Record<string, unknown> | undefined,
       fallbackLabel: string,
       gateGivenNames: Iterable<string>,
    ): AccessDeniedError | undefined {
+      const runnable = callerMaterializer(governed);
       if (
          !this.queryHadRowLevelFilterAttached(runnable) ||
          ![...gateGivenNames].some((name) => !(name in (givens ?? {})))
@@ -1407,7 +1819,12 @@ export class QueryGovernor {
       runnable: QueryMaterializer,
       givens: Record<string, GivenValue>,
       graftScope: GraftScope | undefined,
-      options: { skipOwnSourceGate?: boolean; callerText?: string } = {},
+      options: {
+         skipOwnSourceGate?: boolean;
+         callerText?: string;
+         /** Graft every row filter at the run target (a routed variant). */
+         atRunTarget?: boolean;
+      } = {},
       /** Receives every gate that was evaluated and did not deny. */
       evaluated?: GateEntry[],
    ): Promise<RowLevelGraftEntry[]> {
@@ -1425,12 +1842,19 @@ export class QueryGovernor {
       const rowLevel: RowLevelGraftEntry[] = [];
       for (const entry of entryPointGates) {
          const resolution = modelDef
-            ? await this.resolveGateShape(entry, modelDef, graftScope)
+            ? await this.resolveGateShape(
+                 options.atRunTarget ? { ...entry, baseHops: 0 } : entry,
+                 modelDef,
+                 graftScope,
+              )
             : ({ shape: "rejected", cause: undefined } as const);
          if (resolution.shape === "row_level") {
             rowLevel.push({
                label: entry.label,
                graftTarget: resolution.graftTarget,
+               ...(resolution.landing !== undefined
+                  ? { landing: resolution.landing }
+                  : {}),
                filterText: resolution.filterText,
                condition: resolution.condition,
                givenNames: resolution.givenNames,
@@ -1506,6 +1930,29 @@ export class QueryGovernor {
       /** Where caller text sits, so a caller join into a gated source counts. */
       callerRegion?: CallerRegion,
    ): Promise<boolean> {
+      return (await this.rowLevelGateVeto(runnable, callerRegion)) !== "none";
+   }
+
+   /**
+    * {@link queryEntryPointHasRowLevelGate}, saying which gate it found:
+    * `entry_point` when only the run target's own chain is gated, so a
+    * routed shape that keeps the author's gates (the served copy, R3) can
+    * have them grafted and proven by `govern()`; `caller_join` when a caller
+    * join reaches a gated source, which `govern()` refuses on any routed
+    * compile (`routed_past_caller_join_gate`); `derivation_base` when the
+    * run target inherits a row filter through `->`, which filters the
+    * derivation's base before it runs, so no stored table of the
+    * derivation's output can answer it; `unproven` when the walk could not
+    * decide. Only `entry_point` may let a routed shape through.
+    */
+   public async rowLevelGateVeto(
+      runnable: {
+         getPreparedQuery(): Promise<unknown>;
+      },
+      callerRegion?: CallerRegion,
+   ): Promise<
+      "none" | "entry_point" | "caller_join" | "derivation_base" | "unproven"
+   > {
       try {
          const { struct, modelDef, compositeResolvedSourceDef } =
             await this.resolveRunTargetStruct(runnable);
@@ -1513,7 +1960,7 @@ export class QueryGovernor {
          // swallows a live compile failure as `modelDef: undefined`, while the
          // annotation-free serve shape may still compile and answer from
          // unfiltered rows.
-         if (!modelDef) return true;
+         if (!modelDef) return "unproven";
          const seen = new Set<SourceDef>();
          const gates = this.collectEntryPointGates(
             struct,
@@ -1536,18 +1983,23 @@ export class QueryGovernor {
                ),
             );
          }
-         if (gates.length > 0) return true;
-         if (!callerRegion) return false;
+         if (gates.some((g) => g.route !== AUTHORIZE_ROUTE && g.baseHops > 0)) {
+            return "derivation_base";
+         }
+         const entryGated = gates.length > 0;
+         if (!callerRegion) return entryGated ? "entry_point" : "none";
          // The serve shape carries no annotation for a caller join's gate
-         // either, so the same route-blind question is asked of each one.
+         // either, so the same route-blind question is asked of each one,
+         // even when the entry point is gated too: the served copy may answer
+         // past an entry-point gate, never past a caller join's.
          const callerJoins = await this.resolvedCallerJoins(
             runnable,
             callerRegion,
          );
-         if (!callerJoins) return true;
+         if (!callerJoins) return "unproven";
          const gated = (name: string) =>
             (this.entryPointGatesBySource.get(name)?.length ?? 0) > 0;
-         return callerJoins.some(
+         const joinGated = callerJoins.some(
             ({ resolution, compiledModelDef }) =>
                resolution.kind === "unproven" ||
                Array.from(resolution.names).some(gated) ||
@@ -1563,10 +2015,11 @@ export class QueryGovernor {
                      ).length > 0,
                ),
          );
+         return joinGated ? "caller_join" : entryGated ? "entry_point" : "none";
       } catch {
          // Fail closed: a false positive costs a live query; a false negative
          // serves unfiltered rows with nothing downstream to catch it.
-         return true;
+         return "unproven";
       }
    }
 
@@ -1629,6 +2082,8 @@ export class QueryGovernor {
       // A key here means the author declared the source, and its gates were
       // already folded in by name.
       if (this.entryPointGatesBySource.has(entryPoint)) return;
+      // A re-rooted extract target reads its copy, which no gate covers.
+      if (this.host.isExtractTable?.(entryPoint)) return;
       // Ephemeral: denied unless the chain is positively proven.
       const proof = this.requestChainGates(entryPoint, query);
       if (proof.proven) {
@@ -1752,13 +2207,14 @@ export class QueryGovernor {
 
    /**
     * Whether ANY source in this model carries an entry-point gate. Not
-    * {@link hasAuthorize} (misses inherited gates), and not
     * `entryPointGatesBySource.size > 0` (every source has a key).
     */
    public declaresAnyGate(): boolean {
-      this.declaresAnyGateMemo ??= Array.from(
-         this.entryPointGatesBySource.values(),
-      ).some((gates) => gates.length > 0);
+      this.declaresAnyGateMemo ??=
+         this.entryPointGatesUnresolved ||
+         Array.from(this.allEntryPointGatesBySource.values()).some(
+            (gates) => gates.length > 0,
+         );
       return this.declaresAnyGateMemo;
    }
 
@@ -1815,6 +2271,70 @@ export class QueryGovernor {
    }
 
    /**
+    * The compiles the `#(carries)` ceiling is read on, in order. Live (or the
+    * governed runnable, when there is no separate live compile) unless the
+    * served copy answered. When it did, the served copy's own compile (the
+    * routed runnable, before any graft, as the live check reads the live
+    * compile before any graft), and live as well whenever live compiles: a
+    * live compile that does not compile has nothing to read, and is never
+    * what answers. A served-copy claim with no separate routed compile is
+    * not one: the live compile is what runs, so it is read.
+    */
+   private async ceilingTargets(
+      ceiling: NonNullable<GovernRequest["ceiling"]>,
+      compiled: CompiledQuery,
+      governed: QueryMaterializer,
+   ): Promise<{ compile: QueryMaterializer; servedCopy: boolean }[]> {
+      const { live } = compiled;
+      if (
+         ceiling.answeredBy !== "served_copy" ||
+         !live ||
+         compiled.runnable === live
+      ) {
+         return [{ compile: live ?? governed, servedCopy: false }];
+      }
+      const served = { compile: compiled.runnable, servedCopy: true };
+      let liveCompiles = true;
+      try {
+         await live.getPreparedQuery();
+      } catch {
+         liveCompiles = false;
+      }
+      return liveCompiles
+         ? [{ compile: live, servedCopy: false }, served]
+         : [served];
+   }
+
+   /**
+    * Refuse a query that joins a source inside a query on an array, in a
+    * model that governs access: no check here can follow what that join
+    * reads, so a gate or a `#(carries)` it reaches would pass unseen and the
+    * access record would miss it. A model's own such join refuses its load
+    * (`Package.formatArrayQueryJoins`), so this is one the caller wrote, in
+    * the query or in a source it declares. After the gates, so a caller a
+    * gate refuses is refused as one.
+    */
+   private async assertNoArrayQueryJoin(
+      runnable: QueryMaterializer,
+   ): Promise<void> {
+      if (!governsAccess(this.modelDef)) return;
+      let prepared: Awaited<ReturnType<typeof readPreparedQuery>>;
+      try {
+         prepared = await readPreparedQuery(runnable);
+      } catch {
+         // No query to read (a compile with no final `run:`): nothing runs.
+         return;
+      }
+      const joins = [
+         prepared.query,
+         resolveStructRef(prepared.structRef, prepared.modelDef),
+         prepared.compositeResolvedSourceDef,
+      ].flatMap((root) => arrayQueryJoins(root));
+      const refusal = arrayQueryJoinRefusal("This query", joins);
+      if (refusal) throw new BadRequestError(refusal);
+   }
+
+   /**
     * Refuse a query whose entry carries a `#(carries)` ceiling when it reads a
     * field past it, so a source's list holds for what a caller reads and not
     * only for what the author declared. The entry's ceiling is read off the
@@ -1828,11 +2348,26 @@ export class QueryGovernor {
       source: string | undefined,
       givens: Record<string, GivenValue> | undefined,
       region: CallerRegion | undefined,
+      /**
+       * `live` is the served copy's compile: its own model is the one read,
+       * and a ceiling declared only there still counts.
+       */
+      servedCopy = false,
    ): Promise<void> {
       // Only a model that declares a ceiling pays for reading the query.
-      if (!modelDeclaresCarries(this.modelDef)) return;
+      if (!servedCopy && !modelDeclaresCarries(this.modelDef)) return;
       const prepared = await readPreparedQuery(live);
-      const modelDef = prepared.modelDef ?? this.modelDef;
+      const modelDef = servedCopy
+         ? prepared.modelDef
+         : (prepared.modelDef ?? this.modelDef);
+      if (
+         servedCopy &&
+         modelDef &&
+         !modelDeclaresCarries(this.modelDef) &&
+         !modelDeclaresCarries(modelDef)
+      ) {
+         return;
+      }
       let refusal: string | undefined;
       try {
          const joins = region
@@ -1840,7 +2375,12 @@ export class QueryGovernor {
                  (r) => r.callerJoin.join,
               )
             : [];
-         refusal = ceilingRefusal(modelDef, prepared.query, joins);
+         // The served copy's compile without its own model cannot be read
+         // against anything: refused rather than read against live's.
+         refusal =
+            servedCopy && !modelDef
+               ? "this query's source cannot be read completely"
+               : ceilingRefusal(modelDef, prepared.query, joins);
       } catch (err) {
          if (!(err instanceof CallerJoinWalkError)) throw err;
          refusal = "this query's joins cannot be read completely";
@@ -1917,7 +2457,11 @@ export class QueryGovernor {
       }
       const authorUrls = this.authorUrls();
       const context = {
+         // Every source the model declares, on the surface or not: a
+         // compiled struct is the model's whatever caller text can name.
          isModelSource: (name: string) =>
+            this.allEntryPointGatesBySource.has(name),
+         isCallerVisibleSource: (name: string) =>
             this.entryPointGatesBySource.has(name),
          isModelQuery: (name: string) =>
             (this.modelDef?.contents[name] as { type?: string } | undefined)
@@ -2104,6 +2648,9 @@ export class QueryGovernor {
                grafts.push({
                   label: alias,
                   graftTarget: shape.graftTarget,
+                  ...(shape.landing !== undefined
+                     ? { landing: shape.landing }
+                     : {}),
                   filterText: shape.filterText,
                   condition: shape.condition,
                   givenNames: shape.givenNames,
@@ -2170,19 +2717,17 @@ export class QueryGovernor {
    }
 
    /**
-    * The query boundary for the joins a document's own text writes, the same
-    * two checks the query route runs on a caller join: `text` read before
-    * compiling, then the compiled `runnable` once it exists. A document that
-    * passes both runs on the query route. A no-op when the boundary is inert.
+    * The query boundary for the joins a document's own text writes, on its
+    * compiled `runnable`, as the query route checks a caller join. Before it
+    * compiles there is nothing to check: the text compiles against the
+    * published surface, where a name off it names nothing (surface_view.ts).
+    * A no-op when the boundary is inert.
     */
    public async assertDocumentJoinsQueryable(
       text: string,
       runnable?: { getPreparedQuery(): Promise<unknown> },
    ): Promise<void> {
-      if (!runnable) {
-         await this.assertCallerJoinBasesEarly(text, {}, "boundary");
-         return;
-      }
+      if (!runnable) return;
       await this.assertCallerJoinsQueryable(runnable as QueryMaterializer, {
          kind: "query",
          text,
@@ -2236,95 +2781,78 @@ export class QueryGovernor {
    }
 
    /**
-    * Decide, before compiling, what a caller-written join's TEXT reaches: the
-    * boundary (`phase: "boundary"`) or every lock (`phase: "locks"`), so a
-    * refused caller hears 404 or 403 rather than the compiler's opinion of a
-    * column on that source. Never the authority: the compiled checks decide,
-    * a chain this cannot follow just stops, and a join in a declaration the
-    * query never runs is read too — an over-denial, never an admission.
+    * Decide, before compiling, every lock a caller-written join's TEXT
+    * reaches, so a refused caller hears 403 rather than the compiler's opinion
+    * of a column on that source. Never the authority: the compiled checks
+    * decide, a chain this cannot follow just stops, and a join in a
+    * declaration the query never runs is read too — an over-denial, never an
+    * admission. A name off the published surface is not one caller text can
+    * reach, and is not decided.
     */
    private async assertCallerJoinBasesEarly(
       query: string,
       givens: Record<string, GivenValue>,
-      phase: "boundary" | "locks",
       /** Locked names this request already decided; each one decided here is added. */
       decided: Set<string> = new Set(),
-      /** The request lifted the surface: a refusal stays the lock's 403. */
-      includeHiddenFilesAndSources = false,
    ): Promise<void> {
       const joins = buildJoinBaseMap(query);
       if (joins.size === 0) return;
-      if (phase === "boundary") {
-         const { mode, exploresDeclared } = this.queryBoundary;
-         if (mode === "all" || !exploresDeclared) return;
-      } else if (!this.declaresAnyGate() || !this.modelDef) {
-         return;
-      }
+      if (!this.declaresAnyGate() || !this.modelDef) return;
       const derivations = buildDerivationBaseMap(query);
       for (const [alias, bases] of joins) {
          const seen = new Set<string>();
-         const worklist = [...bases];
+         // Each name with how it was reached: written in the text, or as the
+         // source a model query reads, which is the model's own whatever
+         // caller text can name.
+         const worklist = [...bases].map((name) => ({ name, model: false }));
          for (let i = 0; i < worklist.length; i++) {
-            const name = worklist[i];
+            const { name, model } = worklist[i];
             if (seen.has(name)) continue;
             seen.add(name);
             if (seen.size > REQUEST_CHAIN_MAX_NAMES) break;
-            if (!this.entryPointGatesBySource.has(name)) {
-               for (const base of derivations.get(name) ?? []) {
-                  worklist.push(base);
+            if (!model && this.offSurface(name)) continue;
+            const gatesBySource = model
+               ? this.allEntryPointGatesBySource
+               : this.entryPointGatesBySource;
+            if (!gatesBySource.has(name)) {
+               if (!model) {
+                  for (const base of derivations.get(name) ?? []) {
+                     worklist.push({ name: base, model: false });
+                  }
                }
-               // A named-query hop is this join's to decide, under its alias,
-               // the same way the compiled boundary check treats it: an
-               // exported query admits on its own name, so only a
-               // non-curated one follows the hop to its source.
+               // A named-query hop is this join's to decide, under its alias.
                const querySource = this.queries?.find(
                   (q) => q.name === name,
                )?.sourceName;
-               if (
-                  querySource &&
-                  (phase !== "boundary" || !this.isCuratedQuery(name))
-               ) {
-                  worklist.push(querySource);
-               }
-               continue;
-            }
-            if (phase === "boundary") {
-               if (!this.isCuratedSource(name)) {
-                  throw this.notQueryable(
-                     "Query target is not queryable.",
-                     true,
-                     "source",
-                  );
-               }
+               if (querySource)
+                  worklist.push({ name: querySource, model: true });
                continue;
             }
             if (decided.has(name)) continue;
-            try {
-               for (const entry of this.entryPointGatesBySource.get(name) ??
-                  []) {
-                  const resolution = await this.resolveGateShape(
-                     entry,
-                     this.modelDef!,
-                     this.defaultGraftScope(),
-                  );
-                  if (resolution.shape === "row_level") continue;
-                  denyUnlessAdmitted(resolution, givens, alias, "caller_join");
-               }
-            } catch (error) {
-               // A 403 naming a hidden source over this join's alias confirms
-               // it exists; convert on the source actually gated, the same
-               // way the other early lock passes do.
-               if (
-                  error instanceof AccessDeniedError &&
-                  !includeHiddenFilesAndSources
-               ) {
-                  this.refuseGatedNameAsBoundary(name);
-               }
-               throw error;
+            for (const entry of gatesBySource.get(name) ?? []) {
+               const resolution = await this.resolveGateShape(
+                  entry,
+                  this.modelDef,
+                  this.defaultGraftScope(),
+               );
+               if (resolution.shape === "row_level") continue;
+               denyUnlessAdmitted(resolution, givens, alias, "caller_join");
             }
             decided.add(name);
          }
       }
+   }
+
+   /**
+    * Whether `name` is a source or query this model declares that is off the
+    * surface caller text compiles against in this request
+    * (surface_view.ts): caller text cannot reach it by name.
+    */
+   private offSurface(name: string): boolean {
+      const rule = currentSurfaceRule();
+      if (!rule || !this.modelDef) return false;
+      if (!Object.hasOwn(this.modelDef.contents, name)) return false;
+      return !rule(name);
    }
 
    /**
@@ -2356,20 +2884,24 @@ export class QueryGovernor {
             materializer: ModelMaterializer,
             grafts: ReadonlyArray<{
                graftTarget: string;
+               landing?: DerivationLanding;
                condition: FilterCondition;
             }>,
          ) => QueryMaterializer;
-         /**
-          * Replaces {@link assertGateLanded} where the IR proof would be
-          * vacuous: the notebook own-scope queryDef graft mutates the object
-          * the prover would read. Supplied with `recompile` by
-          * {@link ownScopeQueryDefBinder} so the two cannot drift.
-          */
-         proveGraft?: (recompiled: QueryMaterializer) => Promise<void>;
          bypassAuthorize?: boolean;
          /** The scope a row-level gate grafts against; defaults to
-          *  {@link defaultGraftScope}. A notebook cell must pass its own. */
+          *  {@link defaultGraftScope}. */
          graftScope?: GraftScope;
+         /**
+          * The runnable is a routed variant (a served copy, a persisted view
+          * or a rollup) answering past its entry point's gate. A variant keeps
+          * the author's gates on its own output, where its plan proved them
+          * exact, so every row filter is grafted there, at the run target,
+          * even where the variant's text reaches it through a derivation.
+          * `govern` refuses a variant whose live entry point inherits a row
+          * filter through `->`.
+          */
+         routedVariant?: boolean;
          /** See {@link assertAuthorizedFromCompiledRunnable}. */
          skipOwnSourceGate?: boolean;
          /**
@@ -2380,8 +2912,8 @@ export class QueryGovernor {
          /**
           * The CALLER-written query text, read by
           * {@link assertRequestDeclaredEntryPointIsNotLaundered} and
-          * {@link foldRequestDeclaredTwins}. Absent for a notebook cell, whose
-          * text is the author's and keeps the author-side fail-open.
+          * {@link foldRequestDeclaredTwins}. Absent for text the author wrote,
+          * which keeps the author-side fail-open.
           */
          callerQueryText?: string;
          /**
@@ -2393,8 +2925,8 @@ export class QueryGovernor {
           * Where caller-written text sits, and the LIVE compiled query to find
           * its joins in — never a storage serve shape or pre-aggregation
           * runnable, which re-emit author joins with no annotations. Absent
-          * for text the author wrote (a notebook cell, a named query, a
-          * whole-file `/compile`). See {@link probeCallerJoinGates}.
+          * for text the author wrote, such as a named query or a whole-file
+          * `/compile`. See {@link probeCallerJoinGates}.
           */
          callerJoins?: { runnable: QueryMaterializer; region: CallerRegion };
          /**
@@ -2404,7 +2936,7 @@ export class QueryGovernor {
           */
          bypassAlreadyNoted?: boolean;
       },
-   ): Promise<GovernedRunnable> {
+   ): Promise<CallerRunnable> {
       // Bypass skips the gate walk but not the source-name resolution (the
       // audit trail) or the inherited-filter bind check: a misbound `where:` is
       // a wrong answer, not an authorization decision.
@@ -2431,7 +2963,7 @@ export class QueryGovernor {
             );
          }
          // The explicit bypass: governed by decision, nothing evaluated.
-         return mintGovernedRunnable(runnable);
+         return mintCallerRunnable(runnable);
       }
 
       const graftScope = options?.graftScope ?? this.defaultGraftScope();
@@ -2443,13 +2975,14 @@ export class QueryGovernor {
          {
             skipOwnSourceGate: options?.skipOwnSourceGate,
             callerText: options?.compileCallerText ?? options?.callerQueryText,
+            atRunTarget: options?.routedVariant,
          },
          evaluated,
       );
       // Every non-bypass exit: the runnable governance decided, branded.
-      const bound = (result: QueryMaterializer): GovernedRunnable => {
+      const bound = (result: QueryMaterializer): CallerRunnable => {
          this.enforcedGatesByRunnable.set(result, enforcedGatesOf(evaluated));
-         return mintGovernedRunnable(result);
+         return mintCallerRunnable(result);
       };
 
       // Keyed on the RUN TARGET's own gates, never on the caller-join grafts
@@ -2521,38 +3054,63 @@ export class QueryGovernor {
          return bound(runnable);
       }
 
+      // `graftScope` is defined here: `row_level` requires one.
+      const recompiled = await this.graftAndProve(
+         rowLevel,
+         graftScope!,
+         givens,
+         options.recompile,
+         options.callerJoins?.region,
+      );
+      return bound(recompiled);
+   }
+
+   /**
+    * Graft `rowLevel`'s gates onto the run target, recompile, and prove
+    * every grafted condition landed and reads the field it was written
+    * against (and every other inherited filter too): the recompiled runnable,
+    * or the denial. A gate the model's own text rebinds is denied as such
+    * ({@link modelRebindDenial}); any other failure as the gate's.
+    */
+   private async graftAndProve(
+      rowLevel: RowLevelGraftEntry[],
+      graftScope: GraftScope,
+      givens: Record<string, GivenValue>,
+      recompile: (
+         materializer: ModelMaterializer,
+         grafts: ReadonlyArray<{
+            graftTarget: string;
+            landing?: DerivationLanding;
+            condition: FilterCondition;
+         }>,
+      ) => QueryMaterializer,
+      region: CallerRegion | undefined,
+   ): Promise<QueryMaterializer> {
+      const siteOf = (graft: RowLevelGraftEntry): AuthorizeGateSite =>
+         graft.callerJoinPath ? "caller_join" : "entry_point";
       try {
-         // `graftScope` is defined here: `row_level` requires one.
          // Deduped for the graft only; every site is still proven below.
          const grafts = Array.from(
             new Map(
                rowLevel.map((g) => [
-                  `${g.graftTarget}\u0000${g.filterText}`,
+                  `${g.graftTarget}\u0000${JSON.stringify(g.landing ?? null)}\u0000${g.filterText}`,
                   g,
                ]),
             ).values(),
          );
-         const graftedMaterializer = this.getOrBuildGraftedMaterializer(
-            grafts,
-            graftScope!,
+         // Caller text compiles against the surface here too.
+         const graftedMaterializer = await surfaceOf(
+            this.getOrBuildGraftedMaterializer(grafts, graftScope),
          );
          await this.ensureSharedQueryModel(graftedMaterializer);
-         const recompiled = options.recompile(graftedMaterializer, grafts);
-         if (options.proveGraft) {
-            // The own-scope binder proves the run target only.
-            if (callerJoinRowLevel.length > 0) {
-               throw new Error("a caller-join graft has no prover here");
-            }
-            await options.proveGraft(recompiled);
-         } else {
-            await this.assertGateLanded(recompiled, rowLevel);
-         }
+         const recompiled = recompile(graftedMaterializer, grafts);
+         await this.assertGateLanded(recompiled, rowLevel);
          // `assertGateLanded` proves only that the condition is present; a
          // `rename:`/`except:` misbind still satisfies that, because Malloy
          // resolves field references late. This proves it reads the field it
          // was written against (`./filter_binding_guard`), for caller-join
          // grafts too (located by `callerJoinPath`).
-         await this.assertGraftedGatesBind(recompiled, rowLevel, graftScope!);
+         await this.assertGraftedGatesBind(recompiled, rowLevel, graftScope);
          // Covers the other misbindable shapes: a plain author `where:` and a
          // joined source's own filter. Grafted conditions (run target and
          // caller joins) are excluded as `alreadyProven`: this walk's
@@ -2562,13 +3120,25 @@ export class QueryGovernor {
             recompiled,
             new Set(rowLevel.map((r) => r.condition)),
             siteOf(rowLevel[0]),
-            options?.callerJoins?.region,
+            region,
          );
          this.rowLevelFilteredRunnables.set(recompiled, rowLevel);
-         return bound(recompiled);
+         return recompiled;
       } catch (err) {
+         // The inherited-filter guard on the recompile already booked and
+         // logged its own denial, and says so to the caller: kept as it is.
+         if (
+            err instanceof AccessDeniedError &&
+            err.inheritedFilter !== undefined
+         ) {
+            throw err;
+         }
          recordRowLevelGateDecision("denied_by_gate", siteOf(rowLevel[0]));
-         logger.debug("Row-level authorize attach failed; denying", {
+         const rebound = this.modelRebindDenial(err, rowLevel, givens, region);
+         if (rebound) throw rebound;
+         // Denies every query of this gate until it attaches: an operator
+         // must see it at the default level.
+         logger.warn("Row-level authorize attach failed; denying", {
             modelPath: this.modelPath,
             error: err instanceof Error ? err.message : String(err),
          });
@@ -2604,7 +3174,9 @@ export class QueryGovernor {
    }> {
       try {
          const view = await readPreparedQuery(runnable);
-         const modelDef = view.modelDef ?? this.modelDef;
+         const modelDef = view.modelDef
+            ? withHeldSources(view.modelDef as ModelDef, this.modelDef)
+            : this.modelDef;
          if (!modelDef)
             return {
                struct: undefined,
@@ -2684,6 +3256,7 @@ export class QueryGovernor {
       | {
            shape: "row_level";
            graftTarget: string;
+           landing?: DerivationLanding;
            filterText: string;
            condition: FilterCondition;
            givenNames: readonly string[];
@@ -2702,25 +3275,19 @@ export class QueryGovernor {
          graftScope,
          this.gateClassificationDeps(),
       );
-      // Widen `authorizeReferencedGivenNames`: a source-line gate's givens are
-      // only knowable post-lift, and the text scan at construction misses
-      // them. Without this, omitting such a given shows Malloy's raw error
-      // naming it instead of the opaque 403. Runs before the graft executes.
+      // Widen {@link authorizeReferencedGivenNames} with the gate's resolved
+      // names: a column the gate compares can read another given through a
+      // dimension (`scoped = $ORG` over `scoped is org_id + $OFFSET`), which
+      // the text scan at construction cannot see. Without this, omitting it
+      // answers Malloy's error naming it rather than the opaque 403. Every
+      // resolved name is on the model's given surface (classification
+      // rejects a gate with one off it), so the off-surface set is unchanged.
       if (result.shape !== "rejected") {
          for (const name of result.givenNames) {
             this.authorizeReferencedGivenNames.add(name);
          }
       }
       return result;
-   }
-
-   /** See `./gate_classification`'s {@link resolveGraftTarget}. */
-   private resolveGraftTarget(
-      struct: SourceDef,
-      originModelDef: ModelDef,
-      graftModelDef: ModelDef,
-   ): string | undefined {
-      return resolveGraftTargetImpl(struct, originModelDef, graftModelDef);
    }
 
    /**
@@ -2730,6 +3297,7 @@ export class QueryGovernor {
    private getOrBuildGraftedMaterializer(
       grafts: ReadonlyArray<{
          graftTarget: string;
+         landing?: DerivationLanding;
          filterText: string;
          condition: FilterCondition;
       }>,
@@ -2741,7 +3309,10 @@ export class QueryGovernor {
       const key =
          `${graftScope.cacheScope}\u0000` +
          grafts
-            .map((g) => `${g.graftTarget}\u0000${g.filterText}`)
+            .map(
+               (g) =>
+                  `${g.graftTarget}\u0000${JSON.stringify(g.landing ?? null)}\u0000${g.filterText}`,
+            )
             .sort()
             .join("\u0001");
       const materializer = this.graftedMaterializerCache.get(key);
@@ -2752,7 +3323,7 @@ export class QueryGovernor {
          this.graftedMaterializerCache.set(key, materializer);
          return materializer;
       }
-      const built = this.buildGraftedMaterializer(grafts, graftScope.modelDef);
+      const built = this.buildGraftedMaterializer(grafts, graftScope);
       this.graftedMaterializerCache.set(key, built);
       // Evict after inserting, so the entry just built is never dropped.
       while (
@@ -2768,7 +3339,8 @@ export class QueryGovernor {
 
    /**
     * Deep-copy `modelDef`, append each grafted condition to its target's
-    * `filterList`, and reload the copy through {@link gateRuntime}.
+    * `filterList`, and reload the copy through the scope's own runtime
+    * ({@link GraftScope.runtime}).
     *
     * `modelDef` itself is NEVER mutated (concurrent requests with other gate
     * sets keep compiling against it).
@@ -2783,35 +3355,49 @@ export class QueryGovernor {
    private buildGraftedMaterializer(
       grafts: ReadonlyArray<{
          graftTarget: string;
+         landing?: DerivationLanding;
          condition: FilterCondition;
       }>,
-      modelDef: ModelDef,
+      { modelDef, runtime }: GraftScope,
    ): ModelMaterializer {
-      if (!this.gateRuntime) {
+      if (!runtime) {
          throw new Error(
             "no retained runtime to graft a row-level gate through",
          );
       }
       const copy = structuredClone(modelDef);
-      for (const { graftTarget, condition } of grafts) {
+      for (const { graftTarget, landing, condition } of grafts) {
          const target = copy.contents[graftTarget];
          if (!target || !isSourceDef(target)) {
             throw new Error(
                `graft target "${graftTarget}" is not a source in this model`,
             );
          }
+         // A gate read on a derivation's base filters that base's copy inside
+         // the derivation, so the derivation groups, ranks and limits only the
+         // rows the gate admits.
+         const site =
+            landing === undefined
+               ? target
+               : derivationLevel(target, landing, copy.contents);
+         if (!site) {
+            throw new Error(
+               `graft target "${graftTarget}" does not derive from the gated base`,
+            );
+         }
          // Spread-assign a NEW array; never `push`. Malloy shares `filterList`
          // arrays across its spread copies and `structuredClone` preserves
          // that aliasing, so pushing would land the gate on author join copies.
-         target.filterList = [...(target.filterList ?? []), condition];
+         site.filterList = [...(site.filterList ?? []), condition];
          this.graftIntoNamedQuerySnapshots(
             copy,
             graftTarget,
             target,
+            landing,
             condition,
          );
       }
-      return this.gateRuntime._loadModelFromModelDef(copy);
+      return runtime._loadModelFromModelDef(copy);
    }
 
    /**
@@ -2828,7 +3414,7 @@ export class QueryGovernor {
     *  - match `sourceID` ONLY, never `referenceID`: join copies carry the
     *    base's `referenceID`, so matching it would leak the gate onto joins.
     *    The one exception is a snapshot with no `sourceID` at all, an inline
-    *    `gated extend { … }`, matched by {@link resolveGraftTarget}, the same
+    *    `gated extend { … }`, matched by {@link resolveGraftTargetImpl}, the same
     *    resolution the request path used to choose `graftTarget`;
     *  - APPEND to the snapshot; never repoint `structRef` at the name, which
     *    would drop the reference's `sourceArguments`;
@@ -2843,6 +3429,7 @@ export class QueryGovernor {
       copy: ModelDef,
       graftTarget: string,
       target: SourceDef,
+      landing: DerivationLanding | undefined,
       condition: FilterCondition,
    ): void {
       const sourceID = target.sourceID;
@@ -2866,21 +3453,30 @@ export class QueryGovernor {
          // so the two decisions cannot disagree. The bind guards that run
          // after the graft still prove the condition reads `graftTarget`'s
          // own column on this struct.
+         // The gated base's copy inside the snapshot when the gate was read
+         // on a derivation's base; none leaves it ungrafted, and the prover
+         // then denies.
+         const siteIn = (snapshot: SourceDef) =>
+            landing === undefined
+               ? snapshot
+               : derivationLevel(snapshot, landing, copy.contents);
          if (struct.sourceID === undefined) {
             if (resolveGraftTargetImpl(struct, copy, copy) !== graftTarget)
                continue;
+            const site = siteIn(struct);
             // Identity, not `code`: a `where:` the query's author wrote with
             // the same text must not stand in for the gate's own condition.
-            if (struct.filterList?.includes(condition)) continue;
-            struct.filterList = [...(struct.filterList ?? []), condition];
+            if (!site || site.filterList?.includes(condition)) continue;
+            site.filterList = [...(site.filterList ?? []), condition];
             continue;
          }
          if (struct.sourceID !== sourceID) continue;
-         if (struct.filterList?.some((f) => f.code === condition.code))
+         const site = siteIn(struct);
+         if (!site || site.filterList?.some((f) => f.code === condition.code))
             continue;
          // Spread-assign, never `push` — same aliasing reason as the graft
          // site above.
-         struct.filterList = [...(struct.filterList ?? []), condition];
+         site.filterList = [...(site.filterList ?? []), condition];
       }
    }
 
@@ -2895,6 +3491,7 @@ export class QueryGovernor {
       recompiled: QueryMaterializer,
       rowLevel: ReadonlyArray<{
          graftTarget: string;
+         landing?: DerivationLanding;
          condition: FilterCondition;
          label: string;
          callerJoinPath?: CallerJoinPath;
@@ -2903,9 +3500,27 @@ export class QueryGovernor {
    ): Promise<void> {
       // Resolved lazily: a caller-join-only `rowLevel` never reads it.
       let executedStruct: SourceDef | undefined;
+      let executedModelDef: ModelDef | undefined;
       let preparedForCallerJoins: PreparedQueryIr | undefined;
-      for (const { graftTarget, condition, callerJoinPath } of rowLevel) {
-         const entryPointStruct = graftScope.modelDef.contents[graftTarget];
+      for (const {
+         graftTarget,
+         landing,
+         condition,
+         callerJoinPath,
+         label,
+      } of rowLevel) {
+         const graftTargetStruct = graftScope.modelDef.contents[graftTarget];
+         // The declaring side of a gate read on a derivation's base is that
+         // base's copy inside the graft target as the model compiled it: the
+         // condition was lifted in the base's field space.
+         const entryPointStruct =
+            landing === undefined || !isSourceDef(graftTargetStruct)
+               ? graftTargetStruct
+               : derivationLevel(
+                    graftTargetStruct,
+                    landing,
+                    graftScope.modelDef.contents,
+                 );
          let site: SourceDef | undefined;
          if (callerJoinPath) {
             preparedForCallerJoins ??=
@@ -2917,12 +3532,19 @@ export class QueryGovernor {
             // A query-source join's own struct is its output columns; bind against the inner base the graft landed on.
             site =
                located && condition.code
-                  ? this.resolveFilterListLandingStruct(
-                       located,
-                       graftScope.modelDef,
-                       condition.code,
-                       0,
-                    )
+                  ? landing === undefined
+                     ? this.resolveFilterListLandingStruct(
+                          located,
+                          graftScope.modelDef,
+                          condition.code,
+                          0,
+                       )
+                     : derivationLevel(
+                          located,
+                          landing,
+                          preparedQueryView(preparedForCallerJoins).modelDef
+                             ?.contents,
+                       )
                   : undefined;
             if (!site) {
                throw new Error(
@@ -2931,9 +3553,10 @@ export class QueryGovernor {
             }
          } else {
             if (executedStruct === undefined) {
-               const { struct, compositeResolvedSourceDef } =
+               const { struct, compositeResolvedSourceDef, modelDef } =
                   await this.resolveRunTargetStruct(recompiled);
                executedStruct = compositeResolvedSourceDef ?? struct;
+               executedModelDef = modelDef;
                // Unlike `assertNoMisboundInheritedFilters`, this IS the
                // authoritative proof for a grafted gate, so unresolvable
                // must deny rather than skip.
@@ -2943,15 +3566,56 @@ export class QueryGovernor {
                   );
                }
             }
-            site = executedStruct;
+            if (landing === undefined) {
+               site = executedStruct;
+            } else {
+               // The base's copy the graft landed on, inside the run target.
+               site = derivationLevel(
+                  executedStruct,
+                  landing,
+                  executedModelDef?.contents,
+               );
+               if (
+                  !site ||
+                  !condition.code ||
+                  !site.filterList?.some((f) => f.code === condition.code)
+               ) {
+                  throw new Error(
+                     "a row-security gate did not land on its derivation base",
+                  );
+               }
+            }
          }
-         assertGraftedGateBindsToDeclaringSource(
-            isSourceDef(entryPointStruct) ? entryPointStruct : undefined,
-            site,
-            condition,
-            graftScope.modelDef,
-            this.siblingModelDefResolver,
-         );
+         const entryPoint =
+            entryPointStruct && isSourceDef(entryPointStruct)
+               ? entryPointStruct
+               : undefined;
+         try {
+            assertGraftedGateBindsToDeclaringSource(
+               entryPoint,
+               site,
+               condition,
+               graftScope.modelDef,
+               this.siblingModelDefResolver,
+            );
+         } catch (err) {
+            // A gate the model's own text already rebinds (its compile of the
+            // graft target fails the same proof, so no caller text did it)
+            // is a problem in the model, said as one; any other failure stays
+            // the gate's denial.
+            // `entryPoint` is the graft target (or the base copy the graft
+            // landed on) as the model compiled it.
+            const refusal =
+               entryPoint &&
+               graftedGateRebindByModel(
+                  entryPoint,
+                  entryPoint,
+                  condition,
+                  graftScope.modelDef,
+                  this.siblingModelDefResolver,
+               );
+            throw refusal ? new ReboundGraft(refusal, label) : err;
+         }
       }
    }
 
@@ -3002,6 +3666,10 @@ export class QueryGovernor {
                queryLocation,
                virtualUrl:
                   callerRegion?.kind === "span" ? callerRegion.url : undefined,
+               savedUrl:
+                  callerRegion?.kind === "span"
+                     ? callerRegion.savedUrl
+                     : undefined,
             },
             this.siblingModelDefResolver,
             undefined,
@@ -3012,16 +3680,83 @@ export class QueryGovernor {
          );
       } catch (err) {
          recordRowLevelGateDecision("denied_by_gate", site);
-         logger.debug("Inherited source filter binding check failed; denying", {
-            modelPath: this.modelPath,
-            error: err instanceof Error ? err.message : String(err),
-         });
          // The MODEL alias, never the raw struct name: on a table source
          // `name` is the physical table identifier (`duckdb:orgtable`).
          const named = struct ?? target;
          const label = (named as { as?: string }).as || named.name;
-         throw AccessDeniedError.forSource(label);
+         const message = err instanceof Error ? err.message : String(err);
+         const unverified =
+            err instanceof InheritedFilterUnverifiedError ? err : undefined;
+         throw this.inheritedFilterDenial(
+            label,
+            unverified,
+            message,
+            callerRegion,
+            "where",
+         );
       }
+   }
+
+   /**
+    * The denial for a grafted gate whose condition the model's own text
+    * rebinds ({@link graftedGateRebindByModel}), said as a problem in the
+    * model rather than a gate's refusal; undefined, leaving the gate's own
+    * denial, for any other failure, and for a caller missing a given a gate
+    * reads, whom the gate refuses anyway. A lock is decided before any
+    * graft, so a caller it refuses never reaches this.
+    */
+   private modelRebindDenial(
+      err: unknown,
+      rowLevel: readonly RowLevelGraftEntry[],
+      givens: Record<string, GivenValue>,
+      region: CallerRegion | undefined,
+   ): AccessDeniedError | undefined {
+      if (!(err instanceof ReboundGraft)) return undefined;
+      const supplied = rowLevel.every((g) =>
+         g.givenNames.every((name) => Object.hasOwn(givens, name)),
+      );
+      if (!supplied) return undefined;
+      // Named for the graft whose gate failed, not the run target: a caller
+      // join into a rebound source names that source.
+      return this.inheritedFilterDenial(
+         err.label,
+         err.refusal,
+         err.refusal.message,
+         region,
+         "access_filter",
+      );
+   }
+
+   /**
+    * The denial for a filter `source` inherits that could not be verified on
+    * it (an author `where:`, or an `#(access_filter)` the model's own text
+    * rebinds): counted, and logged at info with what the author needs to
+    * find it, while the caller is told only the reason class.
+    */
+   private inheritedFilterDenial(
+      source: string,
+      unverified: InheritedFilterUnverifiedError | undefined,
+      message: string,
+      callerRegion: CallerRegion | undefined,
+      kind: "where" | "access_filter",
+   ): AccessDeniedError {
+      const reason = unverified?.reason ?? inheritedFilterReasonOf(message);
+      recordInheritedFilterUnverified(reason);
+      logger.info(INHERITED_FILTER_DENY_LINE[kind], {
+         modelPath: this.modelPath,
+         source,
+         reason,
+         kind,
+         ...(unverified?.filter.text !== undefined
+            ? { filter: unverified.filter.text }
+            : {}),
+         ...(unverified?.filter.declaringSource !== undefined
+            ? { declaringSource: unverified.filter.declaringSource }
+            : {}),
+         ...declaringFileOf(unverified?.filter, callerRegion),
+         error: message,
+      });
+      return AccessDeniedError.inheritedFilterUnverified(source, reason, kind);
    }
 
    /**
@@ -3040,6 +3775,7 @@ export class QueryGovernor {
       recompiled: QueryMaterializer,
       grafts: ReadonlyArray<{
          condition: FilterCondition;
+         landing?: DerivationLanding;
          callerJoinPath?: CallerJoinPath;
       }>,
    ): Promise<void> {
@@ -3051,7 +3787,7 @@ export class QueryGovernor {
       // generate SQL would let unfiltered rows pass behind a green proof.
       // A string `structRef` names a `contents` entry; an object one IS it.
       const struct = resolveStructRef(sqlTargetRef(view), modelDef);
-      for (const { condition, callerJoinPath } of grafts) {
+      for (const { condition, landing, callerJoinPath } of grafts) {
          // A caller join's graft is proven on that join, found again by the
          // path the walk recorded; the run target's on the run target.
          const site = callerJoinPath
@@ -3059,122 +3795,23 @@ export class QueryGovernor {
                  | SourceDef
                  | undefined)
             : struct;
-         if (
-            !condition.code ||
-            !this.filterListContainsCode(site, modelDef, condition.code, 0)
-         ) {
+         // A gate read on a derivation's base must sit on exactly that base's
+         // copy, never on another level that happens to carry the same text.
+         const landed =
+            landing === undefined
+               ? condition.code !== undefined &&
+                 this.filterListContainsCode(site, modelDef, condition.code, 0)
+               : condition.code !== undefined &&
+                 (
+                    derivationLevel(site, landing, modelDef?.contents)
+                       ?.filterList ?? []
+                 ).some((f) => f.code === condition.code);
+         if (!landed) {
             throw new Error(
                "a row-level gate condition did not land on the recompiled query",
             );
          }
       }
-   }
-
-   /**
-    * The bind pair for a notebook cell that must graft against its OWN scope:
-    * a `recompile` that grafts the cell's compiled queryDef, and the `prove`
-    * that checks it. Returned together because one without the other is a
-    * silent fail-OPEN.
-    *
-    * The queryDef is grafted rather than the text recompiled because the
-    * grafted clone, loaded from a ModelDef, has no base URL, so a relative
-    * `import` in the cell would fail to resolve. When the queryDef holds an
-    * inlined run-target struct the condition is appended to it, on a deep
-    * clone: `cell.runnable` is memoized, and mutating it would leak one
-    * caller's filter into the next caller's query.
-    */
-   public ownScopeQueryDefBinder(
-      queryDef: unknown,
-      scope: GraftScope,
-   ): {
-      recompile: (
-         materializer: ModelMaterializer,
-         grafts: ReadonlyArray<{
-            graftTarget: string;
-            condition: FilterCondition;
-         }>,
-      ) => QueryMaterializer;
-      prove: (recompiled: QueryMaterializer) => Promise<void>;
-   } {
-      let graftedStruct: SourceDef | undefined;
-      let expectedCodes: string[] = [];
-      let appliedGrafts: ReadonlyArray<{ condition: FilterCondition }> = [];
-      return {
-         recompile: (materializer, grafts) => {
-            const clone = structuredClone(queryDef) as { structRef?: unknown };
-            expectedCodes = [];
-            appliedGrafts = grafts;
-            graftedStruct = undefined;
-            const snapshot = clone.structRef;
-            if (typeof snapshot === "string") {
-               // A NAME resolves against the grafted clone, which already
-               // carries the condition; `assertGateLanded` stays honest.
-               return (
-                  materializer as HydrationMaterializer
-               )._loadQueryFromQueryDef(clone);
-            }
-            if (!snapshot || typeof snapshot !== "object") {
-               // Unprovable shape: deny rather than run ungated.
-               throw new Error(
-                  "own-scope run target is neither a named source nor an inlined struct",
-               );
-            }
-            const struct = snapshot as SourceDef;
-            for (const { graftTarget, condition } of grafts) {
-               const target = scope.modelDef.contents[graftTarget];
-               // `sourceID` identity, never name: two structs in one
-               // inheritance chain share a name, and appending a condition
-               // lifted in `graftTarget`'s field space to a renamed or
-               // projected relative binds it to the wrong column.
-               if (
-                  !target ||
-                  !isSourceDef(target) ||
-                  !target.sourceID ||
-                  struct.sourceID !== target.sourceID
-               ) {
-                  throw new Error(
-                     `own-scope run target does not match graft target "${graftTarget}"`,
-                  );
-               }
-               if (!struct.filterList?.some((f) => f.code === condition.code)) {
-                  struct.filterList = [...(struct.filterList ?? []), condition];
-               }
-               expectedCodes.push(condition.code ?? "");
-            }
-            graftedStruct = struct;
-            return (
-               materializer as HydrationMaterializer
-            )._loadQueryFromQueryDef(clone);
-         },
-         /**
-          * Re-reading the condition off `graftedStruct` is VACUOUS (this binder
-          * just wrote it); the load-bearing check is object IDENTITY: the
-          * struct the materializer executes must be the one grafted, so a
-          * `_loadQueryFromQueryDef` that copies its argument denies. A NAME
-          * run target defers to {@link assertGateLanded}. SQL-level honoring
-          * is pinned by `tests/component/authorize/import_hop.spec.ts`.
-          */
-         prove: async (recompiled) => {
-            if (!graftedStruct) {
-               await this.assertGateLanded(recompiled, appliedGrafts);
-               return;
-            }
-            if (
-               (await readPreparedQuery(recompiled)).structRef !== graftedStruct
-            ) {
-               throw new Error(
-                  "the grafted run target is not the one the query will execute",
-               );
-            }
-            for (const code of expectedCodes) {
-               if (!graftedStruct.filterList?.some((f) => f.code === code)) {
-                  throw new Error(
-                     "a row-level gate condition did not land on the recompiled query",
-                  );
-               }
-            }
-         },
-      };
    }
 
    /** Depth bound for {@link assertGateLanded}'s query-source base recursion. */
@@ -3248,46 +3885,65 @@ export class QueryGovernor {
 
    /**
     * Pre-decide every locked source, and every named query over one, whose
-    * name appears in `text` and is not already in `decided`. See
-    * {@link collectIdentifierNames} for why the scan is the union of the raw
-    * and the stripped text. Parens, compose, joins and chains never have to be
+    * name appears in the code of `text` (not in a comment or a string
+    * literal; see {@link collectIdentifierNames}) and is not already in
+    * `decided`. Parens, compose, joins and chains never have to be
     * recognized; a field that merely shares a locked name is refused too, and
     * only for a caller that lock already refuses.
+    *
+    * One exception: a join the admitted run target declares, named only as
+    * the head of a path (`species.name`, `species.*`). Its fields are already
+    * published through the run target, and a gate on a joined source does
+    * not fire on a query that enters through the join (docs/authorize.md),
+    * so deciding the joined source's lock here would refuse a query that the
+    * same join under another alias answers. Any other use of the name in
+    * code (bare, as a run target, in a join the caller writes) is still
+    * decided. So are two cases that only fail closed: a path through another
+    * join (`a.species.name`), and a run target the caller declares over a
+    * model source (`source: mine is obs`), which is not in the model.
     */
    private async assertLocksOnAppearingNames(
       text: string,
       givens: Record<string, GivenValue>,
       bypassAuthorize: boolean,
       decided: Set<string>,
-      /** The request lifted the surface: a refusal stays the lock's 403. */
-      includeHiddenFilesAndSources = false,
+      /** The run target, already decided and admitted before this scan. */
+      admittedRunTarget?: string,
    ): Promise<void> {
       if (!this.declaresAnyGate()) return;
+      const throughJoin = declaredSourceJoinAliases(
+         this.modelDef,
+         admittedRunTarget,
+      );
+      const pathHeads =
+         throughJoin.size > 0 ? namesOnlyAsPathHeads(text) : new Set<string>();
       for (const name of collectIdentifierNames(text)) {
+         if (throughJoin.has(name) && pathHeads.has(name)) continue;
+         // Off the surface, the name is not one caller text can read: a use
+         // of it is the caller's own name, or names nothing.
+         if (this.offSurface(name)) continue;
          const asQuery = this.queries?.find((q) => q.name === name)?.sourceName;
+         // A query on the surface reads its source whatever caller text can
+         // name: that source's lock is the model's.
+         const throughQuery =
+            asQuery !== undefined &&
+            (this.entryPointGatesBySource.get(name)?.length ?? 0) === 0 &&
+            (this.allEntryPointGatesBySource.get(asQuery)?.length ?? 0) > 0;
          const source =
             (this.entryPointGatesBySource.get(name)?.length ?? 0) > 0
                ? name
-               : asQuery &&
-                   (this.entryPointGatesBySource.get(asQuery)?.length ?? 0) > 0
+               : throughQuery
                  ? asQuery
                  : undefined;
          if (!source || decided.has(source)) continue;
          decided.add(source);
-         try {
-            await this.assertAuthorized(source, givens, bypassAuthorize);
-         } catch (error) {
-            // A 403 that names a hidden source confirms it exists. Convert on
-            // the source actually gated, the same way the derivation walk does:
-            // a hidden one is a 404, and a curated one keeps the 403.
-            if (
-               error instanceof AccessDeniedError &&
-               !includeHiddenFilesAndSources
-            ) {
-               this.refuseGatedNameAsBoundary(source);
-            }
-            throw error;
-         }
+         await this.assertAuthorized(
+            source,
+            givens,
+            bypassAuthorize,
+            undefined,
+            throughQuery,
+         );
       }
    }
 
@@ -3302,8 +3958,8 @@ export class QueryGovernor {
       givens: Record<string, GivenValue>,
       /** Where the caller's appended text sits, at `/compile` append scope. */
       callerRegion?: CallerRegion,
-   ): Promise<void> {
-      await this.assertAuthorizedForAllSources(runnable, givens, false, {
+   ): Promise<CheckedRunnable> {
+      return this.assertAuthorizedForAllSources(runnable, givens, false, {
          checkOnly: true,
          callerRegion,
       });
@@ -3319,7 +3975,7 @@ export class QueryGovernor {
    }): Promise<string | undefined> {
       try {
          // `as || name`: an empty alias falls through to the name.
-         return structRefName((await readPreparedQuery(runnable)).structRef);
+         return await runTargetSourceOf(runnable);
       } catch {
          // Can't resolve — caller simply has no name to gate on here.
       }
@@ -3352,7 +4008,11 @@ export class QueryGovernor {
       let current: string | undefined = target;
       const seen = new Set<string>();
       while (current && !seen.has(current)) {
-         if (this.filterMap.has(current)) return current;
+         // A name off the surface is the caller's own here (surface_view.ts):
+         // its filters are not the model source's.
+         if (this.filterMap.has(current) && !this.offSurface(current)) {
+            return current;
+         }
          seen.add(current);
          current = aliasOf.get(current);
       }
@@ -3460,5 +4120,69 @@ export class QueryGovernor {
          });
          throw AccessDeniedError.forSource(declaringSourceName);
       }
+   }
+}
+
+/**
+ * Whether `modelDef` carries a gate annotation (`#(authorize)` or
+ * `#(access_filter)`) anywhere: sources, fields and `annotations.inherits`
+ * chains across `contents` and `sourceRegistry`, plus what a derivation hop
+ * reaches outside both collections ({@link derivedStructsReachable}):
+ *  - a `query_source`'s base imported from another file is an INLINE
+ *    `SourceDef` on `query.structRef`, not a name in `contents`;
+ *  - a composite's resolved member (`query.compositeResolvedSourceDef`) is
+ *    synthesized and in neither collection.
+ *
+ * It must answer `true` whenever `gatePlan` finds a gate on any entry point;
+ * `gate_walk_differential.spec.ts` checks that over the gate corpora.
+ * Unreadable IR returns `true`, so inexactness errs toward walking.
+ */
+export function anyAuthorizeNoteIn(modelDef: ModelDef): boolean {
+   try {
+      const structs: SourceDef[] = [];
+      for (const obj of Object.values(modelDef.contents)) {
+         if (isSourceDef(obj)) structs.push(obj);
+      }
+      for (const value of Object.values(modelDef.sourceRegistry ?? {})) {
+         const entry = value.entry;
+         if (entry.type === "source_registry_reference") continue;
+         if (isSourceDef(entry)) structs.push(entry);
+      }
+      structs.push(...derivedStructsReachable(structs, modelDef));
+      // `annotationTexts` (whole chain), not `ownLevelNoteTexts`: a stray
+      // annotation on the deriving statement demotes the gate to
+      // `annotations.inherits`.
+      const gated = (annotations: Parameters<typeof annotationTexts>[0]) =>
+         containsAuthorizeAnnotationTag(annotationTexts(annotations) ?? []);
+      return structs.some(
+         (struct) =>
+            gated(struct.annotations) ||
+            struct.fields.some((field) => gated(field.annotations)),
+      );
+   } catch {
+      return true;
+   }
+}
+
+/**
+ * A build's query that depends on a caller: it carries a gate, reads a given,
+ * or its gate walk or given usage cannot be read
+ * ({@link QueryGovernor.governBuild}). Never retryable: the same text refuses
+ * the same way. A build reports it under the finding code its planner uses
+ * for the same refusal, `extract-caller-dependent`.
+ */
+export class BuildQueryCallerDependentError extends Error {
+   constructor(
+      readonly reason: "gate" | "given" | "unproven",
+      readonly source: string,
+   ) {
+      super(
+         reason === "gate"
+            ? `${source} carries a gate (#(access_filter) or #(authorize)), and a build has no caller to decide it for: a table built from it would hold rows some callers may not read`
+            : reason === "given"
+              ? `${source} reads a given, and a build has no caller to supply it: a table built from it would hold one caller's rows for every caller`
+              : `whether ${source} carries a gate or reads a given could not be decided, so it is refused as if it did: a build never reads rows a gate could withhold`,
+      );
+      this.name = "BuildQueryCallerDependentError";
    }
 }

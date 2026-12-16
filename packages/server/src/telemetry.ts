@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { AsyncLocalStorage } from "async_hooks";
 import {
    metrics,
    SpanStatusCode,
@@ -12,6 +13,7 @@ import {
    type Histogram,
    type Meter,
 } from "@opentelemetry/api";
+import { assertTestSeam } from "./test_seam";
 
 /**
  * Single source of truth for the OpenTelemetry meter name. Every
@@ -51,16 +53,79 @@ export function lazyInstrument<T>(create: () => T): () => T {
    return () => (instrument ??= create());
 }
 
+/**
+ * Set inside work whose metrics would describe something that does not
+ * exist: simulated materialization's build and bind, over tables never
+ * created ({@link withoutMetrics}).
+ */
+const metricsSuppressed = new AsyncLocalStorage<true>();
+
+/**
+ * Run `fn` with every counter and histogram from this module recording
+ * nothing, through everything it awaits. For simulated materialization
+ * (`simulateBuild`, `Environment.bindSimulation`), whose builds, refusals,
+ * binds and served-copy outcomes are of tables that do not exist. Anything
+ * long-lived made inside it that delivers later work in its constructor's
+ * context (a Worker, on Node) is made through {@link withMetrics}.
+ */
+export function withoutMetrics<T>(fn: () => Promise<T>): Promise<T> {
+   return metricsSuppressed.run(true, fn);
+}
+
+/**
+ * Run `fn` outside any {@link withoutMetrics} scope, and return what it
+ * returns. For a long-lived thing that may first be made inside one: a
+ * Worker, whose every later message Node delivers in the async context it
+ * was constructed in (Bun delivers none), so one constructed in a suppressed
+ * scope would leave every later job it serves unmetered.
+ *
+ * For synchronous construction only: an async body would run, with
+ * everything it awaits, unsuppressed, so a `fn` that may return a promise
+ * (a union with one included) is a type error.
+ */
+export function withMetrics<T>(
+   // Non-distributive, and over any member: a union holding a promise
+   // (`number | Promise<number>`) is refused too.
+   fn: () => T &
+      ([Extract<T, PromiseLike<unknown>>] extends [never] ? unknown : never),
+): T {
+   return metricsSuppressed.exit(fn);
+}
+
+/** Whether the current async context records no metrics. */
+export function metricsAreSuppressed(): boolean {
+   return metricsSuppressed.getStore() === true;
+}
+
+/** A counter that records nothing under {@link withoutMetrics}. */
+export function suppressibleCounter(inner: Counter): Counter {
+   return {
+      add: (value, attributes, context) => {
+         if (!metricsAreSuppressed()) inner.add(value, attributes, context);
+      },
+   };
+}
+
+function suppressibleHistogram(inner: Histogram): Histogram {
+   return {
+      record: (value, attributes, context) => {
+         if (!metricsAreSuppressed()) inner.record(value, attributes, context);
+      },
+   };
+}
+
 export function lazyCounter(
    name: string,
    description: string,
    unit?: string,
 ): () => Counter {
    return lazyInstrument(() =>
-      publisherMeter().createCounter(name, {
-         description,
-         ...(unit ? { unit } : {}),
-      }),
+      suppressibleCounter(
+         publisherMeter().createCounter(name, {
+            description,
+            ...(unit ? { unit } : {}),
+         }),
+      ),
    );
 }
 
@@ -70,17 +135,22 @@ export function lazyHistogram(
    { unit = "ms", buckets }: { unit?: string; buckets?: number[] } = {},
 ): () => Histogram {
    return lazyInstrument(() =>
-      publisherMeter().createHistogram(name, {
-         description,
-         // "" means a dimensionless histogram (a count), created with no unit.
-         ...(unit ? { unit } : {}),
-         ...(buckets ? { advice: { explicitBucketBoundaries: buckets } } : {}),
-      }),
+      suppressibleHistogram(
+         publisherMeter().createHistogram(name, {
+            description,
+            // "" means a dimensionless histogram (a count), created with no unit.
+            ...(unit ? { unit } : {}),
+            ...(buckets
+               ? { advice: { explicitBucketBoundaries: buckets } }
+               : {}),
+         }),
+      ),
    );
 }
 
 /** Drop every lazily created instrument so the next use binds to the current provider. */
 export function resetInstrumentsForTesting(): void {
+   assertTestSeam("resetInstrumentsForTesting");
    for (const reset of instrumentResets) reset();
 }
 

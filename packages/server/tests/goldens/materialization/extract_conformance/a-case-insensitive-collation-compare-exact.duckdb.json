@@ -1,0 +1,79 @@
+{
+  "extracts": [
+    {
+      "target": "credible.people",
+      "targetKind": "source",
+      "queryName": "people",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "name",
+          "type": "string"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "grouped by the column",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "name": "al",
+            "n": 1
+          },
+          {
+            "name": "bob",
+            "n": 1
+          },
+          {
+            "name": "Bob",
+            "n": 1
+          },
+          {
+            "name": "BOB",
+            "n": 1
+          }
+        ]
+      },
+      {
+        "query": "equal to one case",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "id": "2n"
+          }
+        ]
+      },
+      {
+        "query": "ordered by the column",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "name": "al",
+            "id": "4n"
+          },
+          {
+            "name": "Bob",
+            "id": "1n"
+          },
+          {
+            "name": "bob",
+            "id": "2n"
+          },
+          {
+            "name": "BOB",
+            "id": "3n"
+          }
+        ]
+      }
+    ]
+  ]
+}

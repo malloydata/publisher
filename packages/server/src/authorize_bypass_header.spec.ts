@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
    BYPASS_AUTHORIZE_HEADER,
+   BYPASS_AUTHORIZE_PREVIOUS_SECRET_ENV,
    BYPASS_AUTHORIZE_SECRET_ENV,
    readBypassAuthorize,
 } from "./authorize_bypass_header";
@@ -109,6 +110,43 @@ describe("readBypassAuthorize", () => {
          };
          expect(readBypassAuthorize(req)).toBeUndefined();
       });
+   });
+
+   // A rotation: callers holding either secret are admitted until the previous
+   // one is unset, so callers and servers never have to change at once.
+   describe("with a previous secret configured", () => {
+      const PREVIOUS = "previous-bypass-value";
+      let restore: () => void;
+
+      beforeEach(() => {
+         restore = installSettings({
+            env: {
+               [BYPASS_AUTHORIZE_SECRET_ENV]: SECRET,
+               [BYPASS_AUTHORIZE_PREVIOUS_SECRET_ENV]: PREVIOUS,
+            },
+         }).restore;
+      });
+
+      afterEach(() => restore());
+
+      it.each([SECRET, PREVIOUS])("grants the bypass for %p", (value) => {
+         expect(
+            readBypassAuthorize(
+               withHeaders({ [BYPASS_AUTHORIZE_HEADER]: value }),
+            ),
+         ).toBe(true);
+      });
+
+      it.each(["true", `${PREVIOUS} `, `${SECRET}, ${PREVIOUS}`])(
+         "returns undefined for %p",
+         (value) => {
+            expect(
+               readBypassAuthorize(
+                  withHeaders({ [BYPASS_AUTHORIZE_HEADER]: value }),
+               ),
+            ).toBeUndefined();
+         },
+      );
    });
 
    // Fail-closed. With no secret configured the bypass is unavailable, so even

@@ -8,14 +8,12 @@ import {
    StorageDestinationNotFoundError,
 } from "../errors";
 import { logger } from "../logger";
-import { recordDropTables } from "../materialization_metrics";
 import type { Environment } from "../service/environment";
 import type { PackageLookup } from "../service/environment_ports";
 import {
    cleanupStorageFiles,
-   dropStorageTable,
    listStorageTables,
-} from "../service/materialization/run/materialization_build_session";
+} from "../service/materialization/run/storage_admin";
 import { parseEnvironmentName } from "../service/identity";
 
 type ApiConnection = components["schemas"]["Connection"];
@@ -62,39 +60,6 @@ export class StorageDestinationController {
          environmentPath: environment.getEnvironmentPath(),
       });
       return names.map((name) => ({ name }));
-   }
-
-   async dropTable(
-      environmentName: string,
-      destinationName: string,
-      schemaName: string,
-      tableName: string,
-   ): Promise<void> {
-      assertIdentifier("schema", schemaName);
-      assertIdentifier("table", tableName);
-      const { environment, destination } = await this.resolve(
-         environmentName,
-         destinationName,
-      );
-      try {
-         await dropStorageTable({
-            destinationName,
-            destinationConnection: destination,
-            physicalTableName:
-               schemaName === "main" ? tableName : `${schemaName}.${tableName}`,
-            environmentPath: environment.getEnvironmentPath(),
-         });
-      } catch (error) {
-         recordDropTables("failure", "storage");
-         throw error;
-      }
-      recordDropTables("success", "storage");
-      logger.info("Dropped a storage destination table", {
-         environmentName,
-         destinationName,
-         schemaName,
-         tableName,
-      });
    }
 
    async createFileCleanup(

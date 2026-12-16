@@ -1,0 +1,215 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"_orders_fact\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. Publisher reads it as that `#(materialize)` line, under every `#(materialize)` rule. This will fail the load in a future release",
+        "model": "wmf.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"wmf_orders_fact\"` in place of the `#@ persist` line. A query-shaped source that builds then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "_orders_fact"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "orders_pg",
+        "dependsOn": {
+          "_orders_fact@<hammer>/wmf/wmf.malloy": []
+        },
+        "order": [
+          "_orders_fact@<hammer>/wmf/wmf.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "_orders_fact@<hammer>/wmf/wmf.malloy": "materialize"
+    },
+    "materializePlans": {
+      "_orders_fact@<hammer>/wmf/wmf.malloy": {
+        "buildSourceName": "_orders_fact__mat",
+        "columns": [
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "org_id",
+            "computed": false,
+            "dimension": "org_id"
+          },
+          {
+            "column": "region_id",
+            "computed": false,
+            "dimension": "region_id"
+          }
+        ],
+        "declaration": {
+          "range": {
+            "end": {
+              "character": 1,
+              "line": 15
+            },
+            "start": {
+              "character": 8,
+              "line": 10
+            }
+          },
+          "url": "<hammer>/wmf/wmf.malloy"
+        },
+        "givenDeclarations": [
+          {
+            "name": "ORG_ID",
+            "url": "<hammer>/wmf/wmf.malloy"
+          }
+        ],
+        "persist": {
+          "name": "wmf_orders_fact"
+        },
+        "persistSynonym": true,
+        "readTimeTerms": [
+          {
+            "at": [
+              {
+                "range": {
+                  "end": {
+                    "character": 15,
+                    "line": 11
+                  },
+                  "start": {
+                    "character": 9,
+                    "line": 11
+                  }
+                },
+                "url": "<hammer>/wmf/wmf.malloy"
+              },
+              {
+                "range": {
+                  "end": {
+                    "character": 25,
+                    "line": 11
+                  },
+                  "start": {
+                    "character": 18,
+                    "line": 11
+                  }
+                },
+                "url": "<hammer>/wmf/wmf.malloy"
+              }
+            ],
+            "code": "org_id = $ORG_ID",
+            "columns": [
+              "org_id"
+            ],
+            "givens": [
+              "ORG_ID"
+            ],
+            "kind": "given"
+          }
+        ],
+        "sourceID": "_orders_fact@<hammer>/wmf/wmf.malloy",
+        "sourceName": "_orders_fact",
+        "storedColumns": [
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "org_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region_id",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "_orders_fact@<hammer>/wmf/wmf.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "_orders_fact@<hammer>/wmf/wmf.malloy": "wmf.malloy"
+    }
+  },
+  "rollupsKeepingGates": [],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "orders_pg",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "_orders_fact@<hammer>/wmf/wmf.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
+      "_orders_fact@<hammer>/wmf/wmf.malloy": {
+        "annotationFields": {
+          "name": "wmf_orders_fact"
+        },
+        "columns": [
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "order_id",
+            "type": "number"
+          },
+          {
+            "name": "org_id",
+            "type": "number"
+          },
+          {
+            "name": "region_id",
+            "type": "number"
+          }
+        ],
+        "connectionName": "orders_pg",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "wmf.malloy",
+        "name": "_orders_fact",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "f53e38ebc79dae53078691595c194b4e45f21c3a6a8284b4163b76abf28242c6",
+        "sourceID": "_orders_fact@<hammer>/wmf/wmf.malloy",
+        "sql": "sha256:6ef54ac9444e1bcc",
+        "strippedTerms": [
+          {
+            "code": "org_id = $ORG_ID",
+            "givens": [
+              "ORG_ID"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

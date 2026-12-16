@@ -1,0 +1,39 @@
+#@ persist name="a1"
+// a comment between
+source: a1 is duckdb.sql("select 1 as x")
+
+#@ persist name="a2"
+-- a dash comment
+#(doc) a doc
+source: a2 is a1 -> { select: * }
+
+#@ persist name="a3"
+/* a block
+   comment */
+query: q3 is a1 -> { select: * }
+
+source: s is a1 extend {
+  #@ persist name="v1"
+  #|(doc)
+  a multi-line doc,
+  source: not a statement
+  # doc inside a block note is prose
+  |#
+  view: v1 is { select: * }
+
+  view:
+    #@ persist name="v2"
+    // comment
+    v2 is { select: * }
+    #@ persist name="v3"
+    v3 is { select: * }
+}
+
+query:
+  #@ persist name="q4"
+  q4 is a1 -> { select: * }
+
+/*
+# doc in a comment
+#@ persist name="ignored"
+*/

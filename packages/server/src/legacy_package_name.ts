@@ -6,17 +6,15 @@
  *
  * An orchestrator that predates package versions names a version by a
  * combined package name, `<package>___<version>`, and sends no `versionId`.
- * With `PUBLISHER_PACKAGE_VERSIONING=on`, such a request is read as
- * `<package>` at `<version>`, so a server that turns versioning on keeps
- * answering the orchestrator still running while the two roll one after the
- * other. Every route then validates the recovered package name and version as
- * it validates ones a caller sent.
+ * Such a request is read as `<package>` at `<version>`, so a versioned
+ * server keeps answering an orchestrator that still sends combined names.
+ * Every route then validates the recovered package name and version as it
+ * validates ones a caller sent.
  *
  * Remove once every caller names its version with `versionId`.
  */
 
 import type express from "express";
-import { isVersioningEnabled } from "./config";
 import { API_PREFIX } from "./constants";
 import { logger } from "./logger";
 import { isSemver } from "./service/versions/semver";
@@ -42,8 +40,7 @@ export function splitLegacyPackageName(
 }
 
 /**
- * The package and version a request means. With versioning on and no
- * version named (absent, null, empty or `latest`), or the same version the
+ * The package and version a request means. With no version named (absent, null, empty or `latest`), or the same version the
  * name carries, a combined name is split into its package and version.
  * Anything else is returned as it came, for the routes to validate.
  */
@@ -52,7 +49,6 @@ export function recoverVersionFromName(
    versionId: unknown,
 ): { packageName: string; versionId: unknown; recovered: boolean } {
    const unchanged = { packageName, versionId, recovered: false };
-   if (!isVersioningEnabled()) return unchanged;
    const split = splitLegacyPackageName(packageName);
    if (!split) return unchanged;
    const unnamed =
@@ -78,6 +74,20 @@ const PACKAGE_COLLECTION_PATH = new RegExp(
 /** The version recovered for this request, for {@link legacyPackageNameBodyMiddleware}. */
 const RECOVERED_VERSION = Symbol("recoveredVersionId");
 type WithRecovered = express.Request & { [RECOVERED_VERSION]?: string };
+
+/** Set on a legacy combined-name PATCH rewritten to the version-manifest PUT. */
+const LEGACY_MANIFEST_PATCH = Symbol("legacyManifestPatch");
+type WithLegacyPatch = express.Request & { [LEGACY_MANIFEST_PATCH]?: true };
+
+/**
+ * Whether this request is a legacy `PATCH …/packages/<pkg>___<version>`
+ * rewritten to `PUT …/versions/<version>/manifest`. Its body is the old
+ * package-update body (any of its fields, plus the `versionId` the body
+ * middleware adds), so the PUT reads only `manifestLocation` from it.
+ */
+export function isLegacyManifestPatch(req: express.Request): boolean {
+   return (req as WithLegacyPatch)[LEGACY_MANIFEST_PATCH] === true;
+}
 
 /**
  * Rewrites a combined package name in the path before routing, so every
@@ -127,6 +137,7 @@ export function legacyPackageNameMiddleware(): express.RequestHandler {
       } else if (rest === "" && req.method === "PATCH") {
          req.method = "PUT";
          path = `${versionsOf}/manifest`;
+         (req as WithLegacyPatch)[LEGACY_MANIFEST_PATCH] = true;
       }
       // The version goes into the URL itself, so a router that parses the
       // query string from `req.url` on each read (Express 5) sees it. Express
