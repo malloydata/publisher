@@ -2857,13 +2857,37 @@ export class MaterializationService {
     * Drop the inline uniqueness passes every other run of the package records
     * (see {@link withoutUniquenessPasses}), so the next auto-run checks again
     * rather than rely on a pass whose run a deletion made look newest.
+    *
+    * Under the package's table lock, the one every other writer of another
+    * run's metadata holds (TableClaims: claimTables, markSuperseded,
+    * markTablesGone, recordTargets): each run's metadata is written back
+    * whole, so a read made outside it could undo a superseded mark written
+    * between the read and the write, and the next load would bind a table
+    * rebuilt from another definition. The settle writer (RunLifecycle)
+    * stays outside it: it merges into the settling run's own record, which
+    * is active, and an active run's passes are never relied on.
     */
    private async forgetUniquenessPasses(
       environmentId: string,
       packageName: string,
       deletedId: string,
    ): Promise<void> {
-      // Read fresh, after the drop: each run's metadata is written back
+      await this.claims.withTableLock(environmentId, packageName, () =>
+         this.forgetUniquenessPassesLocked(
+            environmentId,
+            packageName,
+            deletedId,
+         ),
+      );
+   }
+
+   /** {@link forgetUniquenessPasses}, with the package's table lock held. */
+   private async forgetUniquenessPassesLocked(
+      environmentId: string,
+      packageName: string,
+      deletedId: string,
+   ): Promise<void> {
+      // Read fresh, under the lock: each run's metadata is written back
       // whole, so an older copy would undo what another run wrote since.
       const runs =
          (await readRunHistory(this.repository, environmentId, packageName)) ??
