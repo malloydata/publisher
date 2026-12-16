@@ -85,6 +85,22 @@ function wrappedFatalAt(
    return undefined;
 }
 
+/**
+ * `text` with DuckDB's INTERNAL or FATAL text, and all that follows it,
+ * replaced by the fixed words a build records, or undefined when it holds
+ * none. For a reader that has only text, not the error: a load error kept for
+ * `/status`, or a compile diagnostic, whose message wraps the driver's text
+ * after its own (`Invalid SQL, `, a model path). What precedes the fatal text
+ * is the reader's own and stays; DuckDB's text can run over several lines, so
+ * nothing after it does.
+ */
+export function withheldFatalText(text: string): string | undefined {
+   const fatal = wrappedFatalAt(text);
+   return fatal
+      ? `${text.slice(0, fatal.at)}${fatal.type} Error: ${KILLER_WORDS}`
+      : undefined;
+}
+
 /** Run `step`, and name the killer that claimed it ({@link claimStepKiller}), even one the step swallowed: a statement another request ran never reaches it, since the watch follows the step's own async context. `onKiller` runs once, at the instance's death, so a caller can latch the crash while concurrent lookups are still waiting. */
 export function watchDuckDBKillers<T>(
    step: () => Promise<T>,
