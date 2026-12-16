@@ -114,8 +114,11 @@ a table the moment its window passes.
   builds only the extracts it names. The others keep the generation they have while their address
   is still planned; one whose definition changed has a new address, so its old entry is dropped and
   it waits for a run that builds it.
-- A run does not check whether a table's inputs have new data. A scheduled fire rebuilds every
-  table, carrying none forward (an incremental table still takes its delta).
+- A table built only from the package's own stored tables is skipped when it is due but none of
+  its inputs was rebuilt in that run (`lastSkipReason: inputs_unchanged`, [§3.3](#33-triggers-windows-or-a-schedule-never-both)).
+  A run does not otherwise check whether an input has new data: a table that reads a warehouse table
+  of its own is rebuilt when due, and a scheduled fire rebuilds every input, so nothing built over
+  them is skipped (an incremental table still takes its delta).
 - When a host drives builds, the host decides when to build and its manifest supplies each table's
   `dataAsOf`, and nothing else about its freshness. The declaration alone decides the window, the
   fallback and the bound: a window, fallback or max the host still sends on an entry is ignored,
