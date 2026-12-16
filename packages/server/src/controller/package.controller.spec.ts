@@ -91,11 +91,9 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          deletePackage,
       };
       const getEnvironment = sinon.stub().resolves(environment);
-      const addPackageToDatabase = sinon.stub().resolves(undefined);
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment,
-         addPackageToDatabase,
       });
 
       const controller = new PackageController(
@@ -113,7 +111,6 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
 
       expect(unloadPackage.called).toBe(false);
       expect(deletePackage.called).toBe(false);
-      expect(addPackageToDatabase.called).toBe(false);
    });
 
    it("location: a published version runs the publish checks before it is recorded, not as a controller delete", async () => {
@@ -137,11 +134,9 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          deletePackage,
       };
       const getEnvironment = sinon.stub().resolves(environment);
-      const addPackageToDatabase = sinon.stub().resolves(undefined);
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment,
-         addPackageToDatabase,
       });
 
       const controller = new PackageController(
@@ -164,7 +159,6 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
       );
       expect(deletePackage.called).toBe(false);
       expect(unloadPackage.called).toBe(false);
-      expect(addPackageToDatabase.called).toBe(false);
    });
 
    it("persists when explores are valid (no-location)", async () => {
@@ -177,11 +171,9 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
       const getEnvironment = sinon
          .stub()
          .resolves({ addPackage, getVersionService: () => null });
-      const addPackageToDatabase = sinon.stub().resolves(undefined);
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment,
-         addPackageToDatabase,
       });
 
       const controller = new PackageController(
@@ -195,7 +187,8 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          explores: ["index.malloy"],
       });
 
-      expect(addPackageToDatabase.calledOnceWith("env", "pkg")).toBe(true);
+      // The row is written by Environment.addPackage itself.
+      expect(addPackage.calledOnce).toBe(true);
    });
 });
 
@@ -224,11 +217,9 @@ describe("PackageController.addPackage persistence policy validation", () => {
          unloadPackage,
       };
       const getEnvironment = sinon.stub().resolves(environment);
-      const addPackageToDatabase = sinon.stub().resolves(undefined);
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment,
-         addPackageToDatabase,
       });
 
       const controller = new PackageController(
@@ -241,7 +232,6 @@ describe("PackageController.addPackage persistence policy validation", () => {
       ).rejects.toThrow(cronMsg);
 
       expect(unloadPackage.called).toBe(false);
-      expect(addPackageToDatabase.called).toBe(false);
    });
 
    it("location path: the persistence-policy gate refuses the version before it is recorded", async () => {
@@ -258,11 +248,9 @@ describe("PackageController.addPackage persistence policy validation", () => {
          getVersionService: () => versionsPublishing(mockPackage),
       };
       const getEnvironment = sinon.stub().resolves(environment);
-      const addPackageToDatabase = sinon.stub().resolves(undefined);
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment,
-         addPackageToDatabase,
       });
 
       const controller = new PackageController(
@@ -277,8 +265,6 @@ describe("PackageController.addPackage persistence policy validation", () => {
             location: "gs://bucket/pkg.zip",
          }),
       ).rejects.toThrow(cronMsg);
-
-      expect(addPackageToDatabase.called).toBe(false);
    });
 });
 
@@ -309,11 +295,9 @@ describe("PackageController.addPackage incremental policy validation", () => {
          unloadPackage,
          getVersionService: () => null,
       });
-      const addPackageToDatabase = sinon.stub().resolves(undefined);
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment,
-         addPackageToDatabase,
       });
 
       const controller = new PackageController(
@@ -331,7 +315,6 @@ describe("PackageController.addPackage incremental policy validation", () => {
       expect(error).toBeInstanceOf(BadRequestError);
       expect(error!.message).toBe(`${cronMsg}\n${incrementalMsg}`);
       expect(unloadPackage.called).toBe(false);
-      expect(addPackageToDatabase.called).toBe(false);
    });
 
    it("publishes when the incremental declaration is the only thing declared and it is valid", async () => {
@@ -344,11 +327,9 @@ describe("PackageController.addPackage incremental policy validation", () => {
       const getEnvironment = sinon
          .stub()
          .resolves({ addPackage, getVersionService: () => null });
-      const addPackageToDatabase = sinon.stub().resolves(undefined);
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment,
-         addPackageToDatabase,
       });
 
       const controller = new PackageController(
@@ -357,7 +338,8 @@ describe("PackageController.addPackage incremental policy validation", () => {
       );
       await controller.addPackage("env", { name: "pkg", description: "test" });
 
-      expect(addPackageToDatabase.calledOnceWith("env", "pkg")).toBe(true);
+      // The row is written by Environment.addPackage itself.
+      expect(addPackage.calledOnce).toBe(true);
    });
 });
 
@@ -478,18 +460,15 @@ describe("PackageController.updatePackage reinstall decision", () => {
       const getEnvironment = sinon
          .stub()
          .resolves({ getVersionService: () => null, ...environment });
-      const addPackageToDatabase = sinon.stub().resolves(undefined);
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment,
-         addPackageToDatabase,
       });
       return {
          controller: new PackageController(
             environmentStore,
             testRetrieval(environmentStore),
          ),
-         addPackageToDatabase,
       };
    }
 
@@ -499,7 +478,7 @@ describe("PackageController.updatePackage reinstall decision", () => {
       // under one URI, so this must not re-download and recompile the package.
       const installPackage = sinon.stub().resolves(servedPackage);
       const updatePackage = sinon.stub().resolves({ name: "pkg" });
-      const { controller, addPackageToDatabase } = controllerWith({
+      const { controller } = controllerWith({
          peekPackage: () => servedPackage,
          awaitPackageLoads: async () => {},
          installPackage,
@@ -514,7 +493,6 @@ describe("PackageController.updatePackage reinstall decision", () => {
 
       expect(installPackage.called).toBe(false);
       expect(updatePackage.calledOnce).toBe(true);
-      expect(addPackageToDatabase.calledOnce).toBe(true);
    });
 
    it("refuses a PATCH with a different location, 409 PACKAGE_NOT_VERSIONED, installing nothing", async () => {
@@ -525,7 +503,7 @@ describe("PackageController.updatePackage reinstall decision", () => {
       for (const resident of [servedPackage, local]) {
          const installPackage = sinon.stub().resolves(servedPackage);
          const updatePackage = sinon.stub().resolves({ name: "pkg" });
-         const { controller, addPackageToDatabase } = controllerWith({
+         const { controller } = controllerWith({
             peekPackage: () => resident,
             awaitPackageLoads: async () => {},
             installPackage,
@@ -553,7 +531,6 @@ describe("PackageController.updatePackage reinstall decision", () => {
          });
          expect(installPackage.called).toBe(false);
          expect(updatePackage.called).toBe(false);
-         expect(addPackageToDatabase.called).toBe(false);
       }
    });
 
@@ -647,7 +624,7 @@ describe("PackageController.updatePackage reinstall decision", () => {
                return { name: "pkg" };
             },
          );
-      const { controller, addPackageToDatabase } = controllerWith({
+      const { controller } = controllerWith({
          peekPackage: () => resident,
          awaitPackageLoads: async () => {},
          installPackage,
@@ -658,7 +635,6 @@ describe("PackageController.updatePackage reinstall decision", () => {
          result,
          installPackage,
          updatePackage,
-         addPackageToDatabase,
          applied: () => admitted,
       };
    }
@@ -667,14 +643,10 @@ describe("PackageController.updatePackage reinstall decision", () => {
       body: Record<string, unknown>,
       resident?: Resident,
    ) {
-      const { result, addPackageToDatabase, applied } = await patch(
-         body,
-         resident,
-      );
+      const { result, applied } = await patch(body, resident);
       await expect(result).rejects.toBeInstanceOf(InstalledFromLocationError);
       await expect(result).rejects.toThrow(/installed from .*reload/);
       expect(applied()).toBeUndefined();
-      expect(addPackageToDatabase.called).toBe(false);
    }
 
    it("refuses a PATCH that changes what a reload of a location-installed package would discard (409)", async () => {
@@ -1019,7 +991,6 @@ describe("PackageController.addPackage manifestLocation", () => {
          getEnvironment: sinon
             .stub()
             .resolves({ getVersionService: () => null, ...environment }),
-         addPackageToDatabase: sinon.stub().resolves(undefined),
       });
       return new PackageController(
          environmentStore,
@@ -1203,7 +1174,6 @@ describe("PackageController.addPackage from a location", () => {
             getVersionService: () => versions,
             installPackage,
          }),
-         addPackageToDatabase: sinon.stub().resolves(undefined),
       });
       return new PackageController(
          environmentStore,
@@ -1857,7 +1827,6 @@ describe("PackageController.dryRunPackage", () => {
          getEnvironment: sinon.stub().resolves({
             getVersionService: () => versions,
          }),
-         addPackageToDatabase: sinon.stub().resolves(undefined),
       });
       const controller = new PackageController(
          environmentStore,
