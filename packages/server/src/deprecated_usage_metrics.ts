@@ -48,6 +48,7 @@ export type DeprecatedFeature =
    | "environment_reload"
    | "build_instruction_destination"
    | "extract_generation"
+   | "extract_generation_entry"
    | `config:${string}`;
 
 const counter = lazyCounter(
@@ -64,8 +65,39 @@ export function recordDeprecatedUsage(
    counter().add(count, { feature });
 }
 
-/** Drop the memoized instrument so a test can install a fresh MeterProvider. */
+/**
+ * How many lineages {@link firstDeprecationLog} remembers. Past it the oldest
+ * is forgotten, so a long-lived process with many packages logs a lineage
+ * again at worst, and never grows without bound.
+ */
+const LOGGED_LINEAGES_MAX = 4096;
+
+/** The lineages a deprecation was logged for, oldest first. */
+const loggedLineages = new Set<string>();
+
+/**
+ * Whether this is the first time the process sees `lineage` (a deprecation's
+ * code and what it is about), so a deprecation repeated on every run, bind
+ * or reload is logged once. Remembered for the process's life, within
+ * {@link LOGGED_LINEAGES_MAX}; counting stays per use.
+ */
+export function firstDeprecationLog(lineage: readonly string[]): boolean {
+   const key = JSON.stringify(lineage);
+   if (loggedLineages.has(key)) return false;
+   if (loggedLineages.size >= LOGGED_LINEAGES_MAX) {
+      const oldest = loggedLineages.values().next().value;
+      if (oldest !== undefined) loggedLineages.delete(oldest);
+   }
+   loggedLineages.add(key);
+   return true;
+}
+
+/**
+ * Drop the memoized instrument so a test can install a fresh MeterProvider,
+ * and forget which lineages were logged.
+ */
 export function resetDeprecatedUsageMetricsForTest(): void {
    assertTestSeam("resetDeprecatedUsageMetricsForTest");
    resetInstrumentsForTesting();
+   loggedLineages.clear();
 }

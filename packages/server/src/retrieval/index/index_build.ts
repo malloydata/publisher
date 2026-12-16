@@ -59,6 +59,7 @@ import {
    type IndexValueFetcher,
    type ValueBuildReport,
 } from "./values_index";
+import type { ValueRefresh } from "./value_refresh";
 import {
    syncVectors,
    type Facet,
@@ -129,6 +130,11 @@ export interface FcjIndex {
    keyword: KeywordIndex;
    /** Stored values of `#(index)` dimensions and doc value lists. */
    values: ValueIndex;
+   /**
+    * When the earliest read of a live-source `#(index)` dimension comes due
+    * again (value_refresh.ts), in epoch ms; absent with none.
+    */
+   valuesDueAt?: number;
    /** One-line summary by source key, when stored. */
    summaries: Map<string, string>;
    /** The provider the vectors were made with; null when there is none. */
@@ -167,6 +173,8 @@ export async function buildFcjIndex(args: {
       fetcher: IndexValueFetcher;
       /** See buildValueIndex's `read.boundData`. */
       boundData?: (node: CatalogNode) => string;
+      /** See buildValueIndex's `refresh`. */
+      refresh?: (node: CatalogNode) => ValueRefresh;
    };
    /**
     * The build's LLM request budget, shared with the steps that ran before
@@ -248,6 +256,7 @@ export async function buildFcjIndex(args: {
    // Value index. Before the questions, because the `values` wording shows a
    // field's stored values on its line.
    let values = new ValueIndex([]);
+   let valuesDueAt: number | undefined;
    // The operator's switch wins over the package's: with value search off,
    // no warehouse value is read at all.
    const valueSettings = getDimensionValueSettings();
@@ -277,11 +286,15 @@ export async function buildFcjIndex(args: {
                  },
               }
             : {}),
+         ...(args.valueRead?.refresh
+            ? { refresh: args.valueRead.refresh }
+            : {}),
          ...(args.shouldStop ? { shouldStop: args.shouldStop } : {}),
          ...(valueGivens ? { givens: valueGivens } : {}),
       });
       values = built.index;
       valueReport = built.report;
+      valuesDueAt = built.valuesDueAt;
    }
 
    // Questions.
@@ -472,6 +485,7 @@ export async function buildFcjIndex(args: {
       vectors,
       keyword,
       values,
+      ...(valuesDueAt !== undefined ? { valuesDueAt } : {}),
       summaries,
       provider: args.provider,
       report,
