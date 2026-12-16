@@ -236,7 +236,10 @@ export class VersionController {
     * Read holding the version's lock: a placement, a manifest bind and a
     * reload record a location they name under it before their remaining
     * checks, and put the previous one back under it when those fail, so a
-    * location they have not committed is never answered.
+    * location they have not committed is never answered. The row is read
+    * again under it, so whether a host owns the version and the contract
+    * stored for it come from one version: one deleted and published again
+    * under its id while this waited is judged by its own row.
     */
    async getContract(
       environmentName: string,
@@ -244,11 +247,17 @@ export class VersionController {
       version: unknown,
    ): Promise<ApiVersionContract> {
       const { versions, environment } = await this.service(environmentName);
-      const row = await versions.getVersion(packageName, version);
-      const held = await versions.withVersionLock(
+      const { versionId } = await versions.getVersion(packageName, version);
+      const { row, held } = await versions.withVersionLock(
          packageName,
-         row.versionId,
-         () => environment.storedVersionContract(packageName, row),
+         versionId,
+         async () => {
+            const row = await versions.getVersion(packageName, versionId);
+            return {
+               row,
+               held: await environment.storedVersionContract(packageName, row),
+            };
+         },
       );
       if (!held) {
          throw new PackageNotFoundError(

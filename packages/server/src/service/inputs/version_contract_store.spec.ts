@@ -3074,4 +3074,42 @@ describe("GET …/versions/{v}/contract: the contract this server holds", () => 
             ?.contractLocation,
       ).toBeNull();
    });
+
+   it("judges the stored capture by the row it reads with it: never answers one for a version published again, under its id, bound to a host's manifest", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      const env = await newEnvironment();
+      const versions = env.getVersionService()!;
+      const real = versions.getVersion.bind(versions);
+      let calls = 0;
+      const read = spyOn(versions, "getVersion");
+      read.mockImplementation(async (...args) => {
+         const row = await real(...args);
+         // Once the GET has read the standalone row: the version is
+         // deleted and published again with the same content, bound to a
+         // manifest, and a capture of that content is stored.
+         if (calls++ === 0) {
+            await repo.setVersionManifestPath(
+               ENV_ID,
+               PKG,
+               "1.0.0",
+               path.join(envPath, "host-manifest.json"),
+            );
+         }
+         return row;
+      });
+      try {
+         expect(
+            (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))?.contract,
+         ).not.toBeNull();
+         const answer = answered(
+            await controllerOf(env)
+               .getContract("testEnv", PKG, "1.0.0")
+               .catch((e) => e),
+         );
+         expect(answer.status).toBe(404);
+         expect(answer.json.reason).toBeUndefined();
+      } finally {
+         read.mockRestore();
+      }
+   });
 });
