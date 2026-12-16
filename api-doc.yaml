@@ -2727,9 +2727,10 @@ paths:
 
         A recorded location that holds no contract (nothing there, not a contract) or is no
         longer allowed is no contract, as for the capture load: a version no host owns
-        answers its stored capture of this content if there is one. That `captured` answer,
-        while a location is recorded, means the copy served compiles live, unchecked, until
-        the location reads again or a new one is named. A read of the location that fails
+        answers its stored capture of this content if there is one. That `captured` answer
+        describes what is stored, not a copy already loaded: a load that meets the same
+        location compiles live, unchecked, until the location reads again or a new one is
+        named, while a copy loaded before keeps the contract it loaded. A read of the location that fails
         otherwise (a timeout, the network, credentials) answers 500. A location or capture
         stored for other content (a version deleted and published again under its id), or
         a stored contract that does not decode, is none.
