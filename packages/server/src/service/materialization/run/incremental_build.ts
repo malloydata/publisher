@@ -146,12 +146,17 @@ export interface IncrementalRunContext {
     */
    callerLedger?: ReadonlyMap<string, RecordedBoundary>;
    /**
-    * The defect of each entry the controller dropped from {@link callerLedger}
-    * as malformed, by the `physicalTableName` it named. Its source seeds as
-    * any source with no entry does, under `ledger_entry_malformed` rather than
-    * `no_boundary`, so a corrupted entry is told apart from a missing one.
+    * Each entry dropped from {@link callerLedger} at create, by the
+    * `physicalTableName` it named: what was wrong with it, and, for a stale
+    * one, its reason. Its source seeds as any source with no entry does,
+    * under `ledger_entry_malformed` (or the stale entry's `lineage_changed`)
+    * rather than `no_boundary`, so a dropped entry is told apart from a
+    * missing one.
     */
-   malformedCallerLedger?: ReadonlyMap<string, string>;
+   malformedCallerLedger?: ReadonlyMap<
+      string,
+      { defect: string; reasonCode?: "lineage_changed" | "table_renamed" }
+   >;
    /**
     * The `lateRows` the package's bound manifest reports, by content address:
     * what earlier deltas' late-row checks found and no rebuild has cleared.
@@ -459,15 +464,31 @@ export async function planSourceRefresh(params: {
       // exists. No entry means the ordinary `no_boundary` seed, unless the
       // caller sent one the controller dropped as malformed.
       ledgerEntry = context.callerLedger.get(recordedTableKey(lineage)) ?? null;
-      const defect = context.malformedCallerLedger?.get(
-         lineage.physicalTableName,
-      );
-      if (ledgerEntry === null && defect !== undefined && !forceRefresh) {
-         return {
-            mode: "seed",
-            reasonCode: "ledger_entry_malformed",
-            reason: `the supplied ledger entry for this table was malformed (${defect}) and was dropped`,
-         };
+      // A stale entry's reason holds for its own connection's table; a
+      // malformed entry's, whose connection may be unreadable, for the
+      // table on any.
+      const dropped =
+         context.malformedCallerLedger?.get(
+            droppedEntryKey(
+               lineage.connectionName ?? "",
+               lineage.physicalTableName,
+            ),
+         ) ??
+         context.malformedCallerLedger?.get(
+            droppedEntryKey(undefined, lineage.physicalTableName),
+         );
+      if (ledgerEntry === null && dropped !== undefined && !forceRefresh) {
+         return dropped.reasonCode
+            ? {
+                 mode: "seed",
+                 reasonCode: dropped.reasonCode,
+                 reason: `the supplied ledger entry for this table was stale (${dropped.defect}) and was dropped`,
+              }
+            : {
+                 mode: "seed",
+                 reasonCode: "ledger_entry_malformed",
+                 reason: `the supplied ledger entry for this table was malformed (${dropped.defect}) and was dropped`,
+              };
       }
    } else {
       try {
@@ -1563,11 +1584,7 @@ export function incrementalRunContext(
          ? { callerLedger: indexCallerLedger(ledger) }
          : {}),
       ...(ledger !== undefined && malformedLedger?.length
-         ? {
-              malformedCallerLedger: new Map(
-                 malformedLedger.map((m) => [m.physicalTableName, m.defect]),
-              ),
-           }
+         ? { malformedCallerLedger: indexDroppedLedger(malformedLedger) }
          : {}),
    };
 }
@@ -1697,4 +1714,34 @@ export async function refreshOneSourceIncrementally(params: {
       schema,
       ...(nativeSchema?.length ? { nativeSchema } : {}),
    };
+}
+
+/**
+ * The ledger entries a create dropped, as a run reads them
+ * ({@link IncrementalRunContext.malformedCallerLedger}).
+ */
+export function indexDroppedLedger(
+   dropped: readonly MalformedLedgerEntry[],
+): NonNullable<IncrementalRunContext["malformedCallerLedger"]> {
+   return new Map(
+      dropped.map((m) => [
+         droppedEntryKey(m.connectionName, m.physicalTableName),
+         {
+            defect: m.defect,
+            ...(m.reasonCode ? { reasonCode: m.reasonCode } : {}),
+         },
+      ]),
+   );
+}
+
+/**
+ * A dropped ledger entry's key: its connection and table, or the table
+ * alone (`connectionName` undefined) for an entry whose connection is not
+ * known.
+ */
+function droppedEntryKey(
+   connectionName: string | undefined,
+   physicalTableName: string,
+): string {
+   return JSON.stringify([connectionName ?? null, physicalTableName]);
 }

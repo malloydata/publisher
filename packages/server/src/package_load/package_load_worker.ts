@@ -81,6 +81,7 @@ import {
    PackageScope,
    materializationWithQueryMetadata,
    parsePackageMaterialization,
+   materializationKeyFindings,
    queryBoundaryActive,
    assertQueryMetadataStrings,
    resolveExplores,
@@ -188,6 +189,7 @@ import {
 import { getDialect } from "@malloydata/malloy";
 import { errorCodeOf } from "../error_code";
 import { ContractSchemas } from "../service/inputs/contract_schemas";
+import { currentRelease } from "../service/inputs/release";
 
 /** The `contractLargeColumns` default, for a job that names none. */
 const DEFAULT_CONTRACT_LARGE_COLUMNS = 5000;
@@ -224,6 +226,10 @@ import {
    planStoresNothing,
 } from "../service/materialization/plan/index_upstreams";
 import type { WorkerIndexReach } from "../service/materialization/domain/index_upstreams";
+import {
+   indexFreshnessFactsOf,
+   modelAnnotationFactsOf,
+} from "../service/annotation_facts";
 
 if (!parentPort) {
    throw new Error(
@@ -1314,7 +1320,11 @@ async function readPackageMetadata(
       // the load by name, and a prompt edit takes effect on reload.
       retrieval: await readPackageRetrieval(packagePath, parsed.retrieval),
       // Findings with a code, which a manifestWarning has none of.
-      manifestFindings: agentsNotReadFindings(parsed),
+      manifestFindings: [
+         ...agentsNotReadFindings(parsed),
+         // Keys under `materialization` nothing reads (freshness v1).
+         ...materializationKeyFindings(parsed.materialization),
+      ],
       workflowsRead,
       walked,
    };
@@ -2181,6 +2191,26 @@ async function loadPackage(
       // A file the load bound an extract in: the package declares one.
       (job.extractBound?.length ?? 0) > 0,
    );
+   // The package's `#(index)` dimensions for the freshness checks a
+   // compile runs on this plan: walked here, off the main thread.
+   const indexFreshness = buildPlan?.ok
+      ? indexFreshnessFactsOf(
+           models.map((m) => [
+              m.modelPath,
+              {
+                 annotationFacts: () =>
+                    modelAnnotationFactsOf(
+                       (m.sourceInfos ?? []) as Malloy.SourceInfo[],
+                       m.modelDef as
+                          | { contents?: Record<string, unknown> }
+                          | undefined,
+                    ),
+              },
+           ]),
+           buildPlan.packagePlan.plan,
+           buildPlan.packagePlan.freshnessFacts,
+        )
+      : undefined;
    const loadEnd = performance.now();
    const fileDigests = fileTextDigests(files);
    return {
@@ -2208,6 +2238,7 @@ async function loadPackage(
       timings,
       buildPlan,
       ...(indexReach ? { indexReach } : {}),
+      ...(indexFreshness ? { indexFreshness } : {}),
       ...(inputs ? { inputs } : {}),
    };
 }
@@ -2520,6 +2551,7 @@ async function checkInputs(
             live.get(key) ?? {},
             sources,
             untypedSourcesOf(input),
+            contract.capturedBy,
          );
          findings.push(...checked.findings);
          if (checked.declared) declared.push(input);
@@ -2785,6 +2817,7 @@ async function captureContract(
                nativeTypeOf(nativeTypes.get(inputKey(c, p)), column),
          },
          new Date(),
+         currentRelease(),
       );
       // The main thread decodes the contract by these rules (a handle's
       // length, a field's depth): one it would refuse is no capture, never

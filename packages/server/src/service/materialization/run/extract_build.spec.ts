@@ -22,7 +22,7 @@ import { checkExtractInstructions } from "../domain/extract_instructions";
 import { tagCommitSql } from "../domain/extract_snapshots";
 import type { ManifestEntry } from "../domain/types";
 import { autoExtractOrders } from "./extract_auto_orders";
-import { type ExtractBuildContext } from "./extract_build";
+import { type ExtractBuildContext, extractDataAsOf } from "./extract_build";
 import { buildExtracts } from "../../../test_helpers/extract_builds";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
 import type { BuildSessionDeps } from "./materialization_build_session";
@@ -1093,5 +1093,26 @@ describe("a standalone run's extract orders", () => {
          table: `${ADDRESS}__g5`,
          base: undefined,
       });
+   });
+});
+
+describe("extractDataAsOf", () => {
+   const NOW = new Date("2026-12-14T00:00:00.000Z");
+   const now = () => NOW;
+   const OLD = "2026-12-01T00:00:00.000Z";
+   const MID = "2026-12-05T00:00:00.000Z";
+   const NEW = "2026-12-10T00:00:00.000Z";
+
+   it("is the oldest input of either kind, never younger than a stored table it reads", () => {
+      expect(extractDataAsOf([NEW], [OLD], now)).toBe(OLD);
+      expect(extractDataAsOf([OLD], [NEW], now)).toBe(OLD);
+      expect(extractDataAsOf([NEW, MID], [], now)).toBe(MID);
+      expect(extractDataAsOf([], [NEW, MID], now)).toBe(MID);
+   });
+
+   it("is the run's start from the origin, and undefined when an input does not parse", () => {
+      expect(extractDataAsOf([], [], now)).toBe(NOW.toISOString());
+      expect(extractDataAsOf([NEW], ["not a date"], now)).toBeUndefined();
+      expect(extractDataAsOf([""], [], now)).toBeUndefined();
    });
 });

@@ -384,12 +384,17 @@ export const SERVER_VERSION = "0.18.7";
  * command always carries. A pinned server older than the setting reads the
  * flag as unknown, warns, and boots as before, so the flag is safe on every pin.
  * `npm start -- --no-materialize-simulate` turns it off: the last flag wins.
+ * `--rest-include-hidden-files-and-sources` lets the author's Console read the
+ * files the package's index.malloy hides (its Code view of a private file);
+ * the server refuses that flag on any other request unless it is on. An older
+ * pin warns on the unknown flag and boots as before.
  */
 function startCommandFor(envName: string, host: Host): string {
    return (
       `npx -y @malloy-publisher/server@${SERVER_VERSION} --root . ` +
       `--config ./publisher.config.json --host ${BIND_HOST} ` +
-      `--watch-env ${envName} --materialize-simulate` +
+      `--watch-env ${envName} --materialize-simulate ` +
+      `--rest-include-hidden-files-and-sources` +
       // A --client none workspace has no agent files, and the server would
       // otherwise write a .mcp.json of its own outside a git repository.
       (host === "none" ? " --no-mcp-config-file-enabled" : "")
@@ -1544,14 +1549,16 @@ const GENERATED_FLAGS: Record<
 
 /**
  * Flags that take no value in a generated boot. None is required:
- * `--materialize-simulate` is absent from a workspace generated before it was
- * written, which is still a boot this tool wrote, and
+ * `--materialize-simulate` and `--rest-include-hidden-files-and-sources` are
+ * absent from a workspace generated before each was written, which is still a
+ * boot this tool wrote, and
  * `--no-mcp-config-file-enabled` is only in a `--client none` workspace's.
  */
 const GENERATED_BOOLEAN_FLAGS = new Set([
    "--init",
    "--materialize-simulate",
    "--no-mcp-config-file-enabled",
+   "--rest-include-hidden-files-and-sources",
 ]);
 
 /**

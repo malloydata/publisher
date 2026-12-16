@@ -121,12 +121,10 @@ which spelling the Console's given control renders today.
 
 **Not yet.**
 
-- Model-file tags that change behaviour are bare: `## freshness.window=` / `## freshness.fallback=`
-  (and the same keys under `## materialization.freshness`), read as the model layer of a stored
-  table's freshness ([materialization.md](materialization.md#freshness-a-window-and-a-fallback)), and
-  `## query_metadata.*`, read by `model.ts` ([query-metadata.md](query-metadata.md)). Their values
-  are checked: a bad fallback or window fails the load (`materialize-invalid`), and
-  `## queryMetadata.*` is an old key form.
+- Model-file tags that change behaviour are bare: `## query_metadata.*`, read by `model.ts`
+  ([query-metadata.md](query-metadata.md)); `## queryMetadata.*` is an old key form. A model
+  file's `## freshness.*` (and `## materialization.freshness.*`) is no longer read since 0.26.0,
+  and warns `freshness-key-unknown` ([freshness.md](freshness.md#22-where-a-window-comes-from)).
 - Route names mix casing: `access_filter` is snake_case and `agent-hidden` is kebab-case.
 - `#(agent-hidden)` is deprecated, warns, and has no effect: nothing reads it, so a marked source
   appears in agent retrieval and the agent catalog like any other (`ignored` in its registry entry).
@@ -195,8 +193,6 @@ parser, because the parsed tag cannot tell `"100"` from `100`; each fails the lo
 - Below the top level, only the `freshness` group, `#(index)`'s keys and `#(dbmeta)`'s `description`
   are checked. Any other
   dotted key under an accepted key is not.
-- A model file's `## freshness.*` and `## materialization.freshness.*` both stay read: the second is
-  not yet an old form.
 
 ## 4. Suffix to outcome
 
@@ -231,7 +227,7 @@ about, and for some findings by whether a generation is already bound, not by it
 - An author's or configuration's finding fails the load whether or not a generation is bound.
 - An origin-state finding (`extract-origin-unreachable`, `extract-type-unmapped`,
   `extract-origin-incompatible` and the others in that row) refuses that extract alone when nothing
-  is bound (409 `SOURCE_REFUSED`, `detail.legacyReason` `EXTRACT_REFUSED`), and the rest of the package serves. With a generation bound it
+  is bound (409 `SOURCE_REFUSED` with its own `extract-*` finding), and the rest of the package serves. With a generation bound it
   holds: it keeps serving that generation, warned. Whether its next build is attempted, and what a
   run then serves, is in [extracts.md](extracts.md#findings). A query that cannot compile against its
   origin, with no generation bound at its address, fails the load instead when a file reads its

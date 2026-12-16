@@ -575,4 +575,29 @@ describe("an extract's stored upstreams", () => {
       expect(out.refusal?.code).toBe(EXTRACT_UPSTREAM_REFUSED);
       expect(out.storedUpstreams).toEqual([]);
    });
+
+   it("refuses, at plan time, an extract that reads both another extract and a stored table", () => {
+      const mixed = {
+         target: "credible.e",
+         upstreams: ["credible.other"],
+         reads: [{ name: "m", modelPath: "m.malloy", text: "" }],
+      } as unknown as PlannedExtract;
+      const [out] = withStoredUpstreams([mixed], plan([source({ name: "m" })]));
+      expect(out.refusal?.code).toBe(EXTRACT_UPSTREAM_REFUSED);
+      expect(out.refusal?.message).toContain(
+         "reads both the extract credible.other and the stored table of m",
+      );
+      expect(out.storedUpstreams?.map((u) => u.label)).toEqual(["m"]);
+      // Either kind alone builds.
+      const [chained] = withStoredUpstreams(
+         [{ ...mixed, reads: [] } as PlannedExtract],
+         plan([source({ name: "m" })]),
+      );
+      expect(chained.refusal).toBeUndefined();
+      const [stored] = withStoredUpstreams(
+         [{ ...mixed, upstreams: [] } as PlannedExtract],
+         plan([source({ name: "m" })]),
+      );
+      expect(stored.refusal).toBeUndefined();
+   });
 });

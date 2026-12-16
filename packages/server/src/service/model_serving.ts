@@ -21,6 +21,7 @@
  * 6. **report**: the caps, the metrics, the access record and the path report.
  */
 
+import { surfaceOf, type SurfaceRule, withSurface } from "./surface_view";
 import {
    refusalOf,
    sourceIDsReached,
@@ -91,13 +92,15 @@ import {
 } from "./access_record";
 import {
    manifestUnderCompilerKey,
-   readsUnderCompilerKeys,
-   underCompilerKeys,
    pin,
+   refusedCode,
+   refusingAt,
    pinNothing,
    type Pinned,
    readsByAddress,
+   readsUnderCompilerKeys,
    type Snapshot,
+   underCompilerKeys,
 } from "./materialization/domain/binding";
 import type { BuildManifest } from "./materialization/domain/types";
 import {
@@ -127,16 +130,13 @@ import {
    type ResultRows as Float4ResultRows,
    roundFloat4AsLive,
 } from "./materialization/domain/live_float4";
-import type { Binding, RefusingTable } from "./materialization/domain/binding";
+import type { Binding } from "./materialization/domain/binding";
 import {
    readPreparedQuery,
    resolveStructRef,
    resolveStructRefSource,
 } from "./governance/ir/prepared_query";
-import {
-   freshnessOf,
-   refusesPastBound,
-} from "./materialization/domain/freshness";
+import { refusesPastBound } from "./materialization/domain/freshness";
 import {
    tableExpiredFinding,
    type UnservedTableCode,
@@ -156,7 +156,10 @@ import {
    type FilterDefinition,
 } from "./filter";
 import { type QueryRowLimitSource } from "./model_limits";
-import { isGivenBindingFailure } from "./governance/givens";
+import {
+   isGivenBindingFailure,
+   isRuntimeGivenError,
+} from "./governance/givens";
 import {
    mapRunError,
    prepareAndRun,
@@ -362,6 +365,9 @@ export function countingExclusions(pinned: Pinned): Pinned {
       },
       serves: (binding: Binding) => pinned.serves(binding),
       isStale: (binding: Binding) => pinned.isStale(binding),
+      get store() {
+         return pinned.store;
+      },
       tableFor(sourceID: string, kind: Parameters<Pinned["tableFor"]>[1]) {
          const lookup = pinned.tableFor(sourceID, kind);
          if (
@@ -447,6 +453,8 @@ export interface ModelServingHost {
       query: string,
       compileError: MalloyError,
    ): Error | undefined;
+   /** The rule caller text compiles under (`Model.surfaceRule`); absent, the whole model. */
+   surfaceRule?(): SurfaceRule | undefined;
    resolveQueryMetadata(
       input: ModelQueryMetadataInput | undefined,
       connectionName: string | undefined,
@@ -506,7 +514,14 @@ interface RoutedRead {
    readonly effectiveBuildManifest: BuildManifest | undefined;
    readonly runManifest: BuildManifest | undefined;
    readonly keyedTable: Parameters<typeof readsByAddress>[1];
-   readonly compilerKeys: Snapshot["compilerKeys"];
+   /**
+    * The addresses a run over `effectiveBuildManifest` read, from the
+    * entries it recorded under `runManifest`: under the same filing.
+    */
+   readonly readsOf: (
+      read: ReadonlySet<string>,
+      runManifest: BuildManifest | undefined,
+   ) => ReadonlySet<string>;
 }
 
 /** A call of an extract's view target, as the run reads it. */
@@ -669,8 +684,16 @@ export class ModelServing {
       trace
          .getActiveSpan()
          ?.setAttributes(queryNameAttributes(request, viewCall));
+      // Caller text, on every leg, compiles against the published surface,
+      // so a name off it reads as one the model does not declare
+      // (surface_view.ts); a request that may reach hidden names sees all.
+      const rule = privileges.includeHiddenFilesAndSources
+         ? undefined
+         : this.host.surfaceRule?.();
       try {
-         return await this.runQuery(audit, request, privileges, viewCall);
+         return await withSurface(rule, () =>
+            this.runQuery(audit, request, privileges, viewCall),
+         );
       } catch (error) {
          const reason = extractRefusalReasonOf(error);
          if (reason) recordExtractRefusal(reason);
@@ -710,7 +733,7 @@ export class ModelServing {
       const pinned = this.pin();
       // Every statement reads the extract generations pinned with the
       // database tables, at the same instant.
-      return withPinnedExtracts(pinned.snapshot.extracts, async () => {
+      return withPinnedExtracts(pinned, async () => {
          // Under simulation nothing real is bound anywhere on the server, so a
          // table any query routes to is a simulated one, whatever its snapshot
          // says: its routed SQL must never run.
@@ -751,6 +774,13 @@ export class ModelServing {
          // input fails its binding check answers 409, and nothing reaches the
          // warehouse (docs/inputs.md, §5).
          await this.assertNotRefused(ctx, prepared, answer, pinned);
+         await this.assertNoKeyConflict(ctx, {
+            pinned,
+            prepared,
+            answer,
+            governed,
+            viewManifest,
+         });
          await this.assertExtractReads(prepared);
          await this.refuseUnbuiltIndexSource(ctx, {
             pinned,
@@ -848,7 +878,6 @@ export class ModelServing {
             query,
             givens,
             bypassAuthorize,
-            includeHiddenFilesAndSources,
             callerRegion,
          });
       return { boundary, callerRegion, earlySource };
@@ -870,7 +899,7 @@ export class ModelServing {
       // rejects `import`, raw `connection.table(...)`/`.sql(...)`, raw-SQL
       // functions, and `##!` flags. Only author text, never a caller's, uses
       // the unrestricted `loadQuery`.
-      const materializer = this.host.modelMaterializer()!;
+      const materializer = await surfaceOf(this.host.modelMaterializer()!);
       await this.host.ensureSharedQueryModel(materializer);
       const runnable = materializer.loadRestrictedQuery(queryString);
       const governor = this.host.governor;
@@ -959,7 +988,9 @@ export class ModelServing {
          const covered = refusingCoveringTable(answer, snapshot);
          if (covered !== undefined) this.throwUnserved(ctx, covered, asOf);
       }
-      const unserved = unservedRefusingTables(pinned);
+      // The store's refused stored handles: admission enforces them, since
+      // the build manifest has no refused entry.
+      const unserved = pinned.store.refused;
       if (unserved.length === 0) return;
       let reached: ReadonlySet<string>;
       try {
@@ -989,6 +1020,78 @@ export class ModelServing {
          t.sourceIDs.some((id) => reached.has(id)),
       );
       if (hit) this.throwUnserved(ctx, hit, asOf);
+   }
+
+   /**
+    * The rule for a compiler key whose tables the pin resolves in conflict
+    * (`KeyConflict`: two sources of one build bound to different tables, or
+    * one bound and one refused): refuse. The filed manifest never gives such
+    * a key to any of them by plan order (`PinnedStore.file`), and a routed
+    * run whose compile reads a key in conflict that its manifest does not
+    * hold (neither the answer's own table filed there, nor the table at
+    * that address) is refused with 409 `SOURCE_REFUSED`
+    * (`load-table-key-conflict`) before any statement runs, rather than read
+    * one source's table for the other. A run that never reads the key is
+    * answered. A bound table beside a live one is no conflict, and is filed
+    * as before.
+    */
+   private async assertNoKeyConflict(
+      ctx: QueryContext,
+      args: {
+         pinned: Pinned;
+         prepared: Prepared;
+         answer: Answer;
+         governed: Governed;
+         viewManifest: BuildManifest | undefined;
+      },
+   ): Promise<void> {
+      const { pinned, answer } = args;
+      if (answer.leg === "live") return;
+      const conflicts = pinned.store.conflicts;
+      if (conflicts.size === 0) return;
+      const own = answer.answer;
+      const read = routedRead(answer, pinned, args.viewManifest);
+      // A key the run's manifest holds is decided: the answer's own table
+      // claimed it, or it is that table's own address. At a key that is a
+      // table's own address, a twin of the same build reached by the key
+      // reads that table, as it always has: a lookup cannot tell the twin's
+      // struct from the address-keeper's, and refusing it would refuse the
+      // address-keeper's own query too.
+      const held = read.effectiveBuildManifest?.entries ?? {};
+      const guarded = [...conflicts.values()].filter((c) => !(c.key in held));
+      if (guarded.length === 0) return;
+      const looked = new Set<string>();
+      const keys = new Set(guarded.map((c) => c.key));
+      try {
+         await preparedSQL(args.governed.runnable, {
+            givens: args.prepared.surfaceGivens,
+            buildManifest: lookingUp(read.effectiveBuildManifest, keys, looked),
+            virtualMap: own.virtualMap,
+         });
+      } catch (error) {
+         // A given the caller sent that does not bind answers as the run
+         // would (400, or a gate's denial), not as a conflict.
+         if (isRuntimeGivenError(error)) {
+            this.failQuery(ctx, args.governed, answer, error);
+         }
+         // What the run would look up is not known: fail closed.
+         this.throwUnserved(
+            ctx,
+            {
+               sourceName: guarded[0].sourceName,
+               code: "load-table-key-conflict",
+            },
+            pinned.asOf,
+         );
+      }
+      const hit = guarded.find((c) => looked.has(c.key));
+      if (hit) {
+         this.throwUnserved(
+            ctx,
+            { sourceName: hit.sourceName, code: "load-table-key-conflict" },
+            pinned.asOf,
+         );
+      }
    }
 
    /**
@@ -1231,7 +1334,9 @@ export class ModelServing {
          code: errorCodeOf(error),
          packageName: this.host.packageName,
          modelPath: this.host.modelPath,
-         query,
+         // Its length, never its text: a caller's query carries literals,
+         // and the access log leaves query text out at `info`.
+         queryLength: query?.length,
          queryName,
          sourceName,
       });
@@ -1352,10 +1457,15 @@ export class ModelServing {
                   : "no stored table answers its query",
          };
       }
+      // Filed in plan order, as a build upstream's compile always is: the
+      // build checks the tables it read against the ones it must read
+      // (storedAnswerProblem), and a key in conflict filed to neither would
+      // refuse a build that reads its own upstream's table.
       const routed = routedRead(
          answer,
          pinned,
          this.host.withoutPreaggregateEntries(pinnedManifest(pinned)),
+         "plan-order",
       );
       // Policy over data (K-1): a build has no caller, so governance fails
       // closed on anything caller-dependent, on the leg's own compile and
@@ -2025,7 +2135,8 @@ export class ModelServing {
                code: errorCodeOf(err),
                packageName: this.host.packageName,
                modelPath: this.host.modelPath,
-               query,
+               // Its length, never its text (see "Query parsing error").
+               queryLength: query?.length,
                queryName,
                sourceName,
             }),
@@ -2301,12 +2412,13 @@ function pinnedManifest(pinned: Pinned): BuildManifest | undefined {
 function extractRefusalReasonOf(
    error: unknown,
 ): ExtractRefusalReason | undefined {
-   // An extract with no table here answers `load-table-unbuilt`; one refused
-   // at load, its refusal's own code.
+   // An extract with no table here answers `load-table-unbuilt`; one past
+   // its bound, `load-table-expired`; one refused at load, its refusal's own
+   // code.
    if (error instanceof SourceRefusedError && error.extract) {
-      return error.finding.code === "load-table-unbuilt"
-         ? "awaiting_build"
-         : "refused";
+      if (error.finding.code === "load-table-unbuilt") return "awaiting_build";
+      if (error.finding.code === "load-table-expired") return "expired";
+      return "refused";
    }
    if (error instanceof ExtractRefinementRefusedError) return "refinement";
    if (error instanceof ExtractTimezoneRefusedError) return "timezone";
@@ -2327,63 +2439,6 @@ function extractRefusalReasonOf(
  * Malloy falls back to the manifest the model's runtime was reloaded with,
  * which no freshness window filters and no path report names.
  */
-/**
- * The stored tables whose fallback refuses live that no table serves at
- * `pinned`'s instant: none bound (not built yet, or withdrawn for drift or an
- * incompatibility), or each bound one past its bound. A binding or entry
- * whose own stamped fallback refuses counts as well as one the plan lists.
- */
-function unservedRefusingTables(
-   pinned: Pinned,
-): (RefusingTable & { code: UnservedTableCode })[] {
-   const { snapshot, asOf } = pinned;
-   const tables = new Map<string, RefusingTable>(snapshot.refusing ?? []);
-   for (const b of snapshot.bindings) {
-      if (
-         refusesPastBound(b.freshnessFallback) &&
-         !tables.has(b.virtualHandle)
-      ) {
-         tables.set(b.virtualHandle, {
-            sourceName: b.sourceName,
-            sourceIDs: b.sourceIDs ?? [],
-            built: true,
-         });
-      }
-   }
-   const out: (RefusingTable & { code: UnservedTableCode })[] = [];
-   for (const [address, table] of tables) {
-      const bound = snapshot.bindings.filter(
-         (b) => b.virtualHandle === address,
-      );
-      const entry = snapshot.entries[address];
-      const served =
-         bound.some((b) => pinned.serves(b)) ||
-         (entry !== undefined && freshnessOf(entry, asOf) !== "expired");
-      if (!served) {
-         out.push({
-            ...table,
-            code: unservedCode(table, bound.length > 0 || entry !== undefined),
-         });
-      }
-   }
-   return out;
-}
-
-/**
- * Why no stored table of a refusing `table` serves: never built
- * (`load-table-unbuilt`), built and taken out of serving for drift or an
- * incompatibility (`load-table-withdrawn`), or bound and past its bound
- * (`load-table-expired`).
- */
-function unservedCode(
-   table: Pick<RefusingTable, "built" | "withdrawn">,
-   held: boolean,
-): UnservedTableCode {
-   if (held) return "load-table-expired";
-   if (table.withdrawn || table.built) return "load-table-withdrawn";
-   return "load-table-unbuilt";
-}
-
 /**
  * The decline codes a rollup, view or query leg gives when it covers the
  * query but has no table to read: none built, or past its freshness bound.
@@ -2425,7 +2480,7 @@ function refusingCoveringTable(
             const binding = snapshot.bindings.find(
                (b) => b.virtualHandle === id,
             );
-            const planned = snapshot.refusing?.get(id);
+            const planned = refusingAt(snapshot, id);
             const fallback =
                entry?.freshnessFallback ?? binding?.freshnessFallback;
             if (planned || refusesPastBound(fallback)) {
@@ -2435,7 +2490,7 @@ function refusingCoveringTable(
                      binding?.sourceName ??
                      ("name" in d ? d.name : id),
                   code: planned
-                     ? unservedCode(
+                     ? refusedCode(
                           planned,
                           entry !== undefined || binding !== undefined,
                        )
@@ -2448,10 +2503,20 @@ function refusingCoveringTable(
    return undefined;
 }
 
+/**
+ * How a routed run's manifest files compiler keys: `pinned` never across
+ * a key the pin resolves in conflict (a serving run, refused at such a
+ * key by assertNoKeyConflict); `plan-order` as every compile and build
+ * upstream always has, the first in plan order filling a shared key (a
+ * build compiled over stored tables, whose read set its build checks).
+ */
+type KeyFiling = "pinned" | "plan-order";
+
 function routedRead(
    answer: Answer,
    pinned: Pinned,
    withoutRollups: BuildManifest | undefined,
+   filing: KeyFiling = "pinned",
 ): RoutedRead {
    const runManifest = runManifestOf(answer, {
       pinned: pinnedManifest(pinned),
@@ -2464,24 +2529,53 @@ function routedRead(
          : undefined;
    const keyedTable =
       keyed && runManifest?.entries[keyed.tableId] ? keyed : undefined;
-   const compilerKeys = pinned.snapshot.compilerKeys;
+   const keys = pinned.snapshot.compilerKeys;
    return {
       runManifest,
       keyedTable,
-      compilerKeys,
+      readsOf:
+         filing === "pinned"
+            ? (read, m) => pinned.store.readsOf(read, m)
+            : (read, m) => readsUnderCompilerKeys(read, m, keys),
+      // The relation map delivered through the filed manifest: each entry
+      // under the key Malloy files it under (never across a conflict, for
+      // a serving run), and the answer's own table under its key.
       effectiveBuildManifest: manifestUnderCompilerKey(
-         underCompilerKeys(runManifest, compilerKeys),
+         filing === "pinned"
+            ? pinned.store.file(runManifest)
+            : underCompilerKeys(runManifest, keys),
          keyedTable,
       ),
    };
 }
 
+/**
+ * `manifest`, recording in `looked` each of `keys` Malloy looks up in it,
+ * whether or not it holds an entry there: what a compile would substitute
+ * by a key in conflict.
+ */
+function lookingUp(
+   manifest: BuildManifest | undefined,
+   keys: ReadonlySet<string>,
+   looked: Set<string>,
+): BuildManifest {
+   const target = manifest?.entries ?? {};
+   return {
+      ...(manifest ?? { strict: false }),
+      entries: new Proxy(target, {
+         get(t, key, receiver) {
+            if (typeof key === "string" && keys.has(key)) looked.add(key);
+            return Reflect.get(t, key, receiver);
+         },
+      }),
+   } as BuildManifest;
+}
+
 /** The table addresses a routed run read, from the entries it recorded. */
 function readAddresses(read: RoutedRead, recorded: ReadonlySet<string>) {
-   return readsUnderCompilerKeys(
+   return read.readsOf(
       readsByAddress(recorded, read.keyedTable),
       read.runManifest,
-      read.compilerKeys,
    );
 }
 
