@@ -206,4 +206,53 @@ describe("a boot after an interrupted install rollback", () => {
       await Environment.sweepStaleInstallDirs(envPath);
       expect(await model("pkg")).toContain("SELECT 1 AS n");
    });
+
+   it("keeps the committed tree when the install could neither retire the previous tree nor remove its entry", async () => {
+      const env = await Environment.create("testEnv", envPath, []);
+      try {
+         await env.installPackage("pkg", async (stagingPath) =>
+            writePackageFiles(stagingPath, {
+               "model.malloy": `source: x is duckdb.sql("SELECT 1 AS previous")\n`,
+            }),
+         );
+         // The previous tree is busy: it cannot be moved on, or removed.
+         const restoringRoot = path.join(envPath, ".restoring");
+         const realRename = fsp.rename;
+         const realRm = fsp.rm;
+         const rename = spyOn(fsp, "rename").mockImplementation((async (
+            from: string,
+            to: string,
+         ) => {
+            if (String(from).startsWith(restoringRoot)) {
+               throw Object.assign(new Error("busy"), { code: "EBUSY" });
+            }
+            return realRename(from, to);
+         }) as typeof fsp.rename);
+         const rm = spyOn(fsp, "rm").mockImplementation((async (
+            target: string,
+            options?: Parameters<typeof fsp.rm>[1],
+         ) => {
+            if (String(target).startsWith(restoringRoot)) {
+               throw Object.assign(new Error("busy"), { code: "EBUSY" });
+            }
+            return realRm(target, options);
+         }) as typeof fsp.rm);
+         try {
+            await env.installPackage("pkg", async (stagingPath) =>
+               writePackageFiles(stagingPath, {
+                  "model.malloy": `source: x is duckdb.sql("SELECT 2 AS candidate")\n`,
+               }),
+            );
+         } finally {
+            rm.mockRestore();
+            rename.mockRestore();
+         }
+         expect(await fs.readdir(restoringRoot)).toHaveLength(1);
+      } finally {
+         await env.closeAllConnections();
+      }
+      await Environment.sweepStaleInstallDirs(envPath);
+      expect(await model("pkg")).toContain("candidate");
+      expect(await fs.readdir(path.join(envPath, ".restoring"))).toEqual([]);
+   });
 });

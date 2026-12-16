@@ -359,6 +359,12 @@ const RESTORING_DIR_NAME = ".restoring";
 const RESTORING_PACKAGE_FILE = "package";
 /** In a `.restoring/<uuid>/` entry: the tree being brought back. */
 const RESTORING_TREE_DIR = "tree";
+/**
+ * In a `.restoring/<uuid>/` entry: written once the install committed past
+ * the tree, so a boot removes the entry rather than put the tree back when
+ * the install could not move it on or remove it.
+ */
+const RESTORING_COMMITTED_FILE = "committed";
 
 // A version's rebind that answers 503 (its compile workers are busy) is tried
 // this many times, waiting this long times the attempt between tries.
@@ -3050,7 +3056,13 @@ export class Environment {
                   throw error;
                },
             );
-            if (!hasTree) {
+            const committed = await fs.promises
+               .stat(safeJoinUnderRoot(entryPath, RESTORING_COMMITTED_FILE))
+               .then(
+                  () => true,
+                  () => false,
+               );
+            if (!hasTree || committed) {
                await fs.promises.rm(entryPath, {
                   recursive: true,
                   force: true,
@@ -8478,8 +8490,10 @@ export class Environment {
 
       // The previous tree is retired now the install has committed; and a
       // restore an earlier boot could not finish must not replay over the
-      // tree this install committed.
+      // tree this install committed. Marked committed first, so a boot never
+      // puts it back should the retirement and its cleanup both fail.
       if (retiredPath) {
+         await this.markRestoreCommitted(packageName, retiredPath);
          retiredPath = await this.retirePreviousTree(packageName, retiredPath);
       }
       await this.discardPendingRestores(packageName);
@@ -8546,6 +8560,30 @@ export class Environment {
          throw error;
       }
       return tree;
+   }
+
+   /**
+    * Mark the `.restoring/` entry holding `tree` as one its install
+    * committed past: a boot then removes it instead of putting it back.
+    * Best-effort: a mark that fails is logged, and the retirement that
+    * follows removes the entry anyway.
+    */
+   private async markRestoreCommitted(
+      packageName: string,
+      tree: string,
+   ): Promise<void> {
+      try {
+         await fs.promises.writeFile(
+            safeJoinUnderRoot(path.dirname(tree), RESTORING_COMMITTED_FILE),
+            "",
+         );
+      } catch (error) {
+         logger.warn("Could not mark a replaced package tree as committed past", {
+            environmentName: this.environmentName,
+            packageName,
+            error: errMessage(error),
+         });
+      }
    }
 
    /**
