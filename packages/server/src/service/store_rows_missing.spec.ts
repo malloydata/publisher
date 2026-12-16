@@ -5,7 +5,9 @@ import { afterAll, describe, expect, it } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { BUILTIN_MARKER } from "./logs/builtin_environment";
 import {
+   configuredOnThisBoot,
    findRowlessPackageFolders,
    looksReset,
    lostRowFolders,
@@ -29,6 +31,7 @@ put("cfg/stored/1.0.0/publisher.json");
 put("cfg/.retired/old-1234/publisher.json");
 put("cfg/not_a_package/notes.txt");
 put("logs/logs/publisher.json");
+put(`logs/${BUILTIN_MARKER}`);
 fs.symlinkSync(
    path.join(root, "publisher_data", "cfg", "added"),
    path.join(root, "publisher_data", "cfg", "mounted"),
@@ -40,7 +43,6 @@ describe("package folders the store has no row for (#2345)", () => {
          root,
          new Map([["cfg", new Set(["stored"])]]),
          new Map([["cfg", new Set(["configured"])]]),
-         new Set(["logs"]),
       );
       expect(found).toEqual([
          {
@@ -56,6 +58,52 @@ describe("package folders the store has no row for (#2345)", () => {
             versionFolders: 0,
          },
       ]);
+   });
+
+   it("skips the built-in directory by its marker, not a user's `logs` by its name", async () => {
+      const userRoot = path.join(root, "user-logs");
+      const file = path.join(
+         userRoot,
+         "publisher_data",
+         "logs",
+         "sales",
+         "1.0.0",
+         "publisher.json",
+      );
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "{}");
+      expect(
+         await findRowlessPackageFolders(userRoot, new Map(), new Map()),
+      ).toEqual([
+         {
+            environment: "logs",
+            package: "sales",
+            environmentMissing: true,
+            versionFolders: 1,
+         },
+      ]);
+   });
+
+   it("counts a configured package only when this boot registers it from the config", () => {
+      const config = [
+         { name: "cfg", packages: [{ name: "p" }] },
+         { name: "logs", packages: [{ name: "l" }] },
+      ];
+      // From the config: every configured package.
+      expect(configuredOnThisBoot(config, false, [])).toEqual(
+         new Map([
+            ["cfg", new Set(["p"])],
+            ["logs", new Set(["l"])],
+         ]),
+      );
+      // A restore registers stored packages only; a configured `logs` with
+      // no stored row of the name is still added from the config.
+      expect(configuredOnThisBoot(config, true, ["cfg"])).toEqual(
+         new Map([["logs", new Set(["l"])]]),
+      );
+      expect(configuredOnThisBoot(config, true, ["cfg", "logs"])).toEqual(
+         new Map(),
+      );
    });
 
    it("reads one versioned folder with no other sign as a crashed first publish", () => {

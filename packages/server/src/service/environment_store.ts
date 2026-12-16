@@ -3,6 +3,7 @@
 
 import { observeRefusedHandles } from "./inputs/inputs_metrics";
 import {
+   configuredOnThisBoot,
    findRowlessPackageFolders,
    looksReset,
    lostRowFolders,
@@ -1536,12 +1537,6 @@ export class EnvironmentStore
          let existingEnvironments: DbEnvironment[] = [];
          if (!reInit) {
             existingEnvironments = await repository.listEnvironments();
-            // Before any restore runs the crash cleanup, which would remove
-            // the very folders a lost WAL left without rows.
-            await this.checkStoreRowsMissing(
-               existingEnvironments,
-               environmentManifest,
-            );
          }
          // The rows the built-in logs environment wrote are the server's,
          // not the operator's: a database holding only those is empty, so
@@ -1556,6 +1551,18 @@ export class EnvironmentStore
             (builtin ? builtinRows : operatorRows).push(row);
          }
          declaredEnvironments += operatorRows.length;
+         if (!reInit) {
+            // Before any restore runs the crash cleanup, which would remove
+            // the very folders a lost WAL left without rows.
+            await this.checkStoreRowsMissing(
+               existingEnvironments,
+               configuredOnThisBoot(
+                  environmentManifest.environments,
+                  operatorRows.length > 0,
+                  operatorRows.map((row) => row.name),
+               ),
+            );
+         }
 
          if (operatorRows.length > 0) {
             await Promise.all(
@@ -1810,11 +1817,12 @@ export class EnvironmentStore
     * line coded {@link STORE_ROWS_MISSING_CODE}, a `/status` `loadErrors`
     * entry for each, counted in PUBLISHER_READY. Refuses nothing. Only for
     * a catalog in publisher.db, whose WAL is what can be lost. A failed scan
-    * is logged and the boot goes on as before.
+    * is logged and the boot goes on as before. `configured` is what this
+    * boot registers from the config ({@link configuredOnThisBoot}).
     */
    private async checkStoreRowsMissing(
       existingEnvironments: DbEnvironment[],
-      environmentManifest: ProcessedPublisherConfig,
+      configured: Map<string, Set<string>>,
    ): Promise<void> {
       if (!this.storageManager.catalogIsEmbedded()) return;
       try {
@@ -1824,23 +1832,10 @@ export class EnvironmentStore
             const packages = await repository.listPackages(row.id);
             stored.set(row.name, new Set(packages.map((p) => p.name)));
          }
-         const configured = new Map<string, Set<string>>(
-            environmentManifest.environments.map((e) => [
-               e.name,
-               new Set(e.packages.map((p) => p.name)),
-            ]),
-         );
-         // The built-in environment's row is written afresh on every boot.
-         const ignored = new Set(
-            stored.has(LOGS_ENVIRONMENT) || configured.has(LOGS_ENVIRONMENT)
-               ? []
-               : [LOGS_ENVIRONMENT],
-         );
          const found = await findRowlessPackageFolders(
             this.serverRootPath,
             stored,
             configured,
-            ignored,
          );
          const previous = this.storageManager.previousCloseState();
          if (!looksReset(found, previous)) return;
@@ -1864,21 +1859,29 @@ export class EnvironmentStore
       }
    }
 
+   /**
+    * Retire the {@link storeRowsMissing} records whose package is registered
+    * again: its recovery succeeded, so a later delete of the package or its
+    * environment does not bring the record back. A record not recovered stays.
+    */
+   private retireRecoveredRowsMissing(): void {
+      this.storeRowsMissing = this.storeRowsMissing.filter(
+         (folder) =>
+            this.environments
+               .get(folder.environment)
+               ?.getPackageStatus(folder.package) === undefined,
+      );
+   }
+
    /** The `/status` entries for {@link storeRowsMissing}: each until its package is registered again. */
    private storeRowsMissingEntries(): LoadError[] {
-      return this.storeRowsMissing
-         .filter(
-            (folder) =>
-               this.environments
-                  .get(folder.environment)
-                  ?.getPackageStatus(folder.package) === undefined,
-         )
-         .map((folder) => ({
-            environment: folder.environment,
-            package: folder.package,
-            message: rowsMissingMessage(folder),
-            codes: [STORE_ROWS_MISSING_LOAD_CODE],
-         }));
+      this.retireRecoveredRowsMissing();
+      return this.storeRowsMissing.map((folder) => ({
+         environment: folder.environment,
+         package: folder.package,
+         message: rowsMissingMessage(folder),
+         codes: [STORE_ROWS_MISSING_LOAD_CODE],
+      }));
    }
 
    /**
@@ -2324,6 +2327,13 @@ export class EnvironmentStore
          await purgeAlone();
          return [];
       }
+      // A package with its row again was recovered (#2345): its record goes
+      // now, before the delete unregisters it and would bring it back.
+      this.storeRowsMissing = this.storeRowsMissing.filter(
+         (folder) =>
+            folder.environment !== environmentName ||
+            folder.package !== packageName,
+      );
       // The package's row and retrieval's rows for it go in one commit: a
       // crash leaves both or neither, never retrieval's rows (stored warehouse
       // values among them) with nothing left to collect them.
@@ -3324,6 +3334,11 @@ export class EnvironmentStore
       await environment.closeAllConnections();
 
       this.environments.delete(environmentName);
+      // Its lost-row records (#2345) go with it: a recovered package's would
+      // read as lost again, and the folders the others name are removed below.
+      this.storeRowsMissing = this.storeRowsMissing.filter(
+         (folder) => folder.environment !== environmentName,
+      );
       await this.deleteEnvironmentFromDatabase(environmentName);
       if (environmentPath) {
          try {

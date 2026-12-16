@@ -21,6 +21,7 @@
 import fs from "fs";
 import path from "path";
 import { PACKAGE_MANIFEST_NAME, PUBLISHER_DATA_DIR } from "../constants";
+import { BUILTIN_MARKER, takesBuiltinName } from "./logs/builtin_environment";
 
 /** The stable code of the log line and of each `/status` `loadErrors` entry. */
 export const STORE_ROWS_MISSING_CODE = "store_rows_missing";
@@ -41,25 +42,54 @@ export interface RowlessPackageFolder {
 export type KnownPackages = ReadonlyMap<string, ReadonlySet<string>>;
 
 /**
+ * The packages the config accounts for on this boot: those the boot's path
+ * registers from it. A boot that restores from the store (it holds an
+ * operator's environment row) registers stored packages only, so a configured
+ * package then has nothing but its row to stand on. The exception is a
+ * configured environment named for the built-in one with no stored row of
+ * that name, which such a boot adds from the config.
+ */
+export function configuredOnThisBoot(
+   configured: readonly {
+      name: string;
+      packages: readonly { name: string }[];
+   }[],
+   restoresFromStore: boolean,
+   storedEnvironments: readonly string[],
+): Map<string, Set<string>> {
+   const added = restoresFromStore
+      ? configured.filter(
+           (e) =>
+              takesBuiltinName(e.name) &&
+              !storedEnvironments.some((name) => takesBuiltinName(name)),
+        )
+      : configured;
+   return new Map(
+      added.map((e) => [e.name, new Set(e.packages.map((p) => p.name))]),
+   );
+}
+
+/**
  * Every package folder under `<root>/publisher_data/` that neither the store
  * (`stored`) nor the config (`configured`) names. A package folder is a
  * directory holding a publisher.json, or version folders that each hold one;
  * a symlink (a watch mount), a dot-folder (the server's own) and anything
- * else are not. `ignoredEnvironments` are skipped whole (the built-in one).
+ * else are not. The built-in environment's directory (it holds the
+ * {@link BUILTIN_MARKER}) is skipped whole: its rows are written afresh on
+ * every boot. An environment a user named `logs` holds no marker.
  */
 export async function findRowlessPackageFolders(
    root: string,
    stored: KnownPackages,
    configured: KnownPackages,
-   ignoredEnvironments: ReadonlySet<string> = new Set(),
 ): Promise<RowlessPackageFolder[]> {
    const data = path.join(root, PUBLISHER_DATA_DIR);
    const found: RowlessPackageFolder[] = [];
    for (const environment of await directories(data)) {
-      if (ignoredEnvironments.has(environment)) continue;
+      const environmentDir = path.join(data, environment);
+      if (await exists(path.join(environmentDir, BUILTIN_MARKER))) continue;
       const storedPackages = stored.get(environment);
       const configuredPackages = configured.get(environment);
-      const environmentDir = path.join(data, environment);
       for (const packageName of await directories(environmentDir)) {
          if (
             storedPackages?.has(packageName) ||
