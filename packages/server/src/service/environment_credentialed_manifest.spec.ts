@@ -232,7 +232,7 @@ describe("an unversioned package bound from a credentialed read", () => {
       expect(internals().lastBoundManifests.size).toBe(0);
    });
 
-   it("is bound again by the background retry of a read that failed transiently, from the record, never reading the location", async () => {
+   it("is bound again by the background retry of a read that failed transiently, from the record as a fallback, never reading the location", async () => {
       setTransientRetryPolicyForTesting({
          firstDelayMs: 20,
          maxDelayMs: 40,
@@ -270,6 +270,13 @@ describe("an unversioned package bound from a credentialed read", () => {
          expect(pkg.getOperationalFields().manifestBindingStatus).toBe("bound");
          expect(fetches).not.toHaveBeenCalled();
          expect(reads).toBe(1);
+         // The older record stands in for the read that failed, and is reported
+         // as the last-bound fallback is: never as bound to its location.
+         expect(
+            (
+               env as unknown as { boundFromLastBound: WeakSet<Package> }
+            ).boundFromLastBound.has(pkg),
+         ).toBe(true);
       } finally {
          fetches.mockRestore();
       }

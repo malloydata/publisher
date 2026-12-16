@@ -8809,7 +8809,11 @@ export class Environment {
          // Bound from the last-bound fallback: the real fetch failed, so it
          // is fetched again in the background, whatever the failure was,
          // until the manifest at the location binds.
-         if (this.lastBoundFallbacks.has(fetchedManifest)) {
+         if (
+            this.lastBoundFallbacks.has(fetchedManifest) &&
+            // Nothing at the unsigned location can bind in its place.
+            !fetchedManifest.credentialed
+         ) {
             this.retryManifestBindIfTransient(
                pkg,
                manifestLocation,
@@ -9111,7 +9115,9 @@ export class Environment {
                pkg,
                manifestLocation,
                recompile,
-               fetched && Promise.resolve(fetched),
+               fetched
+                  ? Promise.resolve(fetched)
+                  : this.credentialedStandIn(pkg, manifestLocation, error),
                "serve-live",
                { fromRetry: true },
             );
@@ -9253,6 +9259,27 @@ export class Environment {
          if (this.lastBoundManifests.size <= MAX_LAST_BOUND_MANIFESTS) break;
          this.lastBoundManifests.delete(oldest);
       }
+   }
+
+   /**
+    * The credentialed record of `pkg`'s location as the stand-in for a read of
+    * it that failed with `error`, registered as a last-bound fallback so it is
+    * reported as one; undefined when there is none, and the retry reads the
+    * location as it would have.
+    */
+   private credentialedStandIn(
+      pkg: Package,
+      location: string,
+      error: unknown,
+   ): Promise<FetchedManifest> | undefined {
+      const last = this.lastBoundManifests.get(
+         versionKey(pkg.getPackageName(), pkg.getVersionId() ?? ""),
+      );
+      if (!last?.manifest.credentialed || last.uri !== location)
+         return undefined;
+      const fallback = { ...last.manifest };
+      this.lastBoundFallbacks.set(fallback, error);
+      return Promise.resolve(fallback);
    }
 
    /**
