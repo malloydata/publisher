@@ -676,13 +676,20 @@ def run_retrieval_gate(a: argparse.Namespace) -> str:
 def index_for_run(a: argparse.Namespace, publisher: str | None, where: tuple) -> dict[str, Any] | None:
     """The state of the search index this run answers on (pin_rules.index_record): the caller's, when it read
     one (--search-index-file), else read here from a local server and refused when it is not whole. None when
-    there is none to read (a hosted target, a server that describes no index)."""
+    there is none to read (a hosted target, a server that describes no index). A file the caller named and
+    this cannot read stops the run: read as "none", the run would answer with no index kept and none checked."""
     given = getattr(a, "search_index_file", None)
     if given:
         try:
-            return json.loads(pathlib.Path(given).read_text())
-        except (OSError, ValueError):
-            return None
+            kept = json.loads(pathlib.Path(given).read_text())
+            if not isinstance(kept, dict):
+                raise ValueError("not a JSON object")
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"Invalid --search-index-file {given}: expected the search index's state as R "
+                             f"wrote it (search_index.json), got {exc}. Nothing was answered.\n"
+                             f"  Fix: name the file R wrote, or drop the flag and the run reads the index "
+                             f"itself.") from None
+        return kept
     if getattr(a, "target", "local") == "platform" or not publisher or not all(where):
         return None
     try:
@@ -695,6 +702,15 @@ def index_for_run(a: argparse.Namespace, publisher: str | None, where: tuple) ->
                          f"  Wait for its build or fix what it names (the server's log has the build's line), "
                          f"then run again.")
     return pin_rules.index_record(index)
+
+
+def index_pin(a: argparse.Namespace, answers_exist: bool) -> dict[str, Any] | None:
+    """The `searchIndex` a run.json carries: the index this run answered on (index_for_run, read at its
+    gate). A re-score answers nothing (`answers_exist`: --rebuild, --rejudge, --from), so it keeps the pin of
+    the run its answers came from, as it keeps that run's package version, and never reads today's index."""
+    if answers_exist:
+        return prior_run_json(getattr(a, "from_run", None) or a.out).get("searchIndex") or None
+    return getattr(a, "search_index", None)
 
 
 def probe_outcome(events: list[dict[str, Any]], tools: tuple[str, ...]
@@ -2745,8 +2761,8 @@ def main(argv: list[str] | None = None) -> int:
     # runner writes (pin_rules.PIN_KEYS).
     pin_rules.write_pins(a.out, dict(
         retrievalGate=retrieval_gate,
-        # The state of the search index the run answered on, when it was read (index_for_run).
-        **({"searchIndex": a.search_index} if getattr(a, "search_index", None) else {}),
+        # The state of the search index the run answered on, when it was read (index_pin).
+        **({"searchIndex": index_pin(a, answers_exist)} if index_pin(a, answers_exist) else {}),
         coverageReport=coverage_report,
         runId=a.out.name, label=label, target=a.target,
         targetVersion=a.target_version,

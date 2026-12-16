@@ -253,10 +253,11 @@ def index_record(index: Any) -> dict[str, Any] | None:
 
 def index_faults(index: Any, mode: str | None) -> dict[str, list[str]]:
     """What makes an index not whole, in two lists. `broken`: a build that failed, has not finished or was
-    capped, a field with no question written, rows with no vector, or no vectors at all in a run that ranks
-    by embeddings (`mode`, the run's search mode). `skipped`: a step the build says it skipped for want of
-    a model, in a run whose server has one: the build ran without the model, or the server is set to skip
-    that step, and only a person can say which (R measure --why)."""
+    capped, a field with no question written by a step that ran, rows with no vector, or no vectors at all
+    in a run that ranks by embeddings (`mode`, the run's search mode). `skipped`: a step the build says it
+    skipped, in a run whose server has a model: the build ran without the model, or the server is set to
+    skip that step, and only a person can say which (R measure --index-as-is). A step skipped on a server
+    with no model is neither: that is its mode."""
     from boxes import measure_rules
     broken: list[str] = []
     skipped: list[str] = []
@@ -280,7 +281,10 @@ def index_faults(index: Any, mode: str | None) -> dict[str, list[str]]:
     has_model = measure_rules.picker_of(mode) != "none"
     q = build.get("questions")
     if isinstance(q, dict):
-        if isinstance(q.get("missing"), int) and q["missing"] > 0:
+        # A step the build skipped whole says so, and wrote and reused nothing. The server then counts every
+        # field as missing, with a model or without: a step that was not run, not one that stopped part way.
+        not_run = bool(q.get("skipped")) and not q.get("written") and not q.get("reused")
+        if not not_run and isinstance(q.get("missing"), int) and q["missing"] > 0:
             broken.append(f"{q['missing']} of its {q.get('nodes', '?')} fields have no question written")
         elif q.get("skipped") and has_model:
             skipped.append(f"no question was written, and this run's server has a model ({q['skipped']})")

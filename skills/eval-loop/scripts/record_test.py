@@ -7631,7 +7631,10 @@ class ServedGuardTest(Base):
                 raise self.watch
             return self.watch
         if path.endswith("/embedding-index"):
-            return self.index.pop(0) if len(self.index) > 1 else self.index[0]
+            got = self.index.pop(0) if len(self.index) > 1 else self.index[0]
+            if isinstance(got, Exception):
+                raise got
+            return got
         pkgs = self.served if base == "http://box" else self.published
         parts = path.split("/")
         if path.endswith("/packages"):
@@ -7682,7 +7685,7 @@ class ServedGuardTest(Base):
         self.assertIn("embedding-index", msg)
         self.assertFalse([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]])
         # A step the build skipped for want of a model, on a server with one, needs a person's reason.
-        self.index = [pin_rules_test.built(questions={"nodes": 68, "written": 0, "reused": 0, "missing": 0,
+        self.index = [pin_rules_test.built(questions={"nodes": 68, "written": 0, "reused": 0, "missing": 68,
                                                       "skipped": "retrieval.fcj.questions is false"})]
         with mock.patch.object(record, "live_search_mode", lambda a: "semantic+model"):
             msg = self.refused("measure")
@@ -7704,8 +7707,29 @@ class ServedGuardTest(Base):
         self.assertEqual((kept["report"], kept["line"]), (raw, line))
         (m,) = [r for r in self.rows("opt_measurement__") if r.get("settings_json")]
         self.assertEqual(json.loads(m["settings_json"])["index"]["report"], raw)
-        self.R("show")
-        self.assertIn(f"the newest measurement ran on: {line}", self.err + self.R("show")[1])
+        # R show says what it holds: the index as R read it before a measurement started. A measurement refused
+        # after that read (the budget, say) never ran, so the line does not say one ran on it.
+        shown = self.R("show")[1] + self.err
+        self.assertIn(f"read before the last measurement started: {line}", shown)
+        self.assertNotIn("measurement ran on", shown)
+
+    def test_an_index_that_cannot_be_read_is_not_kept_from_the_measurement_before(self):
+        """R read the index before one measurement, and the server did not answer the read before the next.
+        The earlier report is not the next measurement's: it is taken out of the state and of the file the
+        runner is handed, so the runner reads the index itself and no run keeps another run's report."""
+        from boxes import pin_rules, pin_rules_test
+        self.index = [pin_rules_test.built()]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertEqual(self.R("measure")[0], 0)
+        kept = self.out / pin_rules.INDEX_FILE
+        self.assertTrue(kept.is_file())
+        self.assertIn("--search-index-file", [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]][-1])
+        self.index = [OSError("timed out")]
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertNotIn("index", self.state())
+        self.assertFalse(kept.exists())
+        self.assertNotIn("--search-index-file", [c for c in self.fake.calls if c[:2] == ["EVAL", "run"]][-1])
+        self.assertNotIn("the search index is ready", self.R("show")[1] + self.err)
 
     def test_a_server_that_watches_is_not_asked_to_reload_as_well(self):
         """A saved file makes a watching server recompile and build its index. Asking it to reload too started a

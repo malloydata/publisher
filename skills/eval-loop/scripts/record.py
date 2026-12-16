@@ -2400,8 +2400,9 @@ def cmd_show(a) -> int:
     if rep["judge_check"]:
         out.append(f"judge check: {rep['judge_check']}")
     if (st.get("index") or {}).get("line"):
-        # The search index the newest measurement ran on, as the server reported its build (index_whole).
-        out.append(f"the newest measurement ran on: {st['index']['line']}"
+        # The search index as R read it before the last measurement it started (index_whole). A measurement
+        # refused after that read never ran, so this is not said as the index a measurement ran on.
+        out.append(f"read before the last measurement started: {st['index']['line']}"
                    + (f" (measured as it is: {st['index']['as_is']})" if st["index"].get("as_is") else ""))
     out += [f"headline: {x}" for x in headline_lines(rep.get("headline"))]
     for ck in rep["checks"]:
@@ -5845,8 +5846,15 @@ def index_whole(a, st: State) -> None:
     whole (pin_rules.index_not_whole, read against the run's search mode), and its state is kept for the
     measurement that follows: in the state (R show says the line) and in <out>/search_index.json, which the
     answer runner copies into run.json and the search check stores as the Measurement's `index` setting.
-    A server whose index cannot be read is not refused here."""
+    A server whose index cannot be read is not refused here, and what an earlier measurement kept is taken
+    out: it is not this measurement's, and the runner then reads the index itself."""
     from boxes import pin_rules
+    f = pathlib.Path(a.out) / pin_rules.INDEX_FILE
+
+    def none_kept() -> None:
+        st.pop("index", None)
+        f.unlink(missing_ok=True)
+        st.save()
     try:
         import config
         cfg = config.load(a.set_dir)
@@ -5854,14 +5862,10 @@ def index_whole(a, st: State) -> None:
         target = st.get("target") or cfg.get("model", "package")
         index = index_state(base, env, target)
     except Exception:  # noqa: BLE001 -- wait_for_index said what it could not read
-        return
-    f = pathlib.Path(a.out) / pin_rules.INDEX_FILE
+        return none_kept()
     kept = pin_rules.index_record(index)
     if kept is None:
-        st.pop("index", None)
-        f.unlink(missing_ok=True)
-        st.save()
-        return
+        return none_kept()
     as_is = (getattr(a, "index_as_is", "") or "").strip()
     mode = st.get("pinned_search_mode")
     why = pin_rules.index_not_whole(index, mode, reason_given=bool(as_is))
