@@ -21,6 +21,7 @@
  * 6. **report**: the caps, the metrics, the access record and the path report.
  */
 
+import { surfaceOf, type SurfaceRule, withSurface } from "./surface_view";
 import {
    refusalOf,
    sourceIDsReached,
@@ -452,6 +453,8 @@ export interface ModelServingHost {
       query: string,
       compileError: MalloyError,
    ): Error | undefined;
+   /** The rule caller text compiles under (`Model.surfaceRule`); absent, the whole model. */
+   surfaceRule?(): SurfaceRule | undefined;
    resolveQueryMetadata(
       input: ModelQueryMetadataInput | undefined,
       connectionName: string | undefined,
@@ -681,8 +684,16 @@ export class ModelServing {
       trace
          .getActiveSpan()
          ?.setAttributes(queryNameAttributes(request, viewCall));
+      // Caller text, on every leg, compiles against the published surface,
+      // so a name off it reads as one the model does not declare
+      // (surface_view.ts); a request that may reach hidden names sees all.
+      const rule = privileges.includeHiddenFilesAndSources
+         ? undefined
+         : this.host.surfaceRule?.();
       try {
-         return await this.runQuery(audit, request, privileges, viewCall);
+         return await withSurface(rule, () =>
+            this.runQuery(audit, request, privileges, viewCall),
+         );
       } catch (error) {
          const reason = extractRefusalReasonOf(error);
          if (reason) recordExtractRefusal(reason);
@@ -867,7 +878,6 @@ export class ModelServing {
             query,
             givens,
             bypassAuthorize,
-            includeHiddenFilesAndSources,
             callerRegion,
          });
       return { boundary, callerRegion, earlySource };
@@ -889,7 +899,7 @@ export class ModelServing {
       // rejects `import`, raw `connection.table(...)`/`.sql(...)`, raw-SQL
       // functions, and `##!` flags. Only author text, never a caller's, uses
       // the unrestricted `loadQuery`.
-      const materializer = this.host.modelMaterializer()!;
+      const materializer = await surfaceOf(this.host.modelMaterializer()!);
       await this.host.ensureSharedQueryModel(materializer);
       const runnable = materializer.loadRestrictedQuery(queryString);
       const governor = this.host.governor;
