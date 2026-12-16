@@ -15,6 +15,7 @@ import { Environment } from "./environment";
 import { EnvironmentStore } from "./environment_store";
 import { PackageLoadTracker } from "./package_lifecycle";
 import { Package } from "./package";
+import { logger } from "../logger";
 
 describe("trackBackgroundWorkAfter", () => {
    it("counts the work once it starts after its gate, until it settles, and runs nothing when the gate fails", async () => {
@@ -46,6 +47,28 @@ describe("trackBackgroundWorkAfter", () => {
       });
       await new Promise((r) => setTimeout(r, 0));
       expect(ran).toBe(false);
+   });
+
+   it("logs a failure of the work by its code, not its message or stack", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const secret = "postgres://user:hunter2@db/x";
+         trackBackgroundWorkAfter(Promise.resolve(), () =>
+            Promise.reject(
+               Object.assign(new Error(`could not open ${secret}`), {
+                  code: "ECONNREFUSED",
+               }),
+            ),
+         );
+         await new Promise((r) => setTimeout(r, 0));
+         const call = warn.mock.calls.find(
+            ([message]) => message === "Background work failed",
+         );
+         expect(call?.[1]).toEqual({ code: "ECONNREFUSED" });
+         expect(JSON.stringify(warn.mock.calls)).not.toContain("hunter2");
+      } finally {
+         warn.mockRestore();
+      }
    });
 
    it("is how main_server.ts spawns every reclaim that waits for initialization", () => {

@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 
 /**
@@ -30,7 +31,8 @@ export async function trackBackgroundWork<T>(fn: () => Promise<T>): Promise<T> {
  * Run `fn` once `after` settles successfully, counted as background work
  * while it runs (never while it waits): the spawn for work that must wait
  * for initialization, such as a reclaim the boot leaves owed. A failure of
- * `after` runs nothing; a failure of `fn` is logged.
+ * `after` runs nothing; a failure of `fn` is logged
+ * by its code (never its message or stack).
  */
 export function trackBackgroundWorkAfter(
    after: Promise<unknown>,
@@ -39,7 +41,9 @@ export function trackBackgroundWorkAfter(
    void after.then(
       () =>
          trackBackgroundWork(fn).catch((error: unknown) =>
-            logger.warn("Background work failed", { error }),
+            logger.warn("Background work failed", {
+               code: errorCodeOf(error),
+            }),
          ),
       () => undefined,
    );
