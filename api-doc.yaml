@@ -2154,9 +2154,13 @@ paths:
             Refused with 400 ("already has a contract") for a version whose
             recorded `contractLocation` reads. Refused with 400 too for a
             version this server owns whose stored contract was captured from
-            other content: load the version once (any read of it captures this
+            other content: load the version once (its load captures this
             content's contract in its place) and send the capture load again,
-            or name the version's contract with `contractLocation`. A recorded
+            or name the version's contract with `contractLocation`. A copy
+            already loaded that captured this content's contract but could not
+            store it is not refused: the capture load stores it then, and
+            answers it. One already loaded that captured none loads again only
+            after a restart or once it is evicted, as the message says. A recorded
             location that cannot be read is no contract, so its capture load
             runs, answering a stored capture as above when there is one. Refused with 400 too
             for a package with no published versions, and without
@@ -2174,8 +2178,8 @@ paths:
             absolute path), matched by whole path segments. Anything else, a
             `.` or `..` segment, percent-encoding, or a symlink leading out, is
             refused with 400. It is read now, so one that holds no contract,
-            or one that cannot be read (nothing there, over the size limit, or
-            not a contract; any other read failure, such as a permission
+            or one that cannot be read (nothing there, a directory or other
+            non-file, over the size limit, or not a contract; any other read failure, such as a permission
             denial or a timeout, is a 500), is refused with 400 `CONTRACT_UNREADABLE`, and
             read in place of a capture at the version's next load
             (docs/inputs.md, §2). Only an absent parameter names none: an
@@ -2485,11 +2489,23 @@ paths:
           records; tables another version's run still references are kept, and so are an
           orchestrated run's, whose names and lifetime the caller that assigned them owns. Each
           table is tried once: one that cannot be dropped is left, and its run record goes all
-          the same. Its
+          the same. The exception is a table a loaded copy of a package is bound to: it is kept,
+          and its run record stays, naming only it, so the reclaim is tried again (after a later
+          auto-run of the package commits, and at startup) and drops it once nothing binds it. Its
           files stay on disk, so it can be unarchived. To remove them, delete the version with
           `DELETE .../versions/{versionId}`.
-        - `archived: false` puts it back in service. It loads again on its next read, and serves live
-          until it is built again.
+        - `archived: false` puts it back in service. It loads again on its next read. Once that
+          background reclaim has run, it is not built: a stored source follows its fallback (live
+          by default) and an extract answers 409 `SOURCE_REFUSED` (`load-table-unbuilt`), until
+          it is built again. An unarchive before
+          the reclaim has run keeps the version's run records, and a table they name that still
+          exists is bound again with no rebuild. It first checks each table they name in a storage
+          destination, which a host may drop while the version is archived: one the check finds
+          gone is not built here, so an extract on it answers 409 `SOURCE_REFUSED`
+          (`load-table-unbuilt`) and a stored table follows its fallback, until a build replaces
+          it. The check is best effort: a table it cannot read (the destination is unreachable,
+          its catalog may hide tables, or the check times out) is left as recorded, and the
+          unarchive still succeeds.
 
         Archiving stops the version's materialization schedule, if it has one, and unarchiving
         starts it again. An archive is refused with 409 when:
@@ -2553,7 +2569,8 @@ paths:
         no package is left with no version; while a publish of another version of the package is
         running, the package is left to that publish.
 
-        Each table is tried once: one that could not be dropped is left. Tables another run of the
+        Each table is tried once: one that could not be dropped is left. A table a loaded copy is
+        bound to is kept and tried again, as an archive keeps it. Tables another run of the
         package still references are kept, as is an orchestrated run (its tables, and a build of it
         still running), which the caller that instructed it owns.
 
@@ -2689,6 +2706,53 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+  /environments/{environmentName}/packages/{packageName}/versions/{versionId}/contract:
+    get:
+      tags:
+        - versions
+      operationId: get-package-version-contract
+      summary: The input contract this server holds for a published version
+      description: |
+        The version's input contract as this server holds it (docs/inputs.md, §2), in both
+        forms, as a capture load returns it, with its `origin`:
+
+          * `host`: read from the `contractLocation` a host recorded for this content (on a
+            placement, a manifest bind or a reload). It is read now, so a changed location
+            answers the contract at the new one.
+          * `captured`: the version's own capture, which this server stored when a load of
+            it captured one. Only for a version no host owns: a host's version (host-owned,
+            or bound to a build manifest) answers `host` or 404, never a stored capture.
+
+        A recorded location that holds no contract (nothing there, not a contract) or is no
+        longer allowed is no contract, as for the capture load: a version no host owns
+        answers its stored capture of this content if there is one. That `captured` answer,
+        while a location is recorded, means the copy served compiles live, unchecked, until
+        the location reads again or a new one is named. A read of the location that fails
+        otherwise (a timeout, the network, credentials) answers 500. A location or capture
+        stored for other content (a version deleted and published again under its id), or
+        a stored contract that does not decode, is none.
+
+        Loads nothing, compiles nothing and writes nothing: a version that is not loaded
+        stays unloaded, and an archived version answers too. To capture a contract, run the
+        capture load (`?reload=true&strict=true` on the package). 404 with no `reason` when
+        the version has none; an unknown version answers 404 `VERSION_NOT_FOUND`.
+      parameters:
+        - $ref: "#/components/parameters/environmentName"
+        - $ref: "#/components/parameters/packageName"
+        - $ref: "#/components/parameters/versionPath"
+      responses:
+        "200":
+          description: The contract this server holds for the version.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoredVersionContract"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "500":
           $ref: "#/components/responses/InternalServerError"
   /environments/{environmentName}/packages/{packageName}/versions/{versionId}/checks:
@@ -3028,13 +3092,59 @@ paths:
             400.
           schema:
             type: string
+        - name: include
+          in: query
+          required: false
+          description: |
+            The larger parts of the model to build and return: `content` (the
+            file's text, as `sourceText`), `modelInfo` and `sourceInfos`.
+            Absent, the response is the one servers have always returned:
+            every part, and the model's full `modelDef` besides (a large
+            serialized field outside this schema that only the server's own
+            older SDK reads). Given, only the parts it names are built and
+            returned, `modelDef` never is, and the rest (`sources`, `queries`,
+            `givens`, `imports`) is returned as always. Empty (`include=`)
+            builds none of them. On a large model most of a read's time and
+            memory is `modelDef`, so a client that does not read it should send
+            `include`. A value that is not one of the listed parts is a 400; so
+            is a repeated parameter.
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [content, modelInfo, sourceInfos]
       responses:
         "200":
           description: Compiled Malloy model
+          headers:
+            ETag:
+              description: >-
+                A weak tag of this response's body. It changes whenever the
+                body would: another version, another `include`, another
+                caller's givens, a reload. Send it back as the
+                `If-None-Match` request header (a browser's HTTP cache does)
+                to be answered 304 when nothing changed.
+              schema:
+                type: string
+            Cache-Control:
+              description: >-
+                `private, no-cache`: a client or cache may keep the response,
+                and asks again (with `If-None-Match`) before using it, since
+                the model under one version can change with a reload.
+              schema:
+                type: string
           content:
             "application/json":
               schema:
                 $ref: "#/components/schemas/CompiledModel"
+        "304":
+          description: >-
+            Not modified: the response would be the one whose `ETag` the
+            request's `If-None-Match` names. No body. The server still builds
+            the response to compare it, so a 304 saves the transfer, not the
+            build.
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -4972,7 +5082,7 @@ paths:
             table with this name in any place; the run `materializationId`
             names is the one a version or the package serves; or a loaded
             copy of any package in the environment is bound to a table with
-            this name; or the warehouse refused the drop because other
+            this name, in a database or a storage destination; or the warehouse refused the drop because other
             objects depend on the table (Postgres 2BP01). Delete or replace
             that run, or those objects, first.
           * 409 `TABLE_OWNED_ELSEWHERE`: the table carries another package's
@@ -5094,7 +5204,11 @@ paths:
 
         A table that is already gone answers 204 when a run record of this
         package still records it in this destination, so a retried drop
-        succeeds. For a DuckLake destination the drop retires the table in
+        succeeds. A record is a terminal run's manifest entry. The tables a
+        run recorded writing before it failed count only for that retry: a
+        table they alone name answers 204 once it is gone, and 404
+        `TABLE_NOT_FOUND` while it is there. A loaded copy's binding refuses the drop
+        in either kind, a database's or a storage destination's. For a DuckLake destination the drop retires the table in
         the catalog; its data files stay until the snapshots that reference
         them are expired and a file cleanup runs.
       parameters:
@@ -5124,7 +5238,8 @@ paths:
         "204":
           description: |
             The table was dropped, or is already gone and a run record of
-            this package records it in this destination.
+            this package (a manifest entry, or a failed run's recorded
+            writes) records it in this destination.
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
@@ -5354,9 +5469,11 @@ components:
             past its freshness bound and it has no live answer
             (`load-table-expired`: an extract, a `freshness.fallback` of
             `refuse`, or a refused upstream), its `refuse` table has never
-            been built (`load-table-unbuilt`), or it was taken out for drift
-            or an incompatibility (`load-table-withdrawn`). `finding` says
-            which, and why.
+            been built (`load-table-unbuilt`), it was taken out for drift
+            or an incompatibility (`load-table-withdrawn`), or two manifest
+            entries claim the compiler key of the table a query reads
+            (`load-table-key-conflict`: the host must send one). `finding`
+            says which, and why.
             Checked after the gates and before anything runs. It answers
             again, with no reload, once the check passes or a build lands;
             the rest of the version serves meanwhile. An extract's reader the
@@ -5783,8 +5900,8 @@ components:
             under this server's package storage or a root of the
             `contractLocationRoots` setting (anything else is refused with
             400). It is read before anything is bound, so one that holds no
-            contract, or one that cannot be read (nothing there, over the size
-            limit, or not a contract; any other read failure, such as a
+            contract, or one that cannot be read (nothing there, a directory or
+            other non-file, over the size limit, or not a contract; any other read failure, such as a
             permission denial or a timeout, is a 500), is refused with 400
             `CONTRACT_UNREADABLE` and binds nothing; the version's next load reads it in
             place of capturing its own.
@@ -5941,7 +6058,9 @@ components:
             (`manifestBindingStatus`, `boundManifestUri`, `boundManifestDigest`,
             the last what confirms a bind a host sent); an unloaded one (an
             archived version, or one not loaded since the server started) carries only
-            its name and version. An orchestrator reconciles what a server holds
+            its name and version, and why it is not loaded (`notLoadedReason`).
+            Where `versionsUnread` names an environment or package, its list may
+            be incomplete. An orchestrator reconciles what a server holds
             from this list, so it names every version rather than only `latest`
             or only what is in memory; `resource` keeps its shape. Each entry
             carries what a reconcile reads (`PackageStatusEntry`); the rest of a
@@ -6067,6 +6186,29 @@ components:
                   (`PUT …/versions/{versionId}/inputs`); absent when none has
                   been applied since the server started. The version's entry
                   under `environments` carries it too.
+        versionsUnread:
+          type: array
+          readOnly: true
+          description: >-
+            Where `environments` may leave out versions this server holds
+            because their rows could not be read from its own database (the
+            read is retried in the background, backing off to every 30 s,
+            until it lands). An entry with no `package`: no read of the
+            environment's version rows has landed since it started, so only
+            its loaded versions are listed. An entry with a `package`: the
+            last re-read of that package's rows, after a write to them,
+            failed, so its listed versions are as last read. While an entry
+            names a version's environment or package, a version absent from
+            `environments` is unknown, not deleted. Absent when every row is
+            read.
+          items:
+            type: object
+            required: [environment]
+            properties:
+              environment:
+                type: string
+              package:
+                type: string
         inputFindings:
           type: array
           description: >-
@@ -6109,7 +6251,8 @@ components:
             still listed and still serving, but not from its current state. This is
             the only place either difference is reported, so check it before
             treating a serving server as complete or current. At most one
-            stale entry per package, with its causes' messages joined. Present
+            stale entry per package, and one per version of it (with
+            `versionId`), with its causes' messages joined. Present
             only when something failed, so a healthy server omits the field.
           items:
             type: object
@@ -6125,6 +6268,15 @@ components:
                   package location cannot be mounted at all; in that case no
                   package in the environment loads, including ones that would
                   otherwise have succeeded.
+              versionId:
+                type: string
+                description: >-
+                  The published version the entry is about: a version whose
+                  rebind from the store or manifest bind a transient error
+                  stopped. With `stale`, the version still serves; without
+                  it, the version has stopped serving since, and the entry
+                  stays until the version loads or binds again. Absent on a
+                  failure of the package itself.
               message:
                 type: string
                 description: Why it did not load.
@@ -6576,12 +6728,15 @@ components:
         `loadingSince` is when the in-progress load began, so a caller can
         bound one that never completes. Which tables a serving copy answers
         from is a separate question, answered by `manifestBindingStatus`.
-        A publish of a package version is a load from its download until
-        it settles, and while it runs every entry of that package reports
-        `loading`. With `includeLoading=true`, once its tree has named the
-        version, a version the package does not hold yet is listed as its
-        own entry, with its `versionId`, `loaded: false` and `loading`,
-        unless an unversioned copy of the package still serves.
+        A version's entry reports `loading` only for a load of that version
+        (its first load, a reload, a bind, a rebind, or its publish once the
+        publish's tree has named it) or of the package as a whole: a load or
+        publish of another version of the same package does not mark it.
+        A package without versions reports every load of the package. With
+        `includeLoading=true`, once its tree has named the version, a
+        version the package does not hold yet is listed as its own entry,
+        with its `versionId`, `loaded: false` and `loading`, unless an
+        unversioned copy of the package still serves.
 
         A package that is loading for the first time, so is not yet
         serving, is listed only where a caller asks for it:
@@ -6693,6 +6848,49 @@ components:
         failures and the serve verdicts are joined into.
       required: [name, kind, sourceID, tier, mode, state, serves]
       properties:
+        freshnessWindow:
+          type: string
+          description: >-
+            A planned table's freshness window, as declared (`"1h"`). Absent
+            when it has none. Freshness design v1 resolves it from the
+            table's own `freshness.window`, else the package default
+            (`materialization.freshness.window`).
+        freshnessOrigin:
+          type: string
+          enum: [table, package]
+          description: >-
+            Where `freshnessWindow` came from: the table's own declaration
+            (`table`) or the package default (`package`). Absent with no
+            window.
+        freshnessState:
+          type: string
+          enum: [fresh, stale, expired]
+          description: >-
+            The bound table's state now: `fresh` inside its window, `stale`
+            past it and inside its bound, `expired` past its bound
+            (docs/freshness.md). Absent while no table is bound.
+        nextDueAt:
+          type: string
+          format: date-time
+          description: >-
+            When the table's next refresh is due: under the package schedule,
+            the first fire after the table was last built, so a missed fire
+            stays past due until a run builds it; else the instant its data's
+            age reaches its window (in the past when it is due now). Absent
+            when nothing here makes it due: no window and no schedule (a
+            table built once), or a schedule this server does not arm (its
+            scheduler is off, a host owns the binding, or the policy
+            disarms it, as a window beside it does).
+        lastSkipReason:
+          type: string
+          description: >-
+            Why this server's last run skipped the table's due refresh:
+            `inputs_unchanged`, a table built only from the package's own
+            stored tables, none of which had new data since its build. An
+            open string: a later release may add a reason. Cleared once a run
+            builds the table; absent when no refresh was skipped. Kept in
+            memory, so a restart clears it. Each skip is also logged as
+            `materialization.refresh.skipped`.
         name:
           type: string
           description: >-
@@ -6915,6 +7113,22 @@ components:
             connection, handle, kind, origin, columns (Malloy type, number kind,
             native type) and the serialized schema Malloy compiled against when
             it was captured. Opaque to a host, which stores it as returned.
+    StoredVersionContract:
+      description: >-
+        The input contract this server holds for a published version, in both
+        forms, with where it came from (`GET …/versions/{versionId}/contract`).
+      allOf:
+        - $ref: "#/components/schemas/ContractForms"
+        - type: object
+          required: [origin]
+          properties:
+            origin:
+              type: string
+              enum: [host, captured]
+              description: >-
+                `host`: read from the `contractLocation` a host recorded for
+                this content. `captured`: the version's own capture, stored by
+                this server, for a version no host owns.
     VersionInputs:
       type: object
       description: >-
@@ -7037,7 +7251,9 @@ components:
             `load-table-expired` (a stored table or extract generation is
             past its freshness bound, and its source has no live answer),
             `load-table-withdrawn` (a `refuse` stored table was taken out of
-            serving for drift or an incompatibility), `load-table-unbuilt` (a stored table
+            serving for drift or an incompatibility), `load-table-key-conflict`
+            (two manifest entries claim one compiler key of two stored sources
+            with the same SQL; the host must send one), `load-table-unbuilt` (a stored table
             whose `freshness.fallback` is `refuse` has never been built here:
             its source, and a rollup, persisted view or named query that
             covers the query, is refused rather than answered live),
@@ -7221,6 +7437,49 @@ components:
         one; treat an unknown value as `live` for an unnamed cause.
       required: [sourceName, sourceID, origin, tier, verdict, message]
       properties:
+        freshnessWindow:
+          type: string
+          description: >-
+            A planned table's freshness window, as declared (`"1h"`). Absent
+            when it has none. Freshness design v1 resolves it from the
+            table's own `freshness.window`, else the package default
+            (`materialization.freshness.window`).
+        freshnessOrigin:
+          type: string
+          enum: [table, package]
+          description: >-
+            Where `freshnessWindow` came from: the table's own declaration
+            (`table`) or the package default (`package`). Absent with no
+            window.
+        freshnessState:
+          type: string
+          enum: [fresh, stale, expired]
+          description: >-
+            The bound table's state now: `fresh` inside its window, `stale`
+            past it and inside its bound, `expired` past its bound
+            (docs/freshness.md). Absent while no table is bound.
+        nextDueAt:
+          type: string
+          format: date-time
+          description: >-
+            When the table's next refresh is due: under the package schedule,
+            the first fire after the table was last built, so a missed fire
+            stays past due until a run builds it; else the instant its data's
+            age reaches its window (in the past when it is due now). Absent
+            when nothing here makes it due: no window and no schedule (a
+            table built once), or a schedule this server does not arm (its
+            scheduler is off, a host owns the binding, or the policy
+            disarms it, as a window beside it does).
+        lastSkipReason:
+          type: string
+          description: >-
+            Why this server's last run skipped the table's due refresh:
+            `inputs_unchanged`, a table built only from the package's own
+            stored tables, none of which had new data since its build. An
+            open string: a later release may add a reason. Cleared once a run
+            builds the table; absent when no refresh was skipped. Kept in
+            memory, so a restart clears it. Each skip is also logged as
+            `materialization.refresh.skipped`.
         sourceName:
           type: string
           description: >-
@@ -7504,9 +7763,18 @@ components:
             version that is not loaded (an archived one, or one not loaded since
             the server started) loads when a request next names it. Absent for a
             package without versions, whose `status.serving` says the same.
+            `notLoadedReason` says why a version is not loaded.
         archived:
           type: boolean
           description: For a version, whether it is archived. Absent otherwise.
+        notLoadedReason:
+          $ref: "#/components/schemas/VersionNotLoadedReason"
+        notLoadedMessage:
+          type: string
+          description: >-
+            Present with `notLoadedReason`: why the version is not loaded, in
+            words, with the failure's own message for `load_failed` and
+            `bind_failed`.
         status:
           $ref: "#/components/schemas/PackageStatus"
         servedRevision:
@@ -7681,6 +7949,35 @@ components:
             when the package materializes nothing or no copy is loaded.
             `malloy-pub materialize --wait` prints it when a run settles.
 
+    VersionNotLoadedReason:
+      type: string
+      enum:
+        - not_requested
+        - memory_unloaded
+        - load_failed
+        - bind_failed
+        - archived
+      description: >-
+        Set only on a published version that is not loaded (`loaded: false`),
+        except one still being published: why. `not_requested`, nothing has
+        asked for it since the server started (or since a change that unloads
+        a copy to load it afresh), and it loads on its next request.
+        `memory_unloaded`, memory pressure unloaded it, and it loads on its
+        next request. `load_failed`, its last load failed for a reason in the
+        version (its files are missing and its location no longer holds them,
+        a model does not compile, its inputs refused the load with
+        `VERSION_LOAD_REFUSED`); `notLoadedMessage` carries the error.
+        `bind_failed`, a rebind of its serve bindings from the store failed
+        for such a reason and took it out of service, with the error. For
+        either, a request (sent with backoff) tries the load again, and the
+        reason clears when one succeeds. `archived`, it is archived and does
+        not load. A failure that may pass on its own records nothing, so the
+        version reads as before: memory back-pressure (503
+        `ADMISSION_REFUSED`, with `throttled`), a transient database error,
+        a load that timed out, or files whose fetch failed and is backed off.
+        Held in memory, so a restart starts every version at
+        `not_requested`. A value a host does not know reads as `load_failed`.
+
     PackageStatusEntry:
       description: |
         A package's entry in `GET /status`, carrying what an orchestrator reconciles
@@ -7735,21 +8032,39 @@ components:
             in memory. A published version that is not loaded (an archived one, or
             one not loaded since the server started) is still held, so it is still
             listed, with `loaded: false` and only its `resource`, name, version,
-            `latestVersion`, `archived` and `status`. It loads when a request
-            that needs its compiled copy (a query, say) next names it; reading
-            the version's own resource does not load it. A version listed with
-            `loaded: false` and `archived: false` is held, not lost: it loads
-            on such a request, for example after a memory unload, and needs no
-            placement again. A new version still being published (one this
-            server does not hold yet) is listed only under `includeLoading`,
-            with `loaded: false`, no `archived`, and `status.loading`. `status.loading` is per package: it says a load
-            of the package is running here, not which version it is loading.
+            `latestVersion`, `archived`, `status`, `notLoadedReason` and
+            `notLoadedMessage`. It loads when a request that needs its compiled
+            copy (a query, say) next names it, as `notLoadedReason` says;
+            reading the version's own resource does not load it. A version
+            listed with `loaded: false` and `archived: false` is held, not
+            lost, and needs no placement again. A new version still being
+            published (one this server does not hold yet) is listed only under
+            `includeLoading`, with `loaded: false`, no `archived`, no
+            `notLoadedReason`, and `status.loading`.
         archived:
           deprecated: false
           type: boolean
           description: >-
             Set only on a version's entry, except one still being published:
             whether the version is archived.
+        notLoadedReason:
+          $ref: "#/components/schemas/VersionNotLoadedReason"
+        notLoadedMessage:
+          type: string
+          description: >-
+            Present with `notLoadedReason`: why the version is not loaded, in
+            words, with the failure's own message for `load_failed` and
+            `bind_failed`.
+        describeError:
+          type: string
+          description: >-
+            Present only when building this entry threw: the error. The entry
+            then carries its name, `resource` and `status`, and, for a
+            version, what its row gives (`versionId`, `latestVersion`,
+            `archived`, `loaded`, `notLoadedReason`), but none of its
+            binding fields, so a host reads the package or version as
+            present, with its binding unknown, rather than as gone. The
+            server log has the detail.
         status:
           deprecated: false
           $ref: "#/components/schemas/PackageStatus"
@@ -8321,7 +8636,8 @@ components:
             reads it in place of capturing its own, so every replica checks
             against the same capture. Anything else is refused with 400. One
             that holds no contract, or one that cannot be read (nothing there,
-            over the size limit, or not a contract; any other read failure,
+            a directory or other non-file, over the size limit, or not a
+            contract; any other read failure,
             such as a permission denial or a timeout, is a 500), is refused with 400
             `CONTRACT_UNREADABLE`, and nothing is published.
         bindingRecord:
@@ -9637,8 +9953,10 @@ components:
             `live`, the default, answers live on the warehouse provided its
             upstream input is bound; `refuse` answers 409 `SOURCE_REFUSED`
             with `load-table-expired`, `load-table-unbuilt` before its
-            first build, or `load-table-withdrawn` once its table is taken
-            out for drift or an incompatibility. Within the bound the table serves
+            first build, `load-table-withdrawn` once its table is taken
+            out for drift or an incompatibility, or `load-table-key-conflict`
+            when two manifest entries claim the compiler key it shares with
+            a stored source of the same SQL (the host must send one). Within the bound the table serves
             either way, marked stale past its window. `stale_ok` is retired
             in 0.25.0: it is read as `refuse`, with the load warning
             `freshness-stale-ok-retired`. `fail` is retired: a package that
@@ -10141,15 +10459,26 @@ components:
         malloyVersion:
           type: string
           description: Version of the Malloy compiler used to generate the model data
+        imports:
+          type: array
+          description: >-
+            The version-relative paths of the files this model imports,
+            directly; empty when it imports none. Returned whatever `include`
+            asks for.
+          items:
+            type: string
         modelInfo:
           type: string
-          description: JSON string containing model metadata and structure information
+          description: >-
+            JSON string containing model metadata and structure information.
+            With `include`, returned only when it names `modelInfo`.
         sourceInfos:
           type: array
           description:
             Array of JSON strings, one Malloy `SourceInfo` for each source the
             model can resolve. A named query is not a source and is listed in
-            `queries` only.
+            `queries` only. With `include`, returned only when it names
+            `sourceInfos`.
           items:
             type: string
         queries:
@@ -10181,7 +10510,8 @@ components:
             model is never withheld for want of its text; and omitted when the
             file text names a source it does not publish, on a package with a
             surface, unless `includeHiddenFilesAndSources` is true. A
-            dashboard's text is always returned.
+            dashboard's text is always returned. With `include`, returned only
+            when it names `content`.
 
     View:
       type: object
@@ -11020,7 +11350,20 @@ components:
           properties:
             window:
               type: string
-              description: The note's `freshness.window=`, such as `1d`.
+              description: >-
+                The note's `freshness.window=`, such as `1d`. On a dimension
+                over a live source (one that reads no stored table), how
+                often its value index re-reads the dimension's values. With
+                none, the package default window applies, else the package
+                schedule (a read is due once the cron has fired since it was
+                made), else a built-in default of 24 hours. The 24-hour
+                default is the value index's alone: a stored table with no
+                window and no schedule is built once. A dimension over a stored table is
+                re-read when that table is rebuilt. The re-read happens when
+                the index is next used after the read comes due: the request
+                that finds it due is answered from the index it has, and the
+                index is rebuilt behind it, re-reading only the dimensions
+                that are due.
             fallback:
               type: string
               enum: [live, refuse, stale_ok]
@@ -13371,7 +13714,7 @@ components:
             fatal error. `/health/liveness` answers 503, so the server
             restarts; retry after that.
 
-            ADMISSION_REFUSED, on a 503 with `Retry-After: 5`, means this
+            ADMISSION_REFUSED, on a 503 with a `Retry-After` from 5 to 10, means this
             server has no room for the request now: its memory limit, its
             query concurrency or dry-run slots, its live-reload connections,
             or the package-load memory governor. The request is fine; retry
@@ -13593,8 +13936,8 @@ components:
             CONTRACT_UNREADABLE, on a 400 from a placement (publish), a
             manifest bind or a reload that names a `contractLocation`, means
             the location holds no contract this server can read: nothing is
-            there, it is over the size limit, or what is there is not a
-            contract; the message says which. Any other read failure (a
+            there, it is a directory or other non-file, it is over the size
+            limit, or what is there is not a contract; the message says which. Any other read failure (a
             permission denial, a timeout) is a 500, and a malformed location,
             or one outside the allowed roots, a 400 with no reason. Nothing
             the request names is recorded, so a location recorded before
@@ -14659,7 +15002,14 @@ components:
             and a host should not serve or bind what it holds at that
             address); `upstream_address_shared_across_connections` (the
             source reads such a source, or shares a table with one: likewise
-            neither built nor served);
+            neither built nor served); `upstream_check_incomplete` (this
+            server had no free database session to read the catalog of a
+            table the source, or a source it reads, reads, and holds no
+            earlier reading of it: a check that did not finish, never a
+            refusal, so a host keeps what it holds; Publisher reads it again on
+            its own timer, re-checking a published version or re-deriving an
+            unversioned package's plan, and plans the source once a read
+            succeeds);
             `rollup_companion_failed` (the generated `#(rollup)` rollup
             companion did not plan or compile); `rollup_companion_blanking_failed` (that companion was
             not built because a `#@` line of the author's files could not be
@@ -15883,17 +16233,19 @@ components:
         (a release before this one dropped such keys), and a key a host drops
         is lost to the next run.
 
-        A returned entry is validated at create time: one naming a table the
-        run does not instruct, or whose `sourceEntityId` is no longer the
-        source's, is a 400, as are duplicate entries for one table. An entry
-        whose own shape is malformed (not an object, a required field missing,
-        empty or not a string, an unknown `strategy`, `mergeKeys` not an array
-        of strings, an unusable `physicalTableName`) is not a 400: it is
-        dropped with a logged warning before those checks, and its source
-        seeds (rebuilds in full) under the
-        reason `ledger_entry_malformed`, so one corrupted entry cannot wedge
-        every build of the package. After a publish or rollback that changes
-        the source, delete the entry (the source seeds) or set `reseed`.
+        A returned entry is checked at create time. Duplicate entries for one
+        table are a 400. An entry whose own shape is malformed (not an
+        object, a required field missing, empty or not a string, an unknown
+        `strategy`, `mergeKeys` not an array of strings, an unusable
+        `physicalTableName`) is dropped with a logged warning, and its source
+        seeds (rebuilds in full) under the reason `ledger_entry_malformed`. A
+        stale entry is dropped with a logged warning too, never a 400: one
+        naming a table the run does not instruct, or a source that does not
+        declare `refresh="incremental"`, is ignored, and one whose
+        `sourceEntityId` is no longer the source's (routine after a publish
+        or rollback that changes the source) makes that source seed under
+        `lineage_changed`. So one corrupted or stale entry cannot wedge every
+        build of the package.
       additionalProperties: true
       required:
         [

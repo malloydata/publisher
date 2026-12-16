@@ -295,9 +295,10 @@ source: open_src is duckdb.sql("select 1 as id")`,
 run: x -> { group_by: h.id }`;
          const joined = await run("index.malloy", joinHelper, true);
          expect(joined.result.data).toBeDefined();
-         await expect(
-            run("index.malloy", joinHelper, false),
-         ).rejects.toBeInstanceOf(NotQueryableError);
+         // Without it, helper names nothing in the namespace the text sees.
+         await expect(run("index.malloy", joinHelper, false)).rejects.toThrow(
+            "Reference to undefined object 'helper'",
+         );
          // The option lifts curation, never the lock, and the refusal stays
          // the lock's 403 however the text reaches it: directly, through an
          // alias, or through a caller join.

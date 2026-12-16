@@ -47,6 +47,21 @@ The copy can also be read by its table name, `<connection>.table('<name>')`
 the rules below, but it is not the primary model: nothing checks the string against a declared
 `into=`, so a typo is not reported as one.
 
+Every model in the package reads the copy, not only the file that declares the extract. A load
+reads each `.malloy` file in the package for its declarations, so a model that reaches a target
+through an import of an import, or by its table name without importing it, is answered from the
+copy too. A stored table's downstream is different: it must import its base's declaring file
+itself ([One rule for stored bases across files](upgrading-to-0.25.md#one-rule-for-stored-bases-across-files-2495)).
+Two exceptions:
+
+- A file whose name, or the name of a directory above it, starts with a dot (`.drafts/a.malloy`,
+  `.scratch.malloy`) is read only when a model imports it. Its extracts are not declared otherwise.
+- A view target (`s -> v`) is answered from the copy only in a model that imports the declaring
+  file whole. In a model that imports only `s` from it, a query that calls `s -> v` is refused
+  (400 `EXTRACT_REFINEMENT_REFUSED`), and a definition in that file that calls it
+  (`query: r is s -> v`) fails the whole package's load (`extract-refined`). Each message names
+  the file to import whole.
+
 **Terms.** The *origin* is the connection the extract query reads. The *destination* is the
 DuckLake catalog the copy is written into: the storage destination over the managed connection
 `into=` names. The *target* is what `into=` names (`credible.orders`). The *address* is the
@@ -260,7 +275,10 @@ kept the load from compiling is copied from its text and carries that state as i
 the outcome rule ([Findings](#findings)): an origin that cannot be reached
 (`extract-origin-unreachable`), or one that answers without what the file reads
 (`extract-origin-incompatible`), refuses that extract alone until it answers, while its columns
-can still be predicted. When its query cannot compile against its origin (a table it reads is
+can still be predicted. A describe this server's own session broker turned away (no free database
+session, the message carrying "has no free database session") is retried until the load's
+deadline and, still turned away, refuses nothing: it says nothing of the origin, so the extract
+keeps serving what is bound, or awaits its build (0.25.5). When its query cannot compile against its origin (a table it reads is
 missing, say), the load or publish fails instead, as [Findings](#findings) says. Either way, a
 generation bound at its address keeps serving.
 
@@ -1399,7 +1417,7 @@ including one a host instructed and never bound, is the host's to drop, under th
 v1, drop it with `drop-table`, which refuses `TABLE_IN_USE` while a run or a loaded copy still names
 it. In v0, drop it with `drop-storage-materialized-table` (`DELETE
 /environments/{environmentName}/packages/{packageName}/storageDestinations/{destinationName}/materializedTables/{tableName}`),
-which checks this package's run records and this server's loaded copies: it refuses `TABLE_IN_USE` while a run of a loaded (not archived or deleted) version names the table, so the runs of archived versions in an incremental chain do not block a drop, or while a loaded copy here binds it, a bound extract generation on that table included. The host still checks the other replicas' `/status` itself, and drops the table before deleting the last run record that names it: with none, the route answers 404 `TABLE_NOT_FOUND`. Until a release serves that route, a v0 host applies the rule above itself (no
+which checks this package's run records and this server's loaded copies: it refuses `TABLE_IN_USE` while a run of a loaded (not archived or deleted) version names the table, so the runs of archived versions in an incremental chain do not block a drop, or while a loaded copy here binds it, a bound extract generation on that table included. A version unarchived before its archive's reclaim has run keeps its runs, so the unarchive first checks each generation they name: one the check finds the host dropped meanwhile is not built here, and the extract answers 409 `SOURCE_REFUSED` (`load-table-unbuilt`) until a build binds a new one. The check is best effort: a generation it cannot read (the destination unreachable, a catalog that may hide tables, or a check that times out) is left as recorded, and the unarchive still succeeds. The host still checks the other replicas' `/status` itself, and drops the table before deleting the last run record that names it: with none, the route answers 404 `TABLE_NOT_FOUND`. Until a release serves that route, a v0 host applies the rule above itself (no
 stored manifest bound to a loaded version names the generation, and no serving replica reports it),
 then drops it through the admin API's catalog route (`DELETE
 /catalogs/{catalog}/schemas/{schema}/tables/{table}`), which checks nothing.
