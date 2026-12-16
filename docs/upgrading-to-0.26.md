@@ -71,6 +71,23 @@ is no longer read.
 | A table built only from the package's own stored tables, due (past its window, or on a scheduled fire) while none of them has new data | Rebuilt                                                                                                        | Skipped, and rebuilt when one of its inputs next advances. Status reports the skip as `lastSkipReason: inputs_unchanged`. In 0.26.0 this is narrow: in windows mode a table is skipped only when none of its inputs is rebuilt in that run, and under a schedule every input is rebuilt, so nothing built over them is skipped. A run that names a table and forces it always rebuilds that table. It becomes useful with `freshness.check` in 0.27.0 | Nothing. A reader that also reads a warehouse table of its own is still rebuilt                                             |
 | `#(index)` on a dimension over a live source (one that reads no stored table)                                                          | Re-read at an index build (load, reload, restart, or a bind of new data) once its stored read was 24 hours old | Re-read on its own `freshness.window`, else the package default window, else once the package schedule has fired, else every 24 hours. The first request after it is due triggers the re-read, behind the index that keeps answering                                                                                                                                                                                                                  | Nothing. A package default window or schedule now sets how often live-source dimensions are read again: check its read cost |
 
+### A joined query-shaped source's own stages are judged
+
+A query answered from a stored table that joins a query-shaped source that is not stored itself
+(`join_one: q is picks -> { group_by: id, region } on id = q.id`) runs that source's query when the
+table is read. The check of what a result orders and groups by now judges that query's stages as it
+judges any other stage: its `group_by:`, its ordering and its conditions. Before, it read only the
+columns the query passed through, so a string the joined source groups, orders or compares inside
+its own stages was never judged. Answers do not change. Such a query is answered from the stored
+table only when its stored tables compare those strings as their sources do, and otherwise live,
+which costs more warehouse compute.
+
+| Written | 0.25.x | 0.26.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| A stored source joined to a query-shaped source that is not stored, whose stages group, order or compare a string | Served from the stored table without judging the joined source's stages | Served from the stored table only when those strings compare as the source's do; otherwise answered live, with the same answer | Nothing. To serve it from a table, materialize the joined source too, or keep strings out of its stages | #2606 |
+| The same join, whose stages compare no string | Served from the stored table | Unchanged | Nothing | #2606 |
+| An `#(extract)` whose query reads such a join over a stored table, and whose stages group, order or compare a string the stored table does not compare as its source does | Built from the stored table | Its build fails, as one no leg answers ([extracts.md](extracts.md)); an extract never reads its origin instead. Under a host's run, the generation already bound keeps serving until it expires. Under a standalone run, its manifest has no entry for the extract, so once the run commits the extract awaits a build: its readers get 409 `SOURCE_REFUSED` (`load-table-unbuilt`) until a build succeeds | Materialize the joined source too, or keep strings out of its stages | #2606 |
+
 ## 2. API clients and hosts
 
 ### HTTP statuses and request shapes
