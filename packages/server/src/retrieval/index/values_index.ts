@@ -1022,7 +1022,11 @@ export async function buildValueIndex(args: {
          });
       }
    }
-   if (args.db && args.read) {
+   // A build that stopped (its package was replaced or removed) read only
+   // part of what it wanted, and saving makes the stored rows equal to what
+   // it read: it saves nothing, so a replacement under the same name reuses
+   // every stored read.
+   if (args.db && args.read && !args.shouldStop?.()) {
       try {
          await saveValues(
             args.db,

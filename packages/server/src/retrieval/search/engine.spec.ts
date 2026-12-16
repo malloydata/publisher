@@ -60,6 +60,8 @@ import type { IndexValueFetcher } from "../index/values_index";
 import type { Package } from "../../service/package";
 import type { ChatModel, EmbeddingModel } from "../llm/types";
 import { syncVectors, type VectorRow } from "../index/vectors";
+import { generateCached } from "../llm/llm_cache";
+import { SyncRequestBudget } from "../llm/llm_calls";
 
 let harness: SemanticHarness;
 beforeAll(async () => {
@@ -966,10 +968,16 @@ describe("a package replaced while its index builds", () => {
       expect(stored.catalog_embeddings).toBeGreaterThan(0);
 
       // A save replaces the package while the next build reads values: the
-      // same package name, a new package object. Forget the reads so the
-      // build reads again, which is where it is replaced.
+      // same package name, a new package object. Forget one stored read so
+      // the build reads it again, which is where it is replaced; the other
+      // read must survive.
+      expect(stored.dimension_value_reads).toBeGreaterThan(1);
       await harness.db.run(
-         "DELETE FROM dimension_value_reads WHERE environment_name = 'env' AND package_name = 'fixture'",
+         "DELETE FROM dimension_value_reads WHERE environment_name = 'env' AND package_name = 'fixture' AND dimension_key LIKE '%cities%'",
+      );
+      const before = await rowCounts();
+      expect(before.dimension_value_reads).toBe(
+         stored.dimension_value_reads - 1,
       );
       served = second.pkg;
       harness.registry.valueFetcherOverride = async (req) => {
@@ -986,15 +994,8 @@ describe("a package replaced while its index builds", () => {
          ),
       ).toBe(true);
       harness.registry.valueFetcherOverride = fcjValueFetcher;
-      // What the index-time steps stored is still there.
-      const after = await rowCounts();
-      for (const table of [
-         "doc_parts",
-         "node_questions",
-         "catalog_embeddings",
-      ]) {
-         expect([table, after[table]]).toEqual([table, stored[table]]);
-      }
+      // Every stored row is still there: the stopped build deleted none.
+      expect(await rowCounts()).toEqual(before);
 
       // The replacement's build reuses every stored vector and embeds none.
       kick(third.pkg);
@@ -1003,6 +1004,92 @@ describe("a package replaced while its index builds", () => {
       const report = state?.status === "ready" ? state.index.report : undefined;
       expect(report?.vectors.embedded).toBe(0);
       expect(report?.vectors.reused).toBe(stored.catalog_embeddings);
+   });
+});
+
+describe("a versioned package republished while its index builds", () => {
+   beforeEach(() => deleteEngineRows(harness.db, "env", "fixture"));
+   afterAll(() => (harness.registry.valueFetcherOverride = fcjValueFetcher));
+
+   it("keeps the stored rows while the package has a latest version, even one not loaded yet", async () => {
+      const first = await compileFcjFixture();
+      const second = await compileFcjFixture();
+      let served: unknown = first.pkg;
+      let latest: string | null = "1.0.0";
+      const environment = {
+         getPackage: async () => served,
+         peekPackage: () => served,
+         getStaleCompileErrors: () => new Map(),
+         listApiConnections: () => [],
+         getVersionService: () => ({ latestOf: async () => latest }),
+      };
+      const store: PackageLookup & EnvironmentPeek = {
+         getEnvironment: async () => environment as unknown as Environment,
+         peekEnvironment: () => environment as unknown as Environment,
+      };
+      const kick = (pkg: unknown) =>
+         kickFcjBuild({
+            registry: harness.registry,
+            environmentStore: store,
+            catalog: { getDuckDbConnection: () => harness.db },
+            environmentName: "env",
+            packageName: "fixture",
+            pkg: pkg as Package,
+         });
+      const count = async () =>
+         (
+            await harness.db.all(
+               "SELECT 1 FROM catalog_embeddings WHERE environment_name = 'env' AND package_name = 'fixture'",
+            )
+         ).length;
+      const dropped = (pkg: unknown) =>
+         pollUntil(
+            () => fcjStateOf(harness.registry, pkg as Package) === undefined,
+            10_000,
+         );
+
+      kick(first.pkg);
+      expect(
+         await pollUntil(
+            () =>
+               fcjStateOf(harness.registry, first.pkg as Package)?.status ===
+               "ready",
+            10_000,
+         ),
+      ).toBe(true);
+      const stored = await count();
+      expect(stored).toBeGreaterThan(0);
+
+      // Version 2.0.0 is published while the next build reads values: the
+      // registry names it latest, but it is not loaded yet.
+      await harness.db.run(
+         "DELETE FROM dimension_value_reads WHERE environment_name = 'env' AND package_name = 'fixture'",
+      );
+      served = second.pkg;
+      harness.registry.valueFetcherOverride = async (req) => {
+         served = undefined;
+         latest = "2.0.0";
+         return fcjValueFetcher(req);
+      };
+      kick(second.pkg);
+      expect(await dropped(second.pkg)).toBe(true);
+      expect(await count()).toBe(stored);
+
+      // With no latest left, the package is gone: its rows go with it.
+      served = first.pkg;
+      harness.registry.valueFetcherOverride = async (req) => {
+         served = undefined;
+         latest = null;
+         return fcjValueFetcher(req);
+      };
+      await harness.db.run(
+         "DELETE FROM dimension_value_reads WHERE environment_name = 'env' AND package_name = 'fixture'",
+      );
+      harness.registry.engineStates.delete(first.pkg as Package);
+      kick(first.pkg);
+      expect(await dropped(first.pkg)).toBe(true);
+      expect(await count()).toBe(0);
+      harness.registry.valueFetcherOverride = fcjValueFetcher;
    });
 });
 
@@ -1044,6 +1131,66 @@ describe("a vector sync that stops", () => {
       expect(await facets()).toEqual(["derived", "q1"]);
       await sync([derived]);
       expect(await facets()).toEqual(["derived"]);
+   });
+});
+
+describe("a cached index-time step that stops", () => {
+   // Answers every item of a batch with one question.
+   const chat = {
+      provider: "openai",
+      model: "stub",
+      completeJson: async <T>(req: {
+         prompt: string;
+         validate: (v: unknown) => T;
+      }) => {
+         const count = req.prompt
+            .split("\n")
+            .filter((l) => /^\d+\./.test(l)).length;
+         const results = Array.from({ length: count }, (_, i) => ({
+            index: i + 1,
+            questions: ["q"],
+         }));
+         return { value: req.validate({ results }) };
+      },
+   } as unknown as ChatModel;
+   const run = (keys: string[], shouldStop?: () => boolean) =>
+      generateCached<string[]>({
+         db: harness.db,
+         table: "node_questions",
+         environmentName: "env",
+         packageName: "cache-stop",
+         items: keys.map((k) => ({ key: k, inputHash: k, line: k })),
+         chat,
+         instructions: "i",
+         render: (lines) => lines.map((l, i) => `${i + 1}. ${l}`).join("\n"),
+         validate: (value, count) => {
+            const out = new Map<number, string[]>();
+            for (const r of (value as { results: { index: number }[] }).results)
+               if (r.index <= count) out.set(r.index, ["q"]);
+            return out;
+         },
+         batchSize: 10,
+         concurrency: 1,
+         maxTokensPerItem: 10,
+         budget: new SyncRequestBudget(10),
+         ...(shouldStop ? { shouldStop } : {}),
+      });
+   const keys = async () =>
+      (
+         await harness.db.all<{ item_key: string }>(
+            "SELECT item_key FROM node_questions WHERE environment_name = 'env' AND package_name = 'cache-stop' ORDER BY item_key",
+         )
+      ).map((r) => r.item_key);
+   afterAll(() => deleteEngineRows(harness.db, "env", "cache-stop"));
+
+   it("deletes no stored item it lacks, and a running one does", async () => {
+      await run(["a", "b"]);
+      expect(await keys()).toEqual(["a", "b"]);
+      // A stopping build with an older item set must not delete b.
+      await run(["a"], () => true);
+      expect(await keys()).toEqual(["a", "b"]);
+      await run(["a"]);
+      expect(await keys()).toEqual(["a"]);
    });
 });
 

@@ -251,13 +251,26 @@ export function stillServed(args: {
 
 /**
  * Whether any package is served under `args`' environment and name: the
- * same one, or one that replaced it (a reload, a watch recompile).
+ * same one, or one that replaced it (a reload, a watch recompile, a new
+ * version). A versioned package counts while it has a `latest`, loaded or
+ * not yet loaded. When that cannot be read, the name counts as served: the
+ * package delete purges the name's rows itself.
  */
-function nameStillServed(args: Parameters<typeof stillServed>[0]): boolean {
+async function nameStillServed(
+   args: Parameters<typeof stillServed>[0],
+): Promise<boolean> {
    const store = args.environmentStore;
    if (typeof store.peekEnvironment !== "function") return true;
    const environment = store.peekEnvironment(args.environmentName);
-   return environment?.peekPackage?.(args.packageName) !== undefined;
+   if (!environment) return false;
+   if (environment.peekPackage?.(args.packageName) !== undefined) return true;
+   const versions = environment.getVersionService?.();
+   if (!versions) return false;
+   try {
+      return (await versions.latestOf(args.packageName)) !== null;
+   } catch {
+      return true;
+   }
 }
 
 /**
@@ -275,7 +288,7 @@ async function droppedDuringBuild(
 ): Promise<boolean> {
    if (stillServed(args)) return false;
    states.delete(args.pkg);
-   if (nameStillServed(args)) return true;
+   if (await nameStillServed(args)) return true;
    try {
       await deleteEngineRows(
          args.catalog.getDuckDbConnection(),

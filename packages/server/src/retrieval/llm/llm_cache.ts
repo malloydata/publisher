@@ -96,7 +96,9 @@ export async function generateCached<T>(args: {
    );
    const stored = new Map(rows.map((r) => [r.item_key, r]));
    const present = new Set(args.items.map((i) => i.key));
-   for (const key of stored.keys()) {
+   // A build that is stopping may hold an older item set than the package
+   // that replaced it under the same name: it deletes nothing.
+   for (const key of args.shouldStop?.() ? [] : stored.keys()) {
       if (!present.has(key)) {
          await db.run(
             `DELETE FROM ${table} WHERE environment_name = ? AND package_name = ? AND item_key = ?`,
