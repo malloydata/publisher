@@ -14,6 +14,9 @@
   "versionPromotion": "on-publish",
   "packageInlineFields": "off",
   "modelPage": "explorer",
+  "rest": {
+    "includeHiddenFilesAndSources": false
+  },
   "theme": null,
   "environments": null,
   "mcp": {

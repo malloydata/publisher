@@ -134,6 +134,7 @@ which costs more warehouse compute.
 | A load that newer binding records superseded while it compiled, three times in a row | `409` with no `reason` | `409 COMPILE_SUPERSEDED` | Retry on that reason | #2609 |
 | A `contractLocation` outside the package storage and every `contractLocationRoots` root, or with a `.`/`..` segment, percent-encoding or a control character | `400` with no `reason` | `400 CONTRACT_LOCATION_NOT_ALLOWED` | Branch on the reason; name a location under an allowed root | #2609 |
 | A `contractLocation` read that times out, loses its connection, or meets an object store's 408, 429 or 5xx (a placement, bind, reload or dry run) | `500` at once | Tried again with backoff (up to 3 tries within the read's 30 s); `500` only if every try fails | Keep a host retry for the 500, which is now rarer | #2609 |
+| `includeHiddenFilesAndSources=true` on `GET …/models`, `GET …/models/{path}`, `GET …/entities` or `POST …/models/{path}/query` | Answered from every file and source, whoever sent it | `400`, its message naming `rest.includeHiddenFilesAndSources`, unless the server runs with that setting on. `false` or no value is answered from the surface, as before. `/status` reports the setting as `includeHiddenFilesAndSources` | A host that sends the flag (a gateway that passes it for a package's editors, an indexer reading `…/entities`) sets `PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true` on every server it reaches **before taking 0.26.0**, or those requests answer `400`; it keeps passing the flag only for the callers allowed to send it. A workspace scaffolded by 0.26.0 or later has `npm start` turn it on; one scaffolded earlier needs the flag added ([section 3](#configuration-and-startup)) | #2601 |
 
 ### Freshness fields
 
@@ -221,6 +222,20 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | --- | --- | --- | --- | --- |
 | A standalone (`auto` mode) package with an `#(extract)` that builds in full on each run (any extract without `refresh="incremental"`, and since 0.25.1 every chained one), such as one on `materialization.schedule` | Every generation table, with its snapshots, kept until the version is archived or deleted; an unversioned package's never | Once a run commits and binds, each extract keeps its bound generation and the one before it. Older generation tables of the same serving line are dropped and their snapshots expired, unless a committed run off that serving line (another version's own, or an orchestrated run), an active run, a loaded copy or a registered manifest names them; an older run on the same line does not keep its generation. An incremental extract's old table goes too, once a full rebuild has superseded its chain. A host-owned version, and a slot bound to a host manifest, are unchanged: their superseded generations are logged for the host to drop | Roll back by deleting only the newest run: deleting more names a generation that may be gone, and a loaded copy keeps serving the newer one it served last until the next run builds again. When a run reclaims a generation (one superseded longer ago than the longest query timeout, at least an hour), expect `publisher_materialization_drop_tables_total{tier="extract",occasion="reclaim"}` (one per table) and the `Reclaimed a superseded extract generation` log line (one per generation); a run with nothing past that delay emits neither. A `Could not expire dropped extract generations' snapshots` warning means those snapshots stay until expired in the catalog. Run the storage file cleanup to free the files ([docs/extracts.md](extracts.md#manifest-entries)) | #2604 |
 
+### Configuration and startup
+
+- **`rest.includeHiddenFilesAndSources`** (`PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES`,
+  `--rest-include-hidden-files-and-sources`, default off) is new. It decides whether the REST API
+  accepts `includeHiddenFilesAndSources=true`, which lists, reads and queries what a package's
+  `index.malloy` hides. Turn it on for an authoring server, or behind a gateway that admits the flag
+  only for a package's editors. A workspace scaffolded by 0.26.0 or later has `npm start` and
+  `reset` turn it on (`--rest-include-hidden-files-and-sources`). One scaffolded earlier keeps its
+  scripts, and a rerun without `--force` leaves them as they are: add the flag to both scripts in
+  its `package.json`, or set `PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true`, or its Console
+  stops listing hidden files. The Console offers a hidden file's Code view, in the
+  environment the server watches, only when it is on. See
+  [discovery-and-access.md](discovery-and-access.md).
+
 ## 4. Check before you upgrade
 
 1. If a client or test matches `Query target is not queryable.` on a query that joins a source,
@@ -245,3 +260,7 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 9. **Find standalone packages that roll back extracts by deleting runs** (section 3): a rollback
    now reaches back one generation; further back, the copy keeps serving the newer generation it
    served last. Keep the run you would roll back to as the newest but one, or rebuild.
+10. **Find callers that send `includeHiddenFilesAndSources=true`** over REST (an editor's Code view
+    behind a gateway, an indexer reading `…/entities`), and set
+    `PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true` on every server they reach before taking
+    0.26.0, or they answer `400`.

@@ -25,6 +25,7 @@
 import { rm } from "fs/promises";
 import path from "path";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { installVariables } from "../../../src/test_helpers/settings_env";
 import {
    fixture,
    lf,
@@ -78,7 +79,13 @@ const NOT_QUERYABLE =
 describe(".malloynb cells through the query route (E2E)", () => {
    let env: PackageEnv;
 
+   // A case runs a hidden cell over REST, which the server refuses unless
+   // rest.includeHiddenFilesAndSources is on.
+   let restoreHidden: (() => void) | undefined;
    beforeAll(async () => {
+      restoreHidden = installVariables({
+         PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true",
+      });
       env = await startPackageEnv(
          "malloynb-query-route-env",
          {
@@ -93,7 +100,10 @@ describe(".malloynb cells through the query route (E2E)", () => {
       );
    }, 300_000);
 
-   afterAll(() => env?.stop());
+   afterAll(async () => {
+      await env?.stop();
+      restoreHidden?.();
+   });
 
    /** A notebook, as `GET …/reports/{path}` serves it. */
    const notebookOf = async (pkg: string, nb: string) => {
