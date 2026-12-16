@@ -690,8 +690,8 @@
                "size": 50903
             },
             "scripts/history_server.py": {
-               "digest": "sha256:c54cacbd9c8b1bf09e0a3fab3d1b2763232de216eb23cb37797a423a0faf3bd8",
-               "size": 10670
+               "digest": "sha256:5467d7429d865be1cd078739387bd4fde244d7f21107acc5f38cd4be7b293917",
+               "size": 10979
             },
             "scripts/host_build_rows.py": {
                "digest": "sha256:1d6a80b39dc623a82ef52c495e0a2e348381f4e30ae80561b5caa48ddc3b144a",
