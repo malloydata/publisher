@@ -265,7 +265,10 @@ paths:
         a compaction) holds shared: while a write of one of its tables runs,
         the drop answers `503 LOAD_BUSY` (`detail.cause` `lock`), and a write
         that starts during the drop answers the same, so the drop never removes
-        a table a write is creating. Nothing was dropped; retry. Data files
+        a table a write is creating. The lock is checked again right before
+        the `DROP`: one lost by then (its catalog-database connection died)
+        answers `503 LOAD_BUSY` (`detail.cause` `lost`). Either way nothing
+        was dropped; retry. Data files
         stay until a snapshot delete reclaims them, as for a dropped table.
       responses:
         "204":
@@ -283,7 +286,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "503":
-          description: "No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or the drop was refused as busy (`LOAD_BUSY`, with a `LoadBusyDetail`, from 0.26.0): a write of one of the schema's tables is running, or the schema's lock could not be taken. Nothing was dropped, so retry"
+          description: "No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or the drop was refused as busy (`LOAD_BUSY`, with a `LoadBusyDetail`, from 0.26.0): a write of one of the schema's tables is running (`detail.cause` `lock`), or the schema's lock could not be taken or was lost before the drop ran (`detail.cause` `lost`). Nothing was dropped, so retry"
           content:
             application/json:
               schema:
