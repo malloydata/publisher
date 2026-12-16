@@ -29,8 +29,10 @@ import {
  * remote; a resolver maps test host names onto it or onto a forbidden address.
  */
 
+// Looked up first: spawning an absent executable throws, which would fail the file's collection.
 const hasOpenssl =
    process.platform !== "win32" &&
+   Bun.which("openssl") !== null &&
    Bun.spawnSync(["openssl", "version"]).exitCode === 0;
 
 const SECRET = "s3cr3t-signature-value";

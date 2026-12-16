@@ -1598,7 +1598,7 @@ describe("memory pressure's unload of an idle version", () => {
       const location = writePackage("1.0.0", 1, "version");
       const manifestLocation = "https://h.example.test/m.json";
       let reads = 0;
-      await env.getVersionService()!.publish(
+      const { loaded: published } = await env.getVersionService()!.publish(
          PKG,
          async (stagingPath) => {
             await fs.promises.cp(location, stagingPath, { recursive: true });
@@ -1617,15 +1617,28 @@ describe("memory pressure's unload of an idle version", () => {
          },
       );
       expect(reads).toBe(1);
-      env.unloadVersionForMemory(PKG, "1.0.0");
-      const reloaded = await env.getPackage(parsePackageName(PKG), false, {
-         versionId: VersionRef.parse("1.0.0"),
-      });
-      // Bound again, though the location it names holds no credential now: a
-      // fetch of it would fail, and the copy would serve live.
-      expect(reloaded.getManifestLocation()).toBe(manifestLocation);
-      expect(env.boundManifestEntries(reloaded)).toBeDefined();
-      expect(reads).toBe(1);
+      const located = spyOn(
+         env as unknown as {
+            fetchManifestEntriesWithTimeout(location: string): Promise<unknown>;
+         },
+         "fetchManifestEntriesWithTimeout",
+      );
+      try {
+         env.unloadVersionForMemory(PKG, "1.0.0");
+         const reloaded = await env.getPackage(parsePackageName(PKG), false, {
+            versionId: VersionRef.parse("1.0.0"),
+         });
+         // A new copy: the unload took effect, so the bind below is a rebind.
+         expect(reloaded).not.toBe(published);
+         // Bound again, though the location it names holds no credential now: a
+         // fetch of it would fail, and the copy would serve live.
+         expect(reloaded.getManifestLocation()).toBe(manifestLocation);
+         expect(env.boundManifestEntries(reloaded)).toBeDefined();
+         expect(reads).toBe(1);
+         expect(located).not.toHaveBeenCalled();
+      } finally {
+         located.mockRestore();
+      }
    });
 
    /** Whether the version's last-bound manifest is recorded. */

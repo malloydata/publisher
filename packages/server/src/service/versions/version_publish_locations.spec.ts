@@ -19,6 +19,7 @@ import {
 import { EnvironmentStore } from "../environment_store";
 import { VersionHost, VersionService } from "./version_service";
 import { VersionStore } from "./version_store";
+import { startClosingListener } from "../../test_helpers/closing_listener";
 
 /**
  * Publishing a version again, for every kind of location a publish fetches
@@ -598,8 +599,11 @@ describe("a configured package's local location, absolute or relative", () => {
       const missing = await failure(path.join(root, "no-such-folder"));
       expect(missing).toBeInstanceOf(PackageFetchFailedError);
       expect((missing as PackageFetchFailedError).failure).toBe("refused");
-      // A closed loopback port: the connection is refused.
-      const unreachable = await failure("https://127.0.0.1:9/pkg.zip?sig=x");
+      // A loopback port that accepts and drops the connection: no host service is assumed.
+      const closing = await startClosingListener();
+      const unreachable = await failure(
+         `https://${closing.host}:${closing.port}/pkg.zip?sig=x`,
+      ).finally(() => closing.close());
       expect(unreachable).toBeInstanceOf(PackageFetchFailedError);
       expect((unreachable as PackageFetchFailedError).failure).toBe(
          "unreachable",
