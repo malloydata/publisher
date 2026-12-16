@@ -2801,7 +2801,7 @@ export class Environment {
       packageName: string,
       versionId: string,
    ): Promise<void> {
-      const k = `${packageName}@${versionId}`;
+      const k = versionKey(packageName, versionId);
       if (!this.versionBuilds.has(k)) return Promise.resolve();
       return new Promise((resolve) => {
          const waiting = this.versionBuildWaiters.get(k) ?? [];
@@ -2823,7 +2823,7 @@ export class Environment {
       packageName: string,
       versionId: string,
    ): () => void {
-      const k = `${packageName}@${versionId}`;
+      const k = versionKey(packageName, versionId);
       this.versionBuilds.set(k, (this.versionBuilds.get(k) ?? 0) + 1);
       let released = false;
       return () => {
