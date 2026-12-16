@@ -683,6 +683,34 @@ describe("compatible: a type spelled another way by another release", () => {
       });
    }
 
+   it("reads a quoted member's name as a name: a renamed member is retyped, a quoted plain name is not", () => {
+      const holds = (recorded: string, now: string) =>
+         compatible(
+            parseContract({
+               v: 1,
+               dialect: "duckdb",
+               columns: [
+                  {
+                     name: "c",
+                     nativeType: recorded,
+                     collation: null,
+                     compare: "exact",
+                  },
+               ],
+            })!,
+            { columns: [{ name: "c", nativeType: now }] },
+         );
+      expect(
+         holds(
+            'STRUCT("DOUBLE PRECISION" INTEGER)',
+            'STRUCT("DOUBLE" INTEGER)',
+         ),
+      ).toEqual({ ok: false, code: "column_retyped", columns: ["c"] });
+      expect(
+         holds('STRUCT("DOUBLE" INTEGER)', "STRUCT(DOUBLE INTEGER)"),
+      ).toEqual({ ok: true });
+   });
+
    it("still reports a change of type family as retyped", () => {
       const contract = parseContract({
          v: 1,

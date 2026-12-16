@@ -284,6 +284,20 @@ function outsideQuotes(text: string, change: (part: string) => string): string {
 }
 
 /**
+ * `text` with `change` applied to each part outside a single- or
+ * double-quoted span.
+ */
+function outsideAnyQuotes(
+   text: string,
+   change: (part: string) => string,
+): string {
+   return text
+      .split(/('(?:[^']|'')*'|"(?:[^"]|"")*")/g)
+      .map((part, i) => (i % 2 === 1 ? part : change(part)))
+      .join("");
+}
+
+/**
  * `nativeType` spelled one way per type on `dialect`: its case and spacing, a simple struct member's quotes, each synonym (in a
  * type's position, never a member's name), and a parameter list the dialect
  * defaults to. Two spellings of one type on `dialect` fold alike; a fold
@@ -306,8 +320,10 @@ export function releaseSpelling(
    ).trim();
    const synonyms = dialect !== undefined ? SYNONYMS[dialect] : undefined;
    if (!synonyms) return text.replace(/"([A-Z_][A-Z0-9_]*)"/g, "$1");
+   // Never inside a double-quoted span either: a quoted member's name
+   // (`STRUCT("DOUBLE PRECISION" INTEGER)`) is a name, not a type.
    for (const [phrase, word] of synonyms.phrases ?? []) {
-      text = outsideQuotes(text, (part) => part.replace(phrase, word));
+      text = outsideAnyQuotes(text, (part) => part.replace(phrase, word));
    }
    return text.replace(TOKEN, (token, params: string | undefined, at) => {
       if (token.startsWith("'")) return token;
