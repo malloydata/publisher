@@ -597,6 +597,17 @@ describe("Materialization Commands", () => {
       expect(text).not.toContain("materializes nothing");
     });
 
+    test("still says the run built an extract when the package status is refused, as on a build worker", async () => {
+      const client = extractOnlyClient({
+        ext: { extract: {}, builtAt: "2026-12-12T10:00:05.000Z" },
+      }) as unknown as { getPackageStatus: unknown };
+      client.getPackageStatus = mock(() =>
+        Promise.reject(new Error("403 ROLE_NOT_SERVING")),
+      );
+      const text = await printed(client as unknown as PublisherClient);
+      expect(text).toContain("This run built 1 extract.");
+    });
+
     test("does not say an extract was built when its entry was carried forward", async () => {
       const text = await printed(
         extractOnlyClient({

@@ -196,6 +196,8 @@ export function extractsBuilt(run: {
   return built;
 }
 
+const extractCount = (n: number) => `${n} ${n === 1 ? "extract" : "extracts"}`;
+
 /**
  * The summary's text. An item off the package's published surface (a
  * building block its `index.malloy` does not export) is counted by the
@@ -210,7 +212,7 @@ export function summaryText(
 ): string[] {
   const { items, hiddenItems, counts } = summary;
   const plural = (n: number) => (n === 1 ? "item" : "items");
-  const ran = `${extracts} ${extracts === 1 ? "extract" : "extracts"}`;
+  const ran = extractCount(extracts);
   if (items.length === 0) {
     if (hiddenItems === 0) {
       return extracts === 0
@@ -254,7 +256,11 @@ async function printSummary(
   extracts?: number,
 ): Promise<Summary | undefined> {
   const summary = await readSummary(client, environmentName, packageName);
-  if (summary === undefined) return undefined;
+  if (summary === undefined) {
+    // A build worker refuses the package status; the run itself still says what it built.
+    if (extracts) logOutput(`This run built ${extractCount(extracts)}.`);
+    return undefined;
+  }
   for (const line of summaryText(packageName, summary, extracts)) {
     logOutput(line);
   }
