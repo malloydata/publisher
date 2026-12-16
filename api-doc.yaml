@@ -2759,7 +2759,7 @@ paths:
         Loads nothing, compiles nothing and writes nothing: a version that is not loaded
         stays unloaded, and an archived version answers too. To capture a contract, run the
         capture load (`?reload=true&strict=true` on the package). 404 with no `reason` when
-        the version has none; an unknown version answers 404 `VERSION_NOT_FOUND`.
+        the version has none; an unknown version answers 404 `VERSION_NOT_FOUND`, and a package the environment does not hold `PACKAGE_NOT_FOUND`.
       parameters:
         - $ref: "#/components/parameters/environmentName"
         - $ref: "#/components/parameters/packageName"
@@ -2904,8 +2904,9 @@ paths:
             The request is refused, and `reason` says which kind. `INVALID_REQUEST`:
             the body is malformed (not JSON, not an object, an unknown field),
             a `manifestLocation` is no location a manifest can be at, or a
-            `contractLocation` is malformed or outside `contractLocationRoots`;
-            resending it unchanged fails the same way. `CONTRACT_UNREADABLE`:
+            `contractLocation` is malformed; resending it unchanged fails the same
+            way. `CONTRACT_LOCATION_NOT_ALLOWED`: a `contractLocation` is outside
+            `contractLocationRoots`. `CONTRACT_UNREADABLE`:
             a `contractLocation` inside the allowed roots holds nothing this
             server can read. `VERSION_ID_INVALID`: the version in the path is not a
             semantic version. `MANIFEST_UNAVAILABLE`: nothing is at the
