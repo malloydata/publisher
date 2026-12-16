@@ -81,10 +81,12 @@ function captureTool(
    const fakeServer = {
       registerTool: (
          _name: string,
-         { inputSchema: s }: { inputSchema: Record<string, unknown> },
+         {
+            inputSchema: s,
+         }: { inputSchema: { shape: Record<string, unknown> } },
          h: Handler,
       ) => {
-         shape = s;
+         shape = s.shape;
          handler = h;
       },
    };

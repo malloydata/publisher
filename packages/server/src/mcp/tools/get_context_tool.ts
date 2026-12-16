@@ -5,7 +5,7 @@ import {
    checkDeclaredInputs,
    undeclaredGivensRefusal,
 } from "../../retrieval/search/declared_inputs";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { registerTool } from "../register_tool";
 import type { EnvironmentCatalog } from "../../service/environment_ports";
 import { InvalidArgumentError } from "../../errors";
