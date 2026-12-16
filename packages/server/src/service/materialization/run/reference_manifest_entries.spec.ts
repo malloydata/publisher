@@ -316,8 +316,8 @@ describe("seedFromBoundManifest", () => {
             JSON.stringify({
                entries: {
                   up: {
-                    physicalTableName: "up_now",
-                    connectionName: "warehouse",
+                     physicalTableName: "up_now",
+                     connectionName: "warehouse",
                   },
                },
             }),
