@@ -110,9 +110,8 @@ filter check read such a string as ordered. The result check read it as grouped,
 `length`, as not compared at all. The result check now reads it as ordered too. The change shows
 only where the result check judges a stored table that the filter check does not.
 
-Most models see no change. A Postgres stored table is judged column by column, on whether each
-column keeps its source's collation, so an `en_US` column that does still serves these queries.
-DuckDB and BigQuery tables under their default binary collation serve them as before. Separately,
+Most models see no change: a query changes only where that stored table cannot be shown to order
+the string as its source does. Separately,
 [simulated materialization](materialization.md#simulated-materialization) now decides each table
 with the same function as the run that follows it, so it no longer predicts that a table the run
 refuses will be built.
