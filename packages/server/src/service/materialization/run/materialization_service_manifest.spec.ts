@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as metrics from "../../../materialization_metrics";
 import { MaterializationUpdate } from "../../../storage/DatabaseInterface";
-import { MaterializationStatus } from "../domain/types";
+import { MaterializationStatus, type RunManifestLoad } from "../domain/types";
 import { makeMaterialization } from "../../../test_helpers/materialization_test_fixtures";
 import { createMocks } from "../../../test_helpers/materialization_service_harness";
 import type { MaterializationService } from "./materialization_service";
@@ -75,13 +75,7 @@ beforeEach(() => {
  * load and running the commit as the real one does (under its lock, after the
  * load).
  */
-function loader(
-   outcome:
-      | { loaded: true }
-      | { loaded: false; step: "reload" | "bind"; error: string } = {
-      loaded: true,
-   },
-) {
+function loader(outcome: RunManifestLoad = { loaded: true }) {
    const calls: {
       packageName: string;
       database: Record<string, unknown>;
@@ -162,6 +156,41 @@ describe("autoLoadManifest", () => {
          );
       },
    );
+
+   it("says a failed bind serves the database tables and not the extracts'", async () => {
+      const finished: Served[] = [];
+      await manifestMethods(ctx.service).autoLoadManifest(
+         loader({ loaded: false, step: "bind", error: "boom" }).env,
+         "pkg",
+         { b1: { sourceEntityId: "b1", physicalTableName: "t" } },
+         undefined,
+         async (served) => {
+            finished.push(served);
+         },
+      );
+      expect(finished[0].error).toBe(
+         "Built, but not served (bind): boom; the run's database tables are " +
+            "served and its extracts' tables are not, until the package's " +
+            "next reload or restart binds this run's manifest",
+      );
+   });
+
+   it("appends no consequence to a host-owned outcome, which serves none of the run's tables", async () => {
+      const finished: Served[] = [];
+      const error =
+         "a host owns this version: this run's tables are not served";
+      await manifestMethods(ctx.service).autoLoadManifest(
+         loader({ loaded: false, step: "bind", error, hostOwned: true }).env,
+         "pkg",
+         { b1: { sourceEntityId: "b1", physicalTableName: "t" } },
+         undefined,
+         async (served) => {
+            finished.push(served);
+         },
+      );
+      expect(finished[0].metadata.autoLoadStep).toBe("bind");
+      expect(finished[0].error).toBe(`Built, but not served (bind): ${error}`);
+   });
 });
 
 describe("commitManifest", () => {

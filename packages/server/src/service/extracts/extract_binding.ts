@@ -110,7 +110,6 @@ import {
    ExtractCatalogUnreadableError,
    ExtractDeclarationsRefusedError,
    ConnectionNotFoundError,
-   extractExpired,
    extractUnavailable,
    SourceRefusedError,
    type ExtractTargetForm,
@@ -2079,7 +2078,8 @@ export class ExtractBoundConnection implements Connection {
                at,
             ) === "expired"
          ) {
-            throw extractExpired(
+            throw extractUnavailable(
+               "EXTRACT_EXPIRED",
                target.declared,
                extractTargetForm(target.declaration),
                tableExpiredFinding(
@@ -2359,7 +2359,9 @@ export class ExtractBoundConnection implements Connection {
    }
 
    private unavailable(
-      reason: ExtractUnavailableReason,
+      // An expired extract's finding is the stored tables' own
+      // (tableExpiredFinding), built where it is thrown.
+      reason: Exclude<ExtractUnavailableReason, "EXTRACT_EXPIRED">,
       target: BoundTarget,
       detail?: string,
       facts?: { findingCode?: string },

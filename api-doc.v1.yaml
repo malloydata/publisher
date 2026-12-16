@@ -7277,8 +7277,8 @@ components:
       type: object
       description: >-
         What a 409 `SOURCE_REFUSED` for an extract's reader (whose
-        `finding` is `load-table-unbuilt` or the extract's own `extract-*`
-        code), or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
+        `finding` is `load-table-unbuilt`, `load-table-expired` or the extract's
+        own `extract-*` code), or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
         writes it and the target's declaration (a query, a view or a
         source), never a physical table. A `SOURCE_REFUSED` is not retried on
@@ -7298,7 +7298,8 @@ components:
         answer: <phrase>[ (<detail>)]. Its readers are
         answered only from its own table, never from its origin or from
         another table of <connection>.`, where `<phrase>` is "it has no built
-        table here yet", "it was refused when the package loaded", "a refinement of it cannot
+        table here yet", "it was refused when the package loaded", "its bound
+        generation is past its freshness bound", "a refinement of it cannot
         be answered from its stored copy" or "a timezone: query reads a
         stored truncation its copy holds in the build's zone"; `<what>` is `query <queryName>`,
         `view <sourceName>.<viewName>` or `source <sourceName>`; and

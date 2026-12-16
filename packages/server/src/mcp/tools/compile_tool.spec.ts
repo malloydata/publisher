@@ -8,7 +8,7 @@ import type { EnvironmentStore } from "../../service/environment_store";
 import {
    EnvironmentNotFoundError,
    PackageNotFoundError,
-   ServiceUnavailableError,
+   AdmissionRefusedError,
 } from "../../errors";
 import { CompileController } from "../../controller/compile.controller";
 
@@ -311,7 +311,7 @@ describe("compile_model tool", () => {
    it("reports back-pressure as retryable, not as a Malloy syntax problem", async () => {
       const handler = captureHandler({
          getEnvironment: async () => {
-            throw new ServiceUnavailableError("Memory limit reached");
+            throw new AdmissionRefusedError("Memory limit reached");
          },
       });
       const parsed = parse(await handler(args));
