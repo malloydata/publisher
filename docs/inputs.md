@@ -573,7 +573,7 @@ paths still read live and are outside the contract: `compile_model`, schema sear
 connection routes, collation probes, the upstream `DESCRIBE` of a build, the row-level probe of
 `#(authorize)`, the index-reach check, notebook cells, and builds.
 
-**A table its connection reads at another path is checked like any other** (0.26.0). A DuckLake
+**A table its connection reads at another path is checked like any other** (0.26.1). A DuckLake
 connection, managed or not, reads `orders` under its own catalog, as `<connection>.orders`; a
 managed connection with a storage destination reads it where it moves to on that destination. The
 compiled read names that path, so the contract holds the input under it, and the check reads the
@@ -585,7 +585,7 @@ reads it at (derived from the connection, never from the contract). A table that
 destination is refused as missing (`load-table-missing`), not left unchecked. Only an extract's target, which an extract-bound connection answers at one of its
 extract addresses, is left to the extract binder (`SOURCE_REFUSED`, with its own `extract-*`
 finding or `load-table-unbuilt`); its readers' schema is kept in the contract for isolation (F-58).
-Before 0.26.0 every table answered at another path was taken for an extract's target and never
+Before 0.26.1 every table answered at another path was taken for an extract's target and never
 checked, so a drop reached callers as the warehouse's raw 400.
 
 A query-started re-check that refuses nothing (the warehouse rejected the query, but no input
