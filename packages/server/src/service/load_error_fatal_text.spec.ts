@@ -60,6 +60,38 @@ describe("a DuckDB fatal error in a package's load record", () => {
       }
    });
 
+   it("withholds only the fatal problem's text, keeping every problem listed after it", () => {
+      // As a load of a model with three problems throws it: Malloy indents
+      // DuckDB's continuation lines under `Invalid SQL, `.
+      const three = [
+         "Error(s) compiling model:",
+         "FILE: m.malloy",
+         `line 1: Invalid SQL, INTERNAL Error: Attempted to compare '${VALUE}'`,
+         "    This error signals an assertion failure within DuckDB.",
+         '  | source: a is duckdb.sql("select 1 as fatal_marker")',
+         "  |              ^",
+         'line 2: Invalid SQL, Catalog Error: Table with name "ordrs" does not exist!',
+         '  | source: b is duckdb.sql("select 1 as catalog_marker")',
+         "  |              ^",
+         "line 3: 'revnue' is not defined",
+      ].join("\n");
+      for (const event of EVENTS(three)) {
+         const message = recorded(callerVisibleEvent(event));
+         expect(message).not.toContain(VALUE);
+         expect(message).not.toContain("assertion failure");
+         expect(message).toContain(
+            "line 1: Invalid SQL, INTERNAL Error: this statement crashed",
+         );
+         expect(message).toContain(
+            '  | source: a is duckdb.sql("select 1 as fatal_marker")',
+         );
+         expect(message).toContain(
+            'line 2: Invalid SQL, Catalog Error: Table with name "ordrs" does not exist!',
+         );
+         expect(message).toEndWith("line 3: 'revnue' is not defined");
+      }
+   });
+
    it("withholds it in an extract finding's message and detail", () => {
       const event = callerVisibleEvent({
          type: "recordLoadError",

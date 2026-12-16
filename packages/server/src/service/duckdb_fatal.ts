@@ -86,19 +86,40 @@ function wrappedFatalAt(
 }
 
 /**
- * `text` with DuckDB's INTERNAL or FATAL text, and all that follows it,
- * replaced by the fixed words a build records, or undefined when it holds
- * none. For a reader that has only text, not the error: a load error kept for
- * `/status`, or a compile diagnostic, whose message wraps the driver's text
- * after its own (`Invalid SQL, `, a model path). What precedes the fatal text
- * is the reader's own and stays; DuckDB's text can run over several lines, so
- * nothing after it does.
+ * `text` with each DuckDB INTERNAL or FATAL segment replaced by the fixed
+ * words a build records, or undefined when it holds none. For a reader that
+ * has only text, not the error: a load error kept for `/status`, or a compile
+ * diagnostic, whose message wraps the driver's text after its own
+ * (`Invalid SQL, `, a model path). What precedes a segment is the reader's
+ * own and stays. A segment at the very start is DuckDB's bare text, whose
+ * continuation lines are not indented, so everything after it goes. A wrapped
+ * one ends at the first line break not followed by the four spaces Malloy
+ * indents DuckDB's continuation lines with (`Invalid SQL, ` joins them with
+ * `\n    `), so the problems a compile message lists after it stay.
  */
 export function withheldFatalText(text: string): string | undefined {
-   const fatal = wrappedFatalAt(text);
-   return fatal
-      ? `${text.slice(0, fatal.at)}${fatal.type} Error: ${KILLER_WORDS}`
-      : undefined;
+   let out = "";
+   let from = 0;
+   for (;;) {
+      const rest = text.slice(from);
+      const fatal = wrappedFatalAt(rest);
+      if (!fatal) break;
+      const start = from + fatal.at;
+      out += `${text.slice(from, start)}${fatal.type} Error: ${KILLER_WORDS}`;
+      if (start === 0) return out;
+      const end = segmentEnd(text, start);
+      if (end === text.length) return out;
+      from = end;
+   }
+   return from === 0 ? undefined : out + text.slice(from);
+}
+
+/** Where the wrapped segment starting at `start` ends: the first `\n` not followed by four spaces, or the end of `text`. */
+function segmentEnd(text: string, start: number): number {
+   const boundary = /\n(?! {4})/g;
+   boundary.lastIndex = start;
+   const found = boundary.exec(text);
+   return found ? found.index : text.length;
 }
 
 /** Run `step`, and name the killer that claimed it ({@link claimStepKiller}), even one the step swallowed: a statement another request ran never reaches it, since the watch follows the step's own async context. `onKiller` runs once, at the instance's death, so a caller can latch the crash while concurrent lookups are still waiting. */
