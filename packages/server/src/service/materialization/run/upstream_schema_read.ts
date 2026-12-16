@@ -81,6 +81,41 @@ function readingsOf(connection: object): Map<string, ColumnsReading> {
 }
 
 /**
+ * Each connection `args.tables` read on, opened once, with its digest
+ * (also into `args.digestsRead`), or why it did not open.
+ */
+async function openConnections(args: {
+   tables: readonly UpstreamTable[];
+   connection: (connectionName: string) => Promise<UpstreamReadConnection>;
+   digestsRead?: Map<string, string>;
+}): Promise<{
+   connections: Map<string, UpstreamReadConnection | undefined>;
+   connectionFailures: Map<string, UpstreamReadFailure>;
+   digests: Map<string, string>;
+}> {
+   const connections = new Map<string, UpstreamReadConnection | undefined>();
+   const connectionFailures = new Map<string, UpstreamReadFailure>();
+   const digests = new Map<string, string>();
+   for (const name of new Set(args.tables.map((t) => t.connectionName))) {
+      try {
+         const connection = await args.connection(name);
+         connections.set(name, connection);
+         digests.set(name, String((await connection.getDigest?.()) ?? ""));
+         args.digestsRead?.set(name, digests.get(name)!);
+      } catch (err) {
+         connections.set(name, undefined);
+         connectionFailures.set(name, {
+            transient: isTransientDatabaseError(err),
+            detail: redactSecrets(
+               err instanceof Error ? err.message : String(err),
+            ),
+         });
+      }
+   }
+   return { connections, connectionFailures, digests };
+}
+
+/**
  * The reading of each of `tables`, by `upstreamTableKey`. `refresh` reads
  * every table from its catalog again (an explicit reload or publish);
  * otherwise a table read before in this process keeps that reading.
@@ -134,25 +169,8 @@ export async function readUpstreamSchemas(args: {
 }): Promise<Record<string, UpstreamSchemaReading>> {
    const keepLast = args.keepLastOnFailure ?? true;
    const out: Record<string, UpstreamSchemaReading> = {};
-   const connections = new Map<string, UpstreamReadConnection | undefined>();
-   const connectionFailures = new Map<string, UpstreamReadFailure>();
-   const digests = new Map<string, string>();
-   for (const name of new Set(args.tables.map((t) => t.connectionName))) {
-      try {
-         const connection = await args.connection(name);
-         connections.set(name, connection);
-         digests.set(name, String((await connection.getDigest?.()) ?? ""));
-         args.digestsRead?.set(name, digests.get(name)!);
-      } catch (err) {
-         connections.set(name, undefined);
-         connectionFailures.set(name, {
-            transient: isTransientDatabaseError(err),
-            detail: redactSecrets(
-               err instanceof Error ? err.message : String(err),
-            ),
-         });
-      }
-   }
+   const { connections, connectionFailures, digests } =
+      await openConnections(args);
    const toRead: { key: string; table: UpstreamTable; cached: string }[] = [];
    for (const table of args.tables) {
       const key = upstreamTableKey(table);
