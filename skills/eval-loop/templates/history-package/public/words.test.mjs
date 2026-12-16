@@ -2339,6 +2339,14 @@ test('a finding of the model reader and one of stale routes read in the framewor
   assert.equal(heldOutFindingWords(0), '')
   assert.equal(heldOutRoutesWords(1), 'The routes of 1 held-out question were written again too. They are not shown.')
   assert.equal(heldOutRoutesWords(0), '')
+  // The Quality page's search table: held-out questions by status, as a count.
+  const { heldOutSearchWords, heldOutRoutesRestWords } = await import('./words.js')
+  assert.equal(heldOutSearchWords([{ label: 'Found by the first search', questions: 2 }, { label: 'Never returned', questions: 1 }, { label: 'x', questions: 0 }]),
+    '3 held-out questions are not listed: 2 found by the first search, 1 never returned.')
+  assert.equal(heldOutSearchWords([{ label: 'Never returned', questions: 1 }]), '1 held-out question is not listed: 1 never returned.')
+  assert.equal(heldOutSearchWords([]), '')
+  assert.equal(heldOutRoutesRestWords(2), '2 held-out questions have such a route too. They are not shown.')
+  assert.equal(heldOutRoutesRestWords(0), '')
   // Who signs a repair off: the signer its repair note names, else a person.
   assert.equal(signerWords({ repair: { act: 'repair', signs: 'review_agent' } }), FW.signers.review_agent)
   assert.equal(signerWords('{}'), FW.signers.person)
