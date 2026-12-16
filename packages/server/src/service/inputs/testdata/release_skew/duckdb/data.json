@@ -1,0 +1,4 @@
+{
+  "scalars": "SELECT 1::TINYINT AS t8, 2::SMALLINT AS t16, 3::INTEGER AS t32, 4::BIGINT AS t64, 5::HUGEINT AS t128, 6::UBIGINT AS u64, 2.5::DECIMAL(10,2) AS amount, 1.25::DECIMAL(38,9) AS wide, 1.5::DOUBLE AS rate, 0.5::FLOAT AS ratio, 'x' AS region, true AS flag, DATE '2024-01-02' AS day, TIMESTAMP '2024-01-02 03:04:05' AS at_ntz, TIMESTAMPTZ '2024-01-02 03:04:05+00' AS at_tz, TIME '03:04:05' AS clock, 'ab'::BLOB AS bytes, '00000000-0000-0000-0000-000000000001'::UUID AS id, INTERVAL 1 DAY AS span",
+  "nested": "SELECT {'a': 1::INTEGER, 'b': 'x', 'c': {'d': 2.5::DOUBLE}} AS payload, [1, 2]::INTEGER[] AS ints, [{'k': 'a', 'v': 1::BIGINT}] AS pairs, MAP {'a': 1} AS m"
+}

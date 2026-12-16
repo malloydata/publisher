@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Environment.unversionedManifestLocations, on a real environment: the host
- * manifest each unversioned slot binds, loaded or not, which the
- * superseded-generation reclaim keeps every table of
- * (Reclaimer.reclaimSupersededGenerations). A loaded slot answers from its
- * copy, an unloaded one from its publisher.json on disk, and a
- * publisher.json that cannot be read rejects, so the reclaim keeps
- * everything rather than reading "no manifest".
+ * Environment.registeredManifests (the port the drop guard reads too), on a
+ * real environment, for the unversioned slots: the host manifest each binds,
+ * loaded or not, which the superseded-generation reclaim keeps every table of
+ * (Reclaimer.reclaimSupersededGenerations). A loaded slot names its copy's
+ * (and its publisher.json's), an unloaded one its publisher.json's, and a
+ * publisher.json that cannot be read is reported unreadable, so the reclaim
+ * keeps everything rather than reading "no manifest".
  */
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
@@ -67,7 +67,7 @@ function unloadedSlot(name: string, manifest: Record<string, unknown>): void {
    env.registerConfiguredPackage(name);
 }
 
-describe("Environment.unversionedManifestLocations", () => {
+describe("Environment.registeredManifests, unversioned slots", () => {
    it("names a loaded slot's manifest from its copy, and an unloaded slot's from its publisher.json", async () => {
       await loadedSlot("live", "s3://m/live.json");
       // On disk the loaded slot names another: its copy is what binds.
@@ -83,23 +83,29 @@ describe("Environment.unversionedManifestLocations", () => {
       expect(env.getLoadedPackages().map((p) => p.getPackageName())).toEqual([
          "live",
       ]);
-      const located = await env.unversionedManifestLocations();
-      expect(
-         located.sort((a, b) => a.packageName.localeCompare(b.packageName)),
-      ).toEqual([
-         { packageName: "idle", location: "s3://m/idle.json" },
-         { packageName: "live", location: "s3://m/live.json" },
+      const located = (await env.registeredManifests())
+         .map((m) => `${m.packageName} ${m.manifestLocation} ${m.loaded}`)
+         .sort();
+      // The loaded slot's copy binds live.json; its publisher.json's
+      // stale.json is what its next load binds, so both hold.
+      expect(located).toEqual([
+         "idle s3://m/idle.json false",
+         "live s3://m/live.json true",
+         "live s3://m/stale.json true",
       ]);
    });
 
-   it("rejects on a publisher.json it cannot read, and the reclaim then keeps everything", async () => {
+   it("reports a publisher.json it cannot read as unreadable, and the reclaim then keeps everything", async () => {
       unloadedSlot("broken", { manifestLocation: "s3://m/broken.json" });
       // A read error any runner sees, root included (mode bits are not):
       // publisher.json is a directory, so reading it fails EISDIR.
       const manifestFile = path.join(envPath, "broken", "publisher.json");
       await fs.rm(manifestFile);
       await fs.mkdir(manifestFile);
-      await expect(env.unversionedManifestLocations()).rejects.toThrow();
+      const broken = (await env.registeredManifests()).find(
+         (m) => m.packageName === "broken",
+      );
+      expect(broken?.unreadable).toContain("could not be read");
 
       // The reclaim over this environment: generation 1 is superseded, but
       // nothing is dropped, and the pass does not throw.

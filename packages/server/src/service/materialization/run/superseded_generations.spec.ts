@@ -192,13 +192,34 @@ function reclaimer(
       getMalloyConnection: async () => undefined,
       getStorageDestination: () => lake.destination,
       getEnvironmentPath: () => lake.environmentPath,
-      ...(options.unversioned
-         ? { unversionedManifestLocations: async () => options.unversioned! }
-         : {}),
+      // The registry's manifests, as Environment.registeredManifests lists
+      // them: each version's (archived flagged) and each unversioned slot's.
+      registeredManifests: async () => [
+         ...versions
+            .filter((v) => v.manifestPath)
+            .map((v) => ({
+               packageName: v.packageName,
+               versionId: v.versionId,
+               manifestLocation: v.manifestPath!,
+               archived: v.archived ?? false,
+               loaded: false,
+            })),
+         ...(options.unversioned ?? []).map((u) => ({
+            packageName: u.packageName,
+            manifestLocation: u.location,
+            archived: false,
+            loaded: false,
+         })),
+      ],
       readRegisteredManifest: async (location: string) => {
          const entries = options.manifests?.[location];
          if (!entries) throw new Error(`no manifest at ${location}`);
-         return entries;
+         return {
+            tableNameManifest: {},
+            extractEntries: Object.fromEntries(
+               entries.map((e) => [e.physicalTableName, e]),
+            ),
+         };
       },
    };
    const repository = {

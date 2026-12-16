@@ -56,14 +56,24 @@ export type ManifestReference = components["schemas"]["ManifestReference"];
 export type LedgerEntry = components["schemas"]["LedgerEntry"];
 
 /**
- * A `buildInstructions.ledger` entry dropped as malformed: the table it named
- * and what was wrong with it. Its source seeds under `ledger_entry_malformed`.
- * An entry naming no string table cannot be attributed to a source and is
- * only logged.
+ * A `buildInstructions.ledger` entry dropped at create: the table it named
+ * and what was wrong with it. A malformed one's source seeds under
+ * `ledger_entry_malformed`; a stale one's (measured under another definition
+ * of its source, as after a publish or rollback) under `reasonCode`,
+ * `lineage_changed`. An entry naming no string table cannot be attributed to
+ * a source and is only logged.
  */
 export interface MalformedLedgerEntry {
    physicalTableName: string;
+   /**
+    * The connection of the table whose source seeds, for a stale entry: a
+    * table of the same name on another connection keeps its own reason.
+    * Absent for a malformed entry, whose connection may be unreadable.
+    */
+   connectionName?: string;
    defect: string;
+   /** Set for a stale entry; a malformed one seeds under `ledger_entry_malformed`. */
+   reasonCode?: "lineage_changed" | "table_renamed";
 }
 
 /** How a delta advances the serving table. */
