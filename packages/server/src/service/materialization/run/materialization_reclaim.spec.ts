@@ -684,6 +684,42 @@ describe("reclaiming an archived version's tables", () => {
       expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
       delete (loaded as { boundTableNames?: unknown }).boundTableNames;
 
+      // A registered version that is not loaded binds a host manifest that
+      // names `only_aborted`: its next load binds it, so it is kept; and
+      // while such a manifest cannot be read, nothing is dropped.
+      const registered = spyOn(env, "registeredManifests").mockImplementation(
+         async () => [
+            {
+               packageName: "other",
+               versionId: "9.0.0",
+               manifestLocation: "gs://host/m.json",
+               archived: false,
+               loaded: false,
+            },
+         ],
+      );
+      const read = spyOn(env, "readRegisteredManifest").mockImplementation(
+         async () =>
+            ({
+               tableNameManifest: {
+                  d: { tableName: "only_aborted", connectionName: "warehouse" },
+               },
+               extractEntries: {},
+            }) as never,
+      );
+      try {
+         await retire(aborted.id);
+         expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
+         read.mockImplementation(async () => {
+            throw new Error("Service Unavailable");
+         });
+         await retire(aborted.id);
+         expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
+      } finally {
+         registered.mockRestore();
+         read.mockRestore();
+      }
+
       await retire(aborted.id);
       expect(await tablesIn(env)).toEqual(["summary"]);
       // 1.0.0 still serves the shared table its run built.
