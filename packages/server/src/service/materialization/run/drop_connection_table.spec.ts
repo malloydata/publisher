@@ -155,6 +155,12 @@ function harness(
       getVersionService: () => (options.versionBound ? {} : null),
       peekVersion: (pkg: string, v: string) =>
          pkg === "pv" && v === "1.0.0" ? version : undefined,
+      // No registered manifest (drop_registered_manifest.spec.ts has them).
+      registeredManifests: async () => [],
+      readRegisteredManifest: async () => ({
+         tableNameManifest: {},
+         extractEntries: {},
+      }),
    };
    const runs = options.runs ?? [];
    const reclaimer = new Reclaimer({
@@ -237,6 +243,15 @@ async function expectReason(
       reason,
    );
    if (text) expect(err.message).toContain(text);
+}
+
+/** The holder a `TABLE_IN_USE` refusal names (`heldBy`). */
+async function heldBy(p: Promise<unknown>): Promise<unknown> {
+   const err = await refusal(p);
+   expect((err as MaterializedTableDropRefusedError).reason as string).toBe(
+      "TABLE_IN_USE",
+   );
+   return (err as MaterializedTableDropRefusedError).heldBy;
 }
 
 let metrics: MetricsHarness;
@@ -457,7 +472,9 @@ describe("what the warehouse refuses", () => {
          ),
       });
       await expectReason(h.drop(), "TABLE_IN_USE", "depend on it");
-      expect(await failures()).toBe(1);
+      // Nothing on this server holds it: no holder is named.
+      expect(await heldBy(h.drop())).toBeUndefined();
+      expect(await failures()).toBe(2);
    });
 
    it("a missing privilege (42501): TABLE_OWNED_ELSEWHERE", async () => {
@@ -562,6 +579,12 @@ describe("in use", () => {
          ],
       });
       await expectReason(h.drop(), "TABLE_IN_USE", "committed run r1");
+      expect(await heldBy(h.drop())).toEqual({
+         packageName: PKG,
+         versionId: "2.0.0",
+         loaded: false,
+         via: "run",
+      });
       expect(h.statements).toEqual([]);
    });
 
@@ -579,12 +602,23 @@ describe("in use", () => {
          "TABLE_IN_USE",
          "newest run",
       );
+      // The package's own run, of its loaded unversioned slot.
+      expect(await heldBy(served.drop({ materializationId: "r1" }))).toEqual({
+         packageName: PKG,
+         loaded: true,
+         via: "run",
+      });
       expect(served.statements).toEqual([]);
    });
 
    it("refuses a table a loaded package is bound to, quoted or not", async () => {
       const h = harness(table(OWN), { bound: ['"analytics"."orders_t"'] });
       await expectReason(h.drop(), "TABLE_IN_USE", `package '${PKG}'`);
+      expect(await heldBy(h.drop())).toEqual({
+         packageName: PKG,
+         loaded: true,
+         via: "binding",
+      });
       expect(h.statements).toEqual([]);
    });
 
@@ -611,6 +645,12 @@ describe("in use", () => {
          "TABLE_IN_USE",
          "version 1.0.0 of package 'pv'",
       );
+      expect(await heldBy(h.drop())).toEqual({
+         packageName: "pv",
+         versionId: "1.0.0",
+         loaded: true,
+         via: "binding",
+      });
    });
 
    it("refuses a build's staging or backup copy alone, however it is reached: it goes with its table", async () => {
