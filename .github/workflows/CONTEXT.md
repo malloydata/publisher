@@ -331,7 +331,9 @@ it is the merge base and not the tag.
 - **`build.yml`**'s `mark` job, on a push to `main` only, marks the commit `publisher/build` with
   the result of every other job in the run. It is a release gate: a PR merged around the merge queue
   reaches `main` untested as merged, and this run is what tests it, so the push trigger is
-  load-bearing. A skipped job fails the gate; a cancelled run leaves no mark.
+  load-bearing. A skipped job fails the gate, as does a test gate that let the suites skip (it never
+  does on a push); a cancelled run leaves no mark. Its **`preview`** job then rewrites the "Next
+  release" issue, so a build that ends after the gate run still shows.
 - **`release-gates.yml`** runs the other gates: `cross-platform` calls `cross-platform-tests.yml` (macOS
   and Windows) and `main-thread` calls `main-thread-regression.yml`. Both check out `github.sha`, the
   commit the run started on, and **`mark`** marks that commit `publisher/cross-platform` and

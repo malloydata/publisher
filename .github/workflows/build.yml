@@ -809,3 +809,38 @@ jobs:
           if [ "$SKIPPED" = true ]; then state=failure; fi
           node scripts/release/statuses.mjs set --sha "$GITHUB_SHA" --context publisher/build \
             --state "$state" --description "$state" --url "$RUN_URL"
+
+  # Once the build mark is posted, the "Next release" issue is rewritten with
+  # it, as release-gates.yml does after its marks; otherwise a build that ends
+  # after the gate run leaves the issue without it until the next push.
+  preview:
+    name: Next release issue
+    needs: mark
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Best effort, like release-gates.yml's: its failure would read as the
+    # build's own.
+    continue-on-error: true
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      statuses: read
+      actions: read
+    env:
+      EVIDENCE_BOT: "malloy-publisher-ci-evidence[bot]"
+    steps:
+      # main's head, not the commit this run tested: the issue is of main now.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Rewrite the Next release issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/preview.mjs update --creator "$EVIDENCE_BOT"

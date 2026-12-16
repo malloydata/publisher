@@ -19,6 +19,16 @@ const marks = (cross: string, main: string) =>
     ],
     ["publisher/main-thread", { state: main, target_url: "https://runs/mt" }],
   ]);
+const ALL = [
+  "publisher/build",
+  "publisher/cross-platform",
+  "publisher/main-thread",
+];
+const run = (workflow: string, status: string) => ({
+  workflow,
+  status,
+  url: `https://runs/${workflow}`,
+});
 
 describe("the gate state of each commit since the last release", () => {
   it("stops at the newest commit that passed, the one a release takes", async () => {
@@ -31,9 +41,7 @@ describe("the gate state of each commit since the last release", () => {
       [commit("c"), commit("b"), commit("a"), commit("0")],
       async (s: string) => byCommit.get(s) ?? new Map(),
       (s: string) =>
-        s === sha("c")
-          ? { status: "in_progress", url: "https://runs/c" }
-          : null,
+        s === sha("c") ? [run("Release gates", "in_progress")] : [],
     );
     expect(states.map((s) => [s.sha[0], s.gate])).toEqual([
       ["c", "running"],
@@ -50,9 +58,37 @@ describe("the gate state of each commit since the last release", () => {
     const [state] = await gateStates(
       [commit("c")],
       async () => new Map(),
-      () => ({ status: "completed", url: "https://runs/c" }),
+      () => [run("Release gates", "completed")],
     );
-    expect(state.gate).toBe("none");
+    expect(state).toMatchObject({ gate: "none", missing: ALL });
+  });
+
+  it("reads a running build as pending while the build mark is missing", async () => {
+    const [state] = await gateStates(
+      [commit("c")],
+      async () =>
+        new Map([
+          ["publisher/cross-platform", { state: "success" }],
+          ["publisher/main-thread", { state: "success" }],
+        ]),
+      () => [run("Release gates", "completed"), run("build", "in_progress")],
+    );
+    expect(state).toMatchObject({
+      gate: "running",
+      runs: [run("build", "in_progress")],
+    });
+  });
+
+  it("does not wait on a run whose marks the commit already has", async () => {
+    const [state] = await gateStates(
+      [commit("c")],
+      async () => new Map([["publisher/build", { state: "success" }]]),
+      () => [run("build", "in_progress")],
+    );
+    expect(state).toMatchObject({
+      gate: "none",
+      missing: ["publisher/cross-platform", "publisher/main-thread"],
+    });
   });
 });
 
@@ -87,7 +123,11 @@ describe("the Next release issue", () => {
     const body = previewBody({
       ...base,
       states: [
-        { ...commit("c"), gate: "running", url: "https://runs/c" },
+        {
+          ...commit("c"),
+          gate: "running",
+          runs: [run("build", "in_progress")],
+        },
         { ...commit("a"), gate: "passed" },
       ],
       plan: {
@@ -108,7 +148,7 @@ describe("the Next release issue", () => {
     expect(ships).toContain("**0.18.13** (patch)");
     expect(ships).toContain("- change a");
     expect(waits).toContain("change c");
-    expect(waits).toContain("**running** ([run](https://runs/c))");
+    expect(waits).toContain("**running** ([build](https://runs/build))");
     expect(waits).not.toContain("change a");
   });
 
@@ -116,7 +156,7 @@ describe("the Next release issue", () => {
     const body = previewBody({
       ...base,
       states: [
-        { ...commit("c", false), gate: "none" },
+        { ...commit("c", false), gate: "none", missing: ALL },
         {
           ...commit("b"),
           gate: "failed",
@@ -134,10 +174,23 @@ describe("the Next release issue", () => {
     const body = previewBody({
       ...base,
       states: [
-        { ...commit("c"), gate: "none" },
-        { ...commit("b"), gate: "queued", url: "https://runs/b" },
+        { ...commit("c"), gate: "none", missing: ALL },
+        {
+          ...commit("b"),
+          gate: "queued",
+          runs: [run("Release gates", "queued")],
+        },
       ],
     });
+    expect(body).not.toContain("[!TIP]");
+  });
+
+  it("does not point at the Release gates when only the build mark is missing", () => {
+    const body = previewBody({
+      ...base,
+      states: [{ ...commit("c"), gate: "none", missing: ["publisher/build"] }],
+    });
+    expect(body).toContain("no build result");
     expect(body).not.toContain("[!TIP]");
   });
 
