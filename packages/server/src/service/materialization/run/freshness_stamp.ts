@@ -4,8 +4,8 @@
 /**
  * A run's freshness facts. The declared `freshness.window`,
  * `freshness.fallback` and `freshness.max` of each table's sources, every
- * kind's (an extract's included: materialization architecture, divergence
- * 5), are indexed here ({@link declaredFreshnessIndex}) for the bind, which
+ * kind's (an extract's included, whose fallback is always `refuse`, never
+ * live), are indexed here ({@link declaredFreshnessIndex}) for the bind, which
  * holds every table to them alone (binding_lifecycle.ts), and for a
  * standalone run deciding what to rebuild.
  *
@@ -46,7 +46,7 @@ export function declaredFreshnessIndex(
    plan: Pick<BuildPlan, "sources" | "graphs"> | null | undefined,
    /**
     * The package's extracts: each stamped by the same rule, its fallback
-    * `refuse`, fixed (divergence 5).
+    * `refuse`, fixed: an extract never answers live.
     */
    extracts?: readonly Pick<
       PlannedExtract,

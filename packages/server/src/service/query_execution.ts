@@ -431,8 +431,8 @@ interface RunErrorContext {
  */
 export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    // `runtime-given-` is pinned to Malloy's error codes (given_binding.ts /
-   // runtime.ts); keep it in step with environment.ts, or these degrade to
-   // the generic 400 and /compile silently omits `sql`.
+   // runtime.ts) and read by governance/givens.ts; keep them in step, or
+   // these degrade to the generic 400 and /compile silently omits `sql`.
    if (isRuntimeGivenError(err)) {
       logger.debug("Rejected client-supplied given", {
          packageName: ctx.packageName,

@@ -399,3 +399,49 @@ describe("compiler keys in conflict", () => {
       expect(pin(snapshot, NOW).store.conflicts.size).toBe(0);
    });
 });
+
+describe("the pin's stale set and covering refusals", () => {
+   it("names each table read past its window, binding or entry, once at the pin", () => {
+      const snapshot = makeSnapshot(
+         [
+            binding("a", {
+               freshAsOf: asOf(7200),
+               freshnessWindowSeconds: 3600,
+            }),
+            binding("b", {
+               freshAsOf: asOf(60),
+               freshnessWindowSeconds: 3600,
+            }),
+         ],
+         {
+            e1: entry("t1", 7200),
+            e2: entry("t2", 60),
+         } as unknown as FreshnessManifest,
+      );
+      const pinned = pin(snapshot, NOW);
+      expect([...pinned.store.stale].sort()).toEqual(["e1", "h_a"]);
+      expect(pinned.store.stale).toBe(pinned.store.stale);
+   });
+
+   it("refuses a declined covering table its plan or fallback refuses", () => {
+      const snapshot = makeSnapshot(
+         [binding("a", { freshnessFallback: "refuse" })],
+         {} as FreshnessManifest,
+         undefined,
+         undefined,
+         undefined,
+         undefined,
+         new Map([["r1", refusing("r", false)]]),
+      );
+      const store = pin(snapshot, NOW).store;
+      expect(store.refusalAt("r1")).toEqual({
+         sourceName: "r",
+         code: "load-table-unbuilt",
+      });
+      expect(store.refusalAt("h_a")).toEqual({
+         sourceName: "a",
+         code: "load-table-expired",
+      });
+      expect(store.refusalAt("nothing")).toBeUndefined();
+   });
+});

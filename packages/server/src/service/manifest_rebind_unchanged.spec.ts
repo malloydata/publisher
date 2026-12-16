@@ -227,15 +227,17 @@ describe("a host's rebind of the manifest a version serves", () => {
    async function boundTo(location: string) {
       await versions().setManifest(PKG, "1.0.0", location);
       const pkg = await loaded();
-      expect(pkg.materialization().bindingState()).toMatchObject({
+      expect(pkg.materialization().binding.bindingState()).toMatchObject({
          manifestBindingStatus: "bound",
          boundManifestUri: location,
       });
-      expect(pkg.materialization().hasUnreadDatabaseTables()).toBe(false);
+      expect(pkg.materialization().binding.hasUnreadDatabaseTables()).toBe(
+         false,
+      );
       const mz = pkg.materialization();
-      const reads = spyOn(mz, "readDatabaseColumns");
+      const reads = spyOn(mz.binding, "readDatabaseColumns");
       const commits = spyOn(mz, "bindCompiled");
-      const fullBinds = spyOn(mz, "recordManifestBound");
+      const fullBinds = spyOn(mz.binding, "recordManifestBound");
       return { pkg, reads, commits, fullBinds };
    }
 
@@ -252,7 +254,7 @@ describe("a host's rebind of the manifest a version serves", () => {
       expect(reads).toHaveBeenCalledTimes(0);
       expect(commits).toHaveBeenCalledTimes(0);
       expect(JSON.stringify(await env.describePackage(again))).toBe(before);
-      expect(pkg.materialization().bindingState()).toMatchObject({
+      expect(pkg.materialization().binding.bindingState()).toMatchObject({
          manifestBindingStatus: "bound",
          boundManifestUri: host,
       });
@@ -280,14 +282,16 @@ describe("a host's rebind of the manifest a version serves", () => {
       await versions().setManifest(PKG, "1.0.0", other);
 
       expect(fullBinds).toHaveBeenCalledTimes(1);
-      expect(pkg.materialization().bindingState().boundManifestUri).toBe(other);
+      expect(
+         pkg.materialization().binding.bindingState().boundManifestUri,
+      ).toBe(other);
    });
 
    it("binds in full when the bound state moved since, then skips again", async () => {
       const id = await publish();
       const host = writeManifest("host.json", id, "2026-12-01T00:00:00Z");
       const { pkg, fullBinds } = await boundTo(host);
-      pkg.materialization().forgetKeyUniqueness([id]);
+      pkg.materialization().binding.forgetKeyUniqueness([id]);
 
       await versions().setManifest(PKG, "1.0.0", host);
       expect(fullBinds).toHaveBeenCalledTimes(1);

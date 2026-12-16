@@ -72,7 +72,7 @@ function outputName(field: any): string | undefined {
 }
 
 /**
- * Field kinds read from the QUERY DEFINITION (contract fact 3). `aggregates`
+ * Field kinds read from the QUERY DEFINITION. `aggregates`
  * covers the FINAL segment — the output columns. `analytics` covers EVERY
  * segment: an earlier `calculate:` still feeds the rows a delta rewrites. A
  * table-backed source has no query definition, so both are empty.

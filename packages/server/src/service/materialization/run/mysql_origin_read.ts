@@ -34,8 +34,10 @@ import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import { MYSQL } from "../../dialects/mysql";
 import { quoteIdentifier } from "../../quoting";
 import type { PlannedExtract } from "../domain/extract_generation";
+import { duckdbDecimal } from "../domain/native_type";
 import { subselectFor } from "../subselect";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
+import { checkColumn, lostAt } from "./origin_read_checks";
 
 /** The read, as extract_origin_read.ts's `ExtractOriginRead` takes it. */
 interface MysqlRead {
@@ -54,14 +56,6 @@ export const MYSQL_GROUP_CONCAT_MAX_LEN = 10_000_000;
 /** The check that the read's session parses string literals as Malloy writes them. */
 const ESCAPES_CHECK = "__publisher_escapes";
 
-/** A described column's DuckDB `DECIMAL(p,s)`, as its precision and scale. */
-function decimalOf(
-   c: ExtractDescribedColumn,
-): { p: number; s: number } | undefined {
-   const m = /^DECIMAL\((\d+),(\d+)\)$/.exec(c.duckdbType ?? "");
-   return m ? { p: Number(m[1]), s: Number(m[2]) } : undefined;
-}
-
 /**
  * How the read writes described column `c`, written `column` (quoted), so
  * the extension stores the type the describe chose (see the module comment).
@@ -71,12 +65,12 @@ export function mysqlReadExpression(
    column: string,
 ): string {
    if (c.duckdbType === "VARCHAR") return `CONVERT(${column} USING utf8mb4)`;
-   const decimal = decimalOf(c);
+   const decimal = duckdbDecimal(c.duckdbType);
    if (decimal) {
       const unsigned = /\bunsigned\b/i.test(c.originType);
-      if (decimal.s === 0 || unsigned) {
-         const widened = decimal.s === 0 ? decimal.p + 1 : decimal.p;
-         return `CAST(${column} AS DECIMAL(${widened},${decimal.s}))`;
+      const { precision: p, scale: s } = decimal;
+      if (s === 0 || unsigned) {
+         return `CAST(${column} AS DECIMAL(${s === 0 ? p + 1 : p},${s}))`;
       }
    }
    return column;
@@ -105,7 +99,7 @@ export function mysqlOriginRead(
    }
    const q = (name: string) => quoteIdentifier(name, MYSQL.type);
    // By position: a check named after its column could meet another's.
-   const checkOf = (i: number) => `__publisher_zero_date_${i}`;
+   const checkOf = (i: number) => checkColumn("zero_date", i);
    const dated = described.filter(mayHoldZeroDate);
    const columns = described.map((c) => {
       const column = `__o.${q(c.name)}`;
@@ -120,8 +114,6 @@ export function mysqlOriginRead(
       `CASE WHEN @@SESSION.sql_mode LIKE '%NO_BACKSLASH_ESCAPES%' THEN 0 ELSE 1 END AS ${q(ESCAPES_CHECK)}`,
    ];
    const label = planned.label ?? planned.queryName;
-   const flagged = (v: unknown) =>
-      v !== null && v !== undefined && Number(v) === 0;
    return {
       wrap: (sql) => {
          const nested = subselectFor(MYSQL.type)(sql, "__o");
@@ -131,12 +123,12 @@ export function mysqlOriginRead(
       },
       checks: [...dated.map((_, i) => checkOf(i)), ESCAPES_CHECK],
       findings: (row) => {
-         if (flagged(row[ESCAPES_CHECK])) {
+         if (lostAt(row[ESCAPES_CHECK])) {
             throw new ExtractBuildRefusedError(
                `its read's session on ${planned.originConnection} reads \\ in a string literal as itself (sql_mode NO_BACKSLASH_ESCAPES), where the extract's SQL escapes with it: clear NO_BACKSLASH_ESCAPES from the server's global sql_mode`,
             );
          }
-         const zero = dated.find((_, i) => flagged(row[checkOf(i)]));
+         const zero = dated.find((_, i) => lostAt(row[checkOf(i)]));
          if (zero) {
             throw new ExtractBuildRefusedError(
                `${label}.${zero.name} holds a zero date on ${planned.originConnection}, a value MySQL allows outside its date range and no DuckDB date holds: clear it at the origin, or leave ${zero.name} out of the query`,

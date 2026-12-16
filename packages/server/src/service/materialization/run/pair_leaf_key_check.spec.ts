@@ -259,7 +259,7 @@ describe("a pair table's leaf key check, on a build", () => {
          eligibleEntityIds: new Set(["a"]),
       } as never;
       const bound = (): Binding | undefined =>
-         materialization
+         materialization.binding
             .snapshot()
             .bindings.find((b) => b.virtualHandle === "a");
       await materialization.bindCompiled({
@@ -273,7 +273,7 @@ describe("a pair table's leaf key check, on a build", () => {
          },
       });
       expect(bound()?.primaryKeys).toEqual({ "segs@m": true });
-      materialization.forgetKeyUniqueness(["a"]);
+      materialization.binding.forgetKeyUniqueness(["a"]);
       expect(bound()?.tablePath).toBe('"flights_pairs"');
       expect(bound()?.primaryKeys).toBeUndefined();
       // A later bind whose contract records a check again pushes it.
