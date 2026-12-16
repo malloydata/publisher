@@ -665,6 +665,16 @@ describe("scenario grammar: package versions", () => {
       ).toEqual(["version", "seq"]);
    });
 
+   it("refuses an attribute a Rows step does not take", () => {
+      expect(() =>
+         parseMarkdownForTest(
+            `${FRONT}\n## Rows versions (refused)\n\n` +
+               "```sql\nSELECT 1 AS n\n```\n\nExpect:\n\n| n |\n| - |\n| 1 |\n",
+            "t",
+         ),
+      ).toThrow(/refused/);
+   });
+
    it("refuses a Rows step that writes, or that has no Expect table", () => {
       expect(() =>
          parseMarkdownForTest(

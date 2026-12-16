@@ -2015,7 +2015,11 @@ export class EnvironmentStore
          syncPath === "request"
             ? `Environment "${environmentName}" was created, but its connections did not save`
             : `Loaded environment "${environmentName}", but its connections did not save to the store`,
-         { environmentName, ...extractErrorDataFromError(listsFailed) },
+         {
+            environmentName,
+            code: errorCodeOf(listsFailed),
+            ...extractErrorDataFromError(listsFailed),
+         },
       );
       if (syncPath === "request") throw error;
    }
@@ -3115,7 +3119,11 @@ export class EnvironmentStore
          connectionSaveFailureCounter().add(1, { path: "request" });
          logger.error(
             `Environment "${environmentName}" was not updated: its change could not be saved`,
-            { environmentName, ...extractErrorDataFromError(error) },
+            {
+               environmentName,
+               code: errorCodeOf(error),
+               ...extractErrorDataFromError(error),
+            },
          );
          throw new ConnectionSaveError(
             `Environment "${environmentName}" was not updated: its change could not be saved, and nothing changed. Retry the request.`,

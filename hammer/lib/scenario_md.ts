@@ -443,6 +443,7 @@ const SECTION_SPEC: Record<string, { attrs?: string[]; keys?: string[] }> = {
    restart: { attrs: ["init", "refused"], keys: ["cites"] },
    stop: {},
    store: {},
+   rows: {},
    ledger: { keys: ["count"] },
    move: {},
    // Package versions: publish one, move latest, archive, and assert the list.
@@ -3237,12 +3238,15 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                      `## Rows ${step.label}: the publisher is running and holds publisher.db; add ## Stop before it`,
                   );
                }
+               // Read-only, so a statement that writes after its SELECT is
+               // refused by DuckDB rather than changing the fixture.
                const rows = await withStore(
                   ctx.storePathOf(activeName),
                   async (c) =>
                      (
                         await c.runAndReadAll(step.sql)
                      ).getRowObjectsJS() as Record<string, unknown>[],
+                  { readOnly: true },
                );
                compareRows(assert, `rows ${step.label}`, step.expect, rows);
                break;
@@ -3520,9 +3524,13 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
 async function withStore<T>(
    dbPath: string,
    fn: (c: import("@duckdb/node-api").DuckDBConnection) => Promise<T>,
+   { readOnly = false }: { readOnly?: boolean } = {},
 ): Promise<T> {
    const { DuckDBInstance } = await import("@duckdb/node-api");
-   const instance = await DuckDBInstance.create(dbPath);
+   const instance = await DuckDBInstance.create(
+      dbPath,
+      readOnly ? { access_mode: "READ_ONLY" } : undefined,
+   );
    const connection = await instance.connect();
    try {
       return await fn(connection);
