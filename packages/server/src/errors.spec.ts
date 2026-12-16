@@ -1373,7 +1373,7 @@ describe("ADMISSION_REFUSED's Retry-After", () => {
       const seen = new Set<string>();
       for (let i = 0; i < 400; i++) {
          const { status, json, headers } = internalErrorToHttpError(
-            new ServiceUnavailableError("memory limit reached"),
+            new AdmissionRefusedError("memory limit reached"),
          );
          expect(status).toBe(503);
          expect(json.reason).toBe("ADMISSION_REFUSED");
