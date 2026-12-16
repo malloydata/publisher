@@ -325,7 +325,7 @@ flowchart TB
 8. **Derived state is separate and rebuildable.** The index, embeddings, LLM cache, dimension values, checkouts and compiled models live outside the catalog, in their own store and lock, owned by the effective tree or the source definition they derive from, never by a package name. Losing that store costs rebuild time, never correctness. A cache entry that cannot be validated does not exist.
 9. **Everything has a lifecycle**: retention rules, GC by reachability from the catalog, and one startup reconciler that compares the catalog with each store and repairs or collects what does not match.
 10. **The schema evolves explicitly**, through recorded, forward-only migrations, data migrations included.
-11. **Backends are pluggable behind narrow interfaces**, and the catalog ships with two: the embedded DuckDB file and a remote Postgres server, chosen by the `catalog.url` setting, with one set of records, one migration ledger and one test suite run against both. The open-source server and Credible's worker pool run one design. The publisher never reads a control plane's database, a peer's memory or a peer's filesystem. Local state is durable authority standalone and a reconstructible projection on a managed worker: a deployment distinction, not two implementations.
+11. **Backends are pluggable behind narrow interfaces**, and the catalog ships with two: the embedded DuckDB file and a remote Postgres server, chosen by the `store.backend` setting (`duckdb` or `postgres`, with `store.postgresUrl` naming the database), with one set of records, one migration ledger and one test suite run against both. The open-source server and Credible's worker pool run one design. The publisher never reads a control plane's database, a peer's memory or a peer's filesystem. Local state is durable authority standalone and a reconstructible projection on a managed worker: a deployment distinction, not two implementations.
 12. **Additive and flag-gated.** Every PR sits inert behind defaults that reproduce the previous release's behaviour unless this design says a default flips, and every migration is additive until a step says otherwise, so rollback is running the previous release.
 
 #### Stores and interfaces
@@ -370,13 +370,13 @@ interface DerivedStore {
 }
 ```
 
-| Interface | Embedded default (OSS) | Remote catalog (OSS, `catalog.url` set) | Credible worker pool | Later |
+| Interface | Embedded default (OSS) | Remote catalog (OSS, `store.backend=postgres`) | Credible worker pool | Later |
 |---|---|---|---|---|
 | `Catalog` | `publisher.db` (DuckDB) | Postgres: the same records and migrations; one process per catalog still, until open question 4 is settled | `publisher.db`, replica-local, rebuildable from the control plane | more than one process on the Postgres catalog |
 | `ContentStore` | `publisher_data/objects/` | same, local | local directory; a shared bucket is the natural follow-up so a version fetched by one replica is reused by the others | object storage |
 | `DerivedStore` | `publisher_derived.db` + `publisher_data/compiled/` | same, local | same | separate database or cache |
 
-`catalog.url` (`PUBLISHER_CATALOG_URL`; a secret, so no flag) is empty by default, which means the embedded file; a `postgres://` URL selects the Postgres backend. The content and derived stores stay on the server's disk in either mode: what the requirement moves is the state of record, not the blobs and caches that are rebuilt or refetched from it.
+`store.backend` (`PUBLISHER_STORE_BACKEND`) is `duckdb` by default, which means the embedded file; `postgres` selects the Postgres backend, at the `postgres://` URL in `store.postgresUrl` (`PUBLISHER_STORE_POSTGRES_URL`; a secret, so no flag). A URL set without `store.backend=postgres` is ignored, with a warning, so it never moves the records on its own. The content and derived stores stay on the server's disk in either mode: what the requirement moves is the state of record, not the blobs and caches that are rebuilt or refetched from it.
 
 The compiler and DuckDB read files, so a **checkout** is a derived artefact: `publisher_data/checkouts/<effectiveTree>/`, built from the content store by hardlink on the same filesystem (a copy otherwise), used by the compile worker, the `public/` static route and the per-package DuckDB sandbox. Never written to; removed by GC when no catalog row names its tree.
 
@@ -717,7 +717,7 @@ Three rules the table implies, each with a violation today: a catalog write and 
   - **S5**, optional and gated: warehouse schema drift as a `POST …/versions/{v}:reload` trigger from the connection-schema indexing pipeline, only if a customer reports a stale schema after D2.
 
   With S2 in place the replica-local catalog, content store and derived store persist across a restart, and warm start makes the worker return as the same replica. After S4, not in it: lazy placement and idle unload on the control-plane side (#5523), CP-HA (#6507), a publisher-side error state for a version that cannot load once warm start has no caller to hand the error to.
-- **OSS with a remote catalog.** The same single process, with `catalog.url` naming a Postgres server: the state of record survives the host, and an operator backs up a database rather than a file. Content and derived stores stay local.
+- **OSS with a remote catalog.** The same single process, with `store.backend=postgres` and `store.postgresUrl` naming a Postgres server: the state of record survives the host, and an operator backs up a database rather than a file. Content and derived stores stay local.
 - **Self-hosted HA** (not in scope to build): more than one process on the Postgres catalog, an object-store `ContentStore`. Leases, conditional writes and the outbox are designed so that this needs a hammer scenario and a backend, not a redesign.
 
 ## 4. The order of work
@@ -774,12 +774,12 @@ Acceptance: a package POST reads one row and loads one package (spec on the repo
 - Per-resource repositories with `revision` and conditional writes; `addEnvironmentToDatabase`, `addPackages`, `syncStorageDestinations` deleted; every POST/PATCH/DELETE writes its one row inside the service method that changes memory.
 - The migration runner, migrations 0001–0019 (the history before the ledger), the column reconcile and the drop list removed; then a migration each for destinations' storage-owned settings beside connections, secrets split out, and run control fields promoted, numbered as they merge.
 - `revision` on every mutable record, for v1's `ETag`/`If-Match`.
-- The `Catalog` interface with two implementations, embedded DuckDB and Postgres (`catalog.url`); one migration ledger and one record set for both; every storage test, the hammer scenarios and the crash matrix run against both backends in CI (Postgres as a service container). The embedded file stays the default and the zero-flag quick start is unchanged.
+- The `Catalog` interface with two implementations, embedded DuckDB and Postgres (`store.backend`, `store.postgresUrl`); one migration ledger and one record set for both; every storage test, the hammer scenarios and the crash matrix run against both backends in CI (Postgres as a service container). The embedded file stays the default and the zero-flag quick start is unchanged.
 - The version columns v1 needs over today's storage: `seq`, `origin`, `parent_version`, `pinned` (a migration). Server-made versions (`+edit.N`, `+republish.N`) are full directory copies published through today's version store until B2 makes them content-addressed.
 - v0 mappers: v0's routes are served from the new records, keeping their shapes, until the 1.0.0 release; each later track B step that replaces a record v0 reads (runs and manifests in B1, version trees in B2) extends them.
 - A lint spec that nothing under `controller/` or `routes/` imports from `storage/`. (`server-old.ts` and the `/projects` aliases are removed at step 8, not here.)
 
-Acceptance: a connection write never reads or writes another resource (repository call log); the store from the previous release migrates in place with no row lost and a store too new is refused; the previous release still opens this release's store (downgrade test); `environments`, `connections`, `packages` rows carry no wire-shaped JSON; every v0 route answers as before over the new records (the existing contract and hammer suites, unchanged); the whole storage suite is green on the embedded DuckDB and on Postgres, and a server started with `catalog.url` against an empty Postgres serves the example packages end to end.
+Acceptance: a connection write never reads or writes another resource (repository call log); the store from the previous release migrates in place with no row lost and a store too new is refused; the previous release still opens this release's store (downgrade test); `environments`, `connections`, `packages` rows carry no wire-shaped JSON; every v0 route answers as before over the new records (the existing contract and hammer suites, unchanged); the whole storage suite is green on the embedded DuckDB and on Postgres, and a server started with `store.backend=postgres` against an empty Postgres serves the example packages end to end.
 
 ### Step 4: ship `/api/v1`
 
@@ -1348,7 +1348,7 @@ From the original storage sketch: version naming by parent plus counter, ordered
 
 Taken in this design:
 
-- **The catalog runs on the embedded DuckDB or a remote Postgres, both shipped** (2026-11-08). One `Catalog` interface, one record set, one migration ledger; `catalog.url` chooses. The content and derived stores stay local in both modes; more than one process per catalog is still open question 4.
+- **The catalog runs on the embedded DuckDB or a remote Postgres, both shipped** (2026-11-08). One `Catalog` interface, one record set, one migration ledger; `store.backend` chooses. The content and derived stores stay local in both modes; more than one process per catalog is still open question 4.
 
 - **A slot is a version under `scope: version` and the package under `scope: package`.** It is what `active_key` already encodes; naming it lets runs, tables and locks share one key.
 - **Serving bindings are per source, not per slot.** The serving manifest today is the newest entries minus superseded tables, filtered per version to the sources its own definition built; a single pointer per slot cannot express that, one row per `(version, source_entity_id)` can, and it makes the external manifest one value of a binding's `bound_from` (`boundFrom` in v1) instead of a third source of truth.
