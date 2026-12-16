@@ -3055,13 +3055,46 @@ describe("GET …/versions/{v}/contract: the contract this server holds", () => 
             (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))
                ?.contractLocation,
          ).toBe(hosted);
+         // The GET's attempt at the version lock the bind holds, and its
+         // read of the stored contract.
+         const versions = env.getVersionService()!;
+         let attempted!: () => void;
+         const getAttemptedLock = new Promise<void>((r) => (attempted = r));
+         const realLock = versions.withVersionLock.bind(versions);
+         const lock = spyOn(versions, "withVersionLock").mockImplementation(
+            ((...args: Parameters<typeof realLock>) => {
+               attempted();
+               return realLock(...args);
+            }) as typeof realLock,
+         );
+         let readStored = false;
+         const realStored = env.storedVersionContract.bind(env);
+         const stored = spyOn(env, "storedVersionContract").mockImplementation(
+            ((...args: Parameters<typeof realStored>) => {
+               readStored = true;
+               return realStored(...args);
+            }) as typeof realStored,
+         );
          const get = controllerOf(env).getContract("testEnv", PKG, "1.0.0");
-         // Long enough for a read that does not wait to answer.
-         await Promise.race([
-            get.catch(() => {}),
-            new Promise((r) => setTimeout(r, 300)),
-         ]);
-         release();
+         try {
+            await Promise.race([
+               getAttemptedLock,
+               get.then(
+                  () => {
+                     throw new Error("the GET answered without the version lock");
+                  },
+                  () => {
+                     throw new Error("the GET failed without the version lock");
+                  },
+               ),
+            ]);
+            await new Promise((r) => setTimeout(r, 20));
+            expect(readStored).toBe(false);
+         } finally {
+            release();
+            lock.mockRestore();
+            stored.mockRestore();
+         }
          expect(await bind).toBe("refused");
          const answer = await get;
          expect(answer.origin).toBe("captured");
