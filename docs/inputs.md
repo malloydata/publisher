@@ -579,10 +579,10 @@ managed connection with a storage destination reads it where it moves to on that
 compiled read names that path, so the contract holds the input under it, and the check reads the
 table again as the model wrote it, so the connection resolves it as the compile did. A column
 dropped or retyped there, or the table dropped, refuses the sources that read it (`SOURCE_REFUSED`,
-with `load-type-field-*` or `load-table-missing`), and its siblings keep serving. Under enforce, a
-DuckLake table compiles against the contract's schema, which answers only at the catalog path the
-connection itself reads; a table a managed connection moves to its destination still compiles live,
-and is checked. Only an extract's target, which an extract-bound connection answers at one of its
+with `load-type-field-*` or `load-table-missing`), and its siblings keep serving. Under enforce, such a
+table compiles against the contract's schema, which answers only at the path the connection itself
+reads it at (derived from the connection, never from the contract). A table that is gone from the
+destination is refused as missing (`load-table-missing`), not left unchecked. Only an extract's target, which an extract-bound connection answers at one of its
 extract addresses, is left to the extract binder (`SOURCE_REFUSED`, with its own `extract-*`
 finding or `load-table-unbuilt`); its readers' schema is kept in the contract for isolation (F-58).
 Before 0.26.0 every table answered at another path was taken for an extract's target and never

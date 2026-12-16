@@ -139,7 +139,10 @@ import {
    moveTableReferences,
    type TableMove,
 } from "../managed_catalog_scope";
-import { destinationTablePath } from "../materialization/domain/destination_table_path";
+import {
+   type DestinationMove,
+   destinationTablePath,
+} from "../materialization/domain/destination_table_path";
 import {
    entryGeneration,
    generationPrefix,
@@ -1247,6 +1250,22 @@ export class ExtractBoundConnection implements Connection {
       );
    }
 
+   /**
+    * How this binding moves an ordinary table to its storage destination
+    * ({@link destinationTablePath}), when it has one: the path a table it
+    * is asked for is read at.
+    */
+   get moves(): DestinationMove | undefined {
+      const destination = this.args.destination;
+      return destination
+         ? {
+              connection: this.args.name,
+              destination: destination.name,
+              schemas: this.readable(),
+           }
+         : undefined;
+   }
+
    /** The destination this binding's extracts are built in, when one is configured. */
    get destination(): ExtractDestination | undefined {
       return this.args.destination;
@@ -1653,8 +1672,12 @@ export class ExtractBoundConnection implements Connection {
             { connection: this.args.name, tables: [[catalog, schema, table]] },
          ).catch(() => false);
          if (!readable) {
-            errors[key] =
-               `${this.args.name}.table('${path}') is not a base table made only of files ${this.args.name} may read`;
+            // A table that is not there says so as DuckDB does, so the
+            // binding check reads it as missing (load-table-missing), never
+            // as a read that could not finish.
+            errors[key] = (await this.tableExists(destination, moved))
+               ? `${this.args.name}.table('${path}') is not a base table made only of files ${this.args.name} may read`
+               : `Catalog Error: Table with name ${table} does not exist!`;
             continue;
          }
          const fetched = await readTablesOn(
@@ -1675,6 +1698,29 @@ export class ExtractBoundConnection implements Connection {
          }
       }
       return { schemas, errors };
+   }
+
+   /**
+    * Whether the destination's catalog holds table `moved`
+    * (`<catalog>.<schema>.<table>`), a view included. True when the catalog
+    * cannot be read: only a table known to be gone is said to be.
+    */
+   private async tableExists(
+      destination: Connection,
+      moved: string,
+   ): Promise<boolean> {
+      const [catalog, schema, table] = moved.split(".");
+      try {
+         const [row] = (
+            await this.internalSQL(
+               destination,
+               `SELECT count(*) AS n FROM information_schema.tables WHERE lower(table_catalog) = ${literal(catalog.toLowerCase())} AND lower(table_schema) = ${literal(schema.toLowerCase())} AND lower(table_name) = ${literal(table.toLowerCase())}`,
+            )
+         ).rows as { n?: unknown }[];
+         return Number(row?.n) > 0;
+      } catch {
+         return true;
+      }
    }
 
    /**
@@ -2979,6 +3025,19 @@ function readsRecorded(
          return (value as (...a: unknown[]) => unknown).bind(target);
       },
    });
+}
+
+/**
+ * How `connection` moves an ordinary table to its storage destination, when
+ * it is a package's extract-bound connection with one
+ * ({@link ExtractBoundConnection.moves}).
+ */
+export function destinationMoveOf(
+   connection: unknown,
+): DestinationMove | undefined {
+   return connection instanceof ExtractBoundConnection
+      ? connection.moves
+      : undefined;
 }
 
 /**

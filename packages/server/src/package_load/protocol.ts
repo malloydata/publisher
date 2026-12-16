@@ -135,7 +135,7 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  *
  * 20: `LoadPackageResult.indexFreshness`.
  *
- * 21: `ConnectionMetadata.extractAddresses`.
+ * 21: `ConnectionMetadata.extractAddresses` and `ConnectionMetadata.movesTo`.
  */
 export const PACKAGE_LOAD_PROTOCOL_VERSION = 21;
 
@@ -224,6 +224,14 @@ export interface ConnectionMetadata {
     * moves) is an input like any other.
     */
    extractAddresses?: string[];
+   /**
+    * How the connection moves an ordinary table to its storage destination
+    * (`destinationTablePath`): present only on a connection bound to its
+    * package's extracts that has a destination. The worker derives from it
+    * the path a table is read at, so the version's contract answers that
+    * read under enforce.
+    */
+   movesTo?: { destination: string; schemas: string[] };
    digest: string;
    /**
     * Identifies the main thread's connection instance, so the worker's schema

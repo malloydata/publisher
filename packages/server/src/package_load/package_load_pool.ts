@@ -113,6 +113,7 @@ import {
    checkLoadPackageResult,
 } from "./protocol_decode";
 import {
+   destinationMoveOf,
    extractAddressesOf,
    extractBinderOf,
 } from "../service/extracts/extract_binding";
@@ -122,6 +123,7 @@ import {
    withGeneratedNamesMapped,
 } from "../service/extracts/extract_scan";
 import {
+   catalogConnection,
    connectionTypeOf,
    managedSchemasOf,
    remoteConnectionTypeOf,
@@ -1693,6 +1695,7 @@ export class PackageLoadPool {
          const schemas = managedSchemasOf(conn);
          const remoteType = remoteConnectionTypeOf(conn);
          const extractAddresses = extractAddressesOf(conn);
+         const moves = destinationMoveOf(conn);
          reply({
             type: "connection-metadata-response",
             requestId: msg.requestId,
@@ -1705,6 +1708,14 @@ export class PackageLoadPool {
                ...(schemas ? { managedSchemas: [...schemas] } : {}),
                ...(extractAddresses
                   ? { extractAddresses: [...extractAddresses] }
+                  : {}),
+               ...(moves
+                  ? {
+                       movesTo: {
+                          destination: moves.destination,
+                          schemas: [...moves.schemas],
+                       },
+                    }
                   : {}),
                digest:
                   typeof conn.getDigest === "function"
@@ -1831,10 +1842,14 @@ export class PackageLoadPool {
             string,
             { transient: boolean; detail?: string }
          >();
+         // Publisher's own catalog reads, on the connection the tables are
+         // built and read on (see catalogConnection).
          const connection = async (name: string) =>
-            (await ctx.connections.lookupConnection(
-               name,
-            )) as unknown as Connection;
+            catalogConnection(
+               ctx.connections.lookupConnection(
+                  name,
+               ) as unknown as Promise<Connection>,
+            );
          // A plan's ask for a table a capture read unrecorded: the reading
          // becomes the table's last one now, read for nothing.
          if (!msg.fresh && !msg.current && ctx.unrecordedReadings?.size) {

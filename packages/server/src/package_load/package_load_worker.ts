@@ -173,6 +173,10 @@ import type {
    WorkerUnhandledRejectionMessage,
    WorkflowsRead,
 } from "./protocol";
+import {
+   type DestinationMove,
+   destinationTablePath,
+} from "../service/materialization/domain/destination_table_path";
 import { answeredElsewhere } from "./answered_elsewhere";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
 import {
@@ -520,6 +524,8 @@ class ProxyConnection {
    private readonly extractAddresses: ReadonlySet<string>;
    /** See {@link ConnectionMetadata.connectionType}. */
    private readonly connectionType: string | undefined;
+   /** See {@link ConnectionMetadata.movesTo}. */
+   private readonly movesTo: DestinationMove | undefined;
 
    constructor(
       metadata: ConnectionMetadata,
@@ -535,6 +541,13 @@ class ProxyConnection {
       this.diagnostic = diagnostic;
       this.extractAddresses = new Set(metadata.extractAddresses ?? []);
       this.connectionType = metadata.connectionType;
+      this.movesTo = metadata.movesTo
+         ? {
+              connection: metadata.name,
+              destination: metadata.movesTo.destination,
+              schemas: new Set(metadata.movesTo.schemas),
+           }
+         : undefined;
       this.name = metadata.name;
       this.dialectName = metadata.dialectName;
       this.digest = metadata.digest;
@@ -632,9 +645,12 @@ class ProxyConnection {
 
    /**
     * The handle under which the version's contract holds the compile's read
-    * of `path`: `path` itself, or, on a DuckLake connection, the path it
-    * reads `path` at under its own catalog (`<connection>.<path>`), when the
-    * contract holds that table as read for `path` and it is not an
+    * of `path`: `path` itself, or the path the connection reads `path` at,
+    * derived from the connection, never from the contract: on a connection
+    * bound to its package's extracts with a storage destination, where it
+    * moves the table to (`destinationTablePath`); on any other DuckLake
+    * connection, under its own catalog (`<connection>.<path>`). Only when
+    * the contract holds that table as read for `path` and it is not an
     * extract's target. Undefined when the contract does not hold it.
     */
    private heldHandle(
@@ -642,11 +658,19 @@ class ProxyConnection {
       path: string,
    ): string | undefined {
       if (schemas.holdsTable(this.name, path)) return path;
-      if (this.connectionType !== "ducklake") return undefined;
-      const inCatalog = `${this.name}.${path}`;
-      if (this.extractAddresses.has(inCatalog.toLowerCase())) return undefined;
-      return schemas.holdsTableReadAs(this.name, inCatalog, path)
-         ? inCatalog
+      const readAt = this.movesTo
+         ? destinationTablePath(path, this.movesTo)
+         : this.connectionType === "ducklake"
+           ? `${this.name}.${path}`
+           : undefined;
+      if (
+         readAt === undefined ||
+         this.extractAddresses.has(readAt.toLowerCase())
+      ) {
+         return undefined;
+      }
+      return schemas.holdsTableReadAs(this.name, readAt, path)
+         ? readAt
          : undefined;
    }
 
