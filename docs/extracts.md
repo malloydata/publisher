@@ -1465,8 +1465,9 @@ its superseded generations are only logged, for the host to drop. Deleting a run
 waits for a reclaim of its serving line in progress, so a rollback deeper than one generation meets
 the generations that reclaim decided to keep. The reclaim does not see a manifest that another
 version registers (a placement, or a manifest bind) after the reclaim's last check of the registry
-and the loaded copies: if that manifest names a generation the reclaim then drops, that version's
-load fails, and no query is answered from the dropped table. A host that registers a manifest
+and the loaded copies: if that manifest names a generation the reclaim then drops, that version
+still loads, its extract reports `awaiting_build`, and its queries answer 409 `SOURCE_REFUSED`
+(`load-table-unbuilt`) until a run builds a generation; no query is answered from the dropped table. A host that registers a manifest
 naming an older generation of a standalone package does so when no run of that package is
 committing. Every other generation,
 including one a host instructed and never bound, is the host's to drop, under the rule above. In
