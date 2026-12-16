@@ -23,6 +23,7 @@ and neither resets nor adds to it: it is not a drop.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Iterable
 
 from boxes import compare_rules, decide_rules
@@ -242,3 +243,166 @@ def all_right(readings: dict[str, str | None]) -> bool:
     reading is one that is no failure (compare_rules.right_every_try). False
     with none."""
     return bool(readings) and all(compare_rules.right_every_try(r) for r in readings.values())
+
+
+# ---- The stack of kept edits a run's checks stand on ----
+# A run's state (record.py keeps it in state.json and a resume rebuilds it from the stored rows) holds its
+# candidates, its checks and the check of every question it started from (`origin`). These rules read that
+# state: which check is the base the next candidate is compared with, which check "answers right" is counted
+# on, which kept edits a candidate's base already holds, and which kept edits still wait for a check of
+# every question. One answer for every caller: R show, R candidate, R decide, the search loop and a resume.
+RUN_STACK_VERSION = 1
+
+
+def _cands(st: dict[str, Any]) -> dict[str, dict]:
+    return st.setdefault("candidates", {})
+
+
+def cand_n(cid: str) -> int | None:
+    m = re.search(r"_c(\d+)$", cid or "")
+    return int(m[1]) if m else None
+
+
+def kept_quality(st: dict[str, Any]) -> list[tuple[int, dict]]:
+    """This run's quality candidates the keep rule kept, oldest first."""
+    return sorted(((int(k), c) for k, c in _cands(st).items()
+                   if c.get("kind") == "quality" and c.get("last") == "kept"), key=lambda x: x[0])
+
+
+# How a kept candidate may have been screened before every question was
+# answered on it: a focus check, or the search check. Its edit then
+# waits for the confirm check.
+SCREENS = ("focus", "search")
+
+
+def base_check(st: dict[str, Any]) -> tuple[int, list[str]]:
+    """The newest valid check of the current base model, and its runs: what
+    the next quality candidate is compared with, and the runs to diagnose
+    (improve-quality.md, 2.1). A kept candidate screened on focus or at
+    search answered only some questions, so the base is then the check of
+    every question it stands on (concepts.md, "Selection")."""
+    kept = kept_quality(st)
+    if kept and kept[-1][1].get("selection") in SCREENS and st.get("origin"):
+        o = st["origin"]
+        return int(o["check"]), list(o["a"]) + list(o["b"])
+    n = int(st["baseline_check"])
+    ck = st["checks"][str(n)]
+    return n, list(st.get("base_labels") or ck["a"] + ck["b"])
+
+
+def current_check(st: dict[str, Any]) -> tuple[int, list[str]]:
+    """The newest check of the current model, and its runs: the confirm check
+    once it kept the edits it measured, else the base's (base_check). What
+    "right" is counted on: every try of it (compare_rules.series_reading)."""
+    cf = st.get("confirm") or {}
+    if cf.get("decided") == "kept" and cf.get("a") and cf.get("b"):
+        return int(cf["check"]), list(cf["a"]) + list(cf["b"])
+    return base_check(st)
+
+
+def confirm_due(st: dict[str, Any]) -> list[str]:
+    """The kept candidates a confirm check must still measure: every kept
+    edit no confirm check decided yet, once any candidate of this run was
+    screened (on `focus`, which left most dev questions unanswered, or by
+    the search check, which answered none). Empty when none was screened:
+    no confirm check. Empty too when the newest kept edit was kept on a check
+    of every question: that check measured every kept edit beneath it against
+    the baseline check of every question (base_is_origin), so it is their
+    confirm check."""
+    if not (st.get("focus_used") or st.get("search_screened")):
+        return []
+    cf = st.get("confirm") or {}
+    done = set(st.get("confirmed") or []) | (set(cf.get("cids") or []) if cf.get("decided") else set())
+    due = [c for _, c in kept_quality(st) if c["id"] not in done]
+    return [c["id"] for c in due] if due and due[-1].get("selection") in SCREENS else []
+
+
+def covered_edits(st: dict[str, Any], n: int | None) -> list[str]:
+    """The edits kept at search that open candidate `n` stands on and no
+    answer check covered yet: its check of every question covers them too,
+    so they need no check of their own. Empty for an edit reopened to be
+    confirmed again, which gets its own."""
+    if n is None or str(n) not in _cands(st) or not base_is_origin(st, n):
+        return []
+    due = set(confirm_due(st))
+    return [c["id"] for k, c in kept_quality(st) if k < n and c["id"] in due and c.get("selection") == "search"
+            and not c.get("reconfirm")]
+
+
+def base_is_origin(st: dict[str, Any], n: int) -> bool:
+    """Whether candidate `n`'s keep rule compares with the baseline check of
+    every question: true for the first candidate, and for one built on a
+    kept candidate screened on `focus`. False for one built on a candidate
+    kept on `all`, whose runs are its base, as before selections existed."""
+    c, origin = _cands(st)[str(n)], st.get("origin")
+    if not origin:
+        return False
+    if c.get("base_labels"):
+        return sorted(c["base_labels"]) == sorted(origin["a"] + origin["b"])
+    kept = [k for k, x in _cands(st).items() if int(k) < n and x.get("kind") == "quality"
+            and x.get("last") in decide_rules.KEPT_STATES]
+    return not kept or _cands(st)[max(kept, key=int)].get("selection") in SCREENS
+
+
+def origin_candidate(st: dict[str, Any]) -> dict | None:
+    """The kept candidate whose model the baseline check of every question
+    (st["origin"]) measured: after a confirm check kept the search edits, the
+    origin is that check's runs, which measured the newest of them with every
+    edit beneath it. None when the origin measured the model before any edit
+    of this workflow run."""
+    cid = (st.get("origin") or {}).get("candidate")
+    return next((c for c in _cands(st).values() if c["id"] == cid and c.get("last") in decide_rules.KEPT_STATES), None)
+
+
+def base_candidate_of(st: dict[str, Any], c: dict) -> dict | None:
+    """The kept candidate whose model candidate c's base runs measured: its
+    base holds that edit and every kept edit beneath it. None when the base
+    is the model before any edit of this workflow run. One answer for every
+    place that serves or names c's base."""
+    n = cand_n(c.get("id") or "")
+    if n is not None and str(n) in _cands(st) and base_is_origin(st, n):
+        return origin_candidate(st)
+    return next((x for x in _cands(st).values() if x["id"] == c.get("base_candidate")
+                 and x.get("last") in decide_rules.KEPT_STATES), None)
+
+
+def edit_stands_on(st: dict[str, Any], base, cand: dict | None) -> list[dict]:
+    """The model versions an edit stands on, nearest first: each quality edit this run kept whose model
+    version was measured (newest first), then the base. Each is {"model": its content hash, "subject":
+    its Subject's id}. The edit's routes start from the nearest that holds routes for a question."""
+    kept = [c for _, c in sorted(kept_quality(st), key=lambda x: -x[0])
+            if c is not cand and c.get("model") and c.get("subject")]
+    return [*({"model": c["model"], "subject": c["subject"]} for c in kept),
+            {"model": base.content_hash, "subject": base.id}]
+
+
+# ---- A step's status when it ends ----
+# What R stores on a step's `ended` row. A command ends done when it exited 0, else stopped with its exit
+# code. A workflow step ends as the conductor says, except: a held-out golden read, or an audit that could
+# not be made, stops it whatever was asked; and an end whose reason is a normal one is never a stop.
+STEP_STATUS_VERSION = 1
+# The reasons that end a run normally, never a stop: a latency run whose
+# fastest option is the model as it is ends with nothing_to_do (step 3.2).
+# R end stores such an end done, whatever --status says, so no page counts
+# it as a run that stopped early. (convert_record.py turns an older stored
+# stop with one of these reasons into done.)
+NORMAL_END_REASONS = ("nothing_to_do",)
+
+
+def command_status(exit_code: int) -> tuple[str, str]:
+    """(status, reason) of a command's step from its exit code."""
+    return ("done", "") if exit_code == 0 else ("stopped", f"exit {exit_code}")
+
+
+def step_end(asked_status: str, asked_reason: str, held: bool, golden_read: bool, unaudited: bool,
+             audit_skipped: bool) -> tuple[str, str]:
+    """(status, reason) a workflow step ends with. `asked_status` and `asked_reason` are the conductor's;
+    `held` says a golden waits for a person; `golden_read` that the audit found a held-out golden read;
+    `unaudited` that the audit could not be made; `audit_skipped` that it was skipped on purpose."""
+    reason = asked_reason or ("needs_person" if held else "")
+    status = "stopped" if golden_read or unaudited else asked_status
+    reason = ("golden_read" if golden_read else "golden_audit_failed" if unaudited
+              else reason or ("golden_audit_skipped" if audit_skipped else ""))
+    if status == "stopped" and reason in NORMAL_END_REASONS:
+        status = "done"
+    return status, reason

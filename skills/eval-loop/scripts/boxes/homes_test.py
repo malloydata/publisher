@@ -64,7 +64,8 @@ HOMES = {
                     "SEARCH_OUTCOMES", "NO_ROUTE", "SEARCH_UNDECIDED", "SEARCH_STATUSES", "SEARCH_GOT_FIELDS",
                     "SEARCH_OUTCOME_WORDS", "SEARCH_RANKED_WORDS", "SEARCH_SENTENCE", "usable_routes",
                     "source_cards", "search_outcome", "question_search_outcome", "search_outcome_score", "search_counts",
-                    "search_sentence", "field_delivery", "need_delivery", "RANKED_CALL"],
+                    "search_sentence", "field_delivery", "need_delivery", "RANKED_CALL",
+                    "SPLIT_COUNTS_VERSION"],
     "diagnose_rules": ["OWNERS", "OWNER_WORDS", "OWNERS_BY_KIND", "REVIEW_OWNERS", "REPORTED_ONLY", "ANSWER_OWNER",
                        "answer_owner", "NEVER_ASKED_OWNER", "never_asked_owner", "COMPONENTS", "STORED_CODES", "owner_for",
                        "finding_key", "FLIP_CLASSES", "FLIP_OWNER", "FLIP_DIMENSIONS", "flip_owner", "flip_class",
@@ -92,7 +93,8 @@ HOMES = {
                       "OVERFIT_KINDS", "KEPT_AT", "overfit_reason", "siblings_of", "overfit_note", "edit_touched", "rests_on_edit", "AWAITING_SIGNOFF",
                       "changed_since_first_pin", "goldens_refusal", "forecast_refusal", "SETTING_RULES",
                       "NONE_IS_A_VALUE", "setting_differences", "UNFINISHED", "unfinished_refusal",
-                      "UNPICKED_TRY", "unpicked_aside", "unpicked_refusal"],
+                      "UNPICKED_TRY", "unpicked_aside", "unpicked_refusal",
+                    "RUN_SUMMARY_VERSION", "stored_summary"],
     "decide_rules": ["LATENCY_BAND", "MIN_DELTA_MS", "MIN_TRIES", "MIN_TRIES_ONE_TARGET", "CHURN_LOST_PER_NET",
                      "FLIP_FAILS", "RERUNS", "MAX_RERUN_ROUNDS", "EXPLANATION_MIN_CHARS", "QUALITY_NUMBERS",
                      "rerun_plan", "REASONS", "REASON_WORDS", "TRIGGER_WORDS", "OUTCOME_WORDS", "KEPT_REPLAYED_WORDS",
@@ -107,7 +109,8 @@ HOMES = {
     "loop_rules": ["MAX_CANDIDATES", "ROUTINE_MAX_EDITS", "ROUTINE_MAX_DROPPED_IN_A_ROW", "dropped_in_a_row",
                    "open_owned", "search_gain_reached", "PHASES", "PHASE_WORDS", "APP_PHASES",
                    "search_phase", "all_right", "NOT_FOUND_FIRST_STATES", "not_found_first",
-                   "not_found_first_state", "no_gain_in_a_row"],
+                   "not_found_first_state", "no_gain_in_a_row",
+                    "RUN_STACK_VERSION", "cand_n", "kept_quality", "SCREENS", "base_check", "current_check", "confirm_due", "covered_edits", "base_is_origin", "origin_candidate", "base_candidate_of", "edit_stands_on", "STEP_STATUS_VERSION", "NORMAL_END_REASONS", "command_status", "step_end"],
 }
 
 # A function that keeps a home's name and calls the home, in a shape its own

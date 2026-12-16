@@ -1241,3 +1241,23 @@ def canon_coarse(v: Any) -> Any:
     if isinstance(v, list):
         return [canon_coarse(x) for x in v]
     return v
+
+
+# ---- An answer run's passed and scored, by split ----
+SPLIT_COUNTS_VERSION = 1
+
+
+def split_counts(rows: list[dict]) -> dict[str, dict[str, int]]:
+    """passed and scored per split, and `all` for the whole set. Scored is
+    the pass rate's denominator (score_rules.pass_rate): passed plus failed,
+    over the answers that count, so "judges not sure" and an
+    answer whose golden the judge says is wrong are in neither. `passed` on a
+    row is already None for those. A case with no split is counted under
+    `none`."""
+    out: dict[str, dict[str, int]] = {}
+    for r in rows:
+        for k in ("all", r.get("split") or "none"):
+            c = out.setdefault(k, {"passed": 0, "scored": 0})
+            c["scored"] += r.get("passed") is not None
+            c["passed"] += r.get("passed") is True
+    return out

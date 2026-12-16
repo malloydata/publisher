@@ -554,3 +554,19 @@ def unstable_series(outcomes: Iterable[str | None]) -> bool:
 def right_every_try(reading: str | None) -> bool:
     """Is this reading right on every try (a reading that is no failure)?"""
     return reading is not None and not SERIES_READINGS[reading]["failure"]
+
+
+# ---- An answer run's numbers, as a check reads them ----
+RUN_SUMMARY_VERSION = 1
+
+
+def stored_summary(rows: list[dict]) -> dict:
+    """quality_summary's numbers from a run's stored answers (stored_answers)."""
+    return {"rows": rows, "verdicts": {r["qid"]: r["verdict"] for r in rows},
+            # Each answer as Compare's series reads it (series_try): its try outcome as Score
+            # stored it (score_rules.TRY_OUTCOMES), or "unsure" for a try the judges left for a person.
+            "outcomes": {r["qid"]: series_try(r.get("try_outcome"), r.get("outcome")) for r in rows},
+            "no_golden": sorted(r["qid"] for r in rows if r["no_golden"]),
+            "scored": sum(r["verdict"] is not None for r in rows),
+            "passed": sum(r["passed"] is True for r in rows),
+            "splits": score_rules.split_counts(rows), "doubted": sorted(r["qid"] for r in rows if r["doubted"])}

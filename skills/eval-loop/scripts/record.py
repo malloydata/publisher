@@ -224,7 +224,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 from boxes import compare_rules, diagnose_rules, golden_rules, propose_rules, score_rules  # noqa: E402
 from boxes import decide_rules  # noqa: E402  (the keep rules, their numbers and words)
-from boxes import measure_rules  # noqa: E402
+from boxes import loop_rules, measure_rules  # noqa: E402
 EVAL_PY = HERE / "eval.py"
 
 PREFIX = "opt_"
@@ -298,12 +298,8 @@ STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
                      "golden_read": "the golden audit found a call that names a place a held-out golden is kept",
                      "golden_audit_skipped": "no transcript to audit, so nobody checked the held-out goldens"}
 STEP_REASON = re.compile(r"exit \d+|[a-z][a-z0-9_]{1,39}")
-# The reasons that end a run normally, never a stop: a latency run whose
-# fastest option is the model as it is ends with nothing_to_do (step 3.2).
-# R end stores such an end done, whatever --status says, so no page counts
-# it as a run that stopped early. (convert_record.py turns an older stored
-# stop with one of these reasons into done.)
-NORMAL_END_REASONS = ("nothing_to_do",)
+# The reasons that end a run normally, never a stop, are the run's (loop_rules.step_end).
+NORMAL_END_REASONS = loop_rules.NORMAL_END_REASONS
 # The reasons `R reject` takes (decide_rules.REASONS, each a drop).
 REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "serving_rule", "constraint", "trade", "other")
 FLIP_LABEL = {"model_ambiguous": "the model allows two readings", "question_or_rubric": "the question or rubric is open",
@@ -2024,8 +2020,8 @@ def command_step(a, st: State, words: list[str], run_id: str = "",
     if rc == 3:
         print(f"# exit 3: continue next turn; step {seq} stays open.", file=sys.stderr)
     else:
-        write_step(a, st, seq, "ended", task, command=True, status="done" if rc == 0 else "stopped",
-                   reason="" if rc == 0 else f"exit {rc}", run_id=run_id, label=label)
+        status, reason = loop_rules.command_status(rc)
+        write_step(a, st, seq, "ended", task, command=True, status=status, reason=reason, run_id=run_id, label=label)
     return rc, out, seq
 
 
@@ -3461,9 +3457,7 @@ def read_rows(rows_dir: pathlib.Path, table: str, **where: str) -> list[dict]:
     return list(out.values())
 
 
-def cand_n(cid: str) -> int | None:
-    m = re.search(r"_c(\d+)$", cid or "")
-    return int(m[1]) if m else None
+cand_n = loop_rules.cand_n
 
 
 def truthy(v) -> bool:
@@ -4229,7 +4223,6 @@ def cmd_end(a) -> int:
                       f"--reason {' | '.join(STEP_REASON_LABEL)}, or a code of your own such as "
                       f"warehouse_down; put the sentence in your reply")
     held = sorted(st.get("held") or [])
-    reason = a.reason or ("needs_person" if held else "")
     # Audited before the step is written, so a golden read is recorded on the
     # step itself: a run with no candidate has no candidate event to carry it,
     # and the audit file alone let `R end` exit 0 on a void run.
@@ -4241,11 +4234,8 @@ def cmd_end(a) -> int:
         strong, unaudited = ([st["void"]] if st.get("void") else []), exc
         unaudited = None if strong else exc
     settle_open_change(a, st)
-    status = "stopped" if strong or unaudited else a.status
-    reason = ("golden_read" if strong else "golden_audit_failed" if unaudited
-              else reason or ("golden_audit_skipped" if st.get("golden_audit_skipped") else ""))
-    if status == "stopped" and reason in NORMAL_END_REASONS:
-        status = "done"
+    status, reason = loop_rules.step_end(a.status, a.reason or "", bool(held), bool(strong), bool(unaudited),
+                                         bool(st.get("golden_audit_skipped")))
     # What the audit found goes on the step, so the app says that and not only "golden_read".
     write_step(a, st, step["seq"], "ended", step["task"], status=status, reason=reason,
                why=(st.get("void") or {}).get("found", "") if strong else "")
@@ -4937,33 +4927,9 @@ def role_for(st: State, kind: str, confirm: str | None) -> tuple[str, int | None
     return "", None, ""
 
 
-def kept_quality(st: State) -> list[tuple[int, dict]]:
-    """This run's quality candidates the keep rule kept, oldest first."""
-    return sorted(((int(k), c) for k, c in st.cands().items()
-                   if c.get("kind") == "quality" and c.get("last") == "kept"), key=lambda x: x[0])
-
-
-# How a kept candidate may have been screened before every question was
-# answered on it: a focus check, or the search check. Its edit then
-# waits for the confirm check.
-SCREENS = ("focus", "search")
-
-
-def base_check(st: State) -> tuple[int, list[str]]:
-    """The newest valid check of the current base model, and its runs: what
-    the next quality candidate is compared with, and the runs to diagnose
-    (improve-quality.md, 2.1). A kept candidate screened on focus or at
-    search answered only some questions, so the base is then the check of
-    every question it stands on (concepts.md, "Selection")."""
-    kept = kept_quality(st)
-    if kept and kept[-1][1].get("selection") in SCREENS and st.get("origin"):
-        o = st["origin"]
-        return int(o["check"]), list(o["a"]) + list(o["b"])
-    n = int(st["baseline_check"])
-    ck = st["checks"][str(n)]
-    return n, list(st.get("base_labels") or ck["a"] + ck["b"])
-
-
+kept_quality = loop_rules.kept_quality
+SCREENS = loop_rules.SCREENS
+base_check = loop_rules.base_check
 # The verdicts one diagnose call covers: a wrong answer. With --both-arms a
 # question wrong in either run of the check is covered, so an unstable one is too.
 DIAGNOSE_VERDICTS = ("no_match",)
@@ -5033,72 +4999,11 @@ def diagnose_words(a, st: State, n: int) -> str:
             f"about ${plan['usd']:.2f}")
 
 
-def confirm_due(st: State) -> list[str]:
-    """The kept candidates a confirm check must still measure: every kept
-    edit no confirm check decided yet, once any candidate of this run was
-    screened (on `focus`, which left most dev questions unanswered, or by
-    the search check, which answered none). Empty when none was screened:
-    no confirm check. Empty too when the newest kept edit was kept on a check
-    of every question: that check measured every kept edit beneath it against
-    the baseline check of every question (base_is_origin), so it is their
-    confirm check."""
-    if not (st.get("focus_used") or st.get("search_screened")):
-        return []
-    cf = st.get("confirm") or {}
-    done = set(st.get("confirmed") or []) | (set(cf.get("cids") or []) if cf.get("decided") else set())
-    due = [c for _, c in kept_quality(st) if c["id"] not in done]
-    return [c["id"] for c in due] if due and due[-1].get("selection") in SCREENS else []
-
-
-def covered_edits(st: State, n: int | None) -> list[str]:
-    """The edits kept at search that open candidate `n` stands on and no
-    answer check covered yet: its check of every question covers them too,
-    so they need no check of their own. Empty for an edit reopened to be
-    confirmed again, which gets its own."""
-    if n is None or str(n) not in st.cands() or not base_is_origin(st, n):
-        return []
-    due = set(confirm_due(st))
-    return [c["id"] for k, c in kept_quality(st) if k < n and c["id"] in due and c.get("selection") == "search"
-            and not c.get("reconfirm")]
-
-
-def base_is_origin(st: State, n: int) -> bool:
-    """Whether candidate `n`'s keep rule compares with the baseline check of
-    every question: true for the first candidate, and for one built on a
-    kept candidate screened on `focus`. False for one built on a candidate
-    kept on `all`, whose runs are its base, as before selections existed."""
-    c, origin = st.cands()[str(n)], st.get("origin")
-    if not origin:
-        return False
-    if c.get("base_labels"):
-        return sorted(c["base_labels"]) == sorted(origin["a"] + origin["b"])
-    kept = [k for k, x in st.cands().items() if int(k) < n and x.get("kind") == "quality"
-            and x.get("last") in KEPT_STATES]
-    return not kept or st.cands()[max(kept, key=int)].get("selection") in SCREENS
-
-
-def origin_candidate(st: State) -> dict | None:
-    """The kept candidate whose model the baseline check of every question
-    (st["origin"]) measured: after a confirm check kept the search edits, the
-    origin is that check's runs, which measured the newest of them with every
-    edit beneath it. None when the origin measured the model before any edit
-    of this workflow run."""
-    cid = (st.get("origin") or {}).get("candidate")
-    return next((c for c in st.cands().values() if c["id"] == cid and c.get("last") in KEPT_STATES), None)
-
-
-def base_candidate_of(st: State, c: dict) -> dict | None:
-    """The kept candidate whose model candidate c's base runs measured: its
-    base holds that edit and every kept edit beneath it. None when the base
-    is the model before any edit of this workflow run. One answer for every
-    place that serves or names c's base."""
-    n = cand_n(c.get("id") or "")
-    if n is not None and str(n) in st.cands() and base_is_origin(st, n):
-        return origin_candidate(st)
-    return next((x for x in st.cands().values() if x["id"] == c.get("base_candidate")
-                 and x.get("last") in KEPT_STATES), None)
-
-
+confirm_due = loop_rules.confirm_due
+covered_edits = loop_rules.covered_edits
+base_is_origin = loop_rules.base_is_origin
+origin_candidate = loop_rules.origin_candidate
+base_candidate_of = loop_rules.base_candidate_of
 def side_verdicts(a, labels: list[str], rows_dir: str | None) -> dict[str, str | None]:
     """qid -> verdict over one side of a check (its slices together), from the
     run folders or, when they are gone, the stored answer rows."""
@@ -5212,20 +5117,7 @@ def wilson(passed: int, n: int) -> tuple[float, float] | None:
     return low, high
 
 
-def split_counts(rows: list[dict]) -> dict[str, dict[str, int]]:
-    """passed and scored per split, and `all` for the whole set. Scored is
-    the pass rate's denominator (score_rules.pass_rate): passed plus failed,
-    over the answers that count, so "judges not sure" and an
-    answer whose golden the judge says is wrong are in neither. `passed` on a
-    row is already None for those. A case with no split is counted under
-    `none`."""
-    out: dict[str, dict[str, int]] = {}
-    for r in rows:
-        for k in ("all", r.get("split") or "none"):
-            c = out.setdefault(k, {"passed": 0, "scored": 0})
-            c["scored"] += r.get("passed") is not None
-            c["passed"] += r.get("passed") is True
-    return out
+split_counts = score_rules.split_counts
 
 
 def quality_summary(run: pathlib.Path, set_dir: pathlib.Path) -> dict:
@@ -5388,16 +5280,7 @@ def with_summary(a, r: dict, rows_dir: str | None = None) -> dict:
     return r
 
 
-def stored_summary(rows: list[dict]) -> dict:
-    """quality_summary's numbers from a run's stored answers (stored_answers)."""
-    return {"rows": rows, "verdicts": {r["qid"]: r["verdict"] for r in rows},
-            # Each answer as Compare's series reads it (compare_rules.series_try): its try outcome as Score
-            # stored it (score_rules.TRY_OUTCOMES), or "unsure" for a try the judges left for a person.
-            "outcomes": {r["qid"]: compare_rules.series_try(r.get("try_outcome"), r.get("outcome")) for r in rows},
-            "no_golden": sorted(r["qid"] for r in rows if r["no_golden"]),
-            "scored": sum(r["verdict"] is not None for r in rows),
-            "passed": sum(r["passed"] is True for r in rows),
-            "splits": split_counts(rows), "doubted": sorted(r["qid"] for r in rows if r["doubted"])}
+stored_summary = compare_rules.stored_summary
 
 
 def total(*costs) -> float | None:
@@ -8166,16 +8049,7 @@ def keep_routes(a, store, s):
     return r
 
 
-def edit_stands_on(st: State, base, cand: dict | None) -> list[dict]:
-    """The model versions an edit stands on, nearest first: each quality edit this run kept whose model
-    version was measured (newest first), then the base. Each is {"model": its content hash, "subject":
-    its Subject's id}. The edit's routes start from the nearest that holds routes for a question."""
-    kept = [c for _, c in sorted(kept_quality(st), key=lambda x: -x[0])
-            if c is not cand and c.get("model") and c.get("subject")]
-    return [*({"model": c["model"], "subject": c["subject"]} for c in kept),
-            {"model": base.content_hash, "subject": base.id}]
-
-
+edit_stands_on = loop_rules.edit_stands_on
 def routes_on_edit(a, st: State, store, base, content_hash: str, publisher: str, fields: list | None,
                    cand: dict | None) -> dict | None:
     """After an edit is served, and before anything is scored on it, the golden's routes for its model
@@ -9591,16 +9465,7 @@ def tries_line(sides: list[list[dict]]) -> str | None:
     return compare_rules.series_line(readings) + "; " + score_rules.score_line(left, tries=len(sides))
 
 
-def current_check(st: State) -> tuple[int, list[str]]:
-    """The newest check of the current model, and its runs: the confirm check
-    once it kept the edits it measured, else the base's (base_check). What
-    "right" is counted on: every try of it (compare_rules.series_reading)."""
-    cf = st.get("confirm") or {}
-    if cf.get("decided") == "kept" and cf.get("a") and cf.get("b"):
-        return int(cf["check"]), list(cf["a"]) + list(cf["b"])
-    return base_check(st)
-
-
+current_check = loop_rules.current_check
 def tries_of(a, st: State, labels: list[str]) -> dict[str, list]:
     """qid -> each try's outcome over these runs (Score's TRY_OUTCOMES names; None for no outcome)."""
     out: dict[str, list] = {}
