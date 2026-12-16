@@ -93,7 +93,7 @@ function capped(
             if (total > maxBytes) {
                controller.error(
                   new PayloadTooLargeError(
-                     `The package archive at ${named} is over the ${maxBytes}-byte limit, which is fixed.`,
+                     `The package archive at ${named} is over the ${maxBytes}-byte limit (a fixed limit).`,
                   ),
                );
                return;

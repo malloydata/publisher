@@ -10,6 +10,7 @@ import {
    internalErrorToHttpError,
    PackageFetchFailedError,
 } from "../../errors";
+import { logger } from "../../logger";
 import { PackageSources } from "./index";
 import { S3PackageSource } from "./s3_source";
 
@@ -197,6 +198,45 @@ describe("S3PackageSource", () => {
          expect(error!.message).not.toMatch(/40\d|50\d|ECONN|SDK text/);
       },
    );
+
+   it("logs the numeric status and the SDK's error name of a failed listing, and no code when it has none", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(
+         (() => logger) as never,
+      );
+      try {
+         const failing = {
+            listObjectsV2: async () => {
+               throw Object.assign(new Error("SDK text"), {
+                  name: "ServiceUnavailable",
+                  $metadata: { httpStatusCode: 503 },
+               });
+            },
+         } as unknown as S3;
+         await new PackageSources({ s3Client: failing }, (l) => l)
+            .fetchForPublish(
+               "env",
+               "pkg",
+               "s3://bucket/pkg",
+               path.join(root, "p"),
+            )
+            .catch(() => undefined);
+         const calls = warn.mock.calls as unknown as [
+            string,
+            Record<string, unknown>,
+         ][];
+         const logged = calls.find(([message]) =>
+            message.startsWith("Failed to download the package"),
+         )![1];
+         expect(logged).toMatchObject({
+            failure: "unreachable",
+            status: 503,
+            errorName: "ServiceUnavailable",
+         });
+         expect(logged.code).toBeUndefined();
+      } finally {
+         warn.mockRestore();
+      }
+   });
 
    it("answers a reset mid-body as 502 PACKAGE_FETCH_FAILED, and a disk failure not at all as one", async () => {
       const body = (error: Error) => ({

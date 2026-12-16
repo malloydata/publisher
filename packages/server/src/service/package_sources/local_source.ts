@@ -4,7 +4,10 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { PackageFetchFailedError } from "../../errors";
+import {
+   PackageArchiveInvalidError,
+   PackageFetchFailedError,
+} from "../../errors";
 import { assertSafeEnvironmentPath } from "../../path_safety";
 import type { PackageFetchOptions, PackageSource } from "./types";
 import { extractZipInto } from "./zip";
@@ -93,7 +96,10 @@ export class LocalPackageSource implements PackageSource {
             verbatimSymlinks: true,
          });
       } else {
-         throw notFound();
+         // Present, but no package this server loads.
+         throw new PackageArchiveInvalidError(
+            `Package ${packageName} for environment ${environmentName} is neither a directory nor a .zip at its configured location`,
+         );
       }
    }
 }

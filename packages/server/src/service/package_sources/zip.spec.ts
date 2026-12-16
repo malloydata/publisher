@@ -236,7 +236,7 @@ describe("extractZipInto settles on an entry that lies about its size", () => {
       await failure(misdeclaredZip(10, 100_000));
    });
 
-   it("counts the bytes written, so the cap holds for an archive whose declared sizes are small", async () => {
+   it("refuses an entry that writes more than it declares, whatever the cap", async () => {
       const archive = path.join(dir, "a.zip");
       fs.writeFileSync(archive, misdeclaredZip(100_000, 10));
       const error = await extractZipInto(archive, path.join(dir, "out"), {

@@ -411,6 +411,11 @@ describe("VersionStore.cleanup", () => {
 
       expect(fs.existsSync(kept("sales", "1.0.0"))).toBe(true);
       expect(fs.existsSync(kept("sales", "2.0.0"))).toBe(false);
+      // A package left with nothing kept loses its folder too.
+      await store.cleanup(new Map([["sales", new Set(["1.0.0"])]]));
+      fs.rmSync(kept("sales", "1.0.0"), { recursive: true });
+      await store.cleanup(new Map([["sales", new Set(["1.0.0"])]]));
+      expect(fs.existsSync(path.join(envPath, ".kept", "sales"))).toBe(false);
       expect(fs.existsSync(path.join(envPath, ".kept", "gone"))).toBe(false);
    });
 

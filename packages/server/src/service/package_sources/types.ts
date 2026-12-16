@@ -145,7 +145,11 @@ export function asFetchFailure(
                ? (error as { code: number }).code
                : undefined),
          errorName: detail.name,
-         code: transportCode(error),
+         // The error's own code, or its cause's; none is none, never a stand-in text.
+         code: [
+            (error as { cause?: { code?: unknown } }).cause?.code,
+            (error as { code?: unknown }).code,
+         ].find((value) => typeof value === "string"),
       });
       throw new PackageFetchFailedError(
          `Could not download the package from ${named}: ${fetchFailureWords(failure)}.`,

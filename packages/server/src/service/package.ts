@@ -168,6 +168,7 @@ import {
    VersionLoadRefusedError,
    PackageManifestError,
    PackageArchiveInvalidError,
+   PackageNotFoundError,
    ServiceUnavailableError,
    ConnectionSetupCrashedError,
    DuckDBInstanceReplacingError,
@@ -6923,7 +6924,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          await fs.realpath(packagePath);
       } catch (error) {
          const code = (error as NodeJS.ErrnoException).code;
-         if (code === "ENOENT" || code === "ENOTDIR") throw notThere();
+         if (code === "ENOENT" || code === "ENOTDIR") {
+            // The server's own copy is gone: the environment does not hold the package, which a router places again.
+            logger.error(`Can't find ${packagePath}`);
+            throw new PackageNotFoundError(
+               callerVisibleText(
+                  `Package manifest for ${packagePath} does not exist.`,
+                  packagePath,
+               ),
+            );
+         }
          throw error;
       }
       let real: string;

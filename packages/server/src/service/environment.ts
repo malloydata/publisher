@@ -7611,8 +7611,12 @@ export class Environment {
             packageName,
             path.basename(versionPath),
          );
-      } catch {
-         // A folder that is no version's (a test's own) has nowhere to keep one.
+      } catch (error) {
+         // A folder that is no version's has nowhere to keep one.
+         logger.warn("A version's folder names nowhere to keep its manifest", {
+            packageName,
+            error: errMessage(error),
+         });
          return undefined;
       }
    }

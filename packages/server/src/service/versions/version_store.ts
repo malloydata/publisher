@@ -491,6 +491,11 @@ export class VersionStore {
                if (owned.has(dirName) || !DIR_NAME_RE.test(dirName)) continue;
                await removeQuietly(this.keptPath(packageName, dirName));
             }
+            // An emptied folder of the package goes too.
+            const packageKept = safeJoinUnderRoot(root, packageName);
+            if ((await names(packageKept)).length === 0) {
+               await removeQuietly(packageKept);
+            }
          } catch (err) {
             logger.warn(
                "Could not check what is kept for a package's versions",

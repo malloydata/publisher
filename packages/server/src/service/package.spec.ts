@@ -12,7 +12,7 @@ import { Stats } from "fs";
 import fs from "fs/promises";
 import { join, resolve } from "path";
 import sinon from "sinon";
-import { PackageArchiveInvalidError } from "../errors";
+import { PackageArchiveInvalidError, PackageNotFoundError } from "../errors";
 import { installSettings } from "../test_helpers/settings_env";
 import { Model } from "./model";
 import { Package } from "./package";
@@ -231,6 +231,16 @@ describe("service/package", () => {
 
    describe("instance methods", () => {
       describe("create", () => {
+         it("should throw PackageNotFoundError, which a router re-places on, if the package's own folder is gone", async () => {
+            await expect(
+               Package.create(
+                  "testProject",
+                  "testPackage",
+                  join(testPackageDirectory, "no-such-folder"),
+                  new Map(),
+               ),
+            ).rejects.toBeInstanceOf(PackageNotFoundError);
+         });
          it("should throw PackageArchiveInvalidError if the package manifest does not exist", async () => {
             await fs.rm(join(testPackageDirectory, "publisher.json"));
             sinon.stub(fs, "stat").rejects(new Error("File not found"));

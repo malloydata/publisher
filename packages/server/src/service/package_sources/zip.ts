@@ -4,6 +4,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { Readable, Transform } from "stream";
+// Pinned ^2.10.0: not affected by GHSA-gmq8-994r-jv83, which was 3.2.0 only. Do not upgrade.
 import yauzl from "yauzl";
 import {
    BadRequestError,
@@ -267,13 +268,13 @@ async function extractEntry(
    written.declared += entry.uncompressedSize ?? 0;
    if (written.entries > limits.maxEntries) {
       throw new PayloadTooLargeError(
-         `Refusing to unzip ${label}: it holds more than ${limits.maxEntries} entries, which is fixed.`,
+         `Refusing to unzip ${label}: it holds more than ${limits.maxEntries} entries (a fixed limit).`,
       );
    }
-   // The declared sizes bound an honest archive early; the bytes written bound a dishonest one, below.
+   // The declared sizes are the bound: an entry may not write more than it declares, below, so what is written never passes their sum.
    if (written.declared > limits.maxBytes) {
       throw new PayloadTooLargeError(
-         `Refusing to unzip ${label}: it expands past ${limits.maxBytes} bytes, which is fixed.`,
+         `Refusing to unzip ${label}: it expands past ${limits.maxBytes} bytes (a fixed limit).`,
       );
    }
    if (entry.fileName.endsWith("/")) {
@@ -295,13 +296,6 @@ async function extractEntry(
             return done(
                new PackageArchiveInvalidError(
                   `Refusing to unzip ${label}: entry "${entry.fileName}" holds more bytes than it declares`,
-               ),
-            );
-         }
-         if (written.bytes > limits.maxBytes) {
-            return done(
-               new PayloadTooLargeError(
-                  `Refusing to unzip ${label}: it expands past ${limits.maxBytes} bytes, which is fixed.`,
                ),
             );
          }

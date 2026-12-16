@@ -60,6 +60,21 @@ describe("urlRefusal", () => {
       expect(cut).not.toMatch(/p4ss|S3CRET/);
    });
 
+   it.each([
+      [
+         "a path whose query holds a URL",
+         "/data/f?next=ht!tp://u:p4ss@h/x&sig=S3CRET",
+      ],
+      ["a query that opens with a URL", "?next=ht!tp://u:p4ss@h/x&sig=S3CRET"],
+      ["userinfo that holds one", "a@x://p4ss@h/x?sig=S3CRET"],
+   ])(
+      "shows no part of a URL that sits after a /, ?, # or @: %s",
+      (_label, text) => {
+         const cut = redactLocation(text);
+         expect(cut).not.toMatch(/p4ss|S3CRET|sig=/);
+      },
+   );
+
    it("keeps nothing after a query or fragment that holds a line break or a space", () => {
       for (const url of [
          "https://[bad/f.parquet?a=1\nsig=S3CRET b=S3CRET",
