@@ -4181,7 +4181,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                `A run found ${failure.sources.join(", ")} compiling to another ` +
                `address than the build plan names (what it reads changed at ` +
                `its origin), and the plan could not be derived again: ` +
-               `${failure.error}. The plan in force keeps serving, so runs ` +
+               `${failure.error.replace(/\.$/, "")}. The plan in force ` +
+               `keeps serving, so runs ` +
                `dispatched from it fail definition_changed until a reload, or ` +
                `a later such run, derives it.`,
             severity: "warn",
