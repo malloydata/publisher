@@ -371,7 +371,10 @@ items only; a Scorecard on both. So:
   order differ, and a pair pinned before the hashes existed whose workload
   versions differ. It refuses a replay pair measured with another `cold`,
   `repeats` or `as_of` (in each Scorecard's `settings` total), and a base
-  that did not finish (`compare_rules.SETTING_RULES`).
+  that did not finish (`compare_rules.SETTING_RULES`). By the same rule it
+  refuses an answer pair scored with another `tally` or `veto`, and a search
+  pair of which one side was scored with the model's joins and one without.
+  Those three are the Scorer's settings, so the fix is to score again.
 - Compare refuses a replay pair unless the candidate was scored against the baseline's rows
   (`--goldens-from <base measurement>`) and the baseline against its own. A candidate scored against
   its own rows agrees with itself, so a changed answer would not show

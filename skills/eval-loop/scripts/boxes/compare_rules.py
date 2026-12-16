@@ -194,6 +194,13 @@ def forecast_refusal(base_measurement: str, cand_measurement: str, base_scorer: 
 # settings (the answerer, its turns and effort, the judge and its prompts) reach the keep rule, whose "one
 # change" fails when anything but the model moved (keep_answer.settings_moved).
 SETTING_RULES: dict[str, dict[str, tuple[str, str]]] = {
+    # How the answer Scorer read the saved judge replies (score_answer.FREE_SETTINGS). Either can be changed
+    # at score time with no judge call, so one side can be scored with another reading than its pair.
+    "answer": {
+        "tally": ("refuse", "a verdict read off the first judge reply and one read off the majority are two "
+                            "ways of scoring the same replies"),
+        "veto": ("refuse", "with the `mustNotUse` veto off, an answer the veto fails on the other side passes"),
+    },
     "search": {
         "joins": ("refuse", "Score counts a field on a joined source's own card only when it has the model's "
                             "joins, so the side read without them would show a gain or a loss no edit made"),
@@ -215,6 +222,9 @@ SETTING_RULES: dict[str, dict[str, tuple[str, str]]] = {
                               "candidate undecided"),
     },
 }
+# The settings above that are the Scorer's, not the Measurement's: a pair that differs in one is fixed by
+# scoring again (box.py redo), with nothing measured again.
+SCORER_SETTINGS = ("tally", "veto", "joins")
 # A setting whose recorded value may be None ("no cut-off"): recorded is then "the key is there".
 NONE_IS_A_VALUE = ("as_of",)
 

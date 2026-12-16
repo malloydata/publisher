@@ -393,7 +393,10 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
         instrument=INSTRUMENT, measurement_id=m.id, golden_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
         statuses=list(STATUSES), items=values.stamp(verdicts, workload),
-        totals={**totals(verdicts, judge_settings(m)), **score_search.unpicked_totals(verdicts, len(verdicts))},
+        # The settings a pair must share: how the answerer and the judge ran, and how the Scorer read the saved
+        # replies (FREE_SETTINGS: Compare refuses a pair scored with another tally or veto).
+        totals={**totals(verdicts, {**judge_settings(m), **{x: by.settings.get(x) for x in FREE_SETTINGS}}),
+                **score_search.unpicked_totals(verdicts, len(verdicts))},
         at=ledger.now(), scorer_id=by.id, items_version=workload.items_version, goldens_version=workload.goldens_version,
         routes_id=routes.id if routes else "")
 
