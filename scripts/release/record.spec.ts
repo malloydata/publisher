@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it as bunIt } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +16,13 @@ import {
   unfinishedTags,
   verifyRecord,
 } from "./record.mjs";
+
+// verifyRecord's tests run real git commands. On a Windows runner a git start
+// costs far more and varies widely: next-release.spec.ts, built the same way,
+// had a test take 1 s to 7.6 s across one day's Windows gate runs and fail at
+// bun's 5 s default. Same limit as there, for this file's tests and that hook.
+const GIT_MS = 30_000;
+const it = (name: string, fn: () => unknown) => bunIt(name, fn, GIT_MS);
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const server = Buffer.from("server tarball");
@@ -106,7 +113,7 @@ describe("verifyRecord", () => {
     annotate("v0.19.5", released, message);
     annotate("@malloy-publisher/skills@0.2.0", released, message);
     commit("two");
-  });
+  }, GIT_MS);
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   it("passes a release whose tags carry its record on a commit on main", () => {
