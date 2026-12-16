@@ -334,6 +334,37 @@ jobs:
             cat /tmp/server.log
             exit 1
           fi
+      # The history tests below write the Parquet store the server reads with
+      # the DuckDB CLI (or uv). Credible's runners have it; GitHub's hosted
+      # ubuntu-latest, which a fork's pull request runs on, has neither, so
+      # every fork PR failed here. Install the CLI of the engine's version
+      # (scripts/duckdb-version.js), checked against the release's digest.
+      - name: Install the DuckDB CLI if missing (npx only)
+        if: matrix.runtime == 'npx'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if command -v duckdb >/dev/null || command -v uv >/dev/null; then
+            echo "duckdb or uv is already on PATH"
+            exit 0
+          fi
+          version=$(node scripts/duckdb-version.js)
+          case "$(uname -m)" in
+            x86_64) arch=amd64 ;;
+            aarch64|arm64) arch=arm64 ;;
+            *) echo "no DuckDB CLI build for $(uname -m)"; exit 1 ;;
+          esac
+          asset="duckdb_cli-linux-${arch}.gz"
+          digest=$(gh api "repos/duckdb/duckdb/releases/tags/v${version}" \
+            --jq ".assets[] | select(.name == \"${asset}\") | .digest")
+          curl -fsSL -o "$RUNNER_TEMP/duckdb.gz" \
+            "https://github.com/duckdb/duckdb/releases/download/v${version}/${asset}"
+          echo "${digest#sha256:}  $RUNNER_TEMP/duckdb.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/duckdb-cli"
+          gunzip -c "$RUNNER_TEMP/duckdb.gz" > "$RUNNER_TEMP/duckdb-cli/duckdb"
+          chmod +x "$RUNNER_TEMP/duckdb-cli/duckdb"
+          echo "$RUNNER_TEMP/duckdb-cli" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/duckdb-cli/duckdb" --version
       # The eval loop's history model, checked through Malloy: the tests build
       # the history package over a record the real writers made, serve it
       # with this job's built server and compare rows. The skills Python job

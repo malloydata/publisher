@@ -80,9 +80,11 @@ source: daily is orders -> {
                                
 source: regions_kept is regions -> { select: * }
 
-source: hits is (daily extend {
+source: daily_j is daily extend {
   join_one: r is regions_kept on region_id = r.region_id
-}) -> {
+}
+
+source: hits is daily_j -> {
   group_by: region is r.region
   aggregate: total is total.sum()
 }

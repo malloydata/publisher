@@ -730,3 +730,41 @@ describe("scenario grammar: package versions", () => {
       ).toThrow(/unknown: lateset/);
    });
 });
+
+describe("scenario grammar: known-red marks", () => {
+   const KR_FRONT = FRONT.replace("package: p", "tags: known-red\npackage: p");
+   const query = (header: string) =>
+      `## ${header}\n\n\`\`\`malloy\nrun: daily -> { select: x }\n\`\`\`\n\nExpect:\n\n| x |\n| - |\n| 1 |\n`;
+
+   it("records the step a (known-red) section adds, with its filter", () => {
+      const parsed = parseMarkdownForTest(
+         `${KR_FRONT}\n## Publisher\n\n${query("Query a")}\n${query("Query a (again, known-red=row)")}`,
+         "t",
+      );
+      const marked = parsed.steps.filter((s) => parsed.knownRedSteps.has(s));
+      expect(marked.map((s) => [s.kind, parsed.knownRedSteps.get(s)])).toEqual([
+         ["query", "row"],
+      ]);
+   });
+
+   it("refuses a known-red scenario that marks no step", () => {
+      expect(() =>
+         parseMarkdownForTest(`${KR_FRONT}\n${query("Query a")}`, "t"),
+      ).toThrow(/tagged known-red but marks no step/);
+   });
+
+   it("refuses a (known-red) step in a scenario not tagged known-red", () => {
+      expect(() =>
+         parseMarkdownForTest(`${FRONT}\n${query("Query a (known-red)")}`, "t"),
+      ).toThrow(/not tagged known-red/);
+   });
+
+   it("refuses (known-red) on a section that runs no step", () => {
+      expect(() =>
+         parseMarkdownForTest(
+            `${KR_FRONT}\n## Note (known-red)\n\n> x\n\n${query("Query a")}`,
+            "t",
+         ),
+      ).toThrow(/runs no step/);
+   });
+});

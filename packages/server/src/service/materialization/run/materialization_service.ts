@@ -18,6 +18,7 @@ import { trackBackgroundWork } from "../../background_work";
 import { errorCodeOf } from "../../../error_code";
 import { leafKey } from "../domain/physical_table";
 import { plansAnyTable } from "../domain/one_plan";
+import { resultOfBuildName } from "../domain/table_name";
 import {
    BadRequestError,
    BuildInstructionsInvalidError,
@@ -53,6 +54,7 @@ import {
    WRITES_TABLES_KEY,
 } from "../../versions/materialization_scope";
 import type {
+   MaterializationEnvironment,
    MaterializationHost,
    MaterializationPackage,
    RunStore,
@@ -544,7 +546,7 @@ function runQueryContext(run: RunScope): QueryContext {
       environment: environmentName,
       package: packageName,
       // The caller's trigger wins: it can express a publish.
-      trigger: opts.runContext?.trigger ?? opts.trigger?.toLowerCase(),
+      trigger: opts.runContext?.trigger ?? opts.trigger,
       // Always set, so a run's statements group in query history.
       runId: opts.runContext?.runId ?? id,
    };
@@ -797,16 +799,14 @@ export class MaterializationService {
             packageName,
             versionId,
             fn,
-         ) => {
-            if (versionId === undefined) {
-               return environment.withPackageLock(packageName, fn);
-            }
-            const versions = environment.getVersionService();
-            if (!versions) return fn();
-            return versions.withVersionLock(packageName, versionId, () =>
-               this.claims.withTableLock(environmentId, packageName, fn),
-            );
-         },
+         ) =>
+            this.withRunLock(
+               environment,
+               environmentId,
+               packageName,
+               versionId,
+               fn,
+            ),
          withTableLock: (environmentId, packageName, fn) =>
             this.claims.withTableLock(environmentId, packageName, fn),
          withDropClaims: (environmentId, packageName, decide, drop) =>
@@ -822,6 +822,30 @@ export class MaterializationService {
          ...real,
          ...(typeof overrides === "function" ? overrides(real) : overrides),
       };
+   }
+
+   /**
+    * The locks a run's start takes for its active-run check, in the same
+    * order (see createMaterialization): the package lock for an unversioned
+    * run, the version's lock then the package's table lock for a version's.
+    * A reclaim decides under them, and a run record's delete
+    * ({@link deleteMaterialization}) takes them too.
+    */
+   private withRunLock<T>(
+      environment: MaterializationEnvironment,
+      environmentId: string,
+      packageName: string,
+      versionId: string | undefined,
+      fn: () => Promise<T>,
+   ): Promise<T> {
+      if (versionId === undefined) {
+         return environment.withPackageLock(packageName, fn);
+      }
+      const versions = environment.getVersionService();
+      if (!versions) return fn();
+      return versions.withVersionLock(packageName, versionId, () =>
+         this.claims.withTableLock(environmentId, packageName, fn),
+      );
    }
 
    /**
@@ -1500,7 +1524,7 @@ export class MaterializationService {
       const release =
          version !== null
             ? environment.registerVersionBuild(packageName, version)
-            : undefined;
+            : environment.registerUnversionedBuild?.(packageName);
       this.runInBackground(
          created.id,
          (signal) =>
@@ -1620,9 +1644,9 @@ export class MaterializationService {
                environmentId,
                packageName,
                materializationId: id,
-               // `reseed`, never `forceRefresh`: every scheduled fire sets
-               // forceRefresh, which would make a schedule all full rebuilds.
-               forceRefresh: opts.reseed ?? false,
+               // Never `forceRefresh`: every scheduled fire sets it, which
+               // would make a schedule all full rebuilds.
+               reseed: opts.reseed ?? false,
                now: new Date(startedAt),
                ledger: opts.ledger,
                ...(opts.malformedLedger
@@ -2864,13 +2888,23 @@ export class MaterializationService {
     * Drop the inline uniqueness passes every other run of the package records
     * (see {@link withoutUniquenessPasses}), so the next auto-run checks again
     * rather than rely on a pass whose run a deletion made look newest.
+    *
+    * Under the package's table lock, the one every other writer of another
+    * run's metadata holds (TableClaims: claimTables, markSuperseded,
+    * markTablesGone, recordTargets): each run's metadata is written back
+    * whole, so a read made outside it could undo a superseded mark written
+    * between the read and the write, and the next load would bind a table
+    * rebuilt from another definition. The settle writer (RunLifecycle)
+    * stays outside it: it merges into the settling run's own record, which
+    * is active, and an active run's passes are never relied on. Called with
+    * that lock held.
     */
-   private async forgetUniquenessPasses(
+   private async forgetUniquenessPassesLocked(
       environmentId: string,
       packageName: string,
       deletedId: string,
    ): Promise<void> {
-      // Read fresh, after the drop: each run's metadata is written back
+      // Read fresh, under the lock: each run's metadata is written back
       // whole, so an older copy would undo what another run wrote since.
       const runs =
          (await readRunHistory(this.repository, environmentId, packageName)) ??
@@ -2958,12 +2992,45 @@ export class MaterializationService {
          );
       }
 
-      // The record is part of what proves a recorded uniqueness pass still
-      // holds: once it goes, an older run's pass could read as the newest
-      // over a table this run rewrote. Forgotten first, so a failure leaves
-      // the record (and the proof) in place.
-      await this.forgetUniquenessPasses(m.environmentId, packageName, id);
-      await this.repository.deleteMaterialization(id);
+      // Under the lock a reclaim of the run's serving line decides under
+      // (Reclaimer.reclaimSupersededGenerations): a delete that landed
+      // between its decision and its drops would make the run before this
+      // one the newest, and drop the generation it keeps for a rollback.
+      // So a rollback deeper than one generation, a delete after a delete,
+      // always finds what the reclaim it follows decided to keep.
+      const environment = await this.host.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      await this.withRunLock(
+         environment,
+         m.environmentId,
+         packageName,
+         m.version ?? undefined,
+         async () => {
+            // The record is part of what proves a recorded uniqueness pass
+            // still holds: once it goes, an older run's pass could read as
+            // the newest over a table this run rewrote. Forgotten first, so
+            // a failure leaves the record (and the proof) in place. A
+            // version's run lock holds the table lock already.
+            const forget = () =>
+               this.forgetUniquenessPassesLocked(
+                  m.environmentId,
+                  packageName,
+                  id,
+               );
+            if (m.version != null && environment.getVersionService()) {
+               await forget();
+            } else {
+               await this.claims.withTableLock(
+                  m.environmentId,
+                  packageName,
+                  forget,
+               );
+            }
+            await this.repository.deleteMaterialization(id);
+         },
+      );
 
       // The deleted run may have been the one serving;
       // routing has no run-time fallback, so rebind to the next-latest
@@ -3176,9 +3243,11 @@ function declaredSourceNames(
  * it; undefined for any other name.
  */
 function authorNameOfBuildSource(name: string): string | undefined {
-   const view = /^(.+)__(.+)__view$/.exec(name);
-   if (view) return `${view[1]} -> ${view[2]}`;
-   return /^(.+)__query$/.exec(name)?.[1];
+   const result = resultOfBuildName(name);
+   if (result?.leg === "view") {
+      return `${result.sourceName} -> ${result.viewName}`;
+   }
+   return result?.queryName;
 }
 
 /**

@@ -46,12 +46,15 @@ import {
    BIGQUERY_COST_COLUMNS,
    ownedTableProbeSql,
    probeSelect,
-   relationProbeSql,
    snowflakeCostSQL,
    snowflakeScriptingBlock,
    sqlString,
 } from "./warehouse_sql";
 import { ownedTableMarkSql } from "./table_ownership";
+import { sqlOf } from "../../dialects/sql";
+
+const relationProbeSql = (segments: string[], dialect: string) =>
+   sqlOf(dialect).relationProbe(segments, dialect);
 
 const GOLDEN = path.join(__dirname, "dialect_statements.golden.json");
 

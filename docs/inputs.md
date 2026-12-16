@@ -573,13 +573,24 @@ paths still read live and are outside the contract: `compile_model`, schema sear
 connection routes, collation probes, the upstream `DESCRIBE` of a build, the row-level probe of
 `#(authorize)`, the index-reach check, notebook cells, and builds.
 
-**Tables on a managed connection with a storage destination are not checked** (decided
-2026-12-12). Such a connection answers each ordinary table at the path it moves to on its
-destination (`orders` is read as `<destination>.main.orders`). The compiled read names the moved
-path, never the one the model wrote, so it matches no capture: the contract does not hold it, and
-it compiles live and unchecked, as on a release before contracts. An extract's target, which the
-same connection answers at its address, is held by the extract binder instead (`SOURCE_REFUSED`, with
-its own `extract-*` finding or `load-table-unbuilt`), and its readers' schema is kept in the contract for isolation (F-58).
+**A table its connection reads at another path is checked like any other** (0.26.1). A DuckLake
+connection, managed or not, reads `orders` under its own catalog, as `<connection>.orders`; a
+managed connection with a storage destination reads it where it moves to on that destination. The
+compiled read names that path, so the contract holds the input under it, and the check reads the
+table again as the model wrote it, so the connection resolves it as the compile did. A column
+dropped or retyped there, or the table dropped, refuses the sources that read it (`SOURCE_REFUSED`,
+with `load-type-field-*` or `load-table-missing`), and its siblings keep serving. Under enforce, such a
+table compiles against the contract's schema, which answers only at the path the connection itself
+reads it at (derived from the connection, never from the contract). A table that is gone from the
+destination is refused as missing (`load-table-missing`), not left unchecked. Only an extract's target, which an extract-bound connection answers at one of its
+extract addresses, is left to the extract binder (`SOURCE_REFUSED`, with its own `extract-*`
+finding or `load-table-unbuilt`); its readers' schema is kept in the contract for isolation (F-58).
+Before 0.26.1 every table answered at another path was taken for an extract's target and never
+checked, so a drop reached callers as the warehouse's raw 400.
+
+A query-started re-check that refuses nothing (the warehouse rejected the query, but no input
+drifted) backs the query trigger off, doubling its interval up to the timed re-check's cap, as an
+incomplete re-check does; one that refuses, or any other re-check that completes, resets it.
 
 **A missing table is confirmed before it is refused** (0.25.1). A table whose read says it is not
 there is read again a few seconds later, on every load and re-check alike, and refused
@@ -943,10 +954,9 @@ are pending the annotation pass on freshness and schedules ([freshness](freshnes
 
 - **A check passes, and the handle is bound back.** Healing is the pin-time flag, so it needs no
   reload. A refusal one replica saw in error heals everywhere on the next passing check.
-- **A lost built table heals by a rebuild.** `load-table-missing` on a source with a stored table,
-  or `load-connection-unavailable` naming its own managed destination, starts a full build of that
-  source, deduplicated and counted against its failure budget. If the managed database itself is
-  gone, the build starts once it is restored.
+- **A lost built table heals by a rebuild.** `load-table-missing` on a source with a stored table
+  starts a full build of that source, deduplicated and counted against its failure budget. If the
+  managed database itself is gone, the build starts once it is restored.
 - **A broken upstream of a stored table heals when the next build succeeds:** the rebuilt table is
   bound and fresh.
 - **A changed contract means a republish.** If the change upstream is intended, the refusal's

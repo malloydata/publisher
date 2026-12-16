@@ -817,7 +817,9 @@ describe("service/package", () => {
             },
          });
 
-         expect(pkg.materialization().getBuildManifestEntries()).toEqual({
+         expect(
+            pkg.materialization().binding.getBuildManifestEntries(),
+         ).toEqual({
             "eid-eligible": { tableName: '"t_eligible"' },
          });
       });
@@ -832,7 +834,7 @@ describe("service/package", () => {
          });
 
          expect(
-            pkg.materialization().getBuildManifestEntries(),
+            pkg.materialization().binding.getBuildManifestEntries(),
          ).toBeUndefined();
       });
 
@@ -849,7 +851,9 @@ describe("service/package", () => {
             },
          });
 
-         expect(pkg.materialization().getBuildManifestEntries()).toEqual({
+         expect(
+            pkg.materialization().binding.getBuildManifestEntries(),
+         ).toEqual({
             "eid-known": { tableName: '"t_known"' },
          });
       });

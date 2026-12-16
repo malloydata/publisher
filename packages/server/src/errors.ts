@@ -764,6 +764,10 @@ export interface ErrorDetailFields {
    cause?: QueryResourcesExhaustedCause;
    /** With `TABLE_IN_USE`: what on this server holds the table. */
    heldBy?: TableHeldBy;
+   /** With `MATERIALIZATION_CONFLICT` for the single active run: its id. */
+   activeMaterializationId?: string;
+   /** With `activeMaterializationId`: the version that run builds, if any. */
+   activeVersion?: string;
 }
 
 /** What {@link internalErrorToHttpError} answers with. */
@@ -939,6 +943,13 @@ export function errorDetailFields(
    if (cause !== undefined) fields.cause = cause;
    const heldBy = row.heldBy?.(e);
    if (heldBy !== undefined) fields.heldBy = { ...heldBy };
+   const active = row.active?.(e);
+   if (active !== undefined) {
+      fields.activeMaterializationId = active.materializationId;
+      if (active.version !== undefined) {
+         fields.activeVersion = active.version;
+      }
+   }
    return Object.keys(fields).length > 0 ? fields : undefined;
 }
 
@@ -1279,8 +1290,8 @@ export class InvalidModelPathError extends BadRequestError {
 
 /**
  * A query request that names neither query text nor a query to run (or a view
- * without its source). A subclass so MCP advice can say how to name a view,
- * which it used to try by matching a message no throw site produced. Still a 400.
+ * without its source). A subclass so MCP advice can say how to name a view by
+ * its class, not its message. Still a 400.
  */
 export class InvalidQueryRequestError extends BadRequestError {
    override get kind(): "invalid_query_request" {
@@ -1726,6 +1737,18 @@ const DUCKDB_UNRECOVERABLE_MESSAGE =
 export const DUCKDB_DRAIN_OVERDUE_MESSAGE =
    "This connection's DuckDB instance was invalidated by an internal " +
    "error and a call on it has not ended, so it is refused while that call runs; it is freed when the call ends and the instance closes, or by a server restart.";
+
+/**
+ * The fixed words of the refusal of an open of a path whose deleted
+ * connection's database could not be moved aside, after repeated attempts:
+ * opening the path would serve the deleted database. Read back like
+ * {@link DUCKDB_UNRECOVERABLE_MESSAGE}.
+ */
+export const DUCKDB_DELETED_FILE_UNMOVED_MESSAGE =
+   "This connection's DuckDB file still holds the database of a deleted " +
+   "connection of the same name, which could not be moved aside, so it is " +
+   "not opened. Remove the file (and its .wal) by hand, or restart the " +
+   "server, which moves it at startup.";
 
 /** The fixed words of {@link StoreUnrecoverableError}, which {@link duckDBRefusalOfMessage} reads back from text. */
 const STORE_UNRECOVERABLE_MESSAGE =
@@ -2535,7 +2558,12 @@ export class QueryCompileError extends MalloyError {
  * A problem as the query surface returns it: the `/compile` shape minus the
  * document URL, which for query text is a per-request identifier.
  */
-function toQueryTextProblem(problem: LogMessage) {
+function toQueryTextProblem(problem: LogMessage): Pick<
+   LogMessage,
+   "message" | "severity" | "code"
+> & {
+   at?: Pick<NonNullable<LogMessage["at"]>, "range">;
+} {
    return {
       message: problem.message,
       severity: problem.severity,
@@ -2690,14 +2718,17 @@ export interface ExtractUnavailableDetails extends ExtractDeclaredBy {
    field?: string;
 }
 
-/** Every reason an extract refusal carries, each with its phrase. */
-type ExtractRefusalReason =
+/**
+ * Every kind of extract refusal message, each with its phrase (not the
+ * refusal metric's `ExtractRefusalReason` label, materialization_metrics.ts).
+ */
+type ExtractMessageKind =
    | ExtractUnavailableReason
    | "EXTRACT_REFINEMENT_REFUSED"
    | "EXTRACT_TIMEZONE_REFUSED";
 
 /** What each extract refusal's reason says, in its message. */
-const EXTRACT_REFUSAL_PHRASES: Record<ExtractRefusalReason, string> = {
+const EXTRACT_REFUSAL_PHRASES: Record<ExtractMessageKind, string> = {
    EXTRACT_AWAITING_BUILD: "it has no built table here yet",
    EXTRACT_REFUSED: "it was refused when the package loaded",
    EXTRACT_EXPIRED: "its bound generation is past its freshness bound",
@@ -2723,7 +2754,7 @@ function extractWhat(form: ExtractTargetForm): string {
  * from another table of <connection>.`
  */
 function extractRefusalMessage(
-   reason: ExtractRefusalReason,
+   reason: ExtractMessageKind,
    declaredBy: ExtractDeclaredBy,
    detail?: string,
 ): string {
@@ -2953,7 +2984,16 @@ export class MaterializationConflictError extends Error {
       return "materialization_conflict";
    }
 
-   constructor(message: string) {
+   constructor(
+      message: string,
+      /**
+       * The run that holds the package's single active slot, when this is
+       * that conflict and the run is known: the body's
+       * `activeMaterializationId` and `activeVersion`, so a host can adopt
+       * or stop it without parsing the message.
+       */
+      readonly active?: { materializationId: string; version?: string },
+   ) {
       super(message);
    }
 }
@@ -3021,8 +3061,8 @@ export class WriteConflictError extends Error {
 /**
  * A write to a package installed from a `location`, which a reload would
  * discard: a reload fetches the package again from there and replaces its
- * files. 409, `reason` PACKAGE_INSTALLED_FROM_LOCATION. Interim, until package
- * storage keeps server-side writes apart from the fetched copy (#1560).
+ * files. 409, `reason` PACKAGE_INSTALLED_FROM_LOCATION: package storage does
+ * not keep server-side writes apart from the fetched copy.
  */
 export class InstalledFromLocationError extends Error {
    get kind(): "installed_from_location" {
@@ -3355,6 +3395,11 @@ export function duckDBRefusalOfMessage(
    }
    if (driverMessage.startsWith(DUCKDB_DRAIN_OVERDUE_MESSAGE)) {
       return new DuckDBInstanceUnrecoverableError(DUCKDB_DRAIN_OVERDUE_MESSAGE);
+   }
+   if (driverMessage.startsWith(DUCKDB_DELETED_FILE_UNMOVED_MESSAGE)) {
+      return new DuckDBInstanceUnrecoverableError(
+         DUCKDB_DELETED_FILE_UNMOVED_MESSAGE,
+      );
    }
    if (driverMessage.startsWith(STORE_UNRECOVERABLE_MESSAGE)) {
       return new StoreUnrecoverableError();
@@ -4081,6 +4126,13 @@ export interface ErrorMapping<E> {
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
    /** The HTTP body's `heldBy`, beside `reason: TABLE_IN_USE`. */
    heldBy?: (error: E) => TableHeldBy | undefined;
+   /**
+    * The HTTP body's `activeMaterializationId` and `activeVersion`, beside
+    * `reason: MATERIALIZATION_CONFLICT` for the single active run.
+    */
+   active?: (
+      error: E,
+   ) => { materializationId: string; version?: string } | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
    log?: LogLine | ((error: E) => LogLine | undefined);
    /** The HTTP body also carries the compile problems. */
@@ -4743,6 +4795,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    materialization_conflict: {
       status: 409,
       reason: "MATERIALIZATION_CONFLICT",
+      active: (error) => error.active,
       mcp: { advice: "internal" },
    },
    materialized_table_drop_refused: {

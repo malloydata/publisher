@@ -291,12 +291,12 @@ beforeAll(async () => {
       {
          registerTool: (
             name: string,
-            config: { inputSchema: z.ZodRawShape },
+            config: { inputSchema: { shape: z.ZodRawShape } },
             h: ToolHandler,
          ) => {
             if (name !== "get_context") return;
             handler = h;
-            inputSchema = z.object(config.inputSchema);
+            inputSchema = z.object(config.inputSchema.shape);
          },
       } as never,
       store,

@@ -27,7 +27,8 @@ Two related but distinct things live here. Keep them apart:
   verified identity.
 
 `#(access_filter)` only ever filters: a caller it matches nowhere gets **200 with no rows admitted**
-(an aggregate still answers its one row over no input: `count()` is 0).
+(an ungrouped aggregate still answers its one row over no input: `count()` is 0; a grouped query
+answers no rows).
 Whether a caller may query the source at all is the lock's question, `#(authorize)`, which answers
 **403** (see [authorize.md](authorize.md)). The two compose: the lock runs first, and a caller it
 refuses never reaches the filter.

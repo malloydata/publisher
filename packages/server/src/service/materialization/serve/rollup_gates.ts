@@ -11,6 +11,7 @@
  * table.
  */
 
+import { activeName } from "../../governance/ir/fields";
 import type { SourceDelta } from "../../governance/ir/source_graph";
 import type { queryShapeOf } from "./query_path";
 import { enforcedGatesOf, type EnforcedGates } from "../../access_record";
@@ -101,7 +102,7 @@ export function joinGateDecline(
             join?: unknown;
             expressionType?: unknown;
          }[]
-      ).map((f) => [String(f.as ?? f.name), f] as const),
+      ).map((f) => [activeName(f), f] as const),
    );
    for (const expr of [...gates.authorize, ...gates.accessFilter]) {
       for (const id of malloyIdentifiers(expr)) {
@@ -164,7 +165,7 @@ export function proveGates(
             name?: unknown;
             as?: unknown;
          }[]
-      ).map((f) => [String(f.as ?? f.name), f]),
+      ).map((f) => [activeName(f), f]),
    );
    const grain = new Set(plan.grainDimensions);
    for (const expr of [...written.authorize, ...written.accessFilter]) {

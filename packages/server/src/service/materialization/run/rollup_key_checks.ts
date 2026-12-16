@@ -3,7 +3,8 @@
 
 /**
  * Which key checks a rollup's build runs and records on its contract, and
- * whether that build reads its base's stored table: the run's decision
+ * whether that build reads its base's stored table, and which source it
+ * then compiles: the run's decision
  * (instructed_build.ts), which the simulated build predicts from
  * (simulation_facts.ts), so the two record the same keys.
  */
@@ -13,6 +14,7 @@ import type {
    ParentKeyCheck,
    RollupKeyCheck,
 } from "../domain/table_plans";
+import type { PersistSource } from "@malloydata/malloy";
 import type { RunPlan } from "./run_plan";
 
 /** The key checks a run plan holds for the rollup `sourceID`. */
@@ -105,4 +107,23 @@ export function rollupStoredBaseIDs(
    }
    const fallback = over.upstreamSourceIDs?.[0] ?? table.rollup.baseSourceID;
    return fallback === undefined ? undefined : [fallback];
+}
+
+/**
+ * The source the build of the table planned at `sourceID` compiles when
+ * its plan builds it over its upstreams' stored tables: a persisted view's
+ * or named query's (persisted_view_compile.ts), or a rollup's over its
+ * base's ({@link rollupStoredBaseIDs}). It reads each upstream from its
+ * table, through the build manifest, so an upstream the run did not build
+ * is a strict miss. Undefined when the plan builds it from its definition.
+ */
+export function overStoredSource(
+   compiled: RunPlan,
+   sourceID: string,
+): PersistSource | undefined {
+   const table = compiled.tables[sourceID];
+   if (table?.kind === "view") return table.overStoredBase?.source;
+   return table?.kind === "rollup" && rollupStoredBaseIDs(compiled, sourceID)
+      ? table.overStoredBase?.source
+      : undefined;
 }

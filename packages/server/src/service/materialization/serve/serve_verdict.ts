@@ -56,20 +56,82 @@ const MATERIALIZATION_CONTRACT_MISSING_CODE =
 const MATERIALIZATION_TABLE_INCOMPATIBLE_CODE =
    "materialization-table-incompatible";
 
-/**
- * The live verdict reasons that carry a publish warning of their own, with its
- * code. The other live reasons are warned where their cause is found
- * (refusals).
- */
-export const VERDICT_WARNING_CODES: Readonly<
-   Partial<Record<ServeVerdictReason, string>>
+/** What a verdict reason means past the verdict itself. */
+interface VerdictReasonFacts {
+   /**
+    * The publish warning code the reason carries of its own. The other live
+    * reasons are warned where their cause is found (refusals).
+    */
+   warningCode?: string;
+   /**
+    * No build changes it, judged on an item with no table: a run skips the
+    * item, so it is `not_buildable`, never `awaiting_build`.
+    */
+   unbuildable?: true;
+   /**
+    * The caller-safe sentence the path report warns with. Never the package
+    * warning's own text, which can carry a refusal's detail; that stays on
+    * the package's warnings and its status.
+    */
+   callerMessage: string;
+}
+
+/** Each verdict reason's {@link VerdictReasonFacts}. */
+const VERDICT_REASONS: Readonly<
+   Record<ServeVerdictReason, VerdictReasonFacts>
 > = {
-   unreachable: MATERIALIZATION_UNREACHABLE_CODE,
-   connection_cannot_hold_table:
-      MATERIALIZATION_CONNECTION_CANNOT_HOLD_TABLE_CODE,
-   contract_missing: MATERIALIZATION_CONTRACT_MISSING_CODE,
-   incompatible: MATERIALIZATION_TABLE_INCOMPATIBLE_CODE,
+   unreachable: {
+      warningCode: MATERIALIZATION_UNREACHABLE_CODE,
+      callerMessage:
+         "No source the package publishes reaches this table, so no query is answered from it.",
+   },
+   row_level_gate: {
+      callerMessage:
+         "Every published entry point over this table carries a row-level gate it cannot keep yet, so its queries are answered live.",
+   },
+   refused: {
+      callerMessage:
+         "The package refuses to serve this table, so its queries are answered live; the package's warnings say why.",
+   },
+   served_copy: {
+      callerMessage:
+         "Only the served copy reads this table, and it does not answer from it here, so its queries are answered live.",
+   },
+   materialization_off: {
+      unbuildable: true,
+      callerMessage:
+         "Only the served copy reads this table, and no model file of the package has a served copy, so its queries are answered live.",
+   },
+   stale: {
+      callerMessage:
+         "This table is past its freshness bound, so its queries are answered per its freshness fallback until a build refreshes it.",
+   },
+   connection_cannot_hold_table: {
+      warningCode: MATERIALIZATION_CONNECTION_CANNOT_HOLD_TABLE_CODE,
+      unbuildable: true,
+      callerMessage:
+         "This table's connection cannot hold a table, so its queries are answered live.",
+   },
+   incompatible: {
+      warningCode: MATERIALIZATION_TABLE_INCOMPATIBLE_CODE,
+      callerMessage:
+         "This table no longer matches the column contract its build recorded, so its queries are answered live until a build rebuilds it.",
+   },
+   contract_missing: {
+      warningCode: MATERIALIZATION_CONTRACT_MISSING_CODE,
+      callerMessage:
+         "This table carries no column contract, so its queries are answered live until a build rebuilds it in full.",
+   },
 };
+
+/** A verdict reason's {@link VerdictReasonFacts}, undefined for one it does not know. */
+export function verdictReasonFacts(
+   reason: string,
+): VerdictReasonFacts | undefined {
+   return Object.hasOwn(VERDICT_REASONS, reason)
+      ? VERDICT_REASONS[reason as ServeVerdictReason]
+      : undefined;
+}
 
 /** Why a materialized source's table answers no query. Open: see the module doc. */
 type ServeVerdictReason =

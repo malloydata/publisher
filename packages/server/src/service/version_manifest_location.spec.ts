@@ -175,7 +175,7 @@ async function storeTables(pkg: Package, unread = true): Promise<void> {
       (pkg.getPackageMetadata().warnings ?? []).filter(
          (w) => w.code === "database-table-unreadable",
       );
-   expect(pkg.materialization().hasUnreadDatabaseTables()).toBe(unread);
+   expect(pkg.materialization().binding.hasUnreadDatabaseTables()).toBe(unread);
    if (!unread) {
       // Nothing to warn of, and nothing a poll would rebind for.
       expect(unreadWarnings()).toEqual([]);
@@ -190,10 +190,12 @@ async function storeTables(pkg: Package, unread = true): Promise<void> {
          subject: "summary",
       });
    if (unread) {
-      // DuckDB's DESCRIBE of a missing table fails: a fixed class.
-      expect(warning.message).toContain("(the catalog query failed)");
+      // DuckDB's DESCRIBE of a missing table fails: a fixed class, then
+      // the read's own error, redacted, for the operator.
+      expect(warning.message).toMatch(
+         /\(the catalog query failed: Catalog Error: Table with name summary_\w+ does not exist!\)/,
+      );
       expect(warning.message).toContain("A retry is pending.");
-      expect(warning.message).not.toContain("Catalog Error");
    }
    const duckdb = await pkg
       .getMalloyConfig()
@@ -206,7 +208,7 @@ async function storeTables(pkg: Package, unread = true): Promise<void> {
    );
    // No rebind here: the facade's retry is what is proven.
    const deadline = Date.now() + 15_000;
-   while (pkg.materialization().hasUnreadDatabaseTables()) {
+   while (pkg.materialization().binding.hasUnreadDatabaseTables()) {
       if (Date.now() > deadline) {
          throw new Error("the unread tables were never read again");
       }
@@ -277,7 +279,7 @@ function writeManifest(
 }
 
 const tableOf = (pkg: Package, id: string) =>
-   pkg.materialization().getBuildManifestEntries()?.[id]?.tableName;
+   pkg.materialization().binding.getBuildManifestEntries()?.[id]?.tableName;
 
 /** A MaterializationService over `env`, as main_server.ts wires it. */
 function materializationService(): MaterializationService {
@@ -503,7 +505,9 @@ describe("a version's manifestLocation is its registry row's", () => {
       const reloaded = await loadAfresh("1.0.0");
       expect(reloaded.getManifestLocation()).toBeNull();
       expect(tableOf(reloaded, id)).toBeUndefined();
-      expect(reloaded.materialization().hasUnreadDatabaseTables()).toBe(false);
+      expect(reloaded.materialization().binding.hasUnreadDatabaseTables()).toBe(
+         false,
+      );
       expect(await total(reloaded)).toBe(1);
       expect(reloaded.getOperationalFields()).toMatchObject({
          manifestBindingStatus: "unbound",
@@ -670,7 +674,9 @@ describe("a version's manifestLocation is its registry row's", () => {
       await versions().setManifest(PKG, "1.0.0", null);
       expect(await rowOf("1.0.0")).toBeNull();
       expect(pkg.getManifestLocation()).toBeNull();
-      expect(pkg.materialization().getBuildManifestEntries() ?? {}).toEqual({});
+      expect(
+         pkg.materialization().binding.getBuildManifestEntries() ?? {},
+      ).toEqual({});
       expect(await total(pkg)).toBe(1);
       // And a load afresh stays live.
       const reloaded = await loadAfresh("1.0.0");

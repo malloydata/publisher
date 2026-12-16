@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
 import type { Tracer } from "@opentelemetry/api";
 import type { z } from "zod/v3";
 import { errorCodeOf } from "../error_code";
@@ -19,6 +19,7 @@ import {
 import { classifyToolError } from "./handler_utils";
 import { heldHandler, markHeld } from "./package_scope";
 import type { RequestExtra } from "./request_extra";
+import { toolInputSchema } from "./tool_schema";
 import { jsonToolError, type ToolResult } from "./tool_response";
 
 type ToolOutcome = "ok" | "error" | "exception" | "cancelled";
@@ -239,16 +240,37 @@ export function registerTool<Shape extends z.ZodRawShape>(
    handler: ToolHandler<Shape>,
    extras?: ToolConfigExtras,
 ): void {
+   const instrumented = instrumentTool(
+      name,
+      heldHandler(server, name, handler as never) as ToolHandler<Shape>,
+   );
+   const callback = (
+      params: Params<Shape>,
+      context?: ServerContext | RequestExtra,
+   ) => {
+      if (!context || !("mcpReq" in context))
+         return instrumented(params, context ?? {});
+      const headers = context.http?.req?.headers;
+      return instrumented(params, {
+         requestId: context.mcpReq.id,
+         modernResponse:
+            (server.server.getNegotiatedProtocolVersion() ?? "") >=
+            "2026-07-28",
+         _meta: context.mcpReq._meta,
+         signal: context.mcpReq.signal,
+         requestInfo: headers
+            ? { headers: Object.fromEntries(headers) }
+            : undefined,
+      });
+   };
    server.registerTool(
       name,
-      { ...extras, description, inputSchema } as never,
-      markHeld(
-         server,
-         instrumentTool(
-            name,
-            heldHandler(server, name, handler as never) as ToolHandler<Shape>,
-         ),
-      ) as never,
+      {
+         ...extras,
+         description,
+         inputSchema: toolInputSchema(inputSchema),
+      } as never,
+      markHeld(server, callback) as never,
    );
 }
 

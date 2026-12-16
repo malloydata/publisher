@@ -342,6 +342,43 @@ describe("MaterializationService", () => {
          expect(result.status).toBe("PENDING");
          expect(runBuild.calledOnce).toBe(true);
       });
+
+      it("holds an unversioned package's build open until it settles, so a copy replaced meanwhile is kept for it", async () => {
+         let finishBuild!: () => void;
+         const runBuild = sinon
+            .stub()
+            .callsFake(
+               () => new Promise<void>((resolve) => (finishBuild = resolve)),
+            );
+         const service = serviceWith(ctx, {
+            runBuild: runBuild as unknown as RunCollaborators["runBuild"],
+         });
+         ctx.repository.getActiveMaterialization.resolves(null);
+         ctx.repository.createMaterialization.resolves(
+            makeMaterialization({ status: "PENDING" }),
+         );
+         const release = sinon.stub();
+         const registerUnversionedBuild = sinon.stub().returns(release);
+         const environment = await (
+            ctx.environmentStore.getEnvironment as sinon.SinonStub
+         )();
+         (ctx.environmentStore.getEnvironment as sinon.SinonStub).resolves({
+            ...environment,
+            registerUnversionedBuild,
+         });
+
+         await service.createMaterialization("my-env", "pkg");
+         while (!runBuild.called) {
+            await new Promise((r) => setTimeout(r, 1));
+         }
+         expect(registerUnversionedBuild.calledOnceWith("pkg")).toBe(true);
+         expect(release.called).toBe(false);
+         finishBuild();
+         while (!release.called) {
+            await new Promise((r) => setTimeout(r, 1));
+         }
+         expect(release.calledOnce).toBe(true);
+      });
    });
 
    describe("createMaterialization (orchestrated)", () => {
@@ -1562,7 +1599,7 @@ describe("runBuild (branch behavior)", () => {
          buildInstructions: unknown[];
          ledger: unknown[];
       }>,
-   ): Promise<{ forceRefresh: boolean; ledger?: unknown[] }> {
+   ): Promise<{ reseed: boolean; ledger?: unknown[] }> {
       const contextSpy = sinon.stub().returns(undefined);
       const svc = stubEngine({ incrementalRunContext: contextSpy });
 
@@ -1583,7 +1620,7 @@ describe("runBuild (branch behavior)", () => {
 
       expect(contextSpy.calledOnce).toBe(true);
       return contextSpy.firstCall.args[1] as {
-         forceRefresh: boolean;
+         reseed: boolean;
          ledger?: unknown[];
       };
    }
@@ -1608,7 +1645,7 @@ describe("runBuild (branch behavior)", () => {
       for (const trigger of ["on_demand", "scheduler"] as const) {
          expect(
             await contextArgsFor({ forceRefresh: true, trigger }),
-         ).toMatchObject({ forceRefresh: false });
+         ).toMatchObject({ reseed: false });
       }
       // And the same for an orchestrated run, where no carry-forward even runs.
       expect(
@@ -1616,21 +1653,21 @@ describe("runBuild (branch behavior)", () => {
             forceRefresh: true,
             buildInstructions: [{}],
          }),
-      ).toMatchObject({ forceRefresh: false });
+      ).toMatchObject({ reseed: false });
    });
 
    it("reads `reseed` as the re-seed, whatever the force says", async () => {
       expect(await contextArgsFor({ reseed: true })).toMatchObject({
-         forceRefresh: true,
+         reseed: true,
       });
       // Not conditioned on the trigger: a scheduled run that explicitly asks to
       // rebuild gets a rebuild.
       expect(
          await contextArgsFor({ reseed: true, trigger: "scheduler" }),
-      ).toMatchObject({ forceRefresh: true });
+      ).toMatchObject({ reseed: true });
       expect(
          await contextArgsFor({ reseed: false, forceRefresh: true }),
-      ).toMatchObject({ forceRefresh: false });
+      ).toMatchObject({ reseed: false });
    });
 
    // What the package binds now reaches the incremental context: the late

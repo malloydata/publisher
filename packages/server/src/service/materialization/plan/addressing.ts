@@ -339,7 +339,7 @@ export function computeSourceEntityId(
    // ledger (incremental_build.ts), so it must describe WHAT the source
    // computes, never HOW FAR a run got. A boundary value in this SQL would
    // re-address the table every refresh and re-seed forever. A declaration alone
-   // must not move it either (fact 1 in incremental_compiler_contract.spec.ts).
+   // must not move it either (incremental_compiler_contract.spec.ts pins it).
    //
    // Hashed the way the compiler hashes a BuildID (`makeDigest(digest, sql)`)
    // over `addressText`: the target's `sql`, plus its folds. With none, it
