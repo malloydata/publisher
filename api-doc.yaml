@@ -8704,8 +8704,10 @@ components:
             Where the externally-computed manifest for this package is: a gs://
             or s3:// URI, an https:// URL (a signed one is answered and recorded
             without its userinfo, query and fragment, and is read once by the
-            request that names it, so it binds again only when named again), a
-            file:// URL, or an absolute path on this server (a mounted volume).
+            request that names it. An unload or a reload binds the copy the
+            server kept, without reading the URL; a restart loses that copy, so
+            name the URL again), a file:// URL, or an absolute path on this
+            server (a mounted volume).
             On (re)load the publisher reads it and binds persist references
             (sourceEntityId -> physicalTableName). Null = serve live. A
             relative path is refused with 400, on a PATCH of an unversioned
