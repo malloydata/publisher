@@ -818,7 +818,10 @@ function unparsedHostAndPath(text: string, scheme: string): string {
    const opener = text.slice(scheme.length).startsWith("://");
    if (!opener) return `${scheme.toLowerCase()}://<unparsed>`;
    const after = text.slice(scheme.length + 3);
-   const shown = after.slice(after.lastIndexOf("@") + 1).replace(/[?#].*$/, "");
+   const tail = after.slice(after.lastIndexOf("@") + 1);
+   // By index: a `.` stops at a line terminator, and what follows a query's break is still the query.
+   const query = tail.search(/[?#]/);
+   const shown = query >= 0 ? tail.slice(0, query) : tail;
    return `${scheme.toLowerCase()}://${shown}`;
 }
 

@@ -29,6 +29,21 @@ describe("urlRefusal", () => {
       expect(message).not.toMatch(/user|pa[/\\?#]?ss|p@ss|w0rd/);
    });
 
+   it("keeps nothing after a query or fragment that holds a line break or a space", () => {
+      for (const url of [
+         "https://[bad/f.parquet?a=1\nsig=S3CRET b=S3CRET",
+         "https://[bad/f.parquet?a=1\u2028sig=S3CRET",
+         "https://[bad/f.parquet?a=1\u2029sig=S3CRET",
+         "https://[bad/f.parquet?a=1 sig=S3CRET",
+         "https://[bad/f.parquet#x\fsig=S3CRET",
+         "https://[bad/f.parquet#x\rsig=S3CRET",
+      ]) {
+         const message = shown(url);
+         expect(message).toContain("https://[bad/f.parquet ");
+         expect(message).not.toMatch(/S3CRET|sig=/);
+      }
+   });
+
    it("shows the scheme alone for a spelling with no `//`, where the userinfo cannot be told from the host", () => {
       for (const url of [
          "https:user:pw0rd@[bad/f.parquet",
