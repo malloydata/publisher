@@ -112,13 +112,19 @@ import {
    checkCompileServedCopyResult,
    checkLoadPackageResult,
 } from "./protocol_decode";
-import { extractBinderOf } from "../service/extracts/extract_binding";
+import {
+   destinationMoveOf,
+   extractAddressesOf,
+   extractBinderOf,
+} from "../service/extracts/extract_binding";
 import { unlessAborted } from "../service/package_sources/types";
 import {
    boundExtractFiles,
    withGeneratedNamesMapped,
 } from "../service/extracts/extract_scan";
 import {
+   catalogConnection,
+   isExtractBound,
    connectionTypeOf,
    managedSchemasOf,
    remoteConnectionTypeOf,
@@ -1692,6 +1698,8 @@ export class PackageLoadPool {
          );
          const schemas = managedSchemasOf(conn);
          const remoteType = remoteConnectionTypeOf(conn);
+         const extractAddresses = extractAddressesOf(conn);
+         const moves = destinationMoveOf(conn);
          reply({
             type: "connection-metadata-response",
             requestId: msg.requestId,
@@ -1702,6 +1710,17 @@ export class PackageLoadPool {
                connectionType: connectionTypeOf(conn),
                ...(remoteType ? { remoteConnectionType: remoteType } : {}),
                ...(schemas ? { managedSchemas: [...schemas] } : {}),
+               ...(extractAddresses
+                  ? { extractAddresses: [...extractAddresses] }
+                  : {}),
+               ...(moves
+                  ? {
+                       movesTo: {
+                          destination: moves.destination,
+                          schemas: [...moves.schemas],
+                       },
+                    }
+                  : {}),
                digest:
                   typeof conn.getDigest === "function"
                      ? conn.getDigest()
@@ -1827,10 +1846,20 @@ export class PackageLoadPool {
             string,
             { transient: boolean; detail?: string }
          >();
+         // Publisher's own catalog reads, on the connection the tables are
+         // built and read on (see catalogConnection).
          const connection = async (name: string) =>
-            (await ctx.connections.lookupConnection(
-               name,
-            )) as unknown as Connection;
+            catalogConnection(
+               ctx.connections.lookupConnection(
+                  name,
+               ) as unknown as Promise<Connection>,
+            );
+         // An extract's address is skipped only on a package's extract-bound
+         // view, whose readers compile to it.
+         const extractBound = async (name: string) =>
+            isExtractBound(
+               (await ctx.connections.lookupConnection(name)) as object,
+            );
          // A plan's ask for a table a capture read unrecorded: the reading
          // becomes the table's last one now, read for nothing.
          if (!msg.fresh && !msg.current && ctx.unrecordedReadings?.size) {
@@ -1841,6 +1870,7 @@ export class PackageLoadPool {
                const kept = await read({
                   tables: consumed,
                   connection,
+                  extractBound,
                   refresh: ctx.refreshRequestedAt !== undefined,
                   remember: Object.fromEntries(
                      consumed.map((t) => [
@@ -1888,6 +1918,7 @@ export class PackageLoadPool {
                     // which run SQL (the lookup's type is the compile's
                     // narrower view).
                     connection,
+                    extractBound,
                     ...(deadline !== undefined ? { deadline } : {}),
                     refresh:
                        msg.fresh === true ||

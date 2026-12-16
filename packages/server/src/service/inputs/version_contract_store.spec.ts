@@ -2520,6 +2520,31 @@ describe("what a version's binding check reports", () => {
       await again.mock.results[0]?.value;
    }, 60_000);
 
+   it("backs the query-started re-check off when one refuses nothing", async () => {
+      await publish(await newEnvironment(), csvSource("1.0.0"));
+      const env = await newEnvironment();
+      await version(env, "1.0.0");
+      // The warehouse rejected a query, but no input drifted: the re-check
+      // completes and refuses nothing.
+      const useless = await env.recheckVersion(PKG, "1.0.0", "query");
+      expect(useless.refusedInputCount()).toBe(0);
+      expect(useless.getInputFindings().map((f) => f.code)).not.toContain(
+         "load-check-incomplete",
+      );
+      const recheck = spyOn(env, "recheckVersion");
+      const at = (env as unknown as { queryRecheckAt: Map<string, number> })
+         .queryRecheckAt;
+      const key = JSON.stringify([PKG, "1.0.0"]);
+      at.set(key, Date.now() - 61_000);
+      env.recheckAfterQueryRejection(PKG, "1.0.0");
+      expect(recheck).not.toHaveBeenCalled();
+      // Twice the minute has passed: the next one runs.
+      at.set(key, Date.now() - 121_000);
+      env.recheckAfterQueryRejection(PKG, "1.0.0");
+      expect(recheck).toHaveBeenCalledTimes(1);
+      await recheck.mock.results[0]?.value;
+   }, 60_000);
+
    it("marks the findings of a re-check a query started with phase query, and a route's with load", async () => {
       await publish(await newEnvironment(), csvSource("1.0.0"));
       fs.writeFileSync(

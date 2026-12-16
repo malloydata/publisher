@@ -637,6 +637,16 @@ describe("applyObservedColumns: each table held to its column contract", () => {
       expect(out.contractMissing).toEqual([]);
    });
 
+   it("binds a table at the path its observation serves it at, and keeps its entry's name", () => {
+      // A managed connection's table, read through a package's extract-bound
+      // view at the storage destination's name for it.
+      const out = apply({ ...asBuilt, servedAt: "store.main.orders_t" });
+      expect(out.bindings).toEqual([
+         { ...binding, tablePath: "store.main.orders_t" },
+      ]);
+      expect(out.entries).toEqual(entries);
+   });
+
    it("keeps a table whose column was losslessly widened, and names it", () => {
       const out = apply({
          ...asBuilt,
