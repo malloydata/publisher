@@ -3014,4 +3014,64 @@ describe("GET …/versions/{v}/contract: the contract this server holds", () => 
       }
       expect(versions.cache.peek(PKG, "1.0.0")).toBeUndefined();
    });
+
+   it("never answers a location a manifest bind recorded and then put back when the bind failed", async () => {
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      const env = await newEnvironment();
+      const hosted = path.join(envPath, "candidate.json");
+      fs.writeFileSync(hosted, JSON.stringify(first.inputsAnswer().contract));
+      // The bind's record of the location is held open, after its write,
+      // until the GET has had its chance to read.
+      let recorded!: () => void;
+      const wasRecorded = new Promise<void>((r) => (recorded = r));
+      let release!: () => void;
+      const released = new Promise<void>((r) => (release = r));
+      const real = store.setVersionContractLocation.bind(store);
+      let calls = 0;
+      const locate = spyOn(store, "setVersionContractLocation");
+      locate.mockImplementation(async (...args) => {
+         await real(...args);
+         if (calls++ === 0) {
+            recorded();
+            await released;
+         }
+      });
+      try {
+         // Bound to a manifest that is not there: refused after the record.
+         const bind = env
+            .getVersionService()!
+            .setManifest(
+               PKG,
+               "1.0.0",
+               path.join(envPath, "absent-manifest.json"),
+               hosted,
+            )
+            .then(
+               () => "bound",
+               () => "refused",
+            );
+         await wasRecorded;
+         expect(
+            (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))
+               ?.contractLocation,
+         ).toBe(hosted);
+         const get = controllerOf(env).getContract("testEnv", PKG, "1.0.0");
+         // Long enough for a read that does not wait to answer.
+         await Promise.race([
+            get.catch(() => {}),
+            new Promise((r) => setTimeout(r, 300)),
+         ]);
+         release();
+         expect(await bind).toBe("refused");
+         const answer = await get;
+         expect(answer.origin).toBe("captured");
+      } finally {
+         release();
+         locate.mockRestore();
+      }
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))
+            ?.contractLocation,
+      ).toBeNull();
+   });
 });
