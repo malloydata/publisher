@@ -3329,8 +3329,10 @@ export class EnvironmentStore
       packageNames: string[],
       mountErrors: Map<string, string>,
    ): void {
+      // Without a query or fragment, where a token would be (an Azure SAS
+      // token, which the fetch refuses, arrives here as written).
       logger.error(
-         `Failed to download or mount location "${location}"`,
+         `Failed to download or mount location "${location.replace(/[?#].*$/s, "")}"`,
          extractErrorDataFromError(error),
       );
       const message = redactSecrets(
