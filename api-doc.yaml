@@ -13691,6 +13691,18 @@ components:
             via:
               type: string
               enum: [run, binding, manifest]
+        activeMaterializationId:
+          type: string
+          description: >-
+            With `reason: MATERIALIZATION_CONFLICT` because a run of the
+            package is already active: that run's id, so a caller can adopt
+            it (poll it) or stop it rather than parse the message. Absent for
+            the other conflicts, and when the active run could not be read.
+        activeVersion:
+          type: string
+          description: >-
+            With `activeMaterializationId`: the version that active run
+            builds. Absent for a run of the unversioned package.
         unbuiltReason:
           type: string
           description: >-
@@ -14102,7 +14114,8 @@ components:
             `buildInstructions`, or clear the binding), and a run of a version
             that is not latest touching the tables a `scope: package`
             package's versions share (name tables of its own in
-            `buildInstructions`). The message says which.
+            `buildInstructions`). The message says which. For a run already
+            active, `activeMaterializationId` and `activeVersion` name it.
 
             MANIFEST_UNAVAILABLE, from `set-package-version-manifest` or the
             deprecated `update-package` PATCH that names a `manifestLocation`

@@ -764,6 +764,10 @@ export interface ErrorDetailFields {
    cause?: QueryResourcesExhaustedCause;
    /** With `TABLE_IN_USE`: what on this server holds the table. */
    heldBy?: TableHeldBy;
+   /** With `MATERIALIZATION_CONFLICT` for the single active run: its id. */
+   activeMaterializationId?: string;
+   /** With `activeMaterializationId`: the version that run builds, if any. */
+   activeVersion?: string;
 }
 
 /** What {@link internalErrorToHttpError} answers with. */
@@ -939,6 +943,13 @@ export function errorDetailFields(
    if (cause !== undefined) fields.cause = cause;
    const heldBy = row.heldBy?.(e);
    if (heldBy !== undefined) fields.heldBy = { ...heldBy };
+   const active = row.active?.(e);
+   if (active !== undefined) {
+      fields.activeMaterializationId = active.materializationId;
+      if (active.version !== undefined) {
+         fields.activeVersion = active.version;
+      }
+   }
    return Object.keys(fields).length > 0 ? fields : undefined;
 }
 
@@ -2953,7 +2964,16 @@ export class MaterializationConflictError extends Error {
       return "materialization_conflict";
    }
 
-   constructor(message: string) {
+   constructor(
+      message: string,
+      /**
+       * The run that holds the package's single active slot, when this is
+       * that conflict and the run is known: the body's
+       * `activeMaterializationId` and `activeVersion`, so a host can adopt
+       * or stop it without parsing the message.
+       */
+      readonly active?: { materializationId: string; version?: string },
+   ) {
       super(message);
    }
 }
@@ -4081,6 +4101,13 @@ export interface ErrorMapping<E> {
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
    /** The HTTP body's `heldBy`, beside `reason: TABLE_IN_USE`. */
    heldBy?: (error: E) => TableHeldBy | undefined;
+   /**
+    * The HTTP body's `activeMaterializationId` and `activeVersion`, beside
+    * `reason: MATERIALIZATION_CONFLICT` for the single active run.
+    */
+   active?: (
+      error: E,
+   ) => { materializationId: string; version?: string } | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
    log?: LogLine | ((error: E) => LogLine | undefined);
    /** The HTTP body also carries the compile problems. */
@@ -4743,6 +4770,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    materialization_conflict: {
       status: 409,
       reason: "MATERIALIZATION_CONFLICT",
+      active: (error) => error.active,
       mcp: { advice: "internal" },
    },
    materialized_table_drop_refused: {
