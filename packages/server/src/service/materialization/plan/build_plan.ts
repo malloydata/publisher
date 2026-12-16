@@ -302,6 +302,7 @@ import {
    finalizeOmissions,
    type Omission,
    type OmittedSourceReason,
+   UPSTREAM_CHECK_INCOMPLETE,
 } from "../domain/omitted_sources";
 
 import type { WirePackageMaterialization } from "./plan_layers";
@@ -2940,9 +2941,33 @@ function applyRefusals<T extends Omit<FinishedBuildPlan, "connections">>(
    passes: readonly RefusalPass<T>[],
 ): T {
    return passes.reduce((current, pass) => {
-      const { findings, dropped, missingContainers } = pass(current);
+      const { findings, dropped, missingContainers, omitted, unomitted } =
+         pass(current);
       if (dropped.size === 0) return current;
-      const kept = withoutSources(current, findings, dropped);
+      const withdrawn =
+         unomitted && unomitted.size > 0
+            ? {
+                 ...current,
+                 omittedSources: (current.omittedSources ?? []).filter(
+                    (o) => !("sourceID" in o) || !unomitted.has(o.sourceID),
+                 ),
+              }
+            : current;
+      const without = withoutSources(withdrawn, findings, dropped);
+      // Left out without a refusal: the plan says it could not plan them.
+      const kept =
+         omitted && omitted.size > 0
+            ? {
+                 ...without,
+                 omittedSources: [
+                    ...(without.omittedSources ?? []),
+                    ...[...omitted].map(([sourceID, reason]) => ({
+                       sourceID,
+                       reason,
+                    })),
+                 ],
+              }
+            : without;
       return missingContainers
          ? {
               ...kept,
@@ -3140,11 +3165,34 @@ function overMissingUpstreams(
    const omitted = omittedIn(full.omittedSources ?? []);
    const failedUpstream = (id: string) =>
       full.tables[id] === undefined && omitted(id);
+   // Left out because its upstream check could not finish (a pass above, or
+   // this one): a downstream of it is left out the same way, never refused.
+   const incomplete = new Map<string, string>();
+   const upstreamIncomplete = omittedIn(
+      compiled.omittedSources ?? [],
+      UPSTREAM_CHECK_INCOMPLETE,
+   );
+   // Left out as incomplete by a pass above (its own upstream read turned
+   // away): still refused here when an upstream of it is refused, so a
+   // refusal is never masked by an incomplete check; its omission is then
+   // withdrawn (`unomitted`).
+   const omittedEarlier = Object.entries(full.tables).filter(
+      ([id]) => compiled.tables[id] === undefined && upstreamIncomplete(id),
+   );
+   const earlier = new Set(omittedEarlier.map(([id]) => id));
+   const unomitted = new Set<string>();
    let changed = true;
    while (changed) {
       changed = false;
-      for (const [sourceID, table] of Object.entries(compiled.tables)) {
-         if (dropped.has(sourceID)) continue;
+      for (const [sourceID, table] of [
+         ...Object.entries(compiled.tables),
+         ...omittedEarlier,
+      ]) {
+         // One left out as incomplete is looked at again: an upstream refused
+         // since refuses it, and a refusal is never masked by an incomplete
+         // check of another upstream.
+         if (dropped.has(sourceID) && !incomplete.has(sourceID)) continue;
+         let incompleteUpstream = false;
          const upstreamIDs =
             table.kind === "view" || table.kind === "rollup"
                ? (table.overStoredBase?.upstreamSourceIDs ?? [])
@@ -3181,15 +3229,24 @@ function overMissingUpstreams(
                         ? `it is refused (${verdict.refused.reason}: ${verdict.refused.message})`
                         : undefined;
             if (why === undefined) continue;
+            if (
+               !refusedHere &&
+               (upstreamIncomplete(upstreamID) || incomplete.has(upstreamID))
+            ) {
+               incompleteUpstream = true;
+               continue;
+            }
+            incomplete.delete(sourceID);
+            dropped.add(sourceID);
+            if (earlier.has(sourceID)) unomitted.add(sourceID);
+            changed = true;
             const name =
                upstream?.source.name ??
                parseSourceID(upstreamID)?.name ??
                upstreamID;
-            dropped.add(sourceID);
-            changed = true;
             findings.push(
                notBuiltFinding(
-                  compiled,
+                  earlier.has(sourceID) ? full : compiled,
                   sourceID,
                   UPSTREAM_TABLE_UNUSABLE_REASON,
                   `its upstream '${name}' declares a persisted table, but ${why}, ` +
@@ -3197,11 +3254,23 @@ function overMissingUpstreams(
                      "upstream from raw",
                ),
             );
+            incompleteUpstream = false;
             break;
+         }
+         // No upstream refused it: left out unrefused while one's check is
+         // incomplete.
+         if (
+            incompleteUpstream &&
+            !dropped.has(sourceID) &&
+            !earlier.has(sourceID)
+         ) {
+            dropped.add(sourceID);
+            incomplete.set(sourceID, UPSTREAM_CHECK_INCOMPLETE);
+            changed = true;
          }
       }
    }
-   return { findings, dropped };
+   return { findings, dropped, omitted: incomplete, unomitted };
 }
 
 /**
@@ -3843,6 +3912,7 @@ function upstreamUnread(
    if (!readings) return NO_REFUSALS;
    const findings: PackageAnnotationFinding[] = [];
    const dropped = new Set<string>();
+   const omitted = new Map<string, string>();
    for (const [sourceID, { source }] of Object.entries(compiled.tables)) {
       const unread = (upstreamTablesOf(source) ?? []).filter((t) => {
          const reading = readings[upstreamTableKey(t)];
@@ -3852,6 +3922,30 @@ function upstreamUnread(
       });
       if (unread.length === 0) continue;
       dropped.add(sourceID);
+      // Every read this server's session broker turned away: the check did
+      // not finish, which says nothing of the tables, so the source is left
+      // out unrefused (its address is not known yet) and a re-check plans it.
+      if (
+         unread.every((t) => {
+            const reading = readings[upstreamTableKey(t)];
+            return reading && "unread" in reading && reading.brokerRefused;
+         })
+      ) {
+         omitted.set(sourceID, UPSTREAM_CHECK_INCOMPLETE);
+         reportPlanDiagnostic(
+            "warn",
+            "upstream_check_incomplete",
+            "A source is not planned yet: this server had no free database session to read a table it reads from its warehouse's catalog; it is planned once a re-check reads it",
+            {
+               sourceID,
+               tables: unread.map((t) => ({
+                  connectionName: t.connectionName,
+                  table: t.table,
+               })),
+            },
+         );
+         continue;
+      }
       reportPlanDiagnostic(
          "warn",
          "upstream_unread",
@@ -3903,7 +3997,7 @@ function upstreamUnread(
               ),
       );
    }
-   return { findings, dropped };
+   return { findings, dropped, omitted };
 }
 
 /**
