@@ -41,8 +41,8 @@ that holds the Parquet data. Publisher reaches it through DuckDB's `ducklake` ex
 
 - `catalog.postgresConnection` (**required**) — the Postgres catalog database.
 - `catalog.metadataSchema` — schema holding this catalog's `ducklake_*` metadata tables, passed to
-  `ATTACH` as `METADATA_SCHEMA`. Absent uses DuckLake's default (the catalog connection's default
-  schema, typically `public`). See [Several catalogs in one database](#several-catalogs-in-one-database).
+  `ATTACH` as `METADATA_SCHEMA`. Absent uses DuckLake's default, `public`, whatever the catalog role's
+  `search_path` names. See [Several catalogs in one database](#several-catalogs-in-one-database).
 - `storage.bucketUrl` — the object-storage data path. Required unless the catalog already exists and
   records one; see [A catalog created elsewhere](#a-catalog-created-elsewhere-served-and-built-into).
 - `storage.s3Connection` **or** `storage.gcsConnection` — credentials for the data path.
@@ -591,11 +591,9 @@ connection must set `destinationSchema` to a schema other than `main`, since eve
 from other packages' model text. So the environment's load fails, and a destination or connection update that
 would make that pair answers 400, naming both (0.25.1 warned `destination-builds-into-main` instead). One
 catalog is the same catalog database and the same metadata schema; a side that leaves `metadataSchema` unset
-is compared by the schema its catalog role resolves it to (its default schema), which Publisher reads once,
-at load and on each such update, in the session broker's metadata lane (from 0.26.0; earlier releases
-compared the declared names, so an unset one never matched a named one). A read that does not answer, the
-broker turning it away included, leaves that pair unchecked, logged, until the next load or update; it never
-fails the load. No build creates the schema: the catalog's owner does, and a build into a destination whose
+is compared as `public`, where DuckLake keeps an unnamed catalog's metadata whatever the catalog role's
+`search_path` names (from 0.26.0; earlier releases compared the declared names, so an unset one never matched
+`public`). No build creates the schema: the catalog's owner does, and a build into a destination whose
 `destinationSchema` the catalog lacks is refused with a message naming both.
 
 Publisher builds the schema a storage destination builds into (`destinationSchema`, or `main` when it

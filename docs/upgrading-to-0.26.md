@@ -245,7 +245,7 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | Configured | 0.25.x | 0.26.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
 | A storage destination with no `destinationSchema`, an empty one, or `destinationSchema: "main"`, on the catalog of a managed connection | Loads, and warns `destination-builds-into-main` at load and on each connection or destination update: its tables in `main` (extracts and stored tables) are not protected from other packages' model text | **Breaking:** the environment fails to load, and a destination or connection update that would make that pair answers 400, naming both | Before upgrading, on 0.25.x: create a schema (`PUT /catalogs/{catalog}/schemas/{schema}`), set it as the destination's `destinationSchema`, then run a build of each extract that destination holds. Nothing moves the tables already in `main`: until a build writes a generation into the new schema, a query that reads one of those extracts answers 409 `SOURCE_REFUSED` (`load-table-unbuilt`), so expect that window for each affected package's callers, and change the setting when they can take it. The environment keeps loading on 0.25.x throughout; upgrade once the builds have bound | #2610 |
-| The same pair, or a `readableSchemas` entry naming a destination's schema, where one side leaves `catalog.metadataSchema` unset and its catalog role's default schema is the metadata schema the other names | Loads: an unset `metadataSchema` never matched a named one, so neither refusal (nor the 0.25.1 warning) saw the pair | **Breaking:** the same refusals, on the schema the unset side resolves to, read once from the catalog database at load and on each connection or destination update (in the session broker's metadata lane). A read the broker turns away, or one that does not answer, leaves the pair unchecked and logged, never refused, until the next load or update | As for the row above; or set `metadataSchema` on both sides, so they compare by name | #2620 |
+| The same pair, or a `readableSchemas` entry naming a destination's schema, where one side leaves `catalog.metadataSchema` unset and the other names `public` | Loads: an unset `metadataSchema` never matched a named one, so neither refusal (nor the 0.25.1 warning) saw the pair, though DuckLake keeps an unnamed catalog's metadata in `public` | **Breaking:** the same refusals: an unset `metadataSchema` is compared as `public`, whatever the catalog role's `search_path` names | As for the row above; or name `metadataSchema` on both sides | #2620 |
 
 ### Connection digests (#2513)
 
@@ -337,10 +337,9 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
     load. Create a schema of the destination's own, set it, and rebuild that destination's
     extracts on 0.25.x first: its extracts in `main` answer 409 until a build writes them into the
     new schema (#2610). Count a destination or managed connection that leaves `catalog.metadataSchema`
-    unset on a catalog database the other names one on: run `SELECT current_schema()` as the unset
-    side's catalog role, and if it answers the other's metadata schema the two are one catalog, so
-    the pair fails the load too, as does a `readableSchemas` entry naming that destination's schema
-    (#2620).
+    unset as naming `public`, where DuckLake keeps that catalog: beside one that names `public` on the
+    same catalog database, the pair fails the load too, as does a `readableSchemas` entry naming that
+    destination's schema (#2620).
 13. **Send `contractLocation` on every placement of a host-owned version.** A placement naming a
     `manifestLocation` and no `contractLocation` no longer captures a contract, and a contract
     this server stored for a host's version is no longer read: the version compiles live,
