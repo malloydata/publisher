@@ -5792,6 +5792,22 @@ class RoleTest(Base):
         self.R("begin", "--task", "measure-quality", "--target", TARGET, "--new")
         self.assertNotEqual(self.state()["workflow"], wf)
 
+    def test_a_quality_confirm_check_keeps_nothing_by_itself(self):
+        """`R measure --confirm <candidate>` measures a candidate and decides nothing: no rule read its
+        check, so no `kept` is written. A candidate nothing decided is still open after it, and one the
+        keep rule kept before stays kept by that Decision alone."""
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure", "--confirm", "1")
+        self.R("measure", "--confirm", "1")
+        _, out = self.R("check")
+        err = self.err
+        self.assertEqual([r["role"] for r in self.rows("opt_check__")][-1], "confirm")
+        self.assertNotIn("kept", [r["event"] for r in self.rows("opt_candidate_event__")])
+        self.assertEqual(self.rows("opt_decision__"), [])
+        self.assertNotEqual(self.state()["candidates"]["1"].get("last"), "kept")
+        self.assertIn("decides nothing", out + err)
+
     def test_plain_measure_has_no_role(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.R("measure")

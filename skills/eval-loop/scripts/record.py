@@ -9976,14 +9976,14 @@ def finish_check(a, st: State, p: dict, verdict: str, failed: list[str], numbers
             # The answer check of the edits kept at search beneath it: the search loop is over.
             st.cands()[str(cand)]["covers"] = list(covers)
             close_search_loop(st)
-    if role == "confirm" and p.get("cid") and verdict == "VALID":
-        # A quality confirm that measured the candidate validly keeps it:
-        # Decide's word is kept (decide_rules.OUTCOMES); `confirmed` is the
-        # latency replay's stored event. An invalid check decides nothing.
-        event(a, st, p["cid"], "kept", target=st.get("target"))
-        c = st.cands().get(str(cand)) if p["cid"].startswith(st.wf) else None
-        if c is not None and c.get("last") not in ("pr_opened", "merged", "published"):
-            c["last"] = "kept"
+    if role == "confirm" and p.get("cid"):
+        # A quality check of one named candidate (`R measure --confirm <candidate>`) is a measurement. It
+        # decides nothing: no rule reads it, so it writes no `kept`. Before, a valid one kept the candidate,
+        # whatever the answers said, and an open or dropped candidate measured this way became kept with no
+        # Decision behind it. A candidate is kept, dropped or undecided only by a rule (R decide).
+        print(f"# check {n} measured {p['cid']} and decides nothing: a change is kept, dropped or undecided "
+              f"only by a rule (R decide; the confirm check of kept edits is a plain R measure, twice, then "
+              f"R check and R decide)", file=sys.stderr)
     st["pending"] = None
 
 
