@@ -435,7 +435,7 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    // the generic 400 and /compile silently omits `sql`.
    if (isRuntimeGivenError(err)) {
       logger.debug("Rejected client-supplied given", {
-         environmentName: ctx.packageName,
+         packageName: ctx.packageName,
          modelPath: ctx.modelPath,
          error: err instanceof Error ? err.message : String(err),
       });
