@@ -560,3 +560,29 @@ CHECK_VERDICTS = {"valid": "VALID", "invalid": "INVALID"}
 def check_verdict(result: str | None) -> str | None:
     """A stored check's `result` as every reader says it: VALID, INVALID, or the result itself."""
     return CHECK_VERDICTS.get(result or "", result)
+
+
+# ---- When each loop last ran on a target ----
+TARGET_LOOPS_VERSION = 1
+LOOP_STEP_KINDS = {"quality": ("measure_quality", "improve_quality"), "latency": ("measure_latency", "improve_latency")}
+
+
+def target_loops(steps: Iterable[dict[str, Any]]) -> dict[str, str | None]:
+    """When the quality loop and the latency loop last ran on one target,
+    from the stored `step` rows of every workflow run on it: the newest
+    start of a workflow step of that loop's kind (LOOP_STEP_KINDS). A command
+    inside a step is not a run of the loop. `last_run_at` is the later of the
+    two; None for a loop that never ran."""
+    started: dict[tuple[str, int], dict[str, Any]] = {}
+    for r in steps:
+        s = started.setdefault((str(r.get("workflow_run_id") or ""), int(r["seq"])), {"at": "", "kind": "", "command": False})
+        if r.get("event") == "started":
+            s["at"] = max(s["at"], str(r.get("at") or ""))
+        s["kind"] = max(s["kind"], str(r.get("kind") or ""))
+        s["command"] = s["command"] or r.get("command") in (True, "true", "True", "1")
+    out: dict[str, str | None] = {}
+    for loop, kinds in LOOP_STEP_KINDS.items():
+        ats = [s["at"] for s in started.values() if s["at"] and not s["command"] and s["kind"] in kinds]
+        out[f"last_{loop}_run_at"] = max(ats, key=measure_rules.instant) if ats else None
+    both = [v for v in out.values() if v]
+    return {**out, "last_run_at": max(both, key=measure_rules.instant) if both else None}

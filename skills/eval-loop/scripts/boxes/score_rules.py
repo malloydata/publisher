@@ -26,10 +26,12 @@ stdlib only), so any script, in any of the eval skills, can import it.
 """
 from __future__ import annotations
 
+import datetime
 import json
 import math
 from typing import Any, Iterable
 
+from boxes import collect_rules  # Collect's: the groups whose goldens are held out
 from boxes import golden_rules  # Golden's: whether a golden can be scored, the one number comparison
 from boxes import measure_rules  # Measure's: the figure an answer leads with, and what a result holds
 
@@ -1350,3 +1352,53 @@ def wilson(passed: int, n: int, z: float = WILSON_Z) -> tuple[float, float] | No
     low = 0.0 if passed == 0 else max(0.0, centre - half)
     high = 1.0 if passed == n else min(1.0, centre + half)
     return low, high
+
+
+# ---- Recently asked ----
+RECENTLY_ASKED_VERSION = 1
+RECENT_DAYS = 7
+
+
+def recently_asked(at: str, asks: Iterable[dict[str, Any]], results: dict[str, dict[str, Any]],
+                   samples: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """One check on the questions people asked in the RECENT_DAYS before it
+    (`at`, when the check was made).
+
+    `asks`: the target's stored `case_ask` rows (`qid`, `first_seen`,
+    `last_seen`, `asks`, `users`); one is in the window when it was last seen
+    in it and first seen by `at`. `results`: each question the check scored,
+    with its `split` and its `fails` (scored tries that did not pass): a
+    question passed when every try passed. `samples`: the target's
+    `log_sample` rows; the reads of the logs for questions that overlap the
+    window give `window_asks`.
+
+    The headline (`n`, `passed`, and its 95% range `low` to `high`) is over
+    collect_rules.HELD_OUT only, the questions no edit was chosen from. Beside it:
+    the same over every split (`all_`) and over test (`test_`), the asks the
+    headline's questions hold and their share of the window's, and
+    `users_rate`, a pass rate weighted by how many people asked each
+    question (a point estimate, no range)."""
+    end = measure_rules.instant(at)
+    start = end - datetime.timedelta(days=RECENT_DAYS)
+    asked: dict[str, dict[str, int]] = {}
+    for a in asks:
+        if a.get("qid") and measure_rules.instant(a["last_seen"]) >= start and measure_rules.instant(a["first_seen"]) <= end:
+            x = asked.setdefault(str(a["qid"]), {"asks": 0, "users": 0})
+            x["asks"] += int(a.get("asks") or 0)
+            x["users"] = max(x["users"], int(a.get("users") or 0))
+    rows = [{**asked[q], **r, "passed": not r.get("fails")} for q, r in results.items() if q in asked]
+    held = [r for r in rows if r.get("split") in collect_rules.HELD_OUT]
+    test = [r for r in rows if r.get("split") == "test"]
+    windows = [s for s in samples if s.get("log_kind") == "questions"
+               and measure_rules.instant(s["window_end"]) >= start and measure_rules.instant(s["window_start"]) <= end]
+    out: dict[str, Any] = {}
+    for name, part in (("", held), ("all_", rows), ("test_", test)):
+        n, passed = len(part), sum(1 for r in part if r["passed"])
+        low, high = wilson(passed, n) or (None, None)
+        out.update({f"{name}n": n, f"{name}passed": passed, f"{name}low": low, f"{name}high": high})
+    covered = sum(r["asks"] for r in held) if held else None
+    window_asks = sum(int(s.get("asks") or 0) for s in windows) if windows else None
+    users = sum(r["users"] for r in held)
+    return {**out, "asks_covered": covered, "window_asks": window_asks,
+            "share_of_window_asks": covered / window_asks if covered is not None and window_asks else None,
+            "users_rate": sum(r["users"] for r in held if r["passed"]) / users if users else None}

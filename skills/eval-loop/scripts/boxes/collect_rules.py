@@ -288,3 +288,47 @@ def latest(rows: Iterable[dict], keys: tuple[str, ...] = ("target", "qid")) -> d
             if not (a and b) or a >= b:
                 out[k] = r
     return out
+
+
+# ---- The set over time ----
+SET_EVENTS_VERSION = 1
+SET_EVENTS = ("added", "retired", "selected_again", "golden_revised", "golden_accepted", "golden_rejected")
+
+
+def set_events(cases: Iterable[dict], goldens: Iterable[dict], reviews: Iterable[dict]) -> list[dict]:
+    """What happened to one target's set, counted by day (UTC), workflow run
+    and kind (SET_EVENTS), oldest first: questions `added` (their first
+    revision, by `source`), `retired` and `selected_again` (a later revision
+    whose state differs from the one before it), goldens stored again with a
+    higher revision (`golden_revised`), and a person's reviews (the newest
+    review of each golden revision: `golden_accepted`, or `golden_rejected`).
+    `cases`, `goldens` and `reviews` are the stored rows of each revision."""
+    n: dict[tuple[str, str, str, str], int] = {}
+
+    def count(at: object, run: object, what: str, source: object = "") -> None:
+        key = (str(at or "")[:10], str(run or ""), what, str(source or ""))
+        n[key] = n.get(key, 0) + 1
+    by_q: dict[str, list[dict]] = {}
+    for c in cases:
+        by_q.setdefault(str(c["qid"]), []).append(c)
+    for rows in by_q.values():
+        before = None
+        for c in sorted(rows, key=revision):
+            state = c.get("state") or None
+            if c.get("revision") in (None, "") or revision(c) == 1:
+                count(c.get("at"), c.get("workflow_run_id"), "added", c.get("source"))
+            elif state != before:
+                count(c.get("at"), c.get("workflow_run_id"), "retired" if state == "retired" else "selected_again")
+            before = state
+    for g in goldens:
+        if g.get("revision") not in (None, "") and revision(g) > 1:
+            count(g.get("at"), g.get("workflow_run_id"), "golden_revised")
+    newest: dict[tuple[str, str], dict] = {}
+    for r in reviews:
+        k = (str(r["qid"]), str(r.get("revision") or ""))
+        if k not in newest or str(r.get("at") or "") > str(newest[k].get("at") or ""):
+            newest[k] = r
+    for r in newest.values():
+        count(r.get("at"), r.get("workflow_run_id"), "golden_accepted" if r.get("decision") == "accept" else "golden_rejected")
+    return [{"on_day": day, "workflow_run_id": run or None, "what": what, "source": source or None, "n": k}
+            for (day, run, what, source), k in sorted(n.items())]

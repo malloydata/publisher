@@ -1105,3 +1105,40 @@ def first_and_latest(points: Iterable[dict[str, Any]], before: str | None = None
         out[p["key"]] = {"is_first": p["key"] == first, "is_latest": n == len(line) - 1,
                          "measured_again": n > 0 and p.get("change_n") == line[n - 1].get("change_n")}
     return out
+
+
+# ---- The kept change that defined what a question rests on ----
+DEFINED_BY_VERSION = 1
+
+
+def defined_by(measurements: Iterable[dict[str, Any]], routes: Iterable[dict[str, Any]],
+               kept: Iterable[str]) -> dict[str, str]:
+    """For each question of one target, the first kept change whose model
+    version has a route for it that lacks no term: the change that defined
+    what the question rests on. A kept change made after it stands on it, so
+    its model version has those routes too, and is not the one.
+
+    `measurements`: the target's stored measurements (`candidate_id`, `role`,
+    `subject_id`, `started_at`); a change's baseline measured the model
+    before it and is left out. `routes`: each route written for a model
+    version (`subject_id`, `qid`, whether it has a `query`, whether it has
+    `missing` entries). `kept`: the changes that stand kept. The first is by
+    when the change was first measured, then by candidate id."""
+    kept = set(kept)
+    whole: dict[str, set[str]] = {}
+    for r in routes:
+        if r.get("qid") and r.get("query") and not r.get("missing"):
+            whole.setdefault(str(r["subject_id"]), set()).add(str(r["qid"]))
+    first: dict[tuple[str, str], Any] = {}
+    for m in measurements:
+        cid = m.get("candidate_id")
+        if not cid or cid not in kept or m.get("role") == "baseline" or not m.get("started_at"):
+            continue
+        at = measure_rules.instant(str(m["started_at"])) if len(str(m["started_at"])) > 4 else str(m["started_at"])
+        for q in whole.get(str(m.get("subject_id") or ""), ()):
+            first[(q, cid)] = min(first.get((q, cid), at), at)
+    out: dict[str, tuple[Any, str]] = {}
+    for (q, cid), at in first.items():
+        if q not in out or (at, cid) < out[q]:
+            out[q] = (at, cid)
+    return {q: cid for q, (_, cid) in sorted(out.items())}

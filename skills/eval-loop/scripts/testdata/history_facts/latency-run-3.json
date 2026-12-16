@@ -42,9 +42,15 @@
    "candidate_id": "261213064021_6c386c_c1",
    "kind": "latency",
    "n": "1",
+   "option_id": "fastest",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow",
    "workflow_run_id": "261213064021_6c386c"
   }
  ],
+ "case_asks": [],
+ "cases": [],
+ "check_ats": {},
  "checks": [],
  "comparisons": [
   {
@@ -72,6 +78,8 @@
   }
  ],
  "from": "the stored rows of the record and the answers of the history model to the app's queries, frozen 2026-12-16 (history_freeze.py). Ids, codes, times and counts only.",
+ "goldens": [],
+ "log_samples": [],
  "measurements": [
   {
    "candidate_id": "",
@@ -90,6 +98,7 @@
    "side": "",
    "started_at": "2026-12-13T06:40:26+00:00",
    "status": "complete",
+   "subject_id": "sb-121aa2baa05325b7",
    "target": "feederwatch-slow",
    "workflow_run_id": "261213064021_6c386c"
   },
@@ -110,6 +119,7 @@
    "side": "",
    "started_at": "2026-12-13T06:46:47+00:00",
    "status": "complete",
+   "subject_id": "sb-121aa2baa05325b7",
    "target": "feederwatch-slow",
    "workflow_run_id": "261213064021_6c386c"
   },
@@ -130,6 +140,7 @@
    "side": "",
    "started_at": "2026-12-13T06:55:35+00:00",
    "status": "complete",
+   "subject_id": "sb-0a584ac89a4a7f26",
    "target": "feederwatch-slow",
    "workflow_run_id": "261213064021_6c386c"
   }
@@ -150,6 +161,7 @@
   }
  },
  "model_checks": [],
+ "model_defined_by": [],
  "model_edits": [
   {
    "candidate_id": "261213064021_6c386c_c1",
@@ -238,9 +250,236 @@
   "l-261213064021_6c386c-2",
   "l-261213064021_6c386c-3"
  ],
+ "model_options": [
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "baseline",
+   "simulation_id": "sim-l-261213064021_6c386c-3"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "rollup-observations-SUB_ID-observation_date",
+   "simulation_id": "sim-l-261213064021_6c386c-3"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "rollup-observations-SUB_ID-count_month-season",
+   "simulation_id": "sim-l-261213064021_6c386c-3"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "materialized-species-all",
+   "simulation_id": "sim-l-261213064021_6c386c-3"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "rollup-observations-season-species.common_name",
+   "simulation_id": "sim-l-261213064021_6c386c-3"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "materialized-sites-all",
+   "simulation_id": "sim-l-261213064021_6c386c-3"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "rollup-observations-SUB_ID-season-sites.housing_density_label-species.is_raptor",
+   "simulation_id": "sim-l-261213064021_6c386c-3"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "fastest",
+   "simulation_id": "sim-l-261213064021_6c386c-3"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "materialized-observations-all",
+   "simulation_id": "sim-l-261213064021_6c386c-3"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "all",
+   "simulation_id": "sim-l-261213064021_6c386c-3"
+  },
+  {
+   "candidate_id": "261213064021_6c386c_c1",
+   "candidates": 1,
+   "chosen": true,
+   "option": "fastest",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "all",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "materialized-checklists-all",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "rollup-checklists-country-season-species_on_checklist",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "rollup-checklists-country-season-species_on_checklist-state_province",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "rollup-checklists-country-season-state_province",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "rollup-checklists-country",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "answer-stored-view-observations.season_summary",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "answer-stored-view-observations.decade_summary",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "answer-stored-view-observations.busiest_map_cells",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "rollup-checklists-season-species_on_checklist",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "rollup-checklists-season-species_on_checklist-state_province",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "answer-stored-view-observations.raptor_seasons",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "rollup-observations-season-species.species_level_code-state_province",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "rollup-observations-SUB_ID-country-season-species.is_raptor",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "baseline",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "rollup-observations-SUB_ID-count_month-season",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "rollup-observations-SUB_ID-observation_date",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "materialized-sites-all",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "materialized-species-all",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "rollup-checklists-season-state_province",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  },
+  {
+   "candidate_id": null,
+   "candidates": 0,
+   "chosen": false,
+   "option": "materialized-observations-all",
+   "simulation_id": "sim-l-261213064021_6c386c-2"
+  }
+ ],
  "model_quality_history": [],
  "model_quality_not_kept": [],
  "model_quality_points": [],
+ "model_recent": [],
  "model_run_measurements": [
   {
    "check_n": null,
@@ -315,6 +554,10 @@
  "model_search_checks": [],
  "model_search_items": [],
  "model_search_split": [],
+ "model_set_events": [],
+ "model_shown_simulation": [
+  "sim-l-261213064021_6c386c-2"
+ ],
  "model_status": {
   "261213064021_6c386c_c1": "kept"
  },
@@ -328,9 +571,178 @@
   "261213064021_6c386c|7": "done",
   "261213064021_6c386c|8": "done"
  },
+ "model_targets": [
+  {
+   "last_run_at": "2026-12-13T06:40:21.000Z",
+   "listed": false,
+   "target": "feederwatch-slow"
+  }
+ ],
  "model_undone_by": {
   "261213064021_6c386c_c1": null
  },
+ "options": [
+  {
+   "option": "fastest",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "all",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "materialized-checklists-all",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "rollup-checklists-country-season-species_on_checklist-state_province",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "rollup-checklists-country-season-species_on_checklist",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "rollup-checklists-country-season-state_province",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "rollup-checklists-country",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "answer-stored-view-observations.decade_summary",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "answer-stored-view-observations.season_summary",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "answer-stored-view-observations.busiest_map_cells",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "rollup-checklists-season-species_on_checklist-state_province",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "rollup-checklists-season-species_on_checklist",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "answer-stored-view-observations.raptor_seasons",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "rollup-checklists-season-state_province",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "rollup-observations-season-species.species_level_code-state_province",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "baseline",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "rollup-observations-SUB_ID-count_month-season",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "rollup-observations-SUB_ID-country-season-species.is_raptor",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "rollup-observations-SUB_ID-observation_date",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "materialized-species-all",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "materialized-sites-all",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "materialized-observations-all",
+   "simulation_id": "sim-l-261213064021_6c386c-2",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "materialized-sites-all",
+   "simulation_id": "sim-l-261213064021_6c386c-3",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "baseline",
+   "simulation_id": "sim-l-261213064021_6c386c-3",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "rollup-observations-SUB_ID-count_month-season",
+   "simulation_id": "sim-l-261213064021_6c386c-3",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "rollup-observations-SUB_ID-observation_date",
+   "simulation_id": "sim-l-261213064021_6c386c-3",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "rollup-observations-SUB_ID-season-sites.housing_density_label-species.is_raptor",
+   "simulation_id": "sim-l-261213064021_6c386c-3",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "rollup-observations-season-species.common_name",
+   "simulation_id": "sim-l-261213064021_6c386c-3",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "materialized-species-all",
+   "simulation_id": "sim-l-261213064021_6c386c-3",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "materialized-observations-all",
+   "simulation_id": "sim-l-261213064021_6c386c-3",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "all",
+   "simulation_id": "sim-l-261213064021_6c386c-3",
+   "target": "feederwatch-slow"
+  },
+  {
+   "option": "fastest",
+   "simulation_id": "sim-l-261213064021_6c386c-3",
+   "target": "feederwatch-slow"
+  }
+ ],
  "record": "latency-run-3",
  "replay_items": {
   "l-261213064021_6c386c-1": [
@@ -747,17 +1159,33 @@
    "total_ms": 31268
   }
  },
+ "reviews": [],
+ "routes": [],
  "search_scorecards": {},
+ "simulations": [
+  [
+   "feederwatch-slow",
+   "sim-l-261213064021_6c386c-2",
+   "2026-12-13T06:46:47+00:00"
+  ],
+  [
+   "feederwatch-slow",
+   "sim-l-261213064021_6c386c-3",
+   "2026-12-13T06:55:35+00:00"
+  ]
+ ],
  "steps": [
   {
    "at": "2026-12-13T06:40:21+00:00",
    "command": "false",
    "event": "started",
+   "kind": "improve_latency",
    "label": "Improve latency",
    "reason": "",
    "run_id": "",
    "seq": "1",
    "status": "",
+   "target": "feederwatch-slow",
    "task": "improve-latency",
    "workflow_run_id": "261213064021_6c386c"
   },
@@ -765,11 +1193,13 @@
    "at": "2026-12-13T06:59:45+00:00",
    "command": "false",
    "event": "ended",
+   "kind": "improve_latency",
    "label": "Improve latency",
    "reason": "",
    "run_id": "",
    "seq": "1",
    "status": "done",
+   "target": "feederwatch-slow",
    "task": "improve-latency",
    "workflow_run_id": "261213064021_6c386c"
   },
@@ -777,11 +1207,13 @@
    "at": "2026-12-13T06:40:25+00:00",
    "command": "true",
    "event": "started",
+   "kind": "improve_latency",
    "label": "Baseline replay",
    "reason": "",
    "run_id": "l-261213064021_6c386c-1",
    "seq": "2",
    "status": "",
+   "target": "feederwatch-slow",
    "task": "improve-latency",
    "workflow_run_id": "261213064021_6c386c"
   },
@@ -789,11 +1221,13 @@
    "at": "2026-12-13T06:45:43+00:00",
    "command": "true",
    "event": "ended",
+   "kind": "improve_latency",
    "label": "Baseline replay",
    "reason": "",
    "run_id": "l-261213064021_6c386c-1",
    "seq": "2",
    "status": "done",
+   "target": "feederwatch-slow",
    "task": "improve-latency",
    "workflow_run_id": "261213064021_6c386c"
   },
@@ -801,11 +1235,13 @@
    "at": "2026-12-13T06:46:47+00:00",
    "command": "true",
    "event": "started",
+   "kind": "improve_latency",
    "label": "Baseline replay",
    "reason": "",
    "run_id": "l-261213064021_6c386c-2",
    "seq": "3",
    "status": "",
+   "target": "feederwatch-slow",
    "task": "improve-latency",
    "workflow_run_id": "261213064021_6c386c"
   },
@@ -813,11 +1249,13 @@
    "at": "2026-12-13T06:52:08+00:00",
    "command": "true",
    "event": "ended",
+   "kind": "improve_latency",
    "label": "Baseline replay",
    "reason": "",
    "run_id": "l-261213064021_6c386c-2",
    "seq": "3",
    "status": "done",
+   "target": "feederwatch-slow",
    "task": "improve-latency",
    "workflow_run_id": "261213064021_6c386c"
   },
@@ -825,11 +1263,13 @@
    "at": "2026-12-13T06:53:02+00:00",
    "command": "true",
    "event": "started",
+   "kind": "improve_latency",
    "label": "Simulate materialization options",
    "reason": "",
    "run_id": "",
    "seq": "4",
    "status": "",
+   "target": "feederwatch-slow",
    "task": "improve-latency",
    "workflow_run_id": "261213064021_6c386c"
   },
@@ -837,11 +1277,13 @@
    "at": "2026-12-13T06:54:14+00:00",
    "command": "true",
    "event": "ended",
+   "kind": "improve_latency",
    "label": "Simulate materialization options",
    "reason": "",
    "run_id": "",
    "seq": "4",
    "status": "done",
+   "target": "feederwatch-slow",
    "task": "improve-latency",
    "workflow_run_id": "261213064021_6c386c"
   },
@@ -849,11 +1291,13 @@
    "at": "2026-12-13T06:54:53+00:00",
    "command": "true",
    "event": "started",
+   "kind": "improve_latency",
    "label": "Simulate materialization options",
    "reason": "",
    "run_id": "",
    "seq": "5",
    "status": "",
+   "target": "feederwatch-slow",
    "task": "improve-latency",
    "workflow_run_id": "261213064021_6c386c"
   },
@@ -861,11 +1305,13 @@
    "at": "2026-12-13T06:54:55+00:00",
    "command": "true",
    "event": "ended",
+   "kind": "improve_latency",
    "label": "Simulate materialization options",
    "reason": "",
    "run_id": "",
    "seq": "5",
    "status": "done",
+   "target": "feederwatch-slow",
    "task": "improve-latency",
    "workflow_run_id": "261213064021_6c386c"
   },
@@ -873,11 +1319,13 @@
    "at": "2026-12-13T06:55:35+00:00",
    "command": "true",
    "event": "started",
+   "kind": "improve_latency",
    "label": "After: candidate 1 built and replayed",
    "reason": "",
    "run_id": "l-261213064021_6c386c-3",
    "seq": "6",
    "status": "",
+   "target": "feederwatch-slow",
    "task": "improve-latency",
    "workflow_run_id": "261213064021_6c386c"
   },
@@ -885,11 +1333,13 @@
    "at": "2026-12-13T06:57:50+00:00",
    "command": "true",
    "event": "ended",
+   "kind": "improve_latency",
    "label": "After: candidate 1 built and replayed",
    "reason": "",
    "run_id": "l-261213064021_6c386c-3",
    "seq": "6",
    "status": "done",
+   "target": "feederwatch-slow",
    "task": "improve-latency",
    "workflow_run_id": "261213064021_6c386c"
   },
@@ -897,11 +1347,13 @@
    "at": "2026-12-13T06:58:57+00:00",
    "command": "true",
    "event": "started",
+   "kind": "improve_latency",
    "label": "Simulate materialization options",
    "reason": "",
    "run_id": "",
    "seq": "7",
    "status": "",
+   "target": "feederwatch-slow",
    "task": "improve-latency",
    "workflow_run_id": "261213064021_6c386c"
   },
@@ -909,11 +1361,13 @@
    "at": "2026-12-13T06:58:57+00:00",
    "command": "true",
    "event": "ended",
+   "kind": "improve_latency",
    "label": "Simulate materialization options",
    "reason": "",
    "run_id": "",
    "seq": "7",
    "status": "done",
+   "target": "feederwatch-slow",
    "task": "improve-latency",
    "workflow_run_id": "261213064021_6c386c"
   },
@@ -921,11 +1375,13 @@
    "at": "2026-12-13T06:59:07+00:00",
    "command": "true",
    "event": "started",
+   "kind": "improve_latency",
    "label": "Simulate materialization options",
    "reason": "",
    "run_id": "",
    "seq": "8",
    "status": "",
+   "target": "feederwatch-slow",
    "task": "improve-latency",
    "workflow_run_id": "261213064021_6c386c"
   },
@@ -933,11 +1389,13 @@
    "at": "2026-12-13T06:59:16+00:00",
    "command": "true",
    "event": "ended",
+   "kind": "improve_latency",
    "label": "Simulate materialization options",
    "reason": "",
    "run_id": "",
    "seq": "8",
    "status": "done",
+   "target": "feederwatch-slow",
    "task": "improve-latency",
    "workflow_run_id": "261213064021_6c386c"
   }

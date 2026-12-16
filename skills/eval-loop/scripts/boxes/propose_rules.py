@@ -830,3 +830,36 @@ def undone_by(edits: Iterable[dict[str, Any]]) -> dict[str, str]:
         if e.get("undoes") and e.get("candidate_id"):
             out.setdefault(str(e["undoes"]), str(e["candidate_id"]))
     return out
+
+
+# ---- The candidate that wrote a simulated option, and the simulation a target's pages show ----
+OPTION_WRITER_VERSION = 1
+
+
+def option_writers(candidates: Iterable[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """For each simulated option a latency candidate of one target wrote, by
+    (simulation, option): the candidate the option is shown with, and how
+    many wrote it. A kept candidate comes first, then the newest (the highest
+    candidate id). Each candidate: `candidate_id`, `kind`, `option_id`,
+    `simulation_id`, `kept`."""
+    by: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for c in candidates:
+        if c.get("kind") == "latency" and c.get("option_id"):
+            by.setdefault((str(c.get("simulation_id") or ""), str(c["option_id"])), []).append(c)
+    return {k: {"candidate_id": max(cs, key=lambda c: (bool(c.get("kept")), str(c["candidate_id"])))["candidate_id"],
+                "candidates": len(cs)} for k, cs in by.items()}
+
+
+def shown_simulation(simulations: Iterable[dict[str, Any]], candidates: Iterable[dict[str, Any]]) -> str | None:
+    """The simulation one target's domain pages show: the one whose option
+    its newest kept latency change wrote, else its newest simulation
+    (`simulated_at`, then its id). None with no simulation."""
+    writer: dict[str, str] = {}
+    for c in candidates:
+        if c.get("kind") == "latency" and c.get("kept") and c.get("simulation_id"):
+            writer[c["simulation_id"]] = max(writer.get(c["simulation_id"], ""), str(c["candidate_id"]))
+    sims = list(simulations)
+    if not sims:
+        return None
+    return max(sims, key=lambda s: (writer.get(s["simulation_id"], ""), str(s.get("simulated_at") or ""),
+                                    s["simulation_id"]))["simulation_id"]

@@ -453,21 +453,172 @@
    "candidate_id": "261213142557_9efa75_c1",
    "kind": "quality",
    "n": "1",
+   "option_id": "",
+   "simulation_id": "",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "261213142557_9efa75_c2",
    "kind": "quality",
    "n": "2",
+   "option_id": "",
+   "simulation_id": "",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "261213142557_9efa75_c3",
    "kind": "quality",
    "n": "3",
+   "option_id": "",
+   "simulation_id": "",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   }
  ],
+ "case_asks": [],
+ "cases": [
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-top-category",
+   "revision": "1",
+   "source": "as-received/questions.md (hand-authored question list, 2026-09-21)",
+   "state": "selected",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-top-margin-brand",
+   "revision": "1",
+   "source": "as-received/questions.md (hand-authored question list, 2026-09-21)",
+   "state": "selected",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-peak-month-2025",
+   "revision": "1",
+   "source": "as-received/questions.md (hand-authored question list, 2026-09-21)",
+   "state": "selected",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-orders-per-customer",
+   "revision": "1",
+   "source": "as-received/questions.md (hand-authored question list, 2026-09-21)",
+   "state": "selected",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-top-customer-spend",
+   "revision": "1",
+   "source": "as-received/questions.md (hand-authored question list, 2026-09-21)",
+   "state": "selected",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-net-sales-2025",
+   "revision": "1",
+   "source": "as-received/questions.md (hand-authored question list, 2026-09-21)",
+   "state": "selected",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-signup-cohort-2025",
+   "revision": "1",
+   "source": "as-received/questions.md (hand-authored question list, 2026-09-21)",
+   "state": "selected",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-avg-discount",
+   "revision": "1",
+   "source": "as-received/questions.md (hand-authored question list, 2026-09-21)",
+   "state": "selected",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-top-region",
+   "revision": "1",
+   "source": "as-received/questions.md (hand-authored question list, 2026-09-21)",
+   "state": "selected",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-best-customers",
+   "revision": "1",
+   "source": "as-received/questions.md (hand-authored question list, 2026-09-21)",
+   "state": "selected",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-summer-sales-2025",
+   "revision": "1",
+   "source": "as-received/questions.md (hand-authored question list, 2026-09-21); the summer window is a business convention stated in that file's conventions section",
+   "state": "selected",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-customer-count-basis",
+   "revision": "1",
+   "source": "as-received/questions.md (hand-authored question list, 2026-09-21)",
+   "state": "selected",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-transactions-2025",
+   "revision": "1",
+   "source": "as-received/questions.md (hand-authored, added 2026-12-12)",
+   "state": "selected",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-avg-price-paid",
+   "revision": "1",
+   "source": "as-received/questions.md (hand-authored, added 2026-12-12)",
+   "state": "selected",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-top-label-items",
+   "revision": "1",
+   "source": "as-received/questions.md (hand-authored, added 2026-12-12)",
+   "state": "selected",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  }
+ ],
+ "check_ats": {
+  "261213142557_9efa75|1": "2026-12-13T14:29:29+00:00",
+  "261213142557_9efa75|2": "2026-12-13T14:49:23+00:00"
+ },
  "checks": [
   {
    "candidate_id": "",
@@ -601,6 +752,114 @@
   }
  ],
  "from": "the stored rows of the record and the answers of the history model to the app's queries, frozen 2026-12-16 (history_freeze.py). Ids, codes, times and counts only.",
+ "goldens": [
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-top-category",
+   "revision": "2",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-top-margin-brand",
+   "revision": "1",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-peak-month-2025",
+   "revision": "2",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-orders-per-customer",
+   "revision": "1",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-top-customer-spend",
+   "revision": "2",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-net-sales-2025",
+   "revision": "1",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-signup-cohort-2025",
+   "revision": "2",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-avg-discount",
+   "revision": "1",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-top-region",
+   "revision": "2",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-best-customers",
+   "revision": "3",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-summer-sales-2025",
+   "revision": "2",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-customer-count-basis",
+   "revision": "4",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-transactions-2025",
+   "revision": "1",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-avg-price-paid",
+   "revision": "1",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "at": "2026-12-13T14:28:18+00:00",
+   "qid": "storefront-tour-top-label-items",
+   "revision": "1",
+   "target": "storefront",
+   "workflow_run_id": "261213142557_9efa75"
+  }
+ ],
+ "log_samples": [],
  "measurements": [
   {
    "candidate_id": "",
@@ -619,6 +878,7 @@
    "side": "a",
    "started_at": "2026-12-13T14:27:22+00:00",
    "status": "complete",
+   "subject_id": "sb-717387385db7a10f",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -639,6 +899,7 @@
    "side": "b",
    "started_at": "2026-12-13T14:28:32+00:00",
    "status": "complete",
+   "subject_id": "sb-717387385db7a10f",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -659,6 +920,7 @@
    "side": "a",
    "started_at": "2026-12-13T14:47:07+00:00",
    "status": "complete",
+   "subject_id": "sb-0cc31502856d3ad5",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -679,6 +941,7 @@
    "side": "b",
    "started_at": "2026-12-13T14:48:27+00:00",
    "status": "complete",
+   "subject_id": "sb-0cc31502856d3ad5",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -699,6 +962,7 @@
    "side": "",
    "started_at": "2026-12-13T14:50:51+00:00",
    "status": "complete",
+   "subject_id": "sb-717387385db7a10f",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -719,6 +983,7 @@
    "side": "",
    "started_at": "2026-12-13T14:49:58+00:00",
    "status": "complete",
+   "subject_id": "sb-0cc31502856d3ad5",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -739,6 +1004,7 @@
    "side": "",
    "started_at": "2026-12-13T14:30:22+00:00",
    "status": "complete",
+   "subject_id": "sb-717387385db7a10f",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -759,6 +1025,7 @@
    "side": "",
    "started_at": "2026-12-13T14:38:05+00:00",
    "status": "complete",
+   "subject_id": "sb-eccb437ea16e0757",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -779,6 +1046,7 @@
    "side": "",
    "started_at": "2026-12-13T14:39:00+00:00",
    "status": "complete",
+   "subject_id": "sb-aae6ba149b563bba",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -799,6 +1067,7 @@
    "side": "",
    "started_at": "2026-12-13T14:44:08+00:00",
    "status": "complete",
+   "subject_id": "sb-925ffcc84b488aa7",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -819,6 +1088,7 @@
    "side": "",
    "started_at": "2026-12-13T14:46:22+00:00",
    "status": "complete",
+   "subject_id": "sb-0cc31502856d3ad5",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -839,6 +1109,7 @@
    "side": "",
    "started_at": "2026-12-13T14:46:40+00:00",
    "status": "complete",
+   "subject_id": "sb-27139b23aa3080d3",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -859,6 +1130,7 @@
    "side": "",
    "started_at": "2026-12-13T14:47:07+00:00",
    "status": "complete",
+   "subject_id": "sb-0cc31502856d3ad5",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -879,6 +1151,7 @@
    "side": "",
    "started_at": "2026-12-15T05:13:57+00:00",
    "status": "complete",
+   "subject_id": "sb-ca76147f722f1d77",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -899,6 +1172,7 @@
    "side": "",
    "started_at": "2026-12-15T05:13:57+00:00",
    "status": "complete",
+   "subject_id": "sb-d5ff821b3f0958af",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -919,6 +1193,7 @@
    "side": "",
    "started_at": "2026-12-15T05:14:06+00:00",
    "status": "complete",
+   "subject_id": "sb-d345b3d235c7f1db",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -939,6 +1214,7 @@
    "side": "",
    "started_at": "2026-12-15T05:14:09+00:00",
    "status": "complete",
+   "subject_id": "sb-a26dba74741430fe",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -959,6 +1235,7 @@
    "side": "",
    "started_at": "2026-12-15T16:07:10+00:00",
    "status": "complete",
+   "subject_id": "sb-ca76147f722f1d77",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -979,6 +1256,7 @@
    "side": "",
    "started_at": "2026-12-15T16:07:14+00:00",
    "status": "complete",
+   "subject_id": "sb-d5ff821b3f0958af",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -999,6 +1277,7 @@
    "side": "",
    "started_at": "2026-12-15T16:07:22+00:00",
    "status": "complete",
+   "subject_id": "sb-45426696f7b98e9b",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -1019,6 +1298,7 @@
    "side": "",
    "started_at": "2026-12-15T16:07:23+00:00",
    "status": "complete",
+   "subject_id": "sb-d345b3d235c7f1db",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -1039,6 +1319,7 @@
    "side": "",
    "started_at": "2026-12-15T16:07:27+00:00",
    "status": "complete",
+   "subject_id": "sb-a26dba74741430fe",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -1059,6 +1340,7 @@
    "side": "",
    "started_at": "2026-12-15T16:07:36+00:00",
    "status": "complete",
+   "subject_id": "sb-792fa72c50f3423d",
    "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   }
@@ -1128,6 +1410,98 @@
    "try_run_ids": "q-261213142557_9efa75-2a,q-261213142557_9efa75-2b"
   }
  ],
+ "model_defined_by": [
+  {
+   "candidate_id": null,
+   "defined_by": null,
+   "qid": "storefront-tour-best-customers",
+   "status": "never"
+  },
+  {
+   "candidate_id": null,
+   "defined_by": null,
+   "qid": "storefront-tour-top-customer-spend",
+   "status": "never"
+  },
+  {
+   "candidate_id": null,
+   "defined_by": null,
+   "qid": "storefront-tour-avg-discount",
+   "status": "first_search"
+  },
+  {
+   "candidate_id": null,
+   "defined_by": null,
+   "qid": "storefront-tour-avg-price-paid",
+   "status": "first_search"
+  },
+  {
+   "candidate_id": null,
+   "defined_by": null,
+   "qid": "storefront-tour-customer-count-basis",
+   "status": "first_search"
+  },
+  {
+   "candidate_id": null,
+   "defined_by": null,
+   "qid": "storefront-tour-net-sales-2025",
+   "status": "first_search"
+  },
+  {
+   "candidate_id": null,
+   "defined_by": null,
+   "qid": "storefront-tour-orders-per-customer",
+   "status": "first_search"
+  },
+  {
+   "candidate_id": null,
+   "defined_by": null,
+   "qid": "storefront-tour-peak-month-2025",
+   "status": "first_search"
+  },
+  {
+   "candidate_id": null,
+   "defined_by": null,
+   "qid": "storefront-tour-signup-cohort-2025",
+   "status": "first_search"
+  },
+  {
+   "candidate_id": null,
+   "defined_by": null,
+   "qid": "storefront-tour-summer-sales-2025",
+   "status": "first_search"
+  },
+  {
+   "candidate_id": null,
+   "defined_by": null,
+   "qid": "storefront-tour-top-category",
+   "status": "first_search"
+  },
+  {
+   "candidate_id": null,
+   "defined_by": null,
+   "qid": "storefront-tour-top-label-items",
+   "status": "first_search"
+  },
+  {
+   "candidate_id": null,
+   "defined_by": null,
+   "qid": "storefront-tour-top-margin-brand",
+   "status": "first_search"
+  },
+  {
+   "candidate_id": null,
+   "defined_by": null,
+   "qid": "storefront-tour-top-region",
+   "status": "first_search"
+  },
+  {
+   "candidate_id": null,
+   "defined_by": null,
+   "qid": "storefront-tour-transactions-2025",
+   "status": "first_search"
+  }
+ ],
  "model_edits": [
   {
    "candidate_id": "261213142557_9efa75_c1",
@@ -1178,6 +1552,7 @@
   "q-261213142557_9efa75-c3r1b1",
   "q-261213142557_9efa75-c3r1c1"
  ],
+ "model_options": [],
  "model_quality_history": [
   {
    "candidate_id": null,
@@ -1246,6 +1621,40 @@
    "passed": 30,
    "scored": 30,
    "split": "dev",
+   "workflow_run_id": "261213142557_9efa75"
+  }
+ ],
+ "model_recent": [
+  {
+   "all_n": 0,
+   "all_passed": 0,
+   "asks_covered": null,
+   "check_n": 1,
+   "high": null,
+   "low": null,
+   "n": 0,
+   "passed": 0,
+   "share_of_window_asks": null,
+   "test_n": 0,
+   "test_passed": 0,
+   "users_rate": null,
+   "window_asks": null,
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "all_n": 0,
+   "all_passed": 0,
+   "asks_covered": null,
+   "check_n": 2,
+   "high": null,
+   "low": null,
+   "n": 0,
+   "passed": 0,
+   "share_of_window_asks": null,
+   "test_n": 0,
+   "test_passed": 0,
+   "users_rate": null,
+   "window_asks": null,
    "workflow_run_id": "261213142557_9efa75"
   }
  ],
@@ -1788,6 +2197,37 @@
    "unsure": 0
   }
  ],
+ "model_set_events": [
+  {
+   "n": 11,
+   "on_day": "2026-12-13T00:00:00.000Z",
+   "source": "as-received/questions.md (hand-authored question list, 2026-09-21)",
+   "what": "added",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "n": 1,
+   "on_day": "2026-12-13T00:00:00.000Z",
+   "source": "as-received/questions.md (hand-authored question list, 2026-09-21); the summer window is a business convention stated in that file's conventions section",
+   "what": "added",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "n": 3,
+   "on_day": "2026-12-13T00:00:00.000Z",
+   "source": "as-received/questions.md (hand-authored, added 2026-12-12)",
+   "what": "added",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "n": 8,
+   "on_day": "2026-12-13T00:00:00.000Z",
+   "source": null,
+   "what": "golden_revised",
+   "workflow_run_id": "261213142557_9efa75"
+  }
+ ],
+ "model_shown_simulation": [],
  "model_status": {
   "261213142557_9efa75_c1": "kept",
   "261213142557_9efa75_c2": "kept",
@@ -1804,14 +2244,889 @@
   "261213142557_9efa75|4": "done",
   "261213142557_9efa75|8": "done"
  },
+ "model_targets": [
+  {
+   "last_run_at": "2026-12-13T14:25:57.000Z",
+   "listed": false,
+   "target": "storefront"
+  }
+ ],
  "model_undone_by": {
   "261213142557_9efa75_c1": null,
   "261213142557_9efa75_c2": null,
   "261213142557_9efa75_c3": null
  },
+ "options": [],
  "record": "storefront-paidrun8",
  "replay_items": {},
  "replays": {},
+ "reviews": [],
+ "routes": [
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-avg-discount",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-avg-discount",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-avg-discount",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-avg-discount",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-avg-price-paid",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-avg-price-paid",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-best-customers",
+   false,
+   true
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-best-customers",
+   false,
+   true
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-customer-count-basis",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-customer-count-basis",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-net-sales-2025",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-net-sales-2025",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-orders-per-customer",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-orders-per-customer",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-peak-month-2025",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-peak-month-2025",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-peak-month-2025",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-peak-month-2025",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-signup-cohort-2025",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-signup-cohort-2025",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-signup-cohort-2025",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-signup-cohort-2025",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-summer-sales-2025",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-summer-sales-2025",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-category",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-category",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-category",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-category",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-customer-spend",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-customer-spend",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-customer-spend",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-customer-spend",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-label-items",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-label-items",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-label-items",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-label-items",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-label-items",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-label-items",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-margin-brand",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-margin-brand",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-region",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-region",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-region",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-top-region",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-transactions-2025",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-transactions-2025",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-transactions-2025",
+   true,
+   false
+  ],
+  [
+   "sb-0cc31502856d3ad5",
+   "storefront-tour-transactions-2025",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-avg-discount",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-avg-discount",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-avg-price-paid",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-best-customers",
+   false,
+   true
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-customer-count-basis",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-net-sales-2025",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-orders-per-customer",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-peak-month-2025",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-peak-month-2025",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-signup-cohort-2025",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-signup-cohort-2025",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-summer-sales-2025",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-top-category",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-top-category",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-top-customer-spend",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-top-customer-spend",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-top-label-items",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-top-label-items",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-top-label-items",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-top-margin-brand",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-top-region",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-top-region",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-transactions-2025",
+   true,
+   false
+  ],
+  [
+   "sb-27139b23aa3080d3",
+   "storefront-tour-transactions-2025",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-avg-discount",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-avg-discount",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-avg-price-paid",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-best-customers",
+   false,
+   true
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-customer-count-basis",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-net-sales-2025",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-orders-per-customer",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-peak-month-2025",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-peak-month-2025",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-signup-cohort-2025",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-signup-cohort-2025",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-summer-sales-2025",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-top-category",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-top-category",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-top-customer-spend",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-top-customer-spend",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-top-label-items",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-top-label-items",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-top-label-items",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-top-margin-brand",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-top-region",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-top-region",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-transactions-2025",
+   true,
+   false
+  ],
+  [
+   "sb-925ffcc84b488aa7",
+   "storefront-tour-transactions-2025",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-avg-discount",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-avg-discount",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-avg-price-paid",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-best-customers",
+   false,
+   true
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-customer-count-basis",
+   false,
+   true
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-net-sales-2025",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-orders-per-customer",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-peak-month-2025",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-peak-month-2025",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-signup-cohort-2025",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-signup-cohort-2025",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-summer-sales-2025",
+   false,
+   true
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-top-category",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-top-category",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-top-customer-spend",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-top-customer-spend",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-top-label-items",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-top-label-items",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-top-label-items",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-top-margin-brand",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-top-region",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-top-region",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-transactions-2025",
+   true,
+   false
+  ],
+  [
+   "sb-aae6ba149b563bba",
+   "storefront-tour-transactions-2025",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-avg-discount",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-avg-discount",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-avg-price-paid",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-best-customers",
+   false,
+   true
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-customer-count-basis",
+   false,
+   true
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-net-sales-2025",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-orders-per-customer",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-peak-month-2025",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-peak-month-2025",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-signup-cohort-2025",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-signup-cohort-2025",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-summer-sales-2025",
+   false,
+   true
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-top-category",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-top-category",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-top-customer-spend",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-top-customer-spend",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-top-label-items",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-top-label-items",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-top-label-items",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-top-margin-brand",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-top-region",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-top-region",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-transactions-2025",
+   true,
+   false
+  ],
+  [
+   "sb-eccb437ea16e0757",
+   "storefront-tour-transactions-2025",
+   true,
+   false
+  ]
+ ],
  "search_scorecards": {
   "s-261213142557_9efa75-base1": "sc-eeb6210d01eb076c",
   "s-261213142557_9efa75-c1": "sc-19238bc9023f4109",
@@ -1831,16 +3146,19 @@
   "s-261213142557_9efa75-tr-end-sm": "sc-9c3db4748e0e333b",
   "s-261213142557_9efa75-tr-end-smm": "sc-84988e78bb3811d2"
  },
+ "simulations": [],
  "steps": [
   {
    "at": "2026-12-13T14:47:07+00:00",
    "command": "true",
    "event": "started",
+   "kind": "improve_quality",
    "label": "Candidate 3, run a of check 2",
    "reason": "",
    "run_id": "q-261213142557_9efa75-2a",
    "seq": "13",
    "status": "",
+   "target": "storefront",
    "task": "improve-quality",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -1848,11 +3166,13 @@
    "at": "2026-12-13T14:48:16+00:00",
    "command": "true",
    "event": "ended",
+   "kind": "improve_quality",
    "label": "Candidate 3, run a of check 2",
    "reason": "",
    "run_id": "q-261213142557_9efa75-2a",
    "seq": "13",
    "status": "done",
+   "target": "storefront",
    "task": "improve-quality",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -1860,11 +3180,13 @@
    "at": "2026-12-13T14:48:26+00:00",
    "command": "true",
    "event": "started",
+   "kind": "improve_quality",
    "label": "Candidate 3, run b of check 2",
    "reason": "",
    "run_id": "q-261213142557_9efa75-2b",
    "seq": "14",
    "status": "",
+   "target": "storefront",
    "task": "improve-quality",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -1872,11 +3194,13 @@
    "at": "2026-12-13T14:49:15+00:00",
    "command": "true",
    "event": "ended",
+   "kind": "improve_quality",
    "label": "Candidate 3, run b of check 2",
    "reason": "",
    "run_id": "q-261213142557_9efa75-2b",
    "seq": "14",
    "status": "done",
+   "target": "storefront",
    "task": "improve-quality",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -1884,11 +3208,13 @@
    "at": "2026-12-13T14:49:58+00:00",
    "command": "true",
    "event": "started",
+   "kind": "improve_quality",
    "label": "Rerun 1 of 1 for candidate 3, round 1, on the candidate",
    "reason": "",
    "run_id": "q-261213142557_9efa75-c3r1c1",
    "seq": "15",
    "status": "",
+   "target": "storefront",
    "task": "improve-quality",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -1896,11 +3222,13 @@
    "at": "2026-12-13T14:50:40+00:00",
    "command": "true",
    "event": "ended",
+   "kind": "improve_quality",
    "label": "Rerun 1 of 1 for candidate 3, round 1, on the candidate",
    "reason": "",
    "run_id": "q-261213142557_9efa75-c3r1c1",
    "seq": "15",
    "status": "done",
+   "target": "storefront",
    "task": "improve-quality",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -1908,11 +3236,13 @@
    "at": "2026-12-13T14:50:41+00:00",
    "command": "true",
    "event": "started",
+   "kind": "improve_quality",
    "label": "Rerun 1 of 1 for candidate 3, round 1, on its base",
    "reason": "",
    "run_id": "q-261213142557_9efa75-c3r1b1",
    "seq": "16",
    "status": "",
+   "target": "storefront",
    "task": "improve-quality",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -1920,11 +3250,13 @@
    "at": "2026-12-13T14:51:12+00:00",
    "command": "true",
    "event": "ended",
+   "kind": "improve_quality",
    "label": "Rerun 1 of 1 for candidate 3, round 1, on its base",
    "reason": "",
    "run_id": "q-261213142557_9efa75-c3r1b1",
    "seq": "16",
    "status": "done",
+   "target": "storefront",
    "task": "improve-quality",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -1932,11 +3264,13 @@
    "at": "2026-12-13T14:25:57+00:00",
    "command": "false",
    "event": "started",
+   "kind": "improve_quality",
    "label": "Improve quality",
    "reason": "",
    "run_id": "",
    "seq": "1",
    "status": "",
+   "target": "storefront",
    "task": "improve-quality",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -1944,11 +3278,13 @@
    "at": "2026-12-13T14:52:49+00:00",
    "command": "false",
    "event": "ended",
+   "kind": "improve_quality",
    "label": "Improve quality",
    "reason": "",
    "run_id": "",
    "seq": "1",
    "status": "done",
+   "target": "storefront",
    "task": "improve-quality",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -1956,11 +3292,13 @@
    "at": "2026-12-13T14:26:06+00:00",
    "command": "true",
    "event": "started",
+   "kind": "improve_quality",
    "label": "Run read_model.py",
    "reason": "",
    "run_id": "",
    "seq": "2",
    "status": "",
+   "target": "storefront",
    "task": "improve-quality",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -1968,11 +3306,13 @@
    "at": "2026-12-13T14:26:45+00:00",
    "command": "true",
    "event": "ended",
+   "kind": "improve_quality",
    "label": "Run read_model.py",
    "reason": "",
    "run_id": "",
    "seq": "2",
    "status": "done",
+   "target": "storefront",
    "task": "improve-quality",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -1980,11 +3320,13 @@
    "at": "2026-12-13T14:27:22+00:00",
    "command": "true",
    "event": "started",
+   "kind": "improve_quality",
    "label": "Baseline, run a of check 1",
    "reason": "",
    "run_id": "q-261213142557_9efa75-1a",
    "seq": "3",
    "status": "",
+   "target": "storefront",
    "task": "improve-quality",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -1992,11 +3334,13 @@
    "at": "2026-12-13T14:28:18+00:00",
    "command": "true",
    "event": "ended",
+   "kind": "improve_quality",
    "label": "Baseline, run a of check 1",
    "reason": "",
    "run_id": "q-261213142557_9efa75-1a",
    "seq": "3",
    "status": "done",
+   "target": "storefront",
    "task": "improve-quality",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -2004,11 +3348,13 @@
    "at": "2026-12-13T14:28:31+00:00",
    "command": "true",
    "event": "started",
+   "kind": "improve_quality",
    "label": "Baseline, run b of check 1",
    "reason": "",
    "run_id": "q-261213142557_9efa75-1b",
    "seq": "4",
    "status": "",
+   "target": "storefront",
    "task": "improve-quality",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -2016,11 +3362,13 @@
    "at": "2026-12-13T14:29:23+00:00",
    "command": "true",
    "event": "ended",
+   "kind": "improve_quality",
    "label": "Baseline, run b of check 1",
    "reason": "",
    "run_id": "q-261213142557_9efa75-1b",
    "seq": "4",
    "status": "done",
+   "target": "storefront",
    "task": "improve-quality",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -2028,11 +3376,13 @@
    "at": "2026-12-13T14:39:44+00:00",
    "command": "true",
    "event": "started",
+   "kind": "improve_quality",
    "label": "Diagnose the failures",
    "reason": "",
    "run_id": "q-261213142557_9efa75-1a",
    "seq": "8",
    "status": "",
+   "target": "storefront",
    "task": "improve-quality",
    "workflow_run_id": "261213142557_9efa75"
   },
@@ -2040,11 +3390,13 @@
    "at": "2026-12-13T14:40:37+00:00",
    "command": "true",
    "event": "ended",
+   "kind": "improve_quality",
    "label": "Diagnose the failures",
    "reason": "",
    "run_id": "q-261213142557_9efa75-1a",
    "seq": "8",
    "status": "done",
+   "target": "storefront",
    "task": "improve-quality",
    "workflow_run_id": "261213142557_9efa75"
   }

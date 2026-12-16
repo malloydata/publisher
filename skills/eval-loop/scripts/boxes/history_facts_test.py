@@ -9,7 +9,8 @@ import json
 import pathlib
 import unittest
 
-from boxes import compare_rules, decide_rules, loop_rules, measure_rules, propose_rules, score_rules, search_loop
+from boxes import (collect_rules, compare_rules, decide_rules, loop_rules, measure_rules, propose_rules, score_rules,
+                   search_loop)
 
 DATA = pathlib.Path(__file__).resolve().parents[1] / "testdata" / "history_facts"
 RECORDS = ("feederwatch-paidrun10", "storefront-paidrun8", "latency-run-3")
@@ -464,6 +465,172 @@ class Ranges(unittest.TestCase):
                          {"share_instant": None, "share_slow": None})
         self.assertEqual(measure_rules.replay_shares([{"median_ms": 10}, {"median_ms": 6000, "count": 3}]),
                          {"share_instant": 0.25, "share_slow": 0.75})
+
+
+class Targets(unittest.TestCase):
+    """Fact 29: when each loop last ran on a target."""
+
+    def test_when_a_target_last_ran_is_the_models(self):
+        for name in RECORDS:
+            fx = record(name)
+            (want,) = fx["model_targets"]
+            got = loop_rules.target_loops(s for s in fx["steps"] if s["target"] == want["target"])
+            self.assertEqual(measure_rules.instant(got["last_run_at"]), measure_rules.instant(want["last_run_at"]), name)
+            kind = "latency" if name == "latency-run-3" else "quality"
+            self.assertEqual(got[f"last_{kind}_run_at"], got["last_run_at"])
+            self.assertIsNone(got["last_quality_run_at" if kind == "latency" else "last_latency_run_at"])
+
+    def test_a_command_is_not_a_run_of_the_loop(self):
+        rows = [{"workflow_run_id": "w", "seq": 1, "event": "started", "at": "2026-01-01T00:00:00+00:00",
+                 "kind": "measure_quality"},
+                {"workflow_run_id": "w", "seq": 2, "event": "started", "at": "2026-01-02T00:00:00+00:00",
+                 "kind": "measure_quality", "command": True},
+                {"workflow_run_id": "x", "seq": 1, "event": "started", "at": "2026-01-03T00:00:00+00:00",
+                 "kind": "improve_latency"},
+                {"workflow_run_id": "x", "seq": 2, "event": "started", "at": "2026-01-04T00:00:00+00:00", "kind": "report"}]
+        self.assertEqual(loop_rules.target_loops(rows), {
+            "last_quality_run_at": "2026-01-01T00:00:00+00:00", "last_latency_run_at": "2026-01-03T00:00:00+00:00",
+            "last_run_at": "2026-01-03T00:00:00+00:00"})
+        self.assertEqual(loop_rules.target_loops([]), {"last_quality_run_at": None, "last_latency_run_at": None,
+                                                       "last_run_at": None})
+
+
+class Options(unittest.TestCase):
+    """Fact 30: the candidate that wrote each simulated option, and the simulation the pages show."""
+
+    def test_the_options_candidate_and_the_simulation_shown_are_the_models(self):
+        fx = record("latency-run-3")
+        kept = {k["candidate_id"] for k in decide_rules.kept_changes(fx["candidate_events"])}
+        cands = [{**c, "kept": c["candidate_id"] in kept} for c in fx["candidates"]]
+        wrote = propose_rules.option_writers(cands)
+        for o in fx["model_options"]:
+            w = wrote.get((o["simulation_id"], o["option"]))
+            self.assertEqual((w and w["candidate_id"], bool(w), w["candidates"] if w else 0),
+                             (o["candidate_id"], o["chosen"], o["candidates"]), o["option"])
+        self.assertEqual(sum(1 for o in fx["model_options"] if o["chosen"]), 1)
+        sims = [{"simulation_id": s, "simulated_at": at} for _, s, at in fx["simulations"]]
+        shown = propose_rules.shown_simulation(sims, cands)
+        self.assertEqual([shown], fx["model_shown_simulation"])
+        # It is the kept change's simulation, not the newest one.
+        self.assertNotEqual(shown, max(sims, key=lambda s: s["simulated_at"])["simulation_id"])
+        self.assertEqual(propose_rules.shown_simulation(sims, []), max(sims, key=lambda s: s["simulated_at"])["simulation_id"])
+        self.assertIsNone(propose_rules.shown_simulation([], cands))
+
+    def test_a_kept_candidate_wins_then_the_newest(self):
+        c = [{"candidate_id": "c1", "kind": "latency", "option_id": "o", "simulation_id": "s", "kept": True},
+             {"candidate_id": "c2", "kind": "latency", "option_id": "o", "simulation_id": "s", "kept": False},
+             {"candidate_id": "c3", "kind": "latency", "option_id": "p", "simulation_id": "s", "kept": False},
+             {"candidate_id": "c4", "kind": "latency", "option_id": "p", "simulation_id": "s", "kept": False},
+             {"candidate_id": "c5", "kind": "quality", "option_id": "p", "simulation_id": "s", "kept": True},
+             {"candidate_id": "c6", "kind": "latency", "option_id": "", "simulation_id": "s", "kept": True}]
+        self.assertEqual(propose_rules.option_writers(c), {("s", "o"): {"candidate_id": "c1", "candidates": 2},
+                                                           ("s", "p"): {"candidate_id": "c4", "candidates": 2}})
+
+
+class DefinedBy(unittest.TestCase):
+    """Fact 20: the kept change that defined what a question rests on."""
+
+    def shown(self, fx: dict) -> dict[str, str]:
+        kept = {k["candidate_id"] for k in decide_rules.kept_changes(fx["candidate_events"])}
+        routes = [{"subject_id": s, "qid": q, "query": has, "missing": miss} for s, q, has, miss in fx["routes"]]
+        return decide_rules.defined_by(fx["measurements"], routes, kept)
+
+    def test_what_the_search_items_show_is_the_models(self):
+        """The model shows it on a question with no route at a check, when the definer is not the check's own
+        change. No such question is in the two quality records, so the frozen column is empty; the rule must
+        agree on every listed question."""
+        seen = 0
+        for name in ("feederwatch-paidrun10", "storefront-paidrun8"):
+            fx = record(name)
+            by = self.shown(fx)
+            for item in fx["model_defined_by"]:
+                d = by.get(item["qid"])
+                got = d if item["status"] == "no_route" and d != (item["candidate_id"] or "") else None
+                self.assertEqual(got, item["defined_by"], item["qid"])
+                seen += 1
+        self.assertEqual(seen, 78)
+        # Storefront's three kept changes have routes. The first measured defines each question it has a whole
+        # route for (12); change 3 defines the two whose routes lacked a term until it. The fifteenth question
+        # has no whole route on any of them.
+        by = self.shown(record("storefront-paidrun8"))
+        self.assertEqual(collections.Counter(c[-2:] for c in by.values()), {"c1": 12, "c3": 2})
+
+    def test_the_first_kept_change_with_a_whole_route_defines_it(self):
+        ms = [{"run_id": "a", "candidate_id": "c1", "role": "candidate", "subject_id": "s1", "started_at": "2"},
+              {"run_id": "b", "candidate_id": "c2", "role": "candidate", "subject_id": "s2", "started_at": "1"},
+              {"run_id": "c", "candidate_id": "c2", "role": "baseline", "subject_id": "s0", "started_at": "0"},
+              {"run_id": "d", "candidate_id": "c3", "role": "", "subject_id": "s3", "started_at": "0"}]
+        routes = [{"subject_id": "s1", "qid": "q1", "query": True, "missing": False},
+                  {"subject_id": "s2", "qid": "q1", "query": True, "missing": False},
+                  {"subject_id": "s2", "qid": "q2", "query": True, "missing": True},
+                  {"subject_id": "s0", "qid": "q3", "query": True, "missing": False},
+                  {"subject_id": "s3", "qid": "q4", "query": True, "missing": False},
+                  {"subject_id": "s1", "qid": "q5", "query": False, "missing": False}]
+        self.assertEqual(decide_rules.defined_by(ms, routes, {"c1", "c2"}), {"q1": "c2"})
+
+
+class SetOverTime(unittest.TestCase):
+    """Fact 26: the set over time."""
+
+    def test_the_sets_events_are_the_models(self):
+        for name in ("feederwatch-paidrun10", "storefront-paidrun8"):
+            fx = record(name)
+            got = collect_rules.set_events(fx["cases"], fx["goldens"], fx["reviews"])
+            key = lambda r: (r["on_day"][:10], r["workflow_run_id"] or "", r["what"], r["source"] or "", r["n"])
+            self.assertEqual(sorted(map(key, got)), sorted(map(key, fx["model_set_events"])), name)
+        whats = collections.Counter(r["what"] for r in record("storefront-paidrun8")["model_set_events"])
+        self.assertEqual(whats, {"added": 3, "golden_revised": 1})
+
+    def test_a_question_retired_and_selected_again_and_a_review(self):
+        cases = [{"qid": "q1", "revision": 1, "at": "2026-01-01T10:00:00+00:00", "workflow_run_id": "w1", "source": "s", "state": ""},
+                 {"qid": "q1", "revision": 2, "at": "2026-01-02T10:00:00+00:00", "workflow_run_id": "w2", "source": "s", "state": "retired"},
+                 {"qid": "q1", "revision": 3, "at": "2026-01-03T10:00:00+00:00", "workflow_run_id": "w3", "source": "s", "state": "retired"},
+                 {"qid": "q1", "revision": 4, "at": "2026-01-04T10:00:00+00:00", "workflow_run_id": "w4", "source": "s", "state": ""}]
+        reviews = [{"qid": "q1", "revision": 1, "at": "2026-01-05T10:00:00+00:00", "workflow_run_id": "", "decision": "accept"},
+                   {"qid": "q1", "revision": 1, "at": "2026-01-05T09:00:00+00:00", "workflow_run_id": "", "decision": "reject"},
+                   {"qid": "q2", "revision": 1, "at": "2026-01-05T11:00:00+00:00", "workflow_run_id": "", "decision": "reject"}]
+        got = collect_rules.set_events(cases, [], reviews)
+        self.assertEqual([(r["on_day"], r["what"], r["n"]) for r in got], [
+            ("2026-01-01", "added", 1), ("2026-01-02", "retired", 1), ("2026-01-04", "selected_again", 1),
+            ("2026-01-05", "golden_accepted", 1), ("2026-01-05", "golden_rejected", 1)])
+
+
+class RecentlyAsked(unittest.TestCase):
+    """Fact 37: each check on the questions people asked in the week before it."""
+
+    def test_with_no_ask_in_the_record_every_count_is_the_models(self):
+        seen = 0
+        for name in ("feederwatch-paidrun10", "storefront-paidrun8"):
+            fx = record(name)
+            for m in fx["model_recent"]:
+                at = fx["check_ats"][f"{m['workflow_run_id']}|{m['check_n']}"]
+                got = score_rules.recently_asked(at, fx["case_asks"], {}, fx["log_samples"])
+                self.assertEqual({k: got[k] for k in m if k not in ("workflow_run_id", "check_n")},
+                                 {k: v for k, v in m.items() if k not in ("workflow_run_id", "check_n")}, name)
+                seen += 1
+        self.assertEqual(seen, 3)
+
+    def test_the_headline_is_over_the_held_out_questions_asked_in_the_week(self):
+        at = "2026-03-10T00:00:00+00:00"
+        asks = [{"qid": "q1", "first_seen": "2026-03-05T00:00:00+00:00", "last_seen": "2026-03-06T00:00:00+00:00", "asks": 4, "users": 3},
+                {"qid": "q1", "first_seen": "2026-03-07T00:00:00+00:00", "last_seen": "2026-03-08T00:00:00+00:00", "asks": 2, "users": 2},
+                {"qid": "q2", "first_seen": "2026-03-09T00:00:00+00:00", "last_seen": "2026-03-09T00:00:00+00:00", "asks": 1, "users": 1},
+                {"qid": "q3", "first_seen": "2026-03-09T00:00:00+00:00", "last_seen": "2026-03-09T00:00:00+00:00", "asks": 5, "users": 5},
+                {"qid": "q4", "first_seen": "2026-02-01T00:00:00+00:00", "last_seen": "2026-03-02T23:00:00+00:00", "asks": 9, "users": 9},
+                {"qid": "q5", "first_seen": "2026-03-11T00:00:00+00:00", "last_seen": "2026-03-12T00:00:00+00:00", "asks": 9, "users": 9},
+                {"qid": "q6", "first_seen": "2026-03-09T00:00:00+00:00", "last_seen": "2026-03-09T00:00:00+00:00", "asks": 7, "users": 7}]
+        results = {"q1": {"split": "holdout", "fails": 0}, "q2": {"split": "test", "fails": 1},
+                   "q3": {"split": "dev", "fails": 0}, "q4": {"split": "test", "fails": 0},
+                   "q5": {"split": "test", "fails": 0}}  # q6 was asked and not scored by the check
+        samples = [{"log_kind": "questions", "window_start": "2026-03-01T00:00:00+00:00", "window_end": "2026-03-09T00:00:00+00:00", "asks": 40},
+                   {"log_kind": "queries", "window_start": "2026-03-01T00:00:00+00:00", "window_end": "2026-03-09T00:00:00+00:00", "asks": 99},
+                   {"log_kind": "questions", "window_start": "2026-01-01T00:00:00+00:00", "window_end": "2026-01-09T00:00:00+00:00", "asks": 7}]
+        got = score_rules.recently_asked(at, asks, results, samples)
+        self.assertEqual((got["n"], got["passed"], got["all_n"], got["all_passed"], got["test_n"], got["test_passed"]),
+                         (2, 1, 3, 2, 1, 0))
+        self.assertEqual((got["low"], got["high"]), score_rules.wilson(1, 2))
+        self.assertEqual((got["asks_covered"], got["window_asks"], got["share_of_window_asks"]), (7, 40, 7 / 40))
+        self.assertEqual(got["users_rate"], 3 / 4)  # q1's 3 users passed, of q1's 3 and q2's 1
 
 
 if __name__ == "__main__":
