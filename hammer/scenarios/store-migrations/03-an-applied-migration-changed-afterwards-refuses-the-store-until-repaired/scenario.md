@@ -82,7 +82,7 @@ UPDATE schema_migrations SET checksum = 'hand-edited' WHERE version = 2
 
 ## Restart (refused)
 
-cites: 0002_environments_packages_connections with checksum hand-edited, and this release's copy has
+cites: 0002_environments_packages_connections with checksum hand-edited, and this release records
 
 ## Stop
 
