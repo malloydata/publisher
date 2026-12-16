@@ -8,7 +8,7 @@
  * beside its served copy, a contract capture, a manifest bind) ran on while
  * the delete removed the version's rows, files and copies under it.
  */
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { Environment } from "./environment";
@@ -76,15 +76,36 @@ describe("a package delete", () => {
          "1.0.0",
          () => new Promise<void>((r) => (release = r)),
       );
+      // The delete's attempt at that version's lock.
+      let attempted!: () => void;
+      const deleteAttemptedLock = new Promise<void>((r) => (attempted = r));
+      const realLock = versions.withVersionLock.bind(versions);
+      const lock = spyOn(versions, "withVersionLock").mockImplementation(
+         ((...args: Parameters<typeof realLock>) => {
+            if (args[1] === "1.0.0") attempted();
+            return realLock(...args);
+         }) as typeof realLock,
+      );
       let deleted = false;
       const deleting = env.deletePackage(PKG).then(() => {
          deleted = true;
       });
-      await new Promise((r) => setTimeout(r, 100));
-      expect(deleted).toBe(false);
-      expect(fs.existsSync(path.join(envPath, PKG))).toBe(true);
+      try {
+         await Promise.race([
+            deleteAttemptedLock,
+            deleting.then(() => {
+               throw new Error("the delete finished without the version lock");
+            }),
+         ]);
+         // Waiting at the lock: nothing is removed yet.
+         await new Promise((r) => setTimeout(r, 20));
+         expect(deleted).toBe(false);
+         expect(fs.existsSync(path.join(envPath, PKG))).toBe(true);
+      } finally {
+         release();
+         lock.mockRestore();
+      }
 
-      release();
       await held;
       await deleting;
       expect(deleted).toBe(true);
