@@ -1892,6 +1892,8 @@ export class Reclaimer {
    private async readRegisteredManifests(
       environment: MaterializationEnvironment,
       site: DropSite,
+      /** The registry as already listed: not listed again. */
+      listed?: readonly RegisteredManifest[],
    ): Promise<RegisteredManifestsRead> {
       const port = environment as Partial<MaterializationEnvironment>;
       if (
@@ -1904,7 +1906,7 @@ export class Reclaimer {
       let holders: RegisteredManifest[];
       try {
          holders = holdingManifests(
-            await port.registeredManifests.call(environment),
+            listed ?? (await port.registeredManifests.call(environment)),
             site,
          );
       } catch {
@@ -2155,17 +2157,27 @@ export class Reclaimer {
    ): Promise<{ names: string[] } | { unreadable: string }> {
       const port = environment as Partial<MaterializationEnvironment>;
       if (typeof port.registeredManifests !== "function") return { names: [] };
+      let listed: RegisteredManifest[];
       try {
-         await port.registeredManifests.call(environment);
+         listed = await port.registeredManifests.call(environment);
       } catch (error) {
          return {
             unreadable: `the registered build manifests could not be listed (${errMessage(error)})`,
          };
       }
-      const read = await this.readRegisteredManifests(environment, {
-         archivedRunsHold: true,
-      } as DropSite);
-      if (read.unknown) return { names: [] };
+      // Read from this one listing: a second one that failed would read
+      // as none listed, and drop what they name.
+      const read = await this.readRegisteredManifests(
+         environment,
+         { archivedRunsHold: true } as DropSite,
+         listed,
+      );
+      if (read.unknown) {
+         // Listed, but with no way to read them: what they name is unknown.
+         return listed.length === 0
+            ? { names: [] }
+            : { unreadable: "the registered build manifests cannot be read" };
+      }
       const names: string[] = [];
       for (const { holder, entries, error, permanent } of read.read) {
          // A location that holds no usable manifest binds nothing.

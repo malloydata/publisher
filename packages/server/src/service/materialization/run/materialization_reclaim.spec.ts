@@ -715,6 +715,27 @@ describe("reclaiming an archived version's tables", () => {
          });
          await retire(aborted.id);
          expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
+         // Read from the one listing the keep-set took: a registry that
+         // fails when listed again still keeps what the first listing names.
+         read.mockImplementation(
+            async () =>
+               ({
+                  tableNameManifest: {
+                     d: {
+                        tableName: "only_aborted",
+                        connectionName: "warehouse",
+                     },
+                  },
+                  extractEntries: {},
+               }) as never,
+         );
+         const first = await env.registeredManifests();
+         registered.mockImplementationOnce(async () => first);
+         registered.mockImplementation(async () => {
+            throw new Error("registry unavailable");
+         });
+         await retire(aborted.id);
+         expect(await tablesIn(env)).toEqual(["only_aborted", "summary"]);
       } finally {
          registered.mockRestore();
          read.mockRestore();
