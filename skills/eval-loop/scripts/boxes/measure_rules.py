@@ -913,3 +913,23 @@ def rests_on(printed: list[str], answered: list[str], holders: Iterable[str]) ->
     if answered:
         return answered[-1], "last_ok"
     return None, None
+
+
+# ---- A full measurement, and a measurement a person voided ----
+# Two facts of a Measurement that every count reads: whether it measured every question once (full), and
+# whether a person took it out of every number (voided). Each is stored on the measurement's row.
+FULL_MEASUREMENT_VERSION = 1
+MEASUREMENT_VOID_VERSION = 1
+
+
+def full_measurement(status: str | None, rerun: int | None, selection: str) -> bool:
+    """The one definition of a full measurement (measurement.full): complete,
+    not a rerun, and of every question. An empty selection is `all`, as on a
+    row stored before selections existed; `focus` and `rerun` are not."""
+    return status == "complete" and rerun is None and (selection or "all") == "all"
+
+
+def voided_measurements(void_rows: Iterable[dict[str, Any]]) -> set[str]:
+    """The run ids of the measurements a person voided (`R void --run`, one stored row each). A voided
+    measurement is no run of its check or round, and no number counts it."""
+    return {r["run_id"] for r in void_rows if r.get("run_id")}

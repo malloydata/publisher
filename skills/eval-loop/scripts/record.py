@@ -3674,7 +3674,7 @@ def resume(a) -> int:
     # A voided measurement is no run of its check or round. Not in
     # RESUME_TABLES until the history model has a source for it, so only a
     # folder of rows that holds the table says so.
-    voided = {r["run_id"] for r in read_rows(rows_dir, "measurement_void", workflow_run_id=wf)}
+    voided = measure_rules.voided_measurements(read_rows(rows_dir, "measurement_void", workflow_run_id=wf))
     confirm_reruns: dict[int, dict] = {}  # confirm check -> the reruns it paid for, and their rounds
     for r in sorted(R["measurement"], key=lambda r: (r.get("started_at") or "", r["run_id"])):
         if r.get("kind") == "latency":
@@ -5483,11 +5483,8 @@ def host_of(url: str | None) -> str | None:
     return urllib.parse.urlparse(url).netloc or None if url else None
 
 
-def full_measurement(status: str | None, rerun: int | None, selection: str) -> bool:
-    """The one definition of a full measurement (measurement.full): complete,
-    not a rerun, and of every question. An empty selection is `all`, as on a
-    row stored before selections existed; `focus` and `rerun` are not."""
-    return status == "complete" and rerun is None and (selection or "all") == "all"
+# The one definition of a full measurement (measurement.full) is Measure's (boxes/measure_rules.py).
+full_measurement = measure_rules.full_measurement
 
 
 def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, role: str,
@@ -8490,7 +8487,7 @@ def stored_pin(a, cid: str) -> dict:
     st.update(workflow=wf, candidates={}, checks={})
     events = rebuild_opened(st, R)
     rebuild_candidates(st, R, events)
-    rebuild_replays(st, R, events, {r["run_id"] for r in record_rows(a, "measurement_void", wf)})
+    rebuild_replays(st, R, events, measure_rules.voided_measurements(record_rows(a, "measurement_void", wf)))
     c = next((c for c in st.cands().values() if c["id"] == cid), None)
     if c is None or not c.get("baseline"):
         return {}
