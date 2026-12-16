@@ -270,6 +270,13 @@ export const STAGING_DIR_NAME = ".staging";
  * fetch fallback (fetchVersionManifest); the least recently bound go first.
  */
 const MAX_LAST_BOUND_MANIFESTS = 256;
+/**
+ * How many connection edits' changed names an environment keeps, so a load
+ * that edits overtook re-derives its plan for every one of them
+ * (Environment.connectionsChangedSince). A load overtaken by more edits than
+ * this re-derives whatever its plan builds on.
+ */
+const CONNECTION_CHANGES_KEPT = 64;
 const RETIRED_DIR_NAME = ".retired";
 /**
  * What a published version's load that the deadline refused leaves behind
@@ -826,10 +833,18 @@ export class Environment {
    private readonly statusSnapshot: StatusSnapshot;
    /** Bumped by every connection edit that can move content addresses. */
    private connectionGeneration = 0;
-   /** The connections the latest edit changed, for the refresh's log lines. */
-   private lastChangedConnections: string[] = [];
-   /** Packages waiting to re-derive their build plan (see schedulePlanRefresh). */
-   private readonly planRefreshQueue = new Set<Package>();
+   /**
+    * The connections each recent edit changed, by the generation it made
+    * (see {@link connectionsChangedSince}); the newest
+    * CONNECTION_CHANGES_KEPT only.
+    */
+   private connectionChanges: { generation: number; names: string[] }[] = [];
+   /**
+    * Packages waiting to re-derive their build plan (see
+    * schedulePlanRefresh), each with every connection the edits that queued
+    * it changed, for the refresh's log lines.
+    */
+   private readonly planRefreshQueue = new Map<Package, Set<string>>();
    /** Re-derivations running now, bounded by planRefreshConcurrency(). */
    private planRefreshesRunning = 0;
    /** Queued packages whose plan a failed re-derivation left unavailable. */
@@ -1596,22 +1611,50 @@ export class Environment {
    private refreshBuildPlans(changed: ReadonlySet<string>): void {
       if (changed.size === 0) return;
       this.connectionGeneration++;
-      this.lastChangedConnections = [...changed].sort();
+      this.connectionChanges.push({
+         generation: this.connectionGeneration,
+         names: [...changed].sort(),
+      });
+      if (this.connectionChanges.length > CONNECTION_CHANGES_KEPT) {
+         this.connectionChanges.shift();
+      }
       const loaded = [
          ...this.packages.values(),
          ...(this.versionService?.cache.entries() ?? []).map(([, , v]) => v),
       ];
       for (const _package of loaded) {
          if (Environment.planUsesAny(_package, changed)) {
-            this.schedulePlanRefresh(_package);
+            this.schedulePlanRefresh(_package, changed);
          }
       }
    }
 
+   /**
+    * Every connection the edits after `generation` changed, together: a load
+    * that two quick edits overtook derived its plan before both, so the
+    * latest edit's connections alone would miss the first one's. Undefined
+    * when an edit since is older than the changes kept: then any connection
+    * may have changed.
+    */
+   private connectionsChangedSince(
+      generation: number,
+   ): Set<string> | undefined {
+      if (generation >= this.connectionGeneration) return new Set();
+      const since = this.connectionChanges.filter(
+         (c) => c.generation > generation,
+      );
+      if (since.length < this.connectionGeneration - generation) {
+         return undefined;
+      }
+      return new Set(since.flatMap((c) => c.names));
+   }
+
+   /** Whether `_package`'s plan builds on a connection in `changed` (undefined: any). */
    private static planUsesAny(
       _package: Package,
-      changed: ReadonlySet<string>,
+      changed: ReadonlySet<string> | undefined,
    ): boolean {
+      if (changed === undefined) return true;
       const names = _package.materialization().planConnectionNames();
       if (names === null) return true;
       for (const name of names) if (changed.has(name)) return true;
@@ -1627,16 +1670,22 @@ export class Environment {
     */
    private schedulePlanRefresh(
       _package: Package,
-      changedConnections: Iterable<string> = this.lastChangedConnections,
+      changedConnections: Iterable<string>,
    ): void {
       if (this.planRefreshesClosed) return;
-      _package.markBuildPlanStale(changedConnections);
+      const changed = [...changedConnections];
+      _package.markBuildPlanStale(changed);
       // This edit's refresh supersedes a pending retry.
       const backoff = this.planRefreshBackoff.get(_package);
       if (backoff?.timer) clearTimeout(backoff.timer);
       if (backoff) backoff.timer = undefined;
-      if (this.planRefreshQueue.has(_package)) return;
-      this.planRefreshQueue.add(_package);
+      const queued = this.planRefreshQueue.get(_package);
+      if (queued) {
+         // Queued by an earlier edit: it runs once, for both.
+         for (const name of changed) queued.add(name);
+         return;
+      }
+      this.planRefreshQueue.set(_package, new Set(changed));
       this.pumpPlanRefreshes();
    }
 
@@ -1662,7 +1711,7 @@ export class Environment {
          if (!_package.isBuildPlanUnavailable()) return;
          if (this.planRefreshQueue.has(_package)) return;
          this.planRefreshRetrying.add(_package);
-         this.planRefreshQueue.add(_package);
+         this.planRefreshQueue.set(_package, new Set());
          this.pumpPlanRefreshes();
       }, backoffAfter(backoff.failures));
       backoff.timer.unref?.();
@@ -1684,11 +1733,13 @@ export class Environment {
          this.planRefreshesRunning < planRefreshConcurrency() &&
          this.planRefreshQueue.size > 0
       ) {
-         const [next] = this.planRefreshQueue;
+         const [[next, changed]] = this.planRefreshQueue;
          this.planRefreshQueue.delete(next);
          const retryFailed = this.planRefreshRetrying.delete(next);
          this.planRefreshesRunning++;
-         const connections = this.lastChangedConnections;
+         // What the edits that queued this refresh changed, not only the
+         // latest edit's: an earlier edit's queued refresh is for its own.
+         const connections = [...changed].sort();
          // Counted for the memory governor: a re-derivation compiles in the
          // load pool outside any package load.
          trackBackgroundWork(() =>
@@ -2342,7 +2393,7 @@ export class Environment {
       const tracking = this.loadsInFlight.track(packageName, tracked, scope);
       return tracking.then((result) => {
          if (this.connectionGeneration !== generation) {
-            const changed = new Set(this.lastChangedConnections);
+            const changed = this.connectionsChangedSince(generation);
             const loaded = [
                ...(result instanceof Package ? [result] : []),
                ...[this.packages.get(packageName)],
@@ -2352,7 +2403,12 @@ export class Environment {
             ];
             for (const _package of new Set(loaded)) {
                if (_package && Environment.planUsesAny(_package, changed)) {
-                  this.schedulePlanRefresh(_package);
+                  this.schedulePlanRefresh(
+                     _package,
+                     changed ??
+                        _package.materialization().planConnectionNames() ??
+                        [],
+                  );
                }
             }
          }
