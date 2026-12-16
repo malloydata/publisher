@@ -3842,18 +3842,17 @@ export class ExtractBinder {
             if (named) return named.name;
             const namedDestinations = destinations.filter((d) => !!d.name);
             const shared = onSameCatalog(destination, namedDestinations);
-            // The connection's own destination, as the plan picks it
-            // (destinationFor), must be this one: an implicit match can
-            // pair it with another destination that names its schema alike.
-            const back =
+            // The destination the plan builds the connection's extracts in
+            // (destinationFor) must be this one: an implicit match can pair
+            // it with another destination that names its schema alike.
+            const builtIn =
                over.length === 1
-                  ? onSameCatalog(over[0], namedDestinations)
-                  : [];
+                  ? destinationFor(over[0].name, over[0], namedDestinations)
+                  : undefined;
             if (
                over.length === 1 &&
                shared.length === 1 &&
-               back.length === 1 &&
-               back[0].name === name
+               builtIn?.name === name
             ) {
                return over[0].name;
             }
@@ -3861,7 +3860,10 @@ export class ExtractBinder {
             return {
                candidates: over.map((c) => c.name).sort(),
                destinations: [
-                  ...new Set([...shared, ...back].map((d) => d.name!)),
+                  ...new Set([
+                     ...shared.map((d) => d.name!),
+                     ...(builtIn ? [builtIn.name] : []),
+                  ]),
                ].sort(),
             };
          },

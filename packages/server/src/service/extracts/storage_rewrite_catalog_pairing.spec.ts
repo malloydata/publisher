@@ -19,6 +19,8 @@ const lake = (
    name: string,
    metadataSchema: string | undefined,
    managed = false,
+   /** Null for a config that states no data path. */
+   bucketUrl: string | null = "s3://lake/",
 ): ApiConnection =>
    ({
       name,
@@ -29,7 +31,7 @@ const lake = (
             postgresConnection: { host: "pg", databaseName: "cat" },
             ...(metadataSchema ? { metadataSchema } : {}),
          },
-         storage: { bucketUrl: "s3://lake/" },
+         ...(bucketUrl ? { storage: { bucketUrl } } : {}),
       },
    }) as ApiConnection;
 
@@ -82,6 +84,20 @@ describe("storage= rewrite pairing over one catalog", () => {
       ).toBe("m");
       expect(
          managedOver([lake("a", "public")], [lake("m", undefined, true)], "a"),
+      ).toBe("m");
+   });
+
+   it("pairs a managed connection with no data path that matches two destinations of different paths, as 0.26.0 did", () => {
+      // m matches d and e exactly; the plan builds in d (first by name).
+      expect(
+         managedOver(
+            [
+               lake("d", undefined, false, "s3://p1"),
+               lake("e", undefined, false, "s3://p2"),
+            ],
+            [lake("m", undefined, true, null)],
+            "d",
+         ),
       ).toBe("m");
    });
 });
