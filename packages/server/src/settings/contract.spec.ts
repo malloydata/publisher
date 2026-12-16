@@ -1947,6 +1947,29 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PACKAGE_LOAD_JOB_TIMEOUT_MS"),
       },
    ],
+   "rest.includeHiddenFilesAndSources": [
+      { name: "unset", expect: value(false) },
+      {
+         name: "PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES",
+         env: { PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true" },
+         expect: value(true),
+      },
+      {
+         name: "--rest-include-hidden-files-and-sources",
+         argv: ["--rest-include-hidden-files-and-sources"],
+         expect: value(true),
+      },
+      {
+         name: "the file",
+         file: { rest: { includeHiddenFilesAndSources: true } },
+         expect: value(true),
+      },
+      {
+         name: "not a boolean",
+         env: { PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "maybe" },
+         expect: fails("PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES"),
+      },
+   ],
    "packageLoad.timeoutMs": [
       { name: "unset: twice packageLoad.jobTimeoutMs", expect: value(240_000) },
       {
