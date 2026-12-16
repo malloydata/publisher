@@ -256,6 +256,13 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | "Rejected client-supplied given" | The package under `environmentName` | `packageName` | A log query that read `environmentName` reads `packageName` | #2598 |
 | "Row-level authorize attach failed; denying" | `debug` | `warn` | Alert on it: every query of that gate is denied until it attaches | #2598 |
 
+### Materialization metrics
+
+- `publisher_served_copy_bind_total` takes a new `reason`, `address_moved`: a manifest entry
+  filed under another address than the one its table was built at (its `builtAddress`), declined so
+  the source follows its declared fallback (live, unless `freshness.fallback=refuse`). An alert on
+  it finds a host that files a source's pre-edit table under the source's new address (#2605).
+
 ### Extract storage and reclaim
 
 | Configured | 0.25.x | 0.26.0 | What to do | PR |
@@ -347,3 +354,6 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 18. **Check the read cost of live-source `#(index)` dimensions** in a package that sets a default
     `freshness.window` or a `materialization.schedule`: they are now read again on that window or
     schedule, not every 24 hours ([section 1](#refresh-and-status-freshness-design-v1-2548), #2548).
+19. **Find hosts that store and echo manifest entries**, and make sure they keep unknown entry
+    fields, `builtAddress` among them, as written, and never re-key an entry to another
+    `sourceEntityId` ([section 2](#manifest-entries-builtaddress-2605), #2605).
