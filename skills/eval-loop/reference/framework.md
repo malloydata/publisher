@@ -320,17 +320,10 @@ A wrong answer carries one tag for how it was wrong:
 
 Search is scored apart from the answer. `get_context` returns a ranked list of sources, each with the
 fields that matched, and a query reads one source. So a try has what it needs when one source holds every
-field of one route.
-
-A field read through a join (`species.common_name` on `observations`) is also held when three things are
-true: the `observations` card lists the join `species`, the served model says that join reads the source
-`species`, and the `species` source's own card holds `common_name`. The model says which source a join
-reads (Pin stores it with the model's fields); a name never decides it. Each stored need says which card
-held it (`found_on`: `route_source` or `joined_source`), and each try which needs were held that way
-(`by_join`).
-
-The measure reads the `get_context` calls the try made, each under the scope it was sent with, and says
-how the try got its fields (`score_rules.search_outcome`):
+field of one route. A field read through a join is also held when the source the join reads has it on
+its own card and the route's source's card lists the join (`boxes.md`). The measure reads the
+`get_context` calls the try made, each under the scope it was sent with, and says how the try got its
+fields (`score_rules.search_outcome`):
 
 <!-- table: search_outcome -->
 | How the try got its fields | When |
@@ -347,8 +340,7 @@ The number is in questions, and it is said in one sentence: "The first search pu
 reads on one source for N of M questions (K on the first source returned). A more needed a second search,
 B a listing, C never got it. D questions have no field to search for." M leaves out the questions with no
 route. When a try that never got a field read its name in a description or a package guide that came back,
-the sentence says how many did. When a question was found with a field on the card of a joined source, the
-sentence says how many were. The number says how much work search saves the agent, not how many answers are right.
+the sentence says how many did. The number says how much work search saves the agent, not how many answers are right.
 
 A question has several routes: the golden agent's, and the source and fields a right answer's final query
 read. A try the judges called right is also read by its own final query's fields, so it reads "never" only
