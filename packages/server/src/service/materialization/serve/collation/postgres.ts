@@ -72,7 +72,8 @@ async function postgresDefaultCollation(io: CatalogIO): Promise<Collation> {
 
 /**
  * A Postgres column's collation, read from the source's own SQL
- * (`pg_collation_for`, looked up by its OID): binary under a libc `C` or
+ * (`pg_collation_for`, looked up by its OID; `LIMIT 0` because the parse fixes
+ * the collation, so a slow source must not run): binary under a libc `C` or
  * `POSIX`, deterministic under any other deterministic collation, the
  * database default included.
  */
@@ -82,7 +83,7 @@ async function postgresCollation(
 ): Promise<Collation> {
    const [row] = await pgRows(
       io,
-      `SELECT ${PG_COLLATION_COLUMNS} FROM pg_collation c, pg_database d WHERE c.oid = (pg_collation_for((SELECT q.probe_value FROM (${sql}) q LIMIT 1)))::regcollation AND d.datname = current_database()`,
+      `SELECT ${PG_COLLATION_COLUMNS} FROM pg_collation c, pg_database d WHERE c.oid = (pg_collation_for((SELECT q.probe_value FROM (${sql}) q LIMIT 0)))::regcollation AND d.datname = current_database()`,
    );
    return postgresJudged(row);
 }
@@ -94,7 +95,7 @@ async function postgresCollationIdentity(
 ): Promise<string | undefined> {
    const [row] = await pgRows(
       io,
-      `SELECT ${PG_COLLATION_IDENTITY} AS id FROM pg_collation c, pg_database d WHERE c.oid = (pg_collation_for((SELECT q.probe_value FROM (${sql}) q LIMIT 1)))::regcollation AND d.datname = current_database()`,
+      `SELECT ${PG_COLLATION_IDENTITY} AS id FROM pg_collation c, pg_database d WHERE c.oid = (pg_collation_for((SELECT q.probe_value FROM (${sql}) q LIMIT 0)))::regcollation AND d.datname = current_database()`,
    );
    return typeof row?.id === "string" ? row.id : undefined;
 }

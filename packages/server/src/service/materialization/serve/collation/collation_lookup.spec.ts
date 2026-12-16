@@ -325,6 +325,22 @@ describe.skipIf(!url)("a Postgres column's collation", () => {
       ).toBe("binary");
    });
 
+   it("reads a slow source's column without running it", async () => {
+      const slow = (col: string) =>
+         `SELECT ${col} AS probe_value FROM gate_coll_t, LATERAL (SELECT pg_sleep(20)) s`;
+      const started = Date.now();
+      expect(
+         await postgresCollation(pg as unknown as Connection, slow("c_bin")),
+      ).toBe("binary");
+      expect(["deterministic", "binary"]).toContain(
+         await postgresCollation(pg as unknown as Connection, slow("c_def")),
+      );
+      expect(
+         await postgresCollation(pg as unknown as Connection, slow("c_ci")),
+      ).toBe("unknown");
+      expect(Date.now() - started).toBeLessThan(5_000);
+   });
+
    it("reads an empty source's column too", async () => {
       expect(
          await postgresCollation(
