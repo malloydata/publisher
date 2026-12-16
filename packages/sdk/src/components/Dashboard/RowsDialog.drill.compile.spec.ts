@@ -147,6 +147,16 @@ line two', '00000000-0000-0000-0000-000000000001'::UUID),
   }
 }
 source: \`edge sales\` is edge_cases
+source: keyword_columns is duckdb.sql("""
+  select * from (values
+    (1, TIMESTAMP '2020-01-01 00:00:00', false, 'a'),
+    (2, TIMESTAMP '2021-01-01 00:00:00', true, NULL),
+    (3, TIMESTAMP '2021-01-01 00:00:00', false, 'b')
+  ) t(id, "now", "true", "null")
+""") extend {
+  measure: sale_count is count()
+  view: by_keywords is { group_by: \`now\`, \`true\`, \`null\`; aggregate: sale_count }
+}
 source: private_orders is duckdb.sql("""
   select * from (values
     (1, TIMESTAMP '2026-11-10 22:01:22.100438', 'SAVE10'),
@@ -656,6 +666,23 @@ describe("values and shapes a rows query must spell exactly", () => {
       );
       expect(queriesOf(outcomes)).toContain("where: `coastal` = false;");
       expect(queriesOf(outcomes)).not.toContain("region = 'East'");
+   });
+
+   it("back-quotes a column named like a keyword, which bare is a constant", async () => {
+      // Bare, `true = true` and `null is null` hold for every row, and `now`
+      // is the current time.
+      const { outcomes } = await expectEveryRowMatches(
+         "keyword_columns -> by_keywords",
+      );
+      expect(queriesOf(outcomes)).toContain(
+         "where: `now` ? @2021-01-01 00:00:00 to @2021-01-01 00:00:00.001, `true` = true, `null` is null;",
+      );
+      const { outcomes: months } = await expectEveryRowMatches(
+         "keyword_columns -> { group_by: `now`.month; aggregate: sale_count }",
+      );
+      expect(queriesOf(months)).toContain(
+         "where: `now`.month = @2021-01-01 00:00:00;",
+      );
    });
 
    it("escapes a line break inside a string value", async () => {

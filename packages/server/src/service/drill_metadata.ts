@@ -3,7 +3,7 @@
 
 import { API, type ModelDef, type Result } from "@malloydata/malloy";
 import type * as Malloy from "@malloydata/malloy-interfaces";
-import { quotedIdentifier } from "./malloy_text";
+import { identifier, quotedIdentifier } from "./malloy_text";
 
 /**
  * Correct the drill metadata Malloy writes into a result, where as written
@@ -14,7 +14,7 @@ import { quotedIdentifier } from "./malloy_text";
  * A client builds those rows as
  * `run: <source> -> { where: <each dimension's code> = <its value>; select: * }`,
  * reading each dimension's code from `drill_expression.code` and whether a
- * level can be drilled at all from `drillable`. Malloy 0.0.438 gets three of
+ * level can be drilled at all from `drillable`. Malloy 0.0.438 gets four of
  * those wrong, and only the server still holds what it needs to fix them:
  *
  * - The root of a pipeline of more than one stage is marked `drillable`.
@@ -30,6 +30,11 @@ import { quotedIdentifier } from "./malloy_text";
  *   truncation and without a join path. Where the result still says which
  *   field and truncation it was, that is written; otherwise the dimension
  *   gets no code, so a client offers no rows for it rather than wrong ones.
+ * - A raw column is written by its bare name, even one Malloy reads as a
+ *   keyword: a column `now` gets `now`, the current time, and a column
+ *   `true` gets `true`, which a client cannot tell from a constant
+ *   `group_by: flag is true`. Such a name is back-quoted, here and in a
+ *   truncation's path, so a bare keyword code is always a constant.
  *
  * And one that is not wrong rows but exposure (#2043): a computed dimension
  * declared in the query's own source (`has_discount is discount_code is not
@@ -222,19 +227,30 @@ function drillCode(
          return null;
       return undefined;
    }
-   if (field.timeframe === undefined) return undefined;
+   if (field.timeframe === undefined) {
+      // A raw column: Malloy writes its path, or its bare name, as is.
+      const path = sourceField?.includes(".")
+         ? sourceField.split(".")
+         : [field.name];
+      return path.every((name) => identifier(name) === name)
+         ? undefined
+         : namePath(path);
+   }
    const reference = drillExpression?.field_reference;
    if (
       drillExpression?.kind === "time_truncation" &&
       reference !== undefined &&
       drillExpression.truncation !== undefined
    )
-      return [
-         ...(reference.path ?? []),
-         reference.name,
-         drillExpression.truncation,
-      ].join(".");
+      return `${namePath([...(reference.path ?? []), reference.name])}.${
+         drillExpression.truncation
+      }`;
    return null;
+}
+
+/** A field path as Malloy reads it: each name bare unless it is a keyword. */
+function namePath(path: string[]): string {
+   return path.map(identifier).join(".");
 }
 
 /**

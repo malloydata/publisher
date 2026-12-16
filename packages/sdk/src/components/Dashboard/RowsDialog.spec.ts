@@ -64,7 +64,7 @@ describe("the rows query", () => {
       );
    });
 
-   it("keeps a constant group-by's literal code verbatim, not back-quoted", () => {
+   it("keeps a constant group-by's literal code verbatim, whatever its value", () => {
       const query = rowsQuery({
          target: { source: "orders", filters: [] },
          field: "flag",
@@ -87,7 +87,44 @@ describe("the rows query", () => {
       );
    });
 
-   it("back-quotes a column named like a keyword when its value is not that literal", () => {
+   it("adds no condition for a constant `now`, which every row shares", () => {
+      const now = {
+         code: "now",
+         value: {
+            kind: "timestamp_literal",
+            timestamp_value: "2026-12-16T23:09:21.710Z",
+         },
+      } as const;
+      const target = { source: "orders", filters: ["region = 'West'"] };
+      expect(
+         rowsQuery({
+            target,
+            field: "t",
+            rawValue: "x",
+            label: "x",
+            dimensions: [
+               now,
+               {
+                  code: "id",
+                  value: { kind: "number_literal", number_value: 2 },
+               },
+            ],
+         }),
+      ).toBe(
+         "run: orders -> { where: region = 'West', id = 2; select: *; limit: 200 }",
+      );
+      expect(
+         rowsQuery({
+            target: { source: "orders", filters: [] },
+            field: "t",
+            rawValue: "x",
+            label: "x",
+            dimensions: [now],
+         }),
+      ).toBe("run: orders -> { select: *; limit: 200 }");
+   });
+
+   it("keeps a column named like a keyword as the server back-quotes it", () => {
       const query = rowsQuery({
          target: { source: "orders", filters: [] },
          field: "now",
@@ -95,22 +132,18 @@ describe("the rows query", () => {
          label: "x",
          dimensions: [
             {
-               code: "now",
+               code: "`now`",
                value: { kind: "string_literal", string_value: "a" },
             },
             {
-               code: "true",
-               value: { kind: "boolean_literal", boolean_value: false },
+               code: "`true`",
+               value: { kind: "boolean_literal", boolean_value: true },
             },
-            {
-               code: "null",
-               value: { kind: "string_literal", string_value: "b" },
-            },
+            { code: "`null`", value: { kind: "null_literal" } },
          ],
       });
-      // Bare, `now = 'a'` compares the current time, not the column.
       expect(query).toBe(
-         "run: orders -> { where: `now` = 'a', `true` = false, `null` = 'b'; select: *; limit: 200 }",
+         "run: orders -> { where: `now` = 'a', `true` = true, `null` is null; select: *; limit: 200 }",
       );
    });
 

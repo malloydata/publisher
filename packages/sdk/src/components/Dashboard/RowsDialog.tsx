@@ -104,7 +104,8 @@ export function rowsQuery(
 ): string | undefined {
    const values = dimensionFilters(request);
    if (values === undefined) return undefined;
-   const where = [...request.target.filters, ...values].join(", ");
+   const conditions = [...request.target.filters, ...values];
+   const where = conditions.length ? `where: ${conditions.join(", ")}; ` : "";
    // A timestamp is truncated in the query's zone, so a tile with its own
    // `timezone:` is filtered in that zone or matches nothing.
    const zone = request.timezone
@@ -113,7 +114,7 @@ export function rowsQuery(
    const cap = limit === null ? "" : `; limit: ${limit}`;
    const source = sourceName(request.target.source);
    if (source === undefined) return undefined;
-   return `run: ${source} -> { ${zone}where: ${where}; select: *${cap} }`;
+   return `run: ${source} -> { ${zone}${where}select: *${cap} }`;
 }
 
 /** A source name as `run:` reads it: back-quoted unless it stands bare. */
@@ -126,27 +127,27 @@ function sourceName(name: string): string | undefined {
  * A dimension's code as an operand: parenthesized unless it is a plain name
  * or dotted path, since `region = 'East' or region = 'West' = false` binds
  * the `=` to the last disjunct only. A lone name that is a reserved word
- * (`timestamp`) is back-quoted, or it does not compile (#2043). A constant
- * group-by's code is its own text, so a literal keyword stays verbatim when
- * the value agrees with it (`true` at true, `null` at null): back-quoted, it
- * names a field that does not exist. Malloy writes a raw column's code bare,
- * so a column named `now`, or `true` at another value, is back-quoted.
+ * (`timestamp`) is back-quoted, or it does not compile (#2043). The server
+ * back-quotes a column named like a keyword, so a bare `true`, `false` or
+ * `null` is a constant group-by's own text and stays verbatim: back-quoted,
+ * it names a field that does not exist.
  */
-function operand(code: string, value?: Malloy.LiteralValue): string {
-   if (value && isOwnLiteral(code, value)) return code;
+function operand(code: string): string {
+   if (/^(true|false|null)$/i.test(code)) return code;
    const segment = "(?:[A-Za-z_][A-Za-z0-9_]*|`[^`\\\\]+`)";
    if (!new RegExp(`^${segment}(\\.${segment})*$`).test(code))
       return `(${code})`;
    return malloyPath(code);
 }
 
-/** Whether a dimension's code is the literal its value is: a constant group-by. */
-function isOwnLiteral(code: string, value: Malloy.LiteralValue): boolean {
-   const word = code.toLowerCase();
-   if (value.kind === "null_literal") return word === "null";
-   if (value.kind === "boolean_literal")
-      return word === String(value.boolean_value);
-   return false;
+/**
+ * Whether a dimension's code is a constant `now` group-by (`t is now`): every
+ * row has the query's own instant, so the rows behind it are all of them and
+ * it adds no condition. Its value is the instant the tile ran, which no row
+ * matches. The server back-quotes a column named `now`.
+ */
+function isNow(code: string): boolean {
+   return /^now$/i.test(code);
 }
 
 /** Each dimension at its value; undefined if any one cannot be written. */
@@ -154,9 +155,10 @@ function dimensionFilters(request: RowsRequest): string[] | undefined {
    if (request.dimensions) {
       const out: string[] = [];
       for (const { code, value } of request.dimensions) {
+         if (isNow(code)) continue;
          // A row whose dimension is null is the rows where it is null.
          if (value.kind === "null_literal") {
-            out.push(`${operand(code, value)} is null`);
+            out.push(`${operand(code)} is null`);
             continue;
          }
          const literal = literalText(value, request.timezone);
@@ -164,12 +166,13 @@ function dimensionFilters(request: RowsRequest): string[] | undefined {
          const upper = nextMillisecond(value, request.timezone);
          out.push(
             upper === undefined
-               ? `${operand(code, value)} = ${literal}`
-               : `${operand(code, value)} ? ${literal} to ${upper}`,
+               ? `${operand(code)} = ${literal}`
+               : `${operand(code)} ? ${literal} to ${upper}`,
          );
       }
       return out;
    }
+   if (request.code !== undefined && isNow(request.code)) return [];
    const literal = malloyLiteral(request.rawValue);
    return request.code !== undefined && literal
       ? [`${operand(request.code)} = ${literal}`]
