@@ -84,13 +84,13 @@ A query answered from a stored table that joins a query-shaped source that is no
 table is read. The check of what a result orders and groups by now judges that query's stages as it
 judges any other stage: its `group_by:`, its ordering and its conditions. Before, it read only the
 columns the query passed through, so a string the joined source groups, orders or compares inside
-its own stages was never judged. Answers do not change. Such a query is answered from the stored
-table only when its stored tables compare those strings as their sources do, and otherwise live,
-which costs more warehouse compute.
+its own stages was never judged. Answers do not change. Such a query is now answered live, which
+costs more warehouse compute, unless the joined source's base is itself stored and its table
+compares those strings as the base does.
 
 | Written | 0.25.x | 0.26.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
-| A stored source joined to a query-shaped source that is not stored, whose stages group, order or compare a string | Served from the stored table without judging the joined source's stages | Served from the stored table only when those strings compare as the source's do; otherwise answered live, with the same answer | Nothing. To serve it from a table, materialize the joined source too, or keep strings out of its stages | #2606 |
+| A stored source joined to a query-shaped source that is not stored, whose stages group, order or compare a string | Served from the stored table without judging the joined source's stages | Answered live, with the same answer, unless the joined source's base is itself stored and its table compares those strings as the base does | Nothing. To serve it from a table, materialize the joined source's base too, or keep strings out of its stages | #2606 |
 | The same join, whose stages compare no string | Served from the stored table | Unchanged | Nothing | #2606 |
 | An `#(extract)` whose query reads such a join over a stored table, and whose stages group, order or compare a string the stored table does not compare as its source does | Built from the stored table | Its build fails, as one no leg answers ([extracts.md](extracts.md)); an extract never reads its origin instead. Under a host's run, the generation already bound keeps serving until it expires. Under a standalone run, its manifest has no entry for the extract, so once the run commits the extract awaits a build: its readers get 409 `SOURCE_REFUSED` (`load-table-unbuilt`) until a build succeeds | Materialize the joined source too, or keep strings out of its stages | #2606 |
 
