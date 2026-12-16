@@ -158,8 +158,10 @@ the theme, in the connecting role's default schema, with their own `schema_migra
 both. What is rebuilt from the models (the search index, embeddings and dimension values) stays in `publisher.db`,
 and package files stay under `publisher_data/`, so a server on a Postgres catalog still keeps its root.
 
-- **A schema of its own** is the safe setup: the catalog's tables have common names (`packages`, `connections`,
-  `schema_migrations`), and a boot refuses a schema whose `schema_migrations` is another tool's.
+- **A schema of its own** is required: the catalog's tables have common names (`packages`, `connections`,
+  `schema_migrations`), and Publisher treats a table by such a name in its schema as its own. A boot refuses a
+  `schema_migrations` only when it has no `checksum` column; another tool's ledger that has one is read as
+  Publisher's.
 - **The role** needs to create tables in its default schema. At each boot the shape check also creates and drops a
   scratch schema (`publisher_shape_<pid>_<time>`) to build the declared shape in.
 - **TLS is set in the URL,** as libpq's `sslmode` (`postgres://…/db?sslmode=verify-full`). A URL without one
@@ -184,8 +186,9 @@ and package files stay under `publisher_data/`, so a server on a Postgres catalo
   server's answer, so a connection that stops carrying traffic without closing is dropped and counted as an outage
   rather than holding the catalog. `store.onUnusable=recreate` never sets local files aside over a refusal from the
   Postgres catalog: that boot fails, naming the catalog.
-- **`--initialize-storage`** drops only the tables Publisher declares, and its ledger, from the schema; another
-  application's tables in the same schema are left alone.
+- **`--initialize-storage`** drops the tables Publisher declares, and its ledger, from the schema, by name: another
+  application's table under one of those names (`packages`, say) is dropped too, so give the store a schema of its
+  own. Tables under other names are left alone.
 - **Backups** of the records are the database's own (a dump or snapshot of that schema). `publisher.db` then holds
   only what the models rebuild.
 
