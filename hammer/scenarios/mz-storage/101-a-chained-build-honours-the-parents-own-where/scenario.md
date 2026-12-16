@@ -1,6 +1,6 @@
 ---
 id: a-chained-build-honours-the-parents-own-where
-tags: orchestration, chained, serve-correctness, known-red
+tags: orchestration, chained, serve-correctness
 package: pow
 ---
 <!--
@@ -18,9 +18,11 @@ declaration's base and keeps its `extend` blocks as written. `daily` is declared
 and reading `daily` means reading the filtered rows.
 
 A chained build rebinds `daily`'s table as the parent, and must re-declare
-that `where:` on the binding — otherwise `rollup` (directly over `daily`) and
-`rollup_wide` (over it through an intermediate) sum unfiltered rows, and the
-stored answer is wrong in a way nothing reports. The right answer is 350:
+that `where:` on the binding — otherwise `rollup` (directly over `daily`) sums
+unfiltered rows, and the stored answer is wrong in a way nothing reports. The
+same read through a `select: *` intermediate is
+`a-chained-build-through-an-intermediate-honours-the-parents-own-where`, kept
+apart because it is known-red (#2635) and would hide a regression here. The right answer is 350:
 2026-01-01 (150) and 2026-01-02 (200); 2026-01-03 (50) is excluded.
 
 ## Publisher
@@ -49,15 +51,8 @@ source: daily is orders -> {
   where: total_amount > 100
 }
 
-source: daily_wide is daily -> { select: * }
-
 #@ persist name="pow_rollup"
 source: rollup is daily -> {
-  aggregate: grand_total is total_amount.sum()
-}
-
-#@ persist name="pow_rollup_wide"
-source: rollup_wide is daily_wide -> {
   aggregate: grand_total is total_amount.sum()
 }
 ```
@@ -66,9 +61,7 @@ source: rollup_wide is daily_wide -> {
 
 expect binding: daily -> orders_pg
 expect binding: rollup -> orders_pg
-expect binding: rollup_wide -> orders_pg
 expect upstreams: rollup -> reused
-expect upstreams: rollup_wide -> reused
 
 ## Query daily
 
@@ -96,18 +89,6 @@ Expect:
 | --------------- |
 | 350             |
 
-## Query rollup_wide
-
-```malloy
-run: rollup_wide -> { select: grand_total }
-```
-
-Expect:
-
-| grand_total:num |
-| --------------- |
-| 350             |
-
 ## Mutate orders_pg.pow_orders
 
 | order_id:int | order_date:date | amount:num |
@@ -116,10 +97,9 @@ Expect:
 
 ## Build (orchestrated, pkg=pow)
 
-Both rollups alone, over the stored `daily`.
+`rollup` alone, over the stored `daily`.
 
 - rollup -> pow_rollup__g2 (reused)
-- rollup_wide -> pow_rollup_wide__g2 (reused)
   reference: daily
 
 ## Bind pow
@@ -133,23 +113,3 @@ Expect:
 | grand_total:num |
 | --------------- |
 | 350             |
-
-## Query rollup_wide (again)
-
-Expect:
-
-| grand_total:num |
-| --------------- |
-| 350             |
-
-## Note (since=2026-12-12)
-
-> known-red since 93af227d7a (#2395, `#@ persist` on a source is a synonym of
-> `#(materialize)`), tracked by issue #2635. A `#@ persist` downstream that reads
-> its stored parent through a named, non-stored, query-shaped intermediate
-> (such as `mid is up -> { select: * }`) is recomputed from the warehouse instead of built
-> over the parent's table, and strict does not refuse it. The docs promise the
-> parent's table is read (materialization-migration.md "What builds the same";
-> materialization.md "Every build is strict"), so the checks here assert that
-> rule unchanged. Retire this tag when #2635 is fixed and the scenario reports
-> FIXED.

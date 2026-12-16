@@ -981,10 +981,12 @@ function summarize(
       }
       const bad = r.assert.checks.filter((c) => !c.ok).length;
       const total = r.assert.checks.length;
-      const knownRed = r.scenario.tags.includes(KNOWN_RED_TAG);
       // A known-red is expected to fail, so failing is not a run failure. Passing
       // IS: the rule now holds and the tag has become a lie — which is exactly how
-      // a fix lands without anyone remembering to retire the scenario's tag.
+      // a fix lands without anyone remembering to retire the scenario's tag. A
+      // known-red that THREW is a FAIL: the tag covers its checks failing, not
+      // the scenario never reaching them.
+      const knownRed = r.scenario.tags.includes(KNOWN_RED_TAG) && !r.error;
       const mark =
          bad === 0
             ? knownRed

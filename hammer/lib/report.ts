@@ -47,11 +47,15 @@ export interface ResultLike {
    ms?: number;
 }
 
-/** The same verdict `summarize` prints: a known-red passing is a failure. */
+/**
+ * The same verdict `summarize` prints: a known-red passing is a failure, and so
+ * is a known-red that threw, since the tag covers failing checks, not a
+ * scenario that never reached them.
+ */
 export function statusOf(r: ResultLike, knownRedTag: string): ScenarioStatus {
    if (r.skipped) return "skip";
    const bad = r.assert.checks.some((c) => !c.ok);
-   if (r.scenario.tags.includes(knownRedTag))
+   if (r.scenario.tags.includes(knownRedTag) && !r.error)
       return bad ? "known-red" : "fixed";
    return bad ? "fail" : "pass";
 }

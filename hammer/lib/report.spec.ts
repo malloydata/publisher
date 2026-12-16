@@ -54,6 +54,23 @@ describe("buildReport", () => {
       );
    });
 
+   it("fails a known-red that threw", () => {
+      const report = buildReport({
+         results: [
+            result("threw", [["scenario threw", false, "boom"]], {
+               tags: ["known-red"],
+               error: "Error: boom",
+            }),
+         ],
+         knownRedTag: "known-red",
+         startedAt: at(0),
+         finishedAt: at(1),
+      });
+      expect(report.counts.fail).toBe(1);
+      expect(report.counts["known-red"]).toBe(0);
+      expect(report.ok).toBe(false);
+   });
+
    it("is ok with only passes, known-reds and skips", () => {
       const report = buildReport({
          results: [

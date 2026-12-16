@@ -123,6 +123,8 @@ The runner treats that as a first-class status, not a convention:
 
 - it reports **KRED** rather than FAIL, and **does not fail the run** — so a suite
   carrying known debt can still be green, which is what makes it usable as a gate;
+- a known-red that **throws** reports **FAIL** and fails the run: the tag covers
+  its checks failing, not the scenario never reaching them;
 - a known-red that **passes** reports **FIXED** and _does_ fail the run. The rule
   now holds and the tag has become a lie — which is exactly how a fix lands
   without anyone remembering to retire the scenario;

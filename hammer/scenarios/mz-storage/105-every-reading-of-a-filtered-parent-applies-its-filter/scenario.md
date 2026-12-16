@@ -1,6 +1,6 @@
 ---
 id: every-reading-of-a-filtered-parent-applies-its-filter
-tags: orchestration, chained, serve-correctness, known-red
+tags: orchestration, chained, serve-correctness
 package: frp
 ---
 <!--
@@ -12,13 +12,15 @@ SPDX-License-Identifier: MIT
 
 `deals` is stored with `extend { where: not is_deleted }`; its table holds
 every deal, deleted ones included, and the filter applies when the table is
-read. Four stored downstreams read it four ways: `x` through an extension
+read. Three stored downstreams read it three ways: `x` through an extension
 that adds a `where:` of its own (`pipeline_now is deals extend { where:
-is_open }`), `y` through a rename (`deals_alias is deals`), `z` directly, and
-`w` through a `select: *` wrapper. Each must count only the deals the
-parent's own filter admits — and `x` only the open ones among them. A chain
-that rebinds the parent's table without its filter counts deleted deals and
-reports `reused`.
+is_open }`), `y` through a rename (`deals_alias is deals`), and `z` directly.
+Each must count only the deals the parent's own filter admits — and `x` only
+the open ones among them. A chain that rebinds the parent's table without its
+filter counts deleted deals and reports `reused`. The fourth reading, through
+a `select: *` wrapper, is
+`a-reading-through-an-intermediate-applies-the-filtered-parents-filter`, kept
+apart because it is known-red (#2635) and would hide a regression here.
 
 Open, not deleted: 100 + 200 = 300. Not deleted: 100 + 200 + 50 = 350. All
 rows: 1350.
@@ -48,7 +50,6 @@ source: deals is t -> { select: * } extend {
 
 source: pipeline_now is deals extend { where: is_open }
 source: deals_alias is deals
-source: deals_wide is deals -> { select: * }
 
 #@ persist name="frp_x"
 source: x is pipeline_now -> { aggregate: total is amount.sum() }
@@ -58,9 +59,6 @@ source: y is deals_alias -> { aggregate: total is amount.sum() }
 
 #@ persist name="frp_z"
 source: z is deals -> { aggregate: total is amount.sum(), n is count() }
-
-#@ persist name="frp_w"
-source: w is deals_wide -> { aggregate: total is amount.sum() }
 ```
 
 ## Publish
@@ -69,7 +67,6 @@ expect binding: deals -> orders_pg
 expect upstreams: x -> reused
 expect upstreams: y -> reused
 expect upstreams: z -> reused
-expect upstreams: w -> reused
 
 ## Query x
 
@@ -110,18 +107,6 @@ Expect:
 | --------- | ----- |
 | 350       | 3     |
 
-## Query w
-
-```malloy
-run: w -> { select: total }
-```
-
-Expect:
-
-| total:num |
-| --------- |
-| 350       |
-
 ## Operator orders_pg
 
 The parent's table holds the deleted deal: the filter is a reading, not a
@@ -136,15 +121,3 @@ Expect:
 | n:int |
 | ----- |
 | 4     |
-
-## Note (since=2026-12-12)
-
-> known-red since 93af227d7a (#2395, `#@ persist` on a source is a synonym of
-> `#(materialize)`), tracked by issue #2635. A `#@ persist` downstream that reads
-> its stored parent through a named, non-stored, query-shaped intermediate
-> (such as `mid is up -> { select: * }`) is recomputed from the warehouse instead of built
-> over the parent's table, and strict does not refuse it. The docs promise the
-> parent's table is read (materialization-migration.md "What builds the same";
-> materialization.md "Every build is strict"), so the checks here assert that
-> rule unchanged. Retire this tag when #2635 is fixed and the scenario reports
-> FIXED.
