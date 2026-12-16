@@ -1019,7 +1019,13 @@ def serve(rows: pathlib.Path, root: pathlib.Path, ports: str | None):
             super().wait(seconds)
 
     server = Patient(root / "server", {"record": stored})
-    server.use("record")
+    try:
+        server.use("record")
+    except BaseException:
+        # A package that does not load is the answer, not a reason to leave the server running on its port:
+        # the next freeze would be answered by it, from this tree's files.
+        server.stop()
+        raise
     return server, round(time.time() - began, 1)
 
 

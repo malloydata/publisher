@@ -6,16 +6,30 @@
 
 #(doc) Every stored workflow row: one per workflow_run_id.
 source: workflow is duckdb.table('rows/workflow.parquet') extend {
+  // The stored facts of this row (boxes/facts.py) are left out until the page that reads each one
+  // moves to it (step S3): the sources built on this one still work the same facts out by name.
+  except: `ended_at`, `quality_right_every`, `quality_right_some`, `quality_low`, `quality_high`, `quality_out_of`,
+    `baseline_right_every`, `baseline_right_some`, `baseline_low`, `baseline_high`, `baseline_out_of`,
+    `baseline_valid`, `baseline_checks`, `checks_valid`, `checks_invalid`, `checks_unverified`, `checks_total`,
+    `latency_run_id`, `latency_p50_ms`, `latency_p95_ms`, `latency_total_ms`, `steps_stopped`, `steps_running`,
+    `workflows_done`, `fact_rules`
   primary_key: `key`
 }
 
 #(doc) Every stored step row: one per workflow_run_id, seq and event.
 source: step is duckdb.table('rows/step.parquet') extend {
+  // The stored facts of this row (boxes/facts.py) are left out until the page that reads each one
+  // moves to it (step S3): the sources built on this one still work the same facts out by name.
+  except: `reading`, `fact_rules`
   primary_key: `key`
 }
 
 #(doc) Every stored measurement row: one per run_id.
 source: measurement is duckdb.table('rows/measurement.parquet') extend {
+  // The stored facts of this row (boxes/facts.py) are left out until the page that reads each one
+  // moves to it (step S3): the sources built on this one still work the same facts out by name.
+  except: `made_by`, `voided`, `usable`, `try_key`, `scorecard_id`, `in_use`, `change_n`, `search_state`,
+    `search_current`, `fact_rules`
   primary_key: `key`
 }
 
@@ -81,6 +95,10 @@ source: issue is duckdb.table('rows/issue.parquet') extend {
 
 #(doc) Every stored check row: one per workflow_run_id and check_n.
 source: check is duckdb.table('rows/check.parquet') extend {
+  // The stored facts of this row (boxes/facts.py) are left out until the page that reads each one
+  // moves to it (step S3): the sources built on this one still work the same facts out by name.
+  except: `right_every`, `right_some`, `right_none`, `no_reading`, `recent_n`, `recent_passed`, `recent_low`,
+    `recent_high`, `fact_rules`
   primary_key: `key`
 }
 
@@ -96,6 +114,10 @@ source: check_try_split is duckdb.table('rows/check_try_split.parquet') extend {
 
 #(doc) Every stored candidate row: one per candidate_id.
 source: candidate is duckdb.table('rows/candidate.parquet') extend {
+  // The stored facts of this row (boxes/facts.py) are left out until the page that reads each one
+  // moves to it (step S3): the sources built on this one still work the same facts out by name.
+  except: `status`, `tried_at`, `kept_at`, `change_n`, `effect_kind`, `effect_before`, `effect_before_of`,
+    `effect_after`, `effect_after_of`, `confirm_run_id`, `baseline_run_id`, `baseline_basis`, `fact_rules`
   primary_key: `key`
 }
 
@@ -126,6 +148,9 @@ source: decision_item is duckdb.table('rows/decision_item.parquet') extend {
 
 #(doc) Every stored model_edit row: one per edit_id.
 source: model_edit is duckdb.table('rows/model_edit.parquet') extend {
+  // The stored facts of this row (boxes/facts.py) are left out until the page that reads each one
+  // moves to it (step S3): the sources built on this one still work the same facts out by name.
+  except: `undone_by`, `fact_rules`
   primary_key: `key`
 }
 
@@ -136,6 +161,9 @@ source: log_sample is duckdb.table('rows/log_sample.parquet') extend {
 
 #(doc) Every stored option row: one per simulation_id and option.
 source: option is duckdb.table('rows/option.parquet') extend {
+  // The stored facts of this row (boxes/facts.py) are left out until the page that reads each one
+  // moves to it (step S3): the sources built on this one still work the same facts out by name.
+  except: `candidate_id`, `candidates`, `shown`, `fact_rules`
   primary_key: `key`
 }
 
@@ -246,6 +274,11 @@ source: replay_call is duckdb.table('rows/replay_call.parquet') extend {
 
 #(doc) Every stored scorecard row: one per scorecard_id.
 source: scorecard is duckdb.table('rows/scorecard.parquet') extend {
+  // The stored facts of this row (boxes/facts.py) are left out until the page that reads each one
+  // moves to it (step S3): the sources built on this one still work the same facts out by name.
+  except: `passed`, `scored`, `unsure`, `found_right`, `found_wrong`, `found_neither`, `missed_right`,
+    `missed_wrong`, `missed_neither`, `not_checkable`, `not_scored`, `nothing_right`, `nothing_wrong`,
+    `nothing_neither`, `p50_ms`, `p95_ms`, `total_ms`, `share_instant`, `share_slow`, `fact_rules`
   primary_key: `key`
 }
 
@@ -276,6 +309,9 @@ source: finding_item is duckdb.table('rows/finding_item.parquet') extend {
 
 #(doc) Every stored verdict row: one per scorecard_id and qid.
 source: verdict is duckdb.table('rows/verdict.parquet') extend {
+  // The stored facts of this row (boxes/facts.py) are left out until the page that reads each one
+  // moves to it (step S3): the sources built on this one still work the same facts out by name.
+  except: `outcome_now`, `overridden_by`, `fact_rules`
   primary_key: `key`
 }
 
