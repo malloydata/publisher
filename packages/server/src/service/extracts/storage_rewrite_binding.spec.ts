@@ -32,8 +32,8 @@ import {
    ExtractBoundConnection,
    ExtractDeclarationError,
    type ExtractEnvironment,
-   type ExtractManifestEntry,
 } from "./extract_binding";
+import type { ExtractManifestEntry } from "../materialization/domain/extract_resolution";
 import { extractTextDigest } from "./extract_scan";
 import { generatedTableName } from "./storage_rewrite";
 import { extractRefusalWarnings } from "../materialization/package_warnings";

@@ -16,11 +16,22 @@
  * Pure: reads only what it is handed.
  */
 
+import type { ModelDef } from "@malloydata/malloy";
+
 /** The `ModelDef` a compiled `Model` (or anything carrying one) holds. */
 export function modelDefOf<T extends { _modelDef: unknown }>(
    model: T,
 ): T["_modelDef"] {
    return model._modelDef;
+}
+
+/**
+ * The `ModelDef` a compiled `Model` holds, typed for a reader that holds the
+ * model only to read its definition: {@link modelDefOf} with no type
+ * parameter in the way.
+ */
+export function modelDefOfModel(model: { _modelDef: ModelDef }): ModelDef {
+   return modelDefOf(model);
 }
 
 /** How many query-shaped sources up {@link upstreamQueryStages} reads. */

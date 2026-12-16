@@ -27,6 +27,9 @@
 import type { Connection } from "@malloydata/malloy";
 import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
 import { connectionTypeOf } from "../connection_type";
+import { sessionBrokerRefusal } from "../../errors";
+import { packageLoadDeadlineEpochMs } from "../package_load_deadline";
+import { markTurnedAway } from "./describe_turned_away";
 import {
    BIGQUERY_CAST_TYPES,
    describeBigQueryColumns,
@@ -275,18 +278,42 @@ export async function describeExtractColumns(
       );
    }
    let described: OriginColumn[];
-   try {
-      described = await describer.describe(
-         connection,
-         query.sql,
-         new Map(query.columns.map((c) => [c.name, c])),
-         deadline,
-      );
-   } catch (err) {
-      return unreachable(err);
+   // A describe this server's session broker turned away says nothing of
+   // the origin: it is sent again until the load's deadline (less one
+   // describe's bound), else its own bound, and only then reported.
+   const bound = options.timeoutMs ?? DEFAULT_DESCRIBE_TIMEOUT_MS;
+   const until = Math.max(
+      Date.now() + bound,
+      (packageLoadDeadlineEpochMs() ?? 0) - bound,
+   );
+   for (let attempt = deadline; ; ) {
+      try {
+         described = await describer.describe(
+            connection,
+            query.sql,
+            new Map(query.columns.map((c) => [c.name, c])),
+            attempt,
+         );
+         break;
+      } catch (err) {
+         const left = until - Date.now() - BROKER_RETRY_DELAY_MS;
+         const refused = sessionBrokerRefusal(err) !== undefined;
+         if (!refused || left <= 0) {
+            const answer = unreachable(err);
+            if (refused) for (const f of answer.findings) markTurnedAway(f);
+            return answer;
+         }
+         await new Promise((resolve) =>
+            setTimeout(resolve, BROKER_RETRY_DELAY_MS),
+         );
+         attempt = new DescribeDeadline(Math.min(bound, left));
+      }
    }
    return judgeExtractColumns(described, ctx);
 }
+
+/** The pause between describes the session broker turned away. */
+const BROKER_RETRY_DELAY_MS = 1_000;
 
 /** A description that refuses the whole extract query with one finding, which no edit fixes. */
 export function refusal(

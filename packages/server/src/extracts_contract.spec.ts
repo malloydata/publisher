@@ -213,7 +213,7 @@ describe("the extracts contract", () => {
             "a `freshness.fallback=` written on `#(extract)` is refused (`extract-unknown-key`",
          );
          expect(extract.description).toContain(
-            "one inherited from the model file or the package is ignored",
+            "one in the package default is ignored",
          );
          // freshness.max sits on the plan entry, beside its window, not in
          // extract: the declaration alone decides it, for every kind, and no
@@ -1052,12 +1052,12 @@ describe("the extracts contract", () => {
          "read from the tag only: never inherited from the model file or the package",
       );
       expect(flat(docs)).toContain(
-         "checked against the resolved window, wherever it is set",
+         "checked against its own tag's window (against the package default window it is the warning `freshness-max-below-window` in 0.26.0, failing the load from 0.27.0)",
       );
       for (const schemas of [v0, v1]) {
          const text = flat(schemas.ExtractPlan.description);
          expect(text).toContain(
-            "resolved as a stored table's is (the tag's `freshness.window=`, then the model file's, then the package's), and absent when no layer sets one",
+            "resolved as a stored table's is (the tag's `freshness.window=`, else the package's; a model file's `## freshness` is not read since 0.26.0), and absent when neither sets one",
          );
          expect(text).toContain("read from the tag only and never inherited");
       }

@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, describe, expect, it } from "bun:test";
-import { DuckDBConnection } from "./DuckDBConnection";
 import { createDuckDBRepository } from "./DuckDBRepository";
 import { StorageDestinationRepository } from "./StorageDestinationRepository";
-import { initializeSchema } from "./schema";
+import type { CatalogDriver } from "../catalog_driver";
+import { openSpecCatalog } from "../../test_helpers/spec_catalog";
 
 /**
  * Driven against a real in-memory DuckDB rather than a fake, so the schema, the
@@ -13,7 +13,7 @@ import { initializeSchema } from "./schema";
  * all covered — the parts a SQL-shape assertion would miss.
  */
 describe("StorageDestinationRepository", () => {
-   const dbs: DuckDBConnection[] = [];
+   const dbs: { close: () => Promise<void> }[] = [];
    const ENV_ID = "env-1";
    const OTHER_ENV_ID = "env-2";
 
@@ -35,11 +35,11 @@ describe("StorageDestinationRepository", () => {
       },
    });
 
-   async function freshDb(): Promise<DuckDBConnection> {
-      const db = new DuckDBConnection(":memory:");
-      dbs.push(db);
-      await db.initialize();
-      await initializeSchema(db);
+   async function freshDb(): Promise<CatalogDriver> {
+      // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
+      const catalog = await openSpecCatalog();
+      dbs.push(catalog);
+      const db = catalog.db;
       for (const [id, name] of [
          [ENV_ID, "env-one"],
          [OTHER_ENV_ID, "env-two"],
