@@ -55,8 +55,8 @@ const TYPES = [
 /** The types whose rules differ from a plain warehouse's. */
 const UNSAFE_NAME_REFUSED = new Set(["duckdb", "ducklake"]);
 const SELECT_ONLY = new Set(["duckdb", "motherduck", "ducklake"]);
-const RELEASE: Record<string, string> = {
-   duckdb: "deleteDuckDBConnection(c)",
+const RELEASE: Record<string, string[]> = {
+   duckdb: ["retireDuckDBConnectionFile(c)", "removeRetiredDuckDBFile(c)"],
 };
 const UNREGISTERED = new Set(["constructor", "nope"]);
 
@@ -138,8 +138,11 @@ async function deleteRelease(type: string): Promise<unknown> {
       ) => {
          release = after;
       },
-      deleteDuckDBConnection: async (name: string) => {
-         calls.push(`deleteDuckDBConnection(${name})`);
+      retireDuckDBConnectionFile: async (name: string) => {
+         calls.push(`retireDuckDBConnectionFile(${name})`);
+         return async () => {
+            calls.push(`removeRetiredDuckDBFile(${name})`);
+         };
       },
       // A DuckLake connection keeps no file, so its delete must never reach this.
       deleteDuckLakeConnection: async (name: string) => {
@@ -236,7 +239,7 @@ describe("the per-type routing reads the registry", () => {
             {
                result: { value: null },
                release: released,
-               calls: released ? [RELEASE[type]] : [],
+               calls: released ? RELEASE[type] : [],
             },
          ]);
       }

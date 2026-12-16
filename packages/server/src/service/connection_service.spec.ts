@@ -891,7 +891,7 @@ describe("service/connection_service", () => {
          ).toBe(true);
       });
 
-      it("should defer DuckDB file cleanup until the previous config release callback", async () => {
+      it("moves the DuckDB file aside at the delete, and removes it on the previous config's release", async () => {
          const connectionName = "local-file";
          const duckdbConnection: ApiConnection = {
             name: connectionName,
@@ -906,12 +906,13 @@ describe("service/connection_service", () => {
             type: "duckdb",
             config: duckdbConnection,
          };
+         const removeRetired = sinon.stub().resolves();
          const mockProject = {
             listStorageDestinations: sinon.stub().returns([]),
             listApiConnections: sinon.stub().returns([duckdbConnection]),
             getApiConnection: sinon.stub().returns(duckdbConnection),
             updateConnections: sinon.stub(),
-            deleteDuckDBConnection: sinon.stub().resolves(),
+            retireDuckDBConnectionFile: sinon.stub().resolves(removeRetired),
             metadata: { location: "/test/path" },
          };
          const getConnectionStub = sinon.stub(
@@ -933,15 +934,16 @@ describe("service/connection_service", () => {
             connectionName,
          );
 
-         expect(mockProject.deleteDuckDBConnection.called).toBe(false);
+         expect(
+            mockProject.retireDuckDBConnectionFile.calledOnceWith(
+               connectionName,
+            ),
+         ).toBe(true);
+         expect(removeRetired.called).toBe(false);
          const releaseCallback = mockProject.updateConnections.getCall(0)
             .args[2] as () => Promise<void>;
 
-         expect(typeof releaseCallback).toBe("function");
-         await releaseCallback();
-         expect(
-            mockProject.deleteDuckDBConnection.calledWith(connectionName),
-         ).toBe(true);
+         expect(releaseCallback).toBe(removeRetired);
       });
 
       it("should throw FrozenConfigError when config is frozen", async () => {
