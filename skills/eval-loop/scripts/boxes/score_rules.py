@@ -1275,3 +1275,54 @@ def split_counts(rows: list[dict]) -> dict[str, dict[str, int]]:
             c["scored"] += r.get("passed") is not None
             c["passed"] += r.get("passed") is True
     return out
+
+
+# ---- An answer after a person's override ----
+OUTCOME_NOW_VERSION = 1
+OVERRIDE_SCORER = "person"
+
+
+def outcome_now(answer: dict[str, Any], override: dict[str, Any] | None = None) -> dict[str, Any]:
+    """One stored answer as every count reads it. A person's override
+    (record.py's `answer_override` row: its `outcome`, `search_group`,
+    `reviewer` and `reason`) replaces the judges' outcome and search group,
+    and its scorer reads OVERRIDE_SCORER; the judges' own outcome stays
+    beside it as `judge_outcome`. With no override the answer is as stored,
+    and an answer whose golden does not count (`counts` False) has not passed
+    or failed."""
+    said = (override or {}).get("outcome") or None
+    outcome = said or answer.get("outcome")
+    passed = (said == "pass") if said else None if answer.get("counts") is False else \
+        {"pass": True, "fail": False}.get(answer.get("outcome"))
+    return {"outcome": outcome, "passed": passed, "scorer": OVERRIDE_SCORER if said else answer.get("scorer"),
+            "search_group": ((override or {}).get("search_group") if said else None) or answer.get("search_group"),
+            "judge_outcome": answer.get("outcome"),
+            "overridden_by": (override or {}).get("reviewer") if said else None,
+            "override_reason": (override or {}).get("reason") if said else None}
+
+
+# ---- The search split of one try ----
+SEARCH_SPLIT_VERSION = 1
+SEARCH_SPLIT_GROUPS = ("found_right", "found_wrong", "found_neither", "missed_right", "missed_wrong",
+                       "missed_neither")
+NOTHING_TO_FIND = "nothing_to_find"
+
+
+def search_split(answers: Iterable[dict[str, Any]]) -> dict[str, int]:
+    """One try's answers counted by search group (`search_group`, stored on
+    the verdict): each of the six groups; `checked` (the six) and `found` (the
+    three found); `not_checkable` and `not_scored`; and, of the answers not
+    checkable because their golden needs nothing from search (`retrieval` is
+    NOTHING_TO_FIND), how many were right, wrong and neither. Each answer:
+    its `outcome` now (`outcome_now`), `search_group` and `retrieval`."""
+    rows = list(answers)
+    n = {g: sum(1 for a in rows if a.get("search_group") == g) for g in (*SEARCH_SPLIT_GROUPS, NOT_CHECKABLE, NOT_SCORED)}
+    nothing = [a for a in rows if a.get("search_group") == NOT_CHECKABLE and a.get("retrieval") == NOTHING_TO_FIND]
+    return {**n, "checked": sum(n[g] for g in SEARCH_SPLIT_GROUPS),
+            "found": sum(n[g] for g in SEARCH_SPLIT_GROUPS if g.startswith("found_")),
+            "nothing_right": sum(1 for a in nothing if a.get("outcome") == "pass"),
+            "nothing_wrong": sum(1 for a in nothing if a.get("outcome") == "fail"),
+            "nothing_neither": sum(1 for a in nothing if a.get("outcome") == "unsure"),
+            "answers": len(rows), "passed": sum(1 for a in rows if a.get("outcome") == "pass"),
+            "scored": sum(1 for a in rows if a.get("outcome") in ("pass", "fail")),
+            "unsure": sum(1 for a in rows if a.get("outcome") == "unsure")}

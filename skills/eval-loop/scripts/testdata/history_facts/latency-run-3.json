@@ -1,4 +1,5 @@
 {
+ "answers": {},
  "candidate_events": [
   {
    "at": "2026-12-13T06:57:50+00:00",
@@ -39,6 +40,7 @@
    "workflow_run_id": "261213064021_6c386c"
   }
  ],
+ "checks": [],
  "comparisons": [
   {
    "at": "2026-12-13T06:57:50+00:00",
@@ -69,9 +71,13 @@
   {
    "candidate_id": "",
    "check_n": "",
+   "content_hash": "0d491b22abeebe562a033389c0b7a6888157e74349fa0a38cc28679703a48472",
+   "full": "true",
    "instrument": "replay",
    "kind": "latency",
    "measurement_id": "ms-6709b55965424fd7",
+   "model_sha": "a17fa67e920bd6bfd7b4629a0407facc68ae125fd5b599d0ecef284f6db883d6",
+   "package": "feederwatch-slow",
    "rerun": "",
    "role": "baseline",
    "run_id": "l-261213064021_6c386c-1",
@@ -79,14 +85,19 @@
    "side": "",
    "started_at": "2026-12-13T06:40:26+00:00",
    "status": "complete",
+   "target": "feederwatch-slow",
    "workflow_run_id": "261213064021_6c386c"
   },
   {
    "candidate_id": "",
    "check_n": "",
+   "content_hash": "0d491b22abeebe562a033389c0b7a6888157e74349fa0a38cc28679703a48472",
+   "full": "true",
    "instrument": "replay",
    "kind": "latency",
    "measurement_id": "ms-5c83cbd45c700df2",
+   "model_sha": "a17fa67e920bd6bfd7b4629a0407facc68ae125fd5b599d0ecef284f6db883d6",
+   "package": "feederwatch-slow",
    "rerun": "",
    "role": "baseline",
    "run_id": "l-261213064021_6c386c-2",
@@ -94,14 +105,19 @@
    "side": "",
    "started_at": "2026-12-13T06:46:47+00:00",
    "status": "complete",
+   "target": "feederwatch-slow",
    "workflow_run_id": "261213064021_6c386c"
   },
   {
    "candidate_id": "261213064021_6c386c_c1",
    "check_n": "",
+   "content_hash": "fc7bf8b31ae667fe4b4e4576a419bcda4aab6af9b11d119564d0c8802ae42dc0",
+   "full": "true",
    "instrument": "replay",
    "kind": "latency",
    "measurement_id": "ms-7da5e35414c53026",
+   "model_sha": "0aebb82d55f3109663b0c861c4451cfb3a5493335bc77e2e507ce683830811c6",
+   "package": "feederwatch-slow",
    "rerun": "",
    "role": "confirm",
    "run_id": "l-261213064021_6c386c-3",
@@ -109,6 +125,7 @@
    "side": "",
    "started_at": "2026-12-13T06:55:35+00:00",
    "status": "complete",
+   "target": "feederwatch-slow",
    "workflow_run_id": "261213064021_6c386c"
   }
  ],
@@ -164,12 +181,97 @@
    "total_ms": 31268
   }
  ],
+ "model_latency_history": [
+  {
+   "candidate_id": null,
+   "check_key": "",
+   "check_n": "",
+   "is_first": false,
+   "is_latest": false,
+   "measured_again": false,
+   "role": "baseline",
+   "run_id": "l-261213064021_6c386c-1",
+   "started_at": "2026-12-13T06:40:26.000Z",
+   "state_n": null,
+   "try_run_ids": ""
+  },
+  {
+   "candidate_id": null,
+   "check_key": "",
+   "check_n": "",
+   "is_first": true,
+   "is_latest": false,
+   "measured_again": true,
+   "role": "baseline",
+   "run_id": "l-261213064021_6c386c-2",
+   "started_at": "2026-12-13T06:46:47.000Z",
+   "state_n": null,
+   "try_run_ids": ""
+  },
+  {
+   "candidate_id": "261213064021_6c386c_c1",
+   "check_key": "",
+   "check_n": "",
+   "is_first": false,
+   "is_latest": true,
+   "measured_again": false,
+   "role": "confirm",
+   "run_id": "l-261213064021_6c386c-3",
+   "started_at": "2026-12-13T06:55:35.000Z",
+   "state_n": 1,
+   "try_run_ids": ""
+  }
+ ],
  "model_named_measurements": [
   "l-261213064021_6c386c-1",
   "l-261213064021_6c386c-2",
   "l-261213064021_6c386c-3"
  ],
+ "model_quality_history": [],
+ "model_quality_not_kept": [],
+ "model_run_measurements": [
+  {
+   "check_n": null,
+   "decided": null,
+   "kind": "latency",
+   "parts": null,
+   "passed": null,
+   "questions": null,
+   "run_id": "l-261213064021_6c386c-1",
+   "side": null,
+   "try_passed": null,
+   "try_questions": null,
+   "unsure": null
+  },
+  {
+   "check_n": null,
+   "decided": null,
+   "kind": "latency",
+   "parts": null,
+   "passed": null,
+   "questions": null,
+   "run_id": "l-261213064021_6c386c-2",
+   "side": null,
+   "try_passed": null,
+   "try_questions": null,
+   "unsure": null
+  },
+  {
+   "check_n": null,
+   "decided": null,
+   "kind": "latency",
+   "parts": null,
+   "passed": null,
+   "questions": null,
+   "run_id": "l-261213064021_6c386c-3",
+   "side": null,
+   "try_passed": null,
+   "try_questions": null,
+   "unsure": null
+  }
+ ],
  "model_search_checks": [],
+ "model_search_split": [],
  "model_status": {
   "261213064021_6c386c_c1": "kept"
  },

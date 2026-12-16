@@ -1,4 +1,338 @@
 {
+ "answers": {
+  "q-261213142557_9efa75-1a": {
+   "storefront-tour-avg-discount": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-avg-price-paid": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-best-customers": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-customer-count-basis": [
+    "fail",
+    "not_checkable",
+    "nothing_to_find"
+   ],
+   "storefront-tour-net-sales-2025": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-orders-per-customer": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-peak-month-2025": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-signup-cohort-2025": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-summer-sales-2025": [
+    "fail",
+    "not_checkable",
+    "nothing_to_find"
+   ],
+   "storefront-tour-top-category": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-top-customer-spend": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-top-label-items": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-top-margin-brand": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-top-region": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-transactions-2025": [
+    "pass",
+    "found_right",
+    "complete"
+   ]
+  },
+  "q-261213142557_9efa75-1b": {
+   "storefront-tour-avg-discount": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-avg-price-paid": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-best-customers": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-customer-count-basis": [
+    "fail",
+    "not_checkable",
+    "nothing_to_find"
+   ],
+   "storefront-tour-net-sales-2025": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-orders-per-customer": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-peak-month-2025": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-signup-cohort-2025": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-summer-sales-2025": [
+    "fail",
+    "not_checkable",
+    "nothing_to_find"
+   ],
+   "storefront-tour-top-category": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-top-customer-spend": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-top-label-items": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-top-margin-brand": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-top-region": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-transactions-2025": [
+    "pass",
+    "found_right",
+    "complete"
+   ]
+  },
+  "q-261213142557_9efa75-2a": {
+   "storefront-tour-avg-discount": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-avg-price-paid": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-best-customers": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-customer-count-basis": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-net-sales-2025": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-orders-per-customer": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-peak-month-2025": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-signup-cohort-2025": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-summer-sales-2025": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-top-category": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-top-customer-spend": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-top-label-items": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-top-margin-brand": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-top-region": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-transactions-2025": [
+    "pass",
+    "missed_right",
+    "short"
+   ]
+  },
+  "q-261213142557_9efa75-2b": {
+   "storefront-tour-avg-discount": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-avg-price-paid": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-best-customers": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-customer-count-basis": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-net-sales-2025": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-orders-per-customer": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-peak-month-2025": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-signup-cohort-2025": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-summer-sales-2025": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-top-category": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-top-customer-spend": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-top-label-items": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-top-margin-brand": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-top-region": [
+    "pass",
+    "missed_right",
+    "short"
+   ],
+   "storefront-tour-transactions-2025": [
+    "pass",
+    "missed_right",
+    "short"
+   ]
+  },
+  "q-261213142557_9efa75-c3r1b1": {
+   "storefront-tour-customer-count-basis": [
+    "fail",
+    "not_checkable",
+    "nothing_to_find"
+   ],
+   "storefront-tour-summer-sales-2025": [
+    "fail",
+    "not_checkable",
+    "nothing_to_find"
+   ]
+  },
+  "q-261213142557_9efa75-c3r1c1": {
+   "storefront-tour-customer-count-basis": [
+    "pass",
+    "found_right",
+    "complete"
+   ],
+   "storefront-tour-summer-sales-2025": [
+    "unsure",
+    "missed_neither",
+    "short"
+   ]
+  }
+ },
  "candidate_events": [
   {
    "at": "2026-12-13T14:51:26+00:00",
@@ -106,6 +440,22 @@
    "candidate_id": "261213142557_9efa75_c3",
    "kind": "quality",
    "n": "3",
+   "workflow_run_id": "261213142557_9efa75"
+  }
+ ],
+ "checks": [
+  {
+   "candidate_id": "",
+   "check_n": "1",
+   "result": "valid",
+   "role": "baseline",
+   "workflow_run_id": "261213142557_9efa75"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "check_n": "2",
+   "result": "valid",
+   "role": "candidate",
    "workflow_run_id": "261213142557_9efa75"
   }
  ],
@@ -224,9 +574,13 @@
   {
    "candidate_id": "",
    "check_n": "1",
+   "content_hash": "72bd3e73997846a543a21e0318fa4e87390a14d89160def2850935c0337e6ab0",
+   "full": "true",
    "instrument": "answer",
    "kind": "quality",
    "measurement_id": "ms-92dfd93cc00572fa",
+   "model_sha": "9800bfa4907963679451cbe0aaf5a554a82e0bec42265f847b239c3f073ff5b0",
+   "package": "storefront",
    "rerun": "",
    "role": "baseline",
    "run_id": "q-261213142557_9efa75-1a",
@@ -234,14 +588,19 @@
    "side": "a",
    "started_at": "2026-12-13T14:27:22+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "",
    "check_n": "1",
+   "content_hash": "72bd3e73997846a543a21e0318fa4e87390a14d89160def2850935c0337e6ab0",
+   "full": "true",
    "instrument": "answer",
    "kind": "quality",
    "measurement_id": "ms-782f2567c1d486d3",
+   "model_sha": "9800bfa4907963679451cbe0aaf5a554a82e0bec42265f847b239c3f073ff5b0",
+   "package": "storefront",
    "rerun": "",
    "role": "baseline",
    "run_id": "q-261213142557_9efa75-1b",
@@ -249,14 +608,19 @@
    "side": "b",
    "started_at": "2026-12-13T14:28:32+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "261213142557_9efa75_c3",
    "check_n": "2",
+   "content_hash": "148e76b117bcba3f8b667d6f0a93b4b6371fb23eb8cf9945529c347f05204d69",
+   "full": "true",
    "instrument": "answer",
    "kind": "quality",
    "measurement_id": "ms-a1c6586234f7baea",
+   "model_sha": "cdd68077da9a02217190675c8eb4d9694dc5f315a493a08009e3810fc02752d9",
+   "package": "storefront",
    "rerun": "",
    "role": "candidate",
    "run_id": "q-261213142557_9efa75-2a",
@@ -264,14 +628,19 @@
    "side": "a",
    "started_at": "2026-12-13T14:47:07+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "261213142557_9efa75_c3",
    "check_n": "2",
+   "content_hash": "148e76b117bcba3f8b667d6f0a93b4b6371fb23eb8cf9945529c347f05204d69",
+   "full": "true",
    "instrument": "answer",
    "kind": "quality",
    "measurement_id": "ms-afdb90d5a7639c26",
+   "model_sha": "cdd68077da9a02217190675c8eb4d9694dc5f315a493a08009e3810fc02752d9",
+   "package": "storefront",
    "rerun": "",
    "role": "candidate",
    "run_id": "q-261213142557_9efa75-2b",
@@ -279,14 +648,19 @@
    "side": "b",
    "started_at": "2026-12-13T14:48:27+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "261213142557_9efa75_c3",
    "check_n": "",
+   "content_hash": "72bd3e73997846a543a21e0318fa4e87390a14d89160def2850935c0337e6ab0",
+   "full": "false",
    "instrument": "answer",
    "kind": "quality",
    "measurement_id": "ms-6a7bfed1eaecc62d",
+   "model_sha": "9800bfa4907963679451cbe0aaf5a554a82e0bec42265f847b239c3f073ff5b0",
+   "package": "storefront",
    "rerun": "1",
    "role": "baseline",
    "run_id": "q-261213142557_9efa75-c3r1b1",
@@ -294,14 +668,19 @@
    "side": "",
    "started_at": "2026-12-13T14:50:51+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "261213142557_9efa75_c3",
    "check_n": "",
+   "content_hash": "148e76b117bcba3f8b667d6f0a93b4b6371fb23eb8cf9945529c347f05204d69",
+   "full": "false",
    "instrument": "answer",
    "kind": "quality",
    "measurement_id": "ms-71e10663df245e0a",
+   "model_sha": "cdd68077da9a02217190675c8eb4d9694dc5f315a493a08009e3810fc02752d9",
+   "package": "storefront",
    "rerun": "1",
    "role": "candidate",
    "run_id": "q-261213142557_9efa75-c3r1c1",
@@ -309,14 +688,19 @@
    "side": "",
    "started_at": "2026-12-13T14:49:58+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "",
    "check_n": "",
+   "content_hash": "72bd3e73997846a543a21e0318fa4e87390a14d89160def2850935c0337e6ab0",
+   "full": "true",
    "instrument": "search",
    "kind": "quality",
    "measurement_id": "ms-f8f157514bdafc5b",
+   "model_sha": "",
+   "package": "storefront",
    "rerun": "",
    "role": "",
    "run_id": "s-261213142557_9efa75-base1",
@@ -324,14 +708,19 @@
    "side": "",
    "started_at": "2026-12-13T14:30:22+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "261213142557_9efa75_c1",
    "check_n": "",
+   "content_hash": "a055cee2a697bf637de8b1bc4c3844b24b5e1414155374a4089428a646e0be1e",
+   "full": "true",
    "instrument": "search",
    "kind": "quality",
    "measurement_id": "ms-f703b825473b5ba5",
+   "model_sha": "",
+   "package": "storefront",
    "rerun": "",
    "role": "",
    "run_id": "s-261213142557_9efa75-c1",
@@ -339,14 +728,19 @@
    "side": "",
    "started_at": "2026-12-13T14:38:05+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "261213142557_9efa75_c2",
    "check_n": "",
+   "content_hash": "eb5129e3a2a52ab3ba964606d74229db24dbfda622e516f0bc252a9e48917395",
+   "full": "true",
    "instrument": "search",
    "kind": "quality",
    "measurement_id": "ms-7b83b08c258d4776",
+   "model_sha": "",
+   "package": "storefront",
    "rerun": "",
    "role": "",
    "run_id": "s-261213142557_9efa75-c2",
@@ -354,14 +748,19 @@
    "side": "",
    "started_at": "2026-12-13T14:39:00+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "261213142557_9efa75_c3",
    "check_n": "",
+   "content_hash": "63eae0f9c388f0db3122073190d74992a08984c9e9c5b1bcacf04fc24aeea58e",
+   "full": "true",
    "instrument": "search",
    "kind": "quality",
    "measurement_id": "ms-6ccaae228a779614",
+   "model_sha": "",
+   "package": "storefront",
    "rerun": "",
    "role": "",
    "run_id": "s-261213142557_9efa75-c3",
@@ -369,14 +768,19 @@
    "side": "",
    "started_at": "2026-12-13T14:44:08+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "261213142557_9efa75_c3",
    "check_n": "",
+   "content_hash": "148e76b117bcba3f8b667d6f0a93b4b6371fb23eb8cf9945529c347f05204d69",
+   "full": "true",
    "instrument": "search",
    "kind": "quality",
    "measurement_id": "ms-45495333ddec7754",
+   "model_sha": "",
+   "package": "storefront",
    "rerun": "",
    "role": "",
    "run_id": "s-261213142557_9efa75-c3-2",
@@ -384,14 +788,19 @@
    "side": "",
    "started_at": "2026-12-13T14:46:22+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "261213142557_9efa75_c3",
    "check_n": "",
+   "content_hash": "02dc7788376ae531448f10a0114b5c4e5ab2a11d17155edf937f8aa4679194a2",
+   "full": "true",
    "instrument": "search",
    "kind": "quality",
    "measurement_id": "ms-b43ba5a0e9e78544",
+   "model_sha": "",
+   "package": "storefront",
    "rerun": "",
    "role": "",
    "run_id": "s-261213142557_9efa75-c3-3",
@@ -399,14 +808,19 @@
    "side": "",
    "started_at": "2026-12-13T14:46:40+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "261213142557_9efa75_c3",
    "check_n": "",
+   "content_hash": "148e76b117bcba3f8b667d6f0a93b4b6371fb23eb8cf9945529c347f05204d69",
+   "full": "true",
    "instrument": "search",
    "kind": "quality",
    "measurement_id": "ms-bd1443736c3298f3",
+   "model_sha": "",
+   "package": "storefront",
    "rerun": "",
    "role": "",
    "run_id": "s-261213142557_9efa75-c3-4",
@@ -414,14 +828,19 @@
    "side": "",
    "started_at": "2026-12-13T14:47:07+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "",
    "check_n": "",
+   "content_hash": "72bd3e73997846a543a21e0318fa4e87390a14d89160def2850935c0337e6ab0",
+   "full": "true",
    "instrument": "search",
    "kind": "quality",
    "measurement_id": "ms-bf644b38d94bd7eb",
+   "model_sha": "",
+   "package": "storefront",
    "rerun": "",
    "role": "",
    "run_id": "s-261213142557_9efa75-emb-base-lexical",
@@ -429,14 +848,19 @@
    "side": "",
    "started_at": "2026-12-15T05:13:57+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "",
    "check_n": "",
+   "content_hash": "72bd3e73997846a543a21e0318fa4e87390a14d89160def2850935c0337e6ab0",
+   "full": "true",
    "instrument": "search",
    "kind": "quality",
    "measurement_id": "ms-567908e01b204583",
+   "model_sha": "",
+   "package": "storefront",
    "rerun": "",
    "role": "",
    "run_id": "s-261213142557_9efa75-emb-base-semantic",
@@ -444,14 +868,19 @@
    "side": "",
    "started_at": "2026-12-15T05:13:57+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "",
    "check_n": "",
+   "content_hash": "148e76b117bcba3f8b667d6f0a93b4b6371fb23eb8cf9945529c347f05204d69",
+   "full": "true",
    "instrument": "search",
    "kind": "quality",
    "measurement_id": "ms-5b69353375266cd1",
+   "model_sha": "",
+   "package": "storefront",
    "rerun": "",
    "role": "",
    "run_id": "s-261213142557_9efa75-emb-end-lexical",
@@ -459,14 +888,19 @@
    "side": "",
    "started_at": "2026-12-15T05:14:06+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "",
    "check_n": "",
+   "content_hash": "148e76b117bcba3f8b667d6f0a93b4b6371fb23eb8cf9945529c347f05204d69",
+   "full": "true",
    "instrument": "search",
    "kind": "quality",
    "measurement_id": "ms-16e49d779645b9a7",
+   "model_sha": "",
+   "package": "storefront",
    "rerun": "",
    "role": "",
    "run_id": "s-261213142557_9efa75-emb-end-semantic",
@@ -474,14 +908,19 @@
    "side": "",
    "started_at": "2026-12-15T05:14:09+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "",
    "check_n": "",
+   "content_hash": "72bd3e73997846a543a21e0318fa4e87390a14d89160def2850935c0337e6ab0",
+   "full": "true",
    "instrument": "search",
    "kind": "quality",
    "measurement_id": "ms-b87b655d7dc5f5bd",
+   "model_sha": "",
+   "package": "storefront",
    "rerun": "",
    "role": "",
    "run_id": "s-261213142557_9efa75-tr-base-lx",
@@ -489,14 +928,19 @@
    "side": "",
    "started_at": "2026-12-15T16:07:10+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "",
    "check_n": "",
+   "content_hash": "72bd3e73997846a543a21e0318fa4e87390a14d89160def2850935c0337e6ab0",
+   "full": "true",
    "instrument": "search",
    "kind": "quality",
    "measurement_id": "ms-1f321d5b9840acb0",
+   "model_sha": "",
+   "package": "storefront",
    "rerun": "",
    "role": "",
    "run_id": "s-261213142557_9efa75-tr-base-sm",
@@ -504,14 +948,19 @@
    "side": "",
    "started_at": "2026-12-15T16:07:14+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "",
    "check_n": "",
+   "content_hash": "72bd3e73997846a543a21e0318fa4e87390a14d89160def2850935c0337e6ab0",
+   "full": "true",
    "instrument": "search",
    "kind": "quality",
    "measurement_id": "ms-fcc822833055e467",
+   "model_sha": "",
+   "package": "storefront",
    "rerun": "",
    "role": "",
    "run_id": "s-261213142557_9efa75-tr-base-smm",
@@ -519,14 +968,19 @@
    "side": "",
    "started_at": "2026-12-15T16:07:22+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "",
    "check_n": "",
+   "content_hash": "148e76b117bcba3f8b667d6f0a93b4b6371fb23eb8cf9945529c347f05204d69",
+   "full": "true",
    "instrument": "search",
    "kind": "quality",
    "measurement_id": "ms-579e5da716967de7",
+   "model_sha": "",
+   "package": "storefront",
    "rerun": "",
    "role": "",
    "run_id": "s-261213142557_9efa75-tr-end-lx",
@@ -534,14 +988,19 @@
    "side": "",
    "started_at": "2026-12-15T16:07:23+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "",
    "check_n": "",
+   "content_hash": "148e76b117bcba3f8b667d6f0a93b4b6371fb23eb8cf9945529c347f05204d69",
+   "full": "true",
    "instrument": "search",
    "kind": "quality",
    "measurement_id": "ms-ff379f7a0ec4bc70",
+   "model_sha": "",
+   "package": "storefront",
    "rerun": "",
    "role": "",
    "run_id": "s-261213142557_9efa75-tr-end-sm",
@@ -549,14 +1008,19 @@
    "side": "",
    "started_at": "2026-12-15T16:07:27+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   },
   {
    "candidate_id": "",
    "check_n": "",
+   "content_hash": "148e76b117bcba3f8b667d6f0a93b4b6371fb23eb8cf9945529c347f05204d69",
+   "full": "true",
    "instrument": "search",
    "kind": "quality",
    "measurement_id": "ms-9aab210aac1ad249",
+   "model_sha": "",
+   "package": "storefront",
    "rerun": "",
    "role": "",
    "run_id": "s-261213142557_9efa75-tr-end-smm",
@@ -564,6 +1028,7 @@
    "side": "",
    "started_at": "2026-12-15T16:07:36+00:00",
    "status": "complete",
+   "target": "storefront",
    "workflow_run_id": "261213142557_9efa75"
   }
  ],
@@ -673,6 +1138,7 @@
   }
  ],
  "model_latency": [],
+ "model_latency_history": [],
  "model_named_measurements": [
   "q-261213142557_9efa75-1a",
   "q-261213142557_9efa75-1b",
@@ -680,6 +1146,115 @@
   "q-261213142557_9efa75-2b",
   "q-261213142557_9efa75-c3r1b1",
   "q-261213142557_9efa75-c3r1c1"
+ ],
+ "model_quality_history": [
+  {
+   "candidate_id": null,
+   "check_key": "261213142557_9efa75|1",
+   "check_n": 1,
+   "is_first": true,
+   "is_latest": false,
+   "measured_again": false,
+   "role": "baseline",
+   "run_id": "",
+   "started_at": "2026-12-13T14:27:22.000Z",
+   "state_n": null,
+   "try_run_ids": "q-261213142557_9efa75-1a,q-261213142557_9efa75-1b"
+  },
+  {
+   "candidate_id": "261213142557_9efa75_c3",
+   "check_key": "261213142557_9efa75|2",
+   "check_n": 2,
+   "is_first": false,
+   "is_latest": true,
+   "measured_again": false,
+   "role": "candidate",
+   "run_id": "",
+   "started_at": "2026-12-13T14:47:07.000Z",
+   "state_n": 3,
+   "try_run_ids": "q-261213142557_9efa75-2a,q-261213142557_9efa75-2b"
+  }
+ ],
+ "model_quality_not_kept": [],
+ "model_run_measurements": [
+  {
+   "check_n": 1,
+   "decided": 15,
+   "kind": "quality",
+   "parts": null,
+   "passed": 13,
+   "questions": 15,
+   "run_id": "q-261213142557_9efa75-1a",
+   "side": "a",
+   "try_passed": null,
+   "try_questions": null,
+   "unsure": 0
+  },
+  {
+   "check_n": 1,
+   "decided": 15,
+   "kind": "quality",
+   "parts": null,
+   "passed": 13,
+   "questions": 15,
+   "run_id": "q-261213142557_9efa75-1b",
+   "side": "b",
+   "try_passed": null,
+   "try_questions": null,
+   "unsure": 0
+  },
+  {
+   "check_n": 2,
+   "decided": 15,
+   "kind": "quality",
+   "parts": null,
+   "passed": 15,
+   "questions": 15,
+   "run_id": "q-261213142557_9efa75-2a",
+   "side": "a",
+   "try_passed": null,
+   "try_questions": null,
+   "unsure": 0
+  },
+  {
+   "check_n": 2,
+   "decided": 15,
+   "kind": "quality",
+   "parts": null,
+   "passed": 15,
+   "questions": 15,
+   "run_id": "q-261213142557_9efa75-2b",
+   "side": "b",
+   "try_passed": null,
+   "try_questions": null,
+   "unsure": 0
+  },
+  {
+   "check_n": null,
+   "decided": 1,
+   "kind": "quality",
+   "parts": null,
+   "passed": 1,
+   "questions": 2,
+   "run_id": "q-261213142557_9efa75-c3r1c1",
+   "side": null,
+   "try_passed": null,
+   "try_questions": null,
+   "unsure": 1
+  },
+  {
+   "check_n": null,
+   "decided": 2,
+   "kind": "quality",
+   "parts": null,
+   "passed": 0,
+   "questions": 2,
+   "run_id": "q-261213142557_9efa75-c3r1b1",
+   "side": null,
+   "try_passed": null,
+   "try_questions": null,
+   "unsure": 0
+  }
  ],
  "model_search_checks": [
   {
@@ -919,6 +1494,88 @@
    "scorecard_id": "sc-84988e78bb3811d2",
    "started_at": "2026-12-15T16:07:36.000Z",
    "state": "base"
+  }
+ ],
+ "model_search_split": [
+  {
+   "answers": 15,
+   "checked": 13,
+   "found": 5,
+   "found_neither": 0,
+   "found_right": 5,
+   "found_wrong": 0,
+   "missed_neither": 0,
+   "missed_right": 8,
+   "missed_wrong": 0,
+   "not_checkable": 2,
+   "not_scored": 0,
+   "nothing_neither": 0,
+   "nothing_right": 0,
+   "nothing_wrong": 2,
+   "passed": 13,
+   "run_ids": "q-261213142557_9efa75-1a",
+   "scored": 15,
+   "unsure": 0
+  },
+  {
+   "answers": 15,
+   "checked": 13,
+   "found": 6,
+   "found_neither": 0,
+   "found_right": 6,
+   "found_wrong": 0,
+   "missed_neither": 0,
+   "missed_right": 7,
+   "missed_wrong": 0,
+   "not_checkable": 2,
+   "not_scored": 0,
+   "nothing_neither": 0,
+   "nothing_right": 0,
+   "nothing_wrong": 2,
+   "passed": 13,
+   "run_ids": "q-261213142557_9efa75-1b",
+   "scored": 15,
+   "unsure": 0
+  },
+  {
+   "answers": 15,
+   "checked": 15,
+   "found": 5,
+   "found_neither": 0,
+   "found_right": 5,
+   "found_wrong": 0,
+   "missed_neither": 0,
+   "missed_right": 10,
+   "missed_wrong": 0,
+   "not_checkable": 0,
+   "not_scored": 0,
+   "nothing_neither": 0,
+   "nothing_right": 0,
+   "nothing_wrong": 0,
+   "passed": 15,
+   "run_ids": "q-261213142557_9efa75-2a",
+   "scored": 15,
+   "unsure": 0
+  },
+  {
+   "answers": 15,
+   "checked": 15,
+   "found": 5,
+   "found_neither": 0,
+   "found_right": 5,
+   "found_wrong": 0,
+   "missed_neither": 0,
+   "missed_right": 10,
+   "missed_wrong": 0,
+   "not_checkable": 0,
+   "not_scored": 0,
+   "nothing_neither": 0,
+   "nothing_right": 0,
+   "nothing_wrong": 0,
+   "passed": 15,
+   "run_ids": "q-261213142557_9efa75-2b",
+   "scored": 15,
+   "unsure": 0
   }
  ],
  "model_status": {

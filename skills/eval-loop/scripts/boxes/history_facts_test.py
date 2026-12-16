@@ -9,7 +9,7 @@ import json
 import pathlib
 import unittest
 
-from boxes import compare_rules, decide_rules, loop_rules, measure_rules, propose_rules, search_loop
+from boxes import decide_rules, loop_rules, measure_rules, propose_rules, score_rules, search_loop
 
 DATA = pathlib.Path(__file__).resolve().parents[1] / "testdata" / "history_facts"
 RECORDS = ("feederwatch-paidrun10", "storefront-paidrun8", "latency-run-3")
@@ -236,6 +236,134 @@ class SearchChecks(unittest.TestCase):
         self.assertEqual(search_loop.walk("b", [("kept", "b", "c1", True), ("dropped", "c1", "c2", True),
                                                 ("kept", "x", "c3", True), ("kept", "c1", "c4", False)]),
                          ("c1", [True, True, False, False]))
+
+
+class Answers(unittest.TestCase):
+    """Facts 38, 15 and 11."""
+
+    def test_the_search_split_of_each_try_is_the_models(self):
+        seen = 0
+        for name in RECORDS:
+            fx = record(name)
+            for m in fx["model_search_split"]:
+                rows = [{"outcome": o, "search_group": g, "retrieval": r}
+                        for run in m["run_ids"].split(",") for o, g, r in fx["answers"][run].values()]
+                got = score_rules.search_split(rows)
+                self.assertEqual({k: got[k] for k in m if k != "run_ids"}, {k: v for k, v in m.items() if k != "run_ids"},
+                                 m["run_ids"])
+                seen += 1
+        self.assertEqual(seen, 8)  # every answer run of the two quality records that is a try
+
+    def test_a_try_in_one_part_is_its_measurement_and_parts_add_up(self):
+        for name in RECORDS:
+            fx = record(name)
+            by_run = {m["run_id"]: m for m in fx["measurements"]}
+            for m in fx["model_run_measurements"]:
+                if m["kind"] != "quality":
+                    continue
+                answers = [score_rules.outcome_now({"outcome": o})["outcome"] for o, _, _ in fx["answers"][m["run_id"]].values()]
+                mine = {"passed": answers.count("pass"), "questions": len(answers)}
+                self.assertEqual((mine["passed"], mine["questions"]), (m["passed"], m["questions"]), m["run_id"])
+                # No try of the three records was measured in parts: the model shows no whole-try total.
+                self.assertEqual((m["try_passed"], m["parts"]), (None, None))
+                x = by_run[m["run_id"]]
+                self.assertEqual(measure_rules.try_key(x["workflow_run_id"], x["check_n"], x["side"], x["run_id"]),
+                                 f"{x['workflow_run_id']}|{m['check_n']}|{m['side']}" if m["check_n"] and m["side"]
+                                 else m["run_id"])
+        parts = [{"passed": 5, "questions": 8}, {"passed": 7, "questions": 7}, {"passed": None, "questions": None}]
+        self.assertEqual(measure_rules.try_totals(parts), {"passed": 12, "questions": 15, "parts": 2})
+        self.assertEqual(measure_rules.try_key("wf", "2", "b", "q-wf-2b-s1"), "wf|2|b")
+        self.assertEqual(measure_rules.try_key("wf", None, "", "ms-1"), "ms-1")
+
+    def test_a_persons_override_replaces_the_judges_outcome(self):
+        """No record holds an override: the rule is the history model's SQL (ANSWER_WITH_OVERRIDE)."""
+        a = {"outcome": "fail", "scorer": "judge", "search_group": "found_wrong", "counts": True}
+        self.assertEqual(score_rules.outcome_now(a), {
+            "outcome": "fail", "passed": False, "scorer": "judge", "search_group": "found_wrong",
+            "judge_outcome": "fail", "overridden_by": None, "override_reason": None})
+        o = {"outcome": "pass", "search_group": "found_right", "reviewer": "ana", "reason": "the golden allows it"}
+        self.assertEqual(score_rules.outcome_now(a, o), {
+            "outcome": "pass", "passed": True, "scorer": "person", "search_group": "found_right",
+            "judge_outcome": "fail", "overridden_by": "ana", "override_reason": "the golden allows it"})
+        self.assertIsNone(score_rules.outcome_now({"outcome": "pass", "counts": False})["passed"])
+        self.assertIsNone(score_rules.outcome_now({"outcome": "unsure"})["passed"])
+        self.assertTrue(score_rules.outcome_now({"outcome": "unsure"}, {"outcome": "pass"})["passed"])
+
+
+class Line(unittest.TestCase):
+    """Facts 3 and 5: which kept change's model a check or a replay measured, and the first and the latest."""
+
+    def points(self, fx: dict, kind: str) -> list[dict]:
+        kept = decide_rules.kept_changes(fx["candidate_events"])
+        is_kept = {k["candidate_id"] for k in kept}
+        runs = {m["run_id"]: m for m in fx["measurements"]}
+        models = [{"change_n": k["change_n"], **{c: m[c] for c in ("package", "content_hash", "model_sha")}}
+                  for k in kept for m in fx["measurements"]
+                  if m["candidate_id"] == k["candidate_id"] and m["role"] in ("candidate", "confirm")
+                  and measure_rules.loop_measurement(m["kind"], m["instrument"], m["run_id"], m["measurement_id"])]
+        if kind == "quality":
+            groups = [(f"{c['workflow_run_id']}|{c['check_n']}",
+                       [m for m in fx["measurements"] if m["instrument"] in ("answer", "") and m["kind"] == "quality"
+                        and m["full"] == "true" and m["workflow_run_id"] == c["workflow_run_id"]
+                        and m["check_n"] == c["check_n"]]) for c in fx["checks"] if c["result"] == "valid"]
+        else:
+            groups = [(m["run_id"], [m]) for m in fx["measurements"] if m["kind"] == "latency"]
+        out = []
+        for key, ms in groups:
+            m = ms[0]
+            p = {"key": key, "started_at": min(x["started_at"] for x in ms), "candidate_id": m["candidate_id"],
+                 "in_use": decide_rules.measures_model_in_use(m["role"], m["candidate_id"], m["candidate_id"] in is_kept),
+                 **{c: m[c] for c in ("package", "content_hash", "model_sha")}}
+            out.append({**p, "change_n": decide_rules.measured_change(p, kept, models)})
+        return out
+
+    def test_each_check_measured_the_model_the_history_says(self):
+        seen = 0
+        for name in ("feederwatch-paidrun10", "storefront-paidrun8"):
+            fx = record(name)
+            points = self.points(fx, "quality")
+            marks = decide_rules.first_and_latest(points)
+            got = {p["key"]: (p["change_n"], marks[p["key"]]["is_first"], marks[p["key"]]["is_latest"],
+                              marks[p["key"]]["measured_again"]) for p in points if p["in_use"]}
+            want = {h["check_key"]: (h["state_n"], h["is_first"], h["is_latest"], h["measured_again"])
+                    for h in fx["model_quality_history"]}
+            self.assertEqual(got, want, name)
+            seen += len(want)
+        self.assertEqual(seen, 3)
+
+    def test_each_replay_measured_the_model_the_history_says(self):
+        fx = record("latency-run-3")
+        points = self.points(fx, "latency")
+        (cid,) = fx["model_candidates"]
+        base, _ = decide_rules.side_baseline(fx["comparisons"], fx["model_candidates"][cid]["confirm_run_id"])
+        marks = decide_rules.first_and_latest(points, before=base)
+        got = {p["key"]: (p["change_n"], marks[p["key"]]["is_first"], marks[p["key"]]["is_latest"],
+                          marks[p["key"]]["measured_again"]) for p in points}
+        want = {h["run_id"]: (h["state_n"], h["is_first"], h["is_latest"], h["measured_again"])
+                for h in fx["model_latency_history"]}
+        self.assertEqual(got, want)
+        # The "before" is the base the first kept change's confirm was compared with, not the first replay.
+        self.assertEqual([k for k, v in want.items() if v[1]], [base])
+        self.assertNotEqual(base, min(want))
+
+    def test_which_change_a_point_measured(self):
+        kept = [{"candidate_id": "c1", "change_n": 1, "kept_at": "2026-01-01T00:00:00+00:00"},
+                {"candidate_id": "c2", "change_n": 2, "kept_at": "2026-01-03T00:00:00+00:00"}]
+        models = [{"change_n": 1, "package": "p", "content_hash": "h1", "model_sha": "m"},
+                  {"change_n": 2, "package": "p", "content_hash": "", "model_sha": "m2"}]
+        at = {"started_at": "2026-01-02T00:00:00+00:00", "package": "p", "in_use": True}
+        f = decide_rules.measured_change
+        self.assertEqual(f({**at, "candidate_id": "c2"}, kept, models), 2)       # its own change
+        self.assertEqual(f({**at, "content_hash": "h1", "model_sha": "zz"}, kept, models), 1)  # the same content
+        # The same model file names a model only where a side recorded no content hash.
+        self.assertEqual(f({**at, "content_hash": "h9", "model_sha": "m2"}, kept, models), 2)
+        self.assertEqual(f({**at, "content_hash": "h9", "model_sha": "m"}, kept, models), 1)   # falls to "kept before"
+        self.assertEqual(f({**at, "started_at": "2025-12-31T00:00:00+00:00"}, kept, models), None)
+        self.assertIsNone(f({**at, "in_use": False, "candidate_id": "c2"}, kept, models))
+        g = decide_rules.measures_model_in_use
+        self.assertEqual([g("baseline", "", False), g("", "c9", False), g("candidate", "c1", False),
+                          g("candidate", "c1", True), g("confirm", "", False), g("confirm", "c1", False)],
+                         [True, True, False, True, True, False])
 
 
 if __name__ == "__main__":

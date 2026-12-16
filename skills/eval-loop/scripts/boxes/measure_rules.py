@@ -986,3 +986,24 @@ def usable_replay(kind: str | None, status: str | None, p50_ms: float | None, vo
     too many failed queries included), it has a typical time, and nobody
     voided it."""
     return kind == "latency" and status == "complete" and p50_ms is not None and not voided
+
+
+# ---- A try, and a try measured in parts ----
+TRY_VERSION = 1
+
+
+def try_key(workflow_run_id: str | None, check_n: Any, side: str | None, run_id: str) -> str:
+    """The try a measurement belongs to: its check and side when it is a try
+    of a check, else itself. The parts of a try measured in parts (one
+    measurement a slice of the set) share a key."""
+    return f"{workflow_run_id}|{int(check_n)}|{side}" if workflow_run_id and check_n not in (None, "") and side \
+        else run_id
+
+
+def try_totals(parts: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """A whole try from its parts: their passes and questions added up.
+    `parts` are the measurements of one `try_key`, each with its own
+    `passed` and `questions`; one that has no answers yet adds nothing."""
+    counted = [p for p in parts if p.get("questions") is not None]
+    return {"passed": sum(int(p.get("passed") or 0) for p in counted),
+            "questions": sum(int(p["questions"]) for p in counted), "parts": len(counted)}

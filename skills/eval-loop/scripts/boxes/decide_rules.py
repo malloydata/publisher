@@ -45,7 +45,7 @@ from __future__ import annotations
 from typing import Any, Iterable
 
 import config  # eval-answer/scripts, on the path through boxes/__init__.py
-from boxes import compare_rules
+from boxes import compare_rules, measure_rules
 
 OUTCOMES = ("kept", "dropped", "undecided")
 
@@ -1043,3 +1043,65 @@ def side_baseline(comparisons: Iterable[dict[str, Any]], confirm_run_id: str | N
         return None, None
     c = max(mine, key=lambda c: (str(c.get("at") or ""), str(c.get("comparison_id") or "")))
     return (c.get("base_run_id"), c.get("base_kind")) if c.get("base_kind") in SIDE_BASES else (None, None)
+
+
+# ---- Which model a check or a replay measured ----
+MEASURED_CHANGE_VERSION = 1
+
+
+def measures_model_in_use(role: str | None, candidate_id: str | None, candidate_kept: bool) -> bool:
+    """Did this measurement measure the model people use? A baseline or a
+    plain measure did. A candidate's own did when its change was kept. Any
+    other (a confirm) did when it names no change or a kept one."""
+    if role == "candidate":
+        return bool(candidate_kept)
+    if not role or role == "baseline":
+        return True
+    return not candidate_id or bool(candidate_kept)
+
+
+def measured_change(point: dict[str, Any], kept: Iterable[dict[str, Any]],
+                    kept_models: Iterable[dict[str, Any]]) -> int | None:
+    """The number of the kept change whose model a check or a replay
+    measured (`kept_changes` numbers them); None for the model before any
+    change, and for one that did not measure the model in use.
+
+    `point`: `in_use`, `candidate_id`, `package`, `content_hash`, `model_sha`,
+    `started_at`. `kept`: the kept changes. `kept_models`: the model each
+    kept change was measured on (`change_n`, `package`, `content_hash`,
+    `model_sha`).
+
+    In order: its own change, when that was kept; the newest kept change
+    measured on the same package and content hash; the newest measured on
+    the same package and model file hash, where one side recorded no content
+    hash (the hash of one model file does not change when another file of
+    the package does); the newest change kept before it started."""
+    if not point.get("in_use"):
+        return None
+    kept = list(kept)
+    own = [k["change_n"] for k in kept if point.get("candidate_id") and k["candidate_id"] == point["candidate_id"]]
+    if own:
+        return max(own)
+    same = [m for m in kept_models if m.get("package") == point.get("package")]
+    by_content = [m["change_n"] for m in same if point.get("content_hash") and m.get("content_hash") == point["content_hash"]]
+    by_file = [m["change_n"] for m in same if point.get("model_sha") and m.get("model_sha") == point["model_sha"]
+               and not (point.get("content_hash") and m.get("content_hash"))]
+    before = [k["change_n"] for k in kept if point.get("started_at") and
+              measure_rules.instant(k["kept_at"]) <= measure_rules.instant(point["started_at"])]
+    return max(by_content) if by_content else max(by_file) if by_file else max(before) if before else None
+
+
+def first_and_latest(points: Iterable[dict[str, Any]], before: str | None = None) -> dict[str, dict[str, bool]]:
+    """Of one target's points on the line of the model in use (each: `key`,
+    `started_at`, `in_use`, `change_n`), which is the first ("before"), which
+    the latest ("after"), and which measured the same model as the point
+    before it (`measured_again`). `before` names the point to call first when
+    it is on the line: a latency target's first kept change's base."""
+    line = sorted((p for p in points if p.get("in_use")),
+                  key=lambda p: (measure_rules.instant(p["started_at"]), p["key"]))
+    first = before if before in {p["key"] for p in line} else line[0]["key"] if line else None
+    out = {p["key"]: {"is_first": False, "is_latest": False, "measured_again": False} for p in points}
+    for n, p in enumerate(line):
+        out[p["key"]] = {"is_first": p["key"] == first, "is_latest": n == len(line) - 1,
+                         "measured_again": n > 0 and p.get("change_n") == line[n - 1].get("change_n")}
+    return out
