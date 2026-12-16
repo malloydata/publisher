@@ -620,4 +620,62 @@ describe("the unread-table retry", () => {
       expect(m.hasUnreadDatabaseTables()).toBe(false);
       m.dispose();
    });
+
+   it("drops a catalog rebind's read whose commit a bind queued ahead of it overtook", async () => {
+      let compiled: Promise<void> | undefined;
+      const model = new Proxy(
+         {},
+         {
+            get: (_t, prop) =>
+               prop === "prepareServedCopyOver"
+                  ? () => compiled ?? Promise.resolve()
+                  : prop === "servedCopyStale"
+                    ? () => false
+                    : prop === "then"
+                      ? undefined
+                      : () => undefined,
+         },
+      );
+      const { m, state } = await facade(() => new Map([["m.malloy", model]]));
+      state.readable = true;
+      await m.bindCompiled({
+         database: entries(),
+         databaseAsGiven: true,
+         observed: read(),
+      });
+      // A stored read failed: the rebind reads the table again, held.
+      let readDone!: () => void;
+      state.hold = new Promise((r) => (readDone = r));
+      m.reportIncompatible([ADDRESS]);
+      await settle();
+      // A commit holds the chain; a bind that leaves the table unread queues
+      // behind it.
+      let compileDone!: () => void;
+      compiled = new Promise((r) => (compileDone = r));
+      const holding = m.bindCompiled({ models: "installed" });
+      await settle();
+      const rebind = m.bindCompiled({
+         database: entries(),
+         databaseAsGiven: true,
+         observed: unread(),
+      });
+      await settle();
+      // The rebind's read completes (the table reads), and its commit
+      // queues behind the bind. Any read after it waits.
+      let laterDone!: () => void;
+      const later = new Promise<void>((r) => (laterDone = r));
+      readDone();
+      await settle();
+      state.hold = later;
+      compiled = undefined;
+      compileDone();
+      await holding;
+      await rebind;
+      await settle();
+      // The bind's observation stands: the rebind's older read is dropped.
+      expect(m.hasUnreadDatabaseTables()).toBe(true);
+      m.dispose();
+      laterDone();
+      await settle();
+   });
 });
