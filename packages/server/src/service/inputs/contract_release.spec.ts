@@ -15,10 +15,16 @@ import {
 } from "./contract";
 import { currentRelease } from "./release";
 import { SERVER_VERSION } from "../../version";
-import {
-   releaseSpelling,
-   sameTypeOnDialect,
-} from "../materialization/domain/native_synonyms";
+import { releaseSpelling } from "../materialization/domain/native_synonyms";
+
+/** Whether `a` and `b` fold to one spelling on `dialect`. */
+function sameTypeOnDialect(
+   a: string,
+   b: string,
+   dialect: string | undefined,
+): boolean {
+   return releaseSpelling(a, dialect) === releaseSpelling(b, dialect);
+}
 
 type Side = { type: string; numberKind?: string; nativeType?: string };
 
