@@ -726,11 +726,21 @@ def check(set_dir: pathlib.Path, reply: dict[str, Any], server: Server, *, mark:
             continue
         # The golden agent's routes, each tagged as its own whatever the reply says of where it came from.
         agent = [run_route({**r, "origin": golden_rules.DEFAULT_ORIGIN}, g, server, entities, holds) for r in said]
+        here = routes_for(set_dir, model).get(qid) or {}
         # A route a right answer gave this question on this model version stays: it was run here already.
         answered = [] if golden_rules.lacks_data(missing) else [
-            r for r in (routes_for(set_dir, model).get(qid) or {}).get("routes") or []
+            r for r in here.get("routes") or []
             if golden_rules.origin_of(r) == "answer" and r.get("state") in golden_rules.ROUTE_STATES_READ]
-        ran = with_copies(agent, g, server, entities, defs, answered)
+        # A rewrite after a model change adds a way to answer and takes none away. The golden agent's
+        # earlier routes were run on this version when the question was set to wait (rerun): each that still
+        # gives the value here stays a route, after the ones written now. Without them a rewrite that reads
+        # another field than before moves what search is judged on in the middle of a run (paid run 10: two
+        # aimed questions still read "needed a listing" for a field no stored search had asked for).
+        earlier = [] if not only_reproducing or missing or here.get("action") != golden_rules.AWAITING_REWRITE else [
+            {**r, "from": f"written before this change ({str(here.get('by') or '').removeprefix('rerun from ') or 'an earlier version'})"}
+            for r in golden_rules.own_routes(here.get("routes") or [])
+            if r.get("state") in golden_rules.ROUTE_STATES_READ and r.get("query") not in {x["query"] for x in agent}]
+        ran = with_copies([*agent, *earlier], g, server, entities, defs, answered)
         derived = [derivation_run(r, g, server, entities)
                    for r in q.get(golden_rules.DERIVATION) or [] if isinstance(r, dict)] if missing else []
         # The question's state is the golden agent's routes': a copy or an answer's route says nothing of them.
