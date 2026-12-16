@@ -1095,11 +1095,11 @@ export class PackageController {
       // A client that echoes the package back sends the location it stores,
       // which a relative one from before the refusal (see isManifestLocation)
       // is: nothing rebinds, so it is neither refused nor stored again.
-      const stored = target.getManifestLocation();
       const echoed =
          typeof body.manifestLocation === "string" &&
-         body.manifestLocation === stored &&
-         !isManifestLocation(stored);
+         body.manifestLocation ===
+            target.getPackageMetadata().manifestLocation &&
+         !isManifestLocation(body.manifestLocation);
       const manifest = echoed
          ? { location: undefined, preread: undefined }
          : versionManifestRequest(body.manifestLocation);
