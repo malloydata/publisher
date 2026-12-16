@@ -3840,15 +3840,27 @@ export class ExtractBinder {
             const over = onSameCatalog(destination, managed);
             const named = over.find((c) => c.name === name);
             if (named) return named.name;
-            const shared = onSameCatalog(
-               destination,
-               destinations.filter((d) => !!d.name),
-            );
-            if (over.length === 1 && shared.length === 1) return over[0].name;
+            const namedDestinations = destinations.filter((d) => !!d.name);
+            const shared = onSameCatalog(destination, namedDestinations);
+            // The connection's own destination, as the plan picks it
+            // (destinationFor), must be this one: an implicit match can
+            // pair it with another destination that names its schema alike.
+            const back =
+               over.length === 1 ? onSameCatalog(over[0], namedDestinations) : [];
+            if (
+               over.length === 1 &&
+               shared.length === 1 &&
+               back.length === 1 &&
+               back[0].name === name
+            ) {
+               return over[0].name;
+            }
             if (over.length === 0) return undefined;
             return {
                candidates: over.map((c) => c.name).sort(),
-               destinations: shared.map((d) => d.name!).sort(),
+               destinations: [
+                  ...new Set([...shared, ...back].map((d) => d.name!)),
+               ].sort(),
             };
          },
          // Each file compiled as written, over the package's own connections.
