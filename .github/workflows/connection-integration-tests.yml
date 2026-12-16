@@ -303,10 +303,12 @@ jobs:
       github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository
 
+    # Images come from mirrors, not Docker Hub: this job runs on GitHub's
+    # runners, whose shared IPs Docker Hub rate-limits. postgres and mysql from
+    # AWS's public mirror of the official images; trino, which is not there,
+    # from Google's Docker Hub mirror.
     services:
       postgres:
-        # AWS's public mirror of the official image: this job runs on GitHub's
-        # runners, whose shared IPs Docker Hub rate-limits.
         image: public.ecr.aws/docker/library/postgres:15
         env:
           POSTGRES_USER: postgres
@@ -320,7 +322,7 @@ jobs:
         ports:
           - 5432:5432
       mysql:
-        image: mysql:8.4
+        image: public.ecr.aws/docker/library/mysql:8.4
         env:
           MYSQL_ROOT_PASSWORD: mysql
         options: >-
@@ -334,7 +336,7 @@ jobs:
       # ships the health check. Bounded: about three minutes, then the job
       # fails rather than waits.
       trino:
-        image: trinodb/trino:476
+        image: mirror.gcr.io/trinodb/trino:476
         options: >-
           --health-cmd /usr/lib/trino/bin/health-check
           --health-interval 5s
