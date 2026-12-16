@@ -196,6 +196,8 @@ describe("an unversioned package bound from a credentialed read", () => {
 
    it("keeps what it kept when a clear fails, which leaves the location bound", async () => {
       await credentialedBind();
+      const manifestFile = path.join(rootDir, "env", "pkg", "publisher.json");
+      const fileBefore = await fs.readFile(manifestFile, "utf-8");
       const clear = spyOn(
          env as unknown as {
             bindLocalStoreOrLive(
@@ -213,6 +215,9 @@ describe("an unversioned package bound from a credentialed read", () => {
          clear.mockRestore();
       }
       expect(internals().lastBoundManifests.size).toBe(1);
+      expect(pkg.getManifestLocation()).toBe(SIGNED_LOCATION);
+      expect(env.boundManifestEntries(pkg)).toBeDefined();
+      expect(await fs.readFile(manifestFile, "utf-8")).toBe(fileBefore);
    });
 
    it("drops what it kept when the binding is cleared", async () => {
