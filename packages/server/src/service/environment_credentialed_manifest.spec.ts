@@ -16,7 +16,7 @@ import { writePackageFiles } from "../test_helpers/temp_package";
 import { Environment } from "./environment";
 import { setTransientRetryPolicyForTesting } from "./transient_retry";
 import { parsePackageName } from "./identity";
-import type { ManifestPreread } from "./materialization";
+import type { FetchedManifest, ManifestPreread } from "./materialization";
 import type { Package } from "./package";
 
 type Bind = (
@@ -279,6 +279,69 @@ describe("an unversioned package bound from a credentialed read", () => {
          ).toBe(true);
       } finally {
          fetches.mockRestore();
+      }
+   });
+
+   it("retries a bind whose tables applied and whose extracts and put-back both failed with the read it made, not a stand-in", async () => {
+      setTransientRetryPolicyForTesting({
+         firstDelayMs: 20,
+         maxDelayMs: 40,
+         windowMs: 2_000,
+      });
+      await credentialedBind();
+      const d2: FetchedManifest = {
+         tableNameManifest: {
+            a: { physicalTableName: "t", connectionName: "duckdb" },
+         } as never,
+         extractEntries: { b: {} as never },
+         digest: "d2",
+      };
+      const transient = Object.assign(new Error("too many clients"), {
+         code: "53300",
+      });
+      let reloads = 0;
+      const reload = spyOn(pkg, "reloadAllModels").mockImplementation(
+         (async () => {
+            // The recompile applies the new tables; putting the old ones back fails.
+            if (++reloads > 1) throw new Error("the put-back failed");
+            return true;
+         }) as never,
+      );
+      const bindCompiled = spyOn(
+         pkg.materialization(),
+         "bindCompiled",
+      ).mockRejectedValue(transient);
+      const standIn = spyOn(
+         env as unknown as {
+            credentialedStandIn(...args: unknown[]): unknown;
+         },
+         "credentialedStandIn",
+      );
+      const binds = spyOn(
+         env as unknown as { bindManifest(...args: unknown[]): Promise<void> },
+         "bindManifest",
+      );
+      try {
+         await internals().bindManifest(
+            pkg,
+            SIGNED_LOCATION,
+            "always",
+            Promise.resolve(d2),
+         );
+         const deadline = Date.now() + 10_000;
+         while (binds.mock.calls.length < 2 && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+         }
+         expect(binds.mock.calls.length).toBeGreaterThanOrEqual(2);
+         // The retry binds the read that succeeded, never the older record.
+         expect(standIn).not.toHaveBeenCalled();
+         expect(await binds.mock.calls[1][3]).toBe(d2);
+      } finally {
+         binds.mockRestore();
+         standIn.mockRestore();
+         bindCompiled.mockRestore();
+         reload.mockRestore();
+         setTransientRetryPolicyForTesting(undefined);
       }
    });
 

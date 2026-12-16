@@ -8868,6 +8868,8 @@ export class Environment {
                recompile,
                options.fromRetry === true,
                false,
+               false,
+               fetchedManifest,
             );
             return;
          }
