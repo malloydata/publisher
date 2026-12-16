@@ -429,6 +429,21 @@ describe("classifyFetchFailure", () => {
       ["a gaxios 502", { response: { status: 502 } }],
       ["an S3 SlowDown with no status", { name: "SlowDown" }],
       ["an SDK error marked retryable", { $retryable: { throttling: true } }],
+      [
+         "an S3 RequestTimeout, answered 400",
+         { name: "RequestTimeout", $metadata: { httpStatusCode: 400 } },
+      ],
+      [
+         "a ThrottlingException, answered 400",
+         { name: "ThrottlingException", $metadata: { httpStatusCode: 400 } },
+      ],
+      [
+         "an SDK error marked retryable, answered 400",
+         {
+            $retryable: { throttling: true },
+            $metadata: { httpStatusCode: 400 },
+         },
+      ],
    ])("reads %s as unreachable", (_label, error) => {
       expect(classifyFetchFailure(error)).toBe("unreachable");
    });

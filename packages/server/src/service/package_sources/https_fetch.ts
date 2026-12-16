@@ -56,8 +56,9 @@ const TRANSPORT_CODE =
  * 429, a 5xx, a reset, a timeout, a TLS certificate error. The status is read
  * off the error or its cause chain: `status`, an SDK's
  * `$metadata.httpStatusCode`, a gaxios `response.status` or a numeric `code`.
- * An {@link HttpFetchError}, an SDK error marked `$retryable` and a throttling
- * or 5xx S3 error name are transport failures whatever else they carry. Anything else with neither a
+ * An SDK error marked `$retryable` or carrying a throttling or timeout S3 name
+ * is unreachable whatever status it answers (S3 answers a `RequestTimeout` with
+ * a 400). An {@link HttpFetchError} is a transport failure whatever it carries. Anything else with neither a
  * status nor a known network or TLS code (a local EACCES or EIO, an empty S3
  * body, a TypeError) is not a transport failure: undefined, which stays the
  * server's own 500.
@@ -71,6 +72,15 @@ export function classifyFetchFailure(
       current && typeof current === "object" && depth < 4;
       current = current.cause as Record<string, unknown> | undefined, depth++
    ) {
+      // Before the status: an SDK marks a throttle or a timeout retryable, or
+      // names it, while answering it 400.
+      if (
+         current.$retryable ||
+         (typeof current.name === "string" &&
+            TRANSIENT_S3_NAMES.has(current.name))
+      ) {
+         return "unreachable";
+      }
       const status = [
          current.status,
          (current.response as { status?: unknown } | undefined)?.status,
@@ -95,14 +105,7 @@ export function classifyFetchFailure(
          }
          if (TRANSPORT_CODE.test(code)) return "unreachable";
       }
-      if (
-         current instanceof HttpFetchError ||
-         current.$retryable ||
-         (typeof current.name === "string" &&
-            TRANSIENT_S3_NAMES.has(current.name))
-      ) {
-         return "unreachable";
-      }
+      if (current instanceof HttpFetchError) return "unreachable";
    }
    return undefined;
 }
