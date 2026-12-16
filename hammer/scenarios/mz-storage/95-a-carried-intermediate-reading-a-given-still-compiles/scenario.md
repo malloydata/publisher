@@ -1,6 +1,6 @@
 ---
 id: a-carried-intermediate-reading-a-given-still-compiles
-tags: orchestration, chained, build-control, serve-correctness, givens
+tags: orchestration, chained, build-control, serve-correctness, givens, known-red
 package: cig
 ---
 <!--
@@ -101,3 +101,15 @@ Expect:
 | grand_total:num |
 | --------------- |
 | 350             |
+
+## Note (since=2026-12-12)
+
+> known-red since 93af227d7a (#2395, `#@ persist` on a source is a synonym of
+> `#(materialize)`), tracked by issue #2635. A `#@ persist` downstream that reads
+> its stored parent through a named, non-stored, query-shaped intermediate
+> (such as `mid is up -> { select: * }`) is recomputed from the warehouse instead of built
+> over the parent's table, and strict does not refuse it. The docs promise the
+> parent's table is read (materialization-migration.md "What builds the same";
+> materialization.md "Every build is strict"), so the checks here assert that
+> rule unchanged. Retire this tag when #2635 is fixed and the scenario reports
+> FIXED.

@@ -1,6 +1,6 @@
 ---
 id: every-reading-of-a-filtered-parent-applies-its-filter
-tags: orchestration, chained, serve-correctness
+tags: orchestration, chained, serve-correctness, known-red
 package: frp
 ---
 <!--
@@ -136,3 +136,15 @@ Expect:
 | n:int |
 | ----- |
 | 4     |
+
+## Note (since=2026-12-12)
+
+> known-red since 93af227d7a (#2395, `#@ persist` on a source is a synonym of
+> `#(materialize)`), tracked by issue #2635. A `#@ persist` downstream that reads
+> its stored parent through a named, non-stored, query-shaped intermediate
+> (such as `mid is up -> { select: * }`) is recomputed from the warehouse instead of built
+> over the parent's table, and strict does not refuse it. The docs promise the
+> parent's table is read (materialization-migration.md "What builds the same";
+> materialization.md "Every build is strict"), so the checks here assert that
+> rule unchanged. Retire this tag when #2635 is fixed and the scenario reports
+> FIXED.
