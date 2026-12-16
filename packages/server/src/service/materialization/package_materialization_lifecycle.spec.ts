@@ -95,7 +95,7 @@ async function facade(
       buildPlanPackage: {} as never,
       publishedSurface: () => undefined,
    });
-   await m.applyLoadBuildPlan(
+   await m.plan.load(
       okWorkerPlan(
          makePlanOutcome({
             plan: withFreshness(makeBuildPlan(), freshness),
@@ -177,7 +177,7 @@ describe("the commit at a freshness edge", () => {
          observed: readAs({ columns: COLUMNS }),
       });
       await settle();
-      expect(m.snapshot().bindings).toHaveLength(1);
+      expect(m.binding.snapshot().bindings).toHaveLength(1);
       expect(calls.prepareOver.length).toBeGreaterThan(0);
       const compiled = calls.prepare;
       // Past the window (60 s): still read, stale, so nothing recompiles.
@@ -200,7 +200,7 @@ describe("the commit at a freshness edge", () => {
       });
       await settle();
       const compiled = calls.prepare;
-      m.dispose();
+      m.binding.dispose();
       await advance(120_000);
       expect(calls.prepare).toBe(compiled);
    });
@@ -235,7 +235,7 @@ describe("the unread retry", () => {
          databaseAsGiven: true,
          observed: readAs({ unread: "catalog_query_failed" }),
       });
-      m.dispose();
+      m.binding.dispose();
       await advance(120_000);
       expect(state.warehouseReads).toBe(0);
    });
@@ -261,11 +261,11 @@ describe("the order commits run in", () => {
       // The first is still compiling: the second has not begun.
       expect(calls.prepareOver).toEqual([1]);
       // While it compiles, the models read the snapshot from before it.
-      expect(m.hasUnreadDatabaseTables()).toBe(true);
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(true);
       release();
       await Promise.all([first, second]);
       expect(calls.prepareOver).toEqual([1, -1, 2, -2]);
-      expect(m.snapshot().bindings).toHaveLength(0);
+      expect(m.binding.snapshot().bindings).toHaveLength(0);
    });
 
    it("starts a publish's served copies, and their scope facts, only after a commit has recorded its own", async () => {
@@ -344,9 +344,9 @@ describe("simulation answers the lifecycle's own reads", () => {
          databaseAsGiven: true,
          observed: readAs({ unread: "catalog_query_failed" }),
       });
-      expect(m.hasUnreadDatabaseTables()).toBe(true);
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(true);
       await advance(1_000);
-      expect(m.hasUnreadDatabaseTables()).toBe(false);
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(false);
       expect(state.warehouseReads).toBe(0);
    });
 
@@ -358,13 +358,13 @@ describe("simulation answers the lifecycle's own reads", () => {
          databaseAsGiven: true,
          observed: readAs({ dialect: "duckdb", columns: COLUMNS }),
       });
-      expect(m.snapshot().bindings).toHaveLength(1);
-      m.reportIncompatible([ADDRESS]);
+      expect(m.binding.snapshot().bindings).toHaveLength(1);
+      m.binding.reportIncompatible([ADDRESS]);
       // Failed closed at once, until the rebind reads it back.
-      expect(m.snapshot().bindings).toHaveLength(0);
+      expect(m.binding.snapshot().bindings).toHaveLength(0);
       await advance(0);
-      expect(m.snapshot().bindings).toHaveLength(1);
-      expect(m.hasUnreadDatabaseTables()).toBe(false);
+      expect(m.binding.snapshot().bindings).toHaveLength(1);
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(false);
       expect(state.warehouseReads).toBe(0);
    });
 });

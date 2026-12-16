@@ -19,6 +19,12 @@ import { components } from "../../../api";
 type ApiConnection = components["schemas"]["Connection"];
 
 /**
+ * The connection type that is a catalog a build writes into and a serve
+ * reads from: the one whose registry entry carries a destination.
+ */
+export const CATALOG_CONNECTION_TYPE = "ducklake";
+
+/**
  * The metadata schema DuckLake keeps an unnamed catalog's metadata in, whatever
  * the catalog role's `search_path` names: an unset `metadataSchema` is this one.
  * The rule destination_overlap.ts's DuckLake check (`ducklakeOverlap`) follows.
@@ -36,9 +42,11 @@ function catalogMatch(
    destination: ApiConnection | undefined,
 ): "exact" | "implicit" | undefined {
    const a =
-      source?.type === "ducklake" ? source.ducklakeConnection : undefined;
+      source?.type === CATALOG_CONNECTION_TYPE
+         ? source.ducklakeConnection
+         : undefined;
    const b =
-      destination?.type === "ducklake"
+      destination?.type === CATALOG_CONNECTION_TYPE
          ? destination.ducklakeConnection
          : undefined;
    if (!a || !b) return undefined;

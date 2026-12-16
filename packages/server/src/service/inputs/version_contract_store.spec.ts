@@ -1896,7 +1896,7 @@ describe("a stored table a bind kept, widened", () => {
       const env = await newEnvironment();
       const loaded = await publish(env, source("1.0.0"));
       const widened = spyOn(
-         loaded.materialization(),
+         loaded.materialization().binding,
          "widenedTables",
       ).mockReturnValue([
          {

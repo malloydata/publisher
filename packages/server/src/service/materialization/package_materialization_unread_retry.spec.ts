@@ -110,11 +110,9 @@ async function facade(models: () => Map<string, unknown> = () => new Map()) {
       buildPlanPackage: {} as never,
       publishedSurface: () => undefined,
    });
-   await m.applyLoadBuildPlan(
-      okWorkerPlan(makePlanOutcome({ plan: makeBuildPlan() })),
-   );
+   await m.plan.load(okWorkerPlan(makePlanOutcome({ plan: makeBuildPlan() })));
    const pending = () =>
-      (m.databaseTableUnreadWarnings()[0]?.message ?? "").includes(
+      (m.binding.databaseTableUnreadWarnings()[0]?.message ?? "").includes(
          "A retry is pending.",
       );
    return { m, state, pending };
@@ -146,7 +144,7 @@ describe("the unread-table retry", () => {
          databaseAsGiven: true,
          observed: unread(),
       });
-      expect(m.hasUnreadDatabaseTables()).toBe(true);
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(true);
       expect(pending()).toBe(true);
       const delays: number[] = [];
       let elapsed = 0;
@@ -163,7 +161,7 @@ describe("the unread-table retry", () => {
          1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000, 60000,
       ]);
       // Out of attempts: still unread, and no retry pending; polls rebind it.
-      expect(m.hasUnreadDatabaseTables()).toBe(true);
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(true);
       expect(pending()).toBe(false);
    });
 
@@ -179,7 +177,7 @@ describe("the unread-table retry", () => {
          });
          await advance(10 * 60_000);
          expect(state.reads).toBe(1);
-         expect(m.hasUnreadDatabaseTables()).toBe(true);
+         expect(m.binding.hasUnreadDatabaseTables()).toBe(true);
          expect(pending()).toBe(false);
          expect(
             (warn.mock.calls as unknown as unknown[][]).filter(
@@ -262,7 +260,7 @@ describe("the unread-table retry", () => {
       state.readable = true;
       await advance(2000);
       expect(state.reads).toBe(2);
-      expect(m.hasUnreadDatabaseTables()).toBe(false);
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(false);
       expect(pending()).toBe(false);
       await advance(10 * 60_000);
       expect(state.reads).toBe(2);
@@ -303,7 +301,7 @@ describe("the unread-table retry", () => {
                { trigger: "retry", outcome: "success" },
             ),
          ).toBe(2);
-         recovering.m.dispose();
+         recovering.m.binding.dispose();
 
          // One that never reads: ten tries, then it gives up, once.
          const stuck = await facade();
@@ -338,7 +336,7 @@ describe("the unread-table retry", () => {
                },
             ],
          ]);
-         stuck.m.dispose();
+         stuck.m.binding.dispose();
 
          // One the session broker keeps turning away: never given up, read
          // again a minute apart past the ten tries, still kept on its
@@ -364,7 +362,7 @@ describe("the unread-table retry", () => {
          await advance(5 * 60_000);
          expect(busy.state.reads - afterTen).toBeGreaterThanOrEqual(4);
          expect(await retries("exhausted")).toBe(1);
-         busy.m.dispose();
+         busy.m.binding.dispose();
       } finally {
          warn.mockRestore();
          resetMaterializationTelemetryForTesting();
@@ -398,7 +396,7 @@ describe("the unread-table retry", () => {
       });
       await advance(10 * 60_000);
       expect(state.reads).toBe(0);
-      expect(m.hasUnreadDatabaseTables()).toBe(false);
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(false);
    });
 
    it("drops a read a bind overtook, and lets the new bind's retry start over", async () => {
@@ -423,11 +421,11 @@ describe("the unread-table retry", () => {
       release();
       await settle();
       // The overtaken read's answer is not applied...
-      expect(m.hasUnreadDatabaseTables()).toBe(true);
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(true);
       // ...and the new bind's own retry runs on its first delay.
       await advance(1000);
       expect(state.reads).toBe(2);
-      expect(m.hasUnreadDatabaseTables()).toBe(false);
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(false);
    });
 
    it("schedules nothing once the package is released, even with a read in flight", async () => {
@@ -437,7 +435,7 @@ describe("the unread-table retry", () => {
          databaseAsGiven: true,
          observed: unread(),
       });
-      m.dispose();
+      m.binding.dispose();
       expect(pending()).toBe(false);
       await advance(10 * 60_000);
       expect(state.reads).toBe(0);
@@ -452,7 +450,7 @@ describe("the unread-table retry", () => {
       second.state.hold = new Promise((r) => (release = r));
       await advance(1000);
       expect(second.state.reads).toBe(1);
-      second.m.dispose();
+      second.m.binding.dispose();
       release();
       await advance(10 * 60_000);
       expect(second.state.reads).toBe(1);
@@ -470,7 +468,7 @@ describe("the unread-table retry", () => {
             ["another-definition", { unread: "timed_out" as const }],
          ]),
       });
-      expect(m.hasUnreadDatabaseTables()).toBe(false);
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(false);
       await advance(10 * 60_000);
       expect(state.reads).toBe(0);
    });
@@ -511,7 +509,7 @@ describe("the unread-table retry", () => {
             buildPlanPackage: {} as never,
             publishedSurface: () => undefined,
          });
-         await m.applyLoadBuildPlan(
+         await m.plan.load(
             okWorkerPlan(
                makePlanOutcome({
                   plan: makeBuildPlan({
@@ -552,7 +550,7 @@ describe("the unread-table retry", () => {
          await advance(1_000);
          const pendingFor = () =>
             Object.fromEntries(
-               m
+               m.binding
                   .databaseTableUnreadWarnings()
                   .map((w) => [
                      w.sourceEntityId,
@@ -563,7 +561,7 @@ describe("the unread-table retry", () => {
             "build-perm": false,
             "build-flaky": true,
          });
-         m.dispose();
+         m.binding.dispose();
       } finally {
          warn.mockRestore();
       }
@@ -617,8 +615,8 @@ describe("the unread-table retry", () => {
       await rebind;
       await settle();
       // The bind read the table: the retry's older failure is not kept.
-      expect(m.hasUnreadDatabaseTables()).toBe(false);
-      m.dispose();
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(false);
+      m.binding.dispose();
    });
 
    it("drops a catalog rebind's read whose commit a bind queued ahead of it overtook", async () => {
@@ -646,7 +644,7 @@ describe("the unread-table retry", () => {
       // A stored read failed: the rebind reads the table again, held.
       let readDone!: () => void;
       state.hold = new Promise((r) => (readDone = r));
-      m.reportIncompatible([ADDRESS]);
+      m.binding.reportIncompatible([ADDRESS]);
       await settle();
       // A commit holds the chain; a bind that leaves the table unread queues
       // behind it.
@@ -673,8 +671,8 @@ describe("the unread-table retry", () => {
       await rebind;
       await settle();
       // The bind's observation stands: the rebind's older read is dropped.
-      expect(m.hasUnreadDatabaseTables()).toBe(true);
-      m.dispose();
+      expect(m.binding.hasUnreadDatabaseTables()).toBe(true);
+      m.binding.dispose();
       laterDone();
       await settle();
    });

@@ -13,6 +13,10 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import * as ts from "typescript";
+import {
+   BINDING_VIEW_MEMBERS,
+   PLAN_VIEW_MEMBERS,
+} from "./package_materialization";
 
 /** Every public member name of `className` in `file`, sorted. */
 function publicMembersOf(file: string, className: string): string[] {
@@ -55,50 +59,28 @@ function publicMembersOf(file: string, className: string): string[] {
 
 const FACADE_SURFACE = [
    "annotationFindingWarnings",
-   "applyLoadBuildPlan",
    "applySimulation",
    "bindCompiled",
+   "binding",
    "boundDataReachesIndex",
    "indexedDataIdentity",
    "onBoundDataChanged",
-   "incompatibleTables",
-   "holdCarriedToContracts",
-   "bindingState",
-   "holdBindingState",
-   "releaseBindingState",
    "boundTables",
-   "databaseTableUnreadWarnings",
-   "dispose",
    "findingRefusalWarnings",
-   "forgetKeyUniqueness",
    "formatInvalidAnnotations",
    "formatInvalidPersistencePolicy",
    "freshnessCheckFindings",
    "freshnessCheckWarnings",
-   "getBuildManifestEntries",
    "getBuildPlan",
-   "getExtractPlan",
-   "getFreshCompilerManifest",
    "hasBoundExtractEntries",
-   "hasBoundTableNameManifest",
-   "hasUnreadDatabaseTables",
    "incrementalPolicyAdvisories",
-   "isBuildPlanStale",
-   "isBuildPlanUnavailable",
    "recordIndexUpstreams",
    "isHostOwned",
-   "lastBuildPlanRefreshFailedTransiently",
    "loadGateText",
-   "markBuildPlanStale",
    "markHostOwned",
-   "markManifestBindFailed",
    "markManifestBound",
    "markManifestSkippedUnderSimulation",
-   "markServingLive",
    "markSimulated",
-   "manifestRebindUnchanged",
-   "servedTableIds",
-   "boundManifestKey",
    "materializationDigest",
    "materializationMode",
    "materializationSummary",
@@ -109,18 +91,10 @@ const FACADE_SURFACE = [
    "persistenceCollisionWarnings",
    "persistencePolicyWarnings",
    "plan",
-   "planConnectionNames",
    "previewServeVerdicts",
-   "pushServedCopyContextToModels",
-   "readDatabaseColumns",
-   "recordManifestBound",
-   "recordStringCapabilitiesAtLoad",
-   "refreshBuildPlan",
-   "refreshExtractPlan",
    "refusalsPlannedBy",
    "missingContainers",
    "repeatedJoinOneKeyWarnings",
-   "reportIncompatible",
    "serveVerdicts",
    "servingSummary",
    "servedCopyWarnings",
@@ -129,14 +103,11 @@ const FACADE_SURFACE = [
    "setUnprovenGenerations",
    "simulatedBuild",
    "simulationManifestWarnings",
-   "snapshot",
    "snapshotOver",
    "unprovenGenerationWarnings",
    "verdictWarnings",
    "verdicts",
    "warnings",
-   "widenedTables",
-   "whenBuildPlanCurrent",
    "wireServingResolvers",
    "withIndexUpstreams",
 ];
@@ -149,6 +120,39 @@ describe("the package facade's public surface", () => {
             "PackageMaterialization",
          ),
       ).toEqual([...FACADE_SURFACE].sort());
+   });
+
+   // `Package.materialization()` hands out the plan and binding lifecycles
+   // narrowed to these members. A bind outside `Package` goes through the
+   // facade's `bindCompiled`, which tells its bound-data listeners (index
+   // invalidation); the lifecycle's own `bindCompiled`, `publish`,
+   // `dispose` and the setters a load writes stay out of reach.
+   it("hands out only the listed plan and binding members", () => {
+      expect([...PLAN_VIEW_MEMBERS]).toEqual([
+         "connectionNames",
+         "isStale",
+         "lastRefreshFailedTransiently",
+         "refresh",
+         "whenCurrent",
+      ]);
+      expect([...BINDING_VIEW_MEMBERS]).toEqual([
+         "bindingState",
+         "boundManifestKey",
+         "forgetKeyUniqueness",
+         "getBuildManifestEntries",
+         "getFreshCompilerManifest",
+         "hasBoundTableNameManifest",
+         "hasUnreadDatabaseTables",
+         "holdBindingState",
+         "markManifestBindFailed",
+         "markServingLive",
+         "readDatabaseColumns",
+         "recordManifestBound",
+         "releaseBindingState",
+         "servedTableIds",
+         "snapshot",
+         "widenedTables",
+      ]);
    });
 });
 

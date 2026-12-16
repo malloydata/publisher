@@ -54,10 +54,12 @@ async function planOver(
          ]),
       ),
       mz: {
-         refreshExtractPlan: async (
-            make: () => Promise<readonly PlannedExtract[]>,
-         ) => {
-            plan = await make();
+         plan: {
+            refreshExtractPlan: async (
+               make: () => Promise<readonly PlannedExtract[]>,
+            ) => {
+               plan = await make();
+            },
          },
       },
       refreshExtractStatuses: async () => {},

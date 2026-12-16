@@ -656,9 +656,8 @@ export class PackageLoadPool {
    ) {
       if (!Number.isFinite(maxWorkers) || maxWorkers < 1) {
          throw new Error(
-            `PackageLoadPool requires maxWorkers >= 1 (got ${maxWorkers}). ` +
-               `The in-process compile fallback was removed in favour of a hard ` +
-               `dependency on the worker pool; see getPackageLoadWorkerCount().`,
+            `PackageLoadPool requires maxWorkers >= 1 (got ${maxWorkers}); ` +
+               `see getPackageLoadWorkerCount().`,
          );
       }
       this.maxWorkers = maxWorkers;
@@ -2371,7 +2370,7 @@ export async function diagnosticTableRead(
    const uncached = uncachedReader(conn);
    if (uncached) return uncached.tables(tables);
    // A connection that overrides the cached fetch (an extract binding's)
-   // reads fresh through its own resolution (inputs.md, decided 2026-12-12).
+   // reads fresh through its own resolution (docs/inputs.md).
    if (hasUncachedSchemaRead(conn)) return conn.uncachedSchemaRead(tables);
    notCheckedFresh(conn);
    return (conn as InfoConnection).fetchSchemaForTables(

@@ -121,7 +121,7 @@ describe("incremental refresh logs never carry a watermark value", () => {
 
    function incrementalContext(overrides: {
       ledgerEntry?: typeof LEDGER_ROW | null;
-      forceRefresh?: boolean;
+      reseed?: boolean;
       /**
        * The caller-supplied ledger. Present (even `[]`) puts the run in
        * caller-ledger mode, replacing the local store; absent reads the store.
@@ -142,7 +142,7 @@ describe("incremental refresh logs never carry a watermark value", () => {
          environmentId: "env-1",
          packageName: "pkg",
          materializationId: "run-1",
-         forceRefresh: overrides.forceRefresh ?? false,
+         reseed: overrides.reseed ?? false,
          now: overrides.now ?? new Date(`${SNAPSHOT}T00:00:00Z`),
          declarations: { orders: DECLARATION },
          ...(overrides.ledger !== undefined
