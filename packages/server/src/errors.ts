@@ -220,6 +220,11 @@ export type ErrorReason =
    // limit, or it is not a contract. A host starts recovery on it: clear
    // its record, capture again, send again.
    | "CONTRACT_UNREADABLE"
+   // 400: a `contractLocation` a request named is not where this server may
+   // read one: outside its package storage and every contractLocationRoots
+   // root, or with a `.`/`..` segment, percent-encoding or a control
+   // character. Not retried: name a location under an allowed root.
+   | "CONTRACT_LOCATION_NOT_ALLOWED"
    // 400: a package-scoped read of a connection's table that the package
    // declares an extract target (`extract-target-introspection`): the
    // database's own table of that name is not the extract. Not retried.
@@ -268,8 +273,13 @@ export type ErrorReason =
    // inputs.md, §4), with every finding.
    | "INPUTS_REFUSED"
    // 409: a host's binding-record push no newer than the generation the
-   // version has applied (docs/inputs.md, §3, I13); nothing was applied.
+   // version has applied (docs/inputs.md, §3, I13); nothing was applied. The
+   // same record again, at the generation applied, is answered 200.
    | "INPUTS_GENERATION_STALE"
+   // 409: a version's load was superseded by newer binding records while it
+   // compiled, MAX_SUPERSEDED_COMPILES times in a row; nothing changed.
+   // Transient: send the request again.
+   | "COMPILE_SUPERSEDED"
    // 409: a query read a model file of a published version refused at load
    // because it, or a file it imports, did not compile (docs/inputs.md, §5).
    | "MODEL_REFUSED"
@@ -1060,6 +1070,19 @@ export class BuildInstructionsInvalidError extends BadRequestError {
 export class ContractLocationUnreadableError extends BadRequestError {
    override get kind(): "contract_unreadable" {
       return "contract_unreadable";
+   }
+}
+
+/**
+ * A `contractLocation` outside where this server may read one (docs/
+ * inputs.md, §2): not under its package storage or a `contractLocationRoots`
+ * root, or holding a `.` or `..` segment, percent-encoding or a control
+ * character. 400 with `reason: CONTRACT_LOCATION_NOT_ALLOWED`; the message
+ * says why. Nothing is read.
+ */
+export class ContractLocationNotAllowedError extends BadRequestError {
+   override get kind(): "contract_location_not_allowed" {
+      return "contract_location_not_allowed";
    }
 }
 
@@ -2863,6 +2886,22 @@ export class InputsGenerationStaleError extends Error {
 }
 
 /**
+ * A version's load that newer binding records superseded while it compiled,
+ * as many times as a load compiles again (docs/inputs.md, §9, item 30): 409
+ * `COMPILE_SUPERSEDED`. Nothing was loaded; the request may be sent again.
+ */
+export class CompileSupersededError extends Error {
+   get kind(): "compile_superseded" {
+      return "compile_superseded";
+   }
+
+   constructor(message: string) {
+      super(message);
+      this.name = "CompileSupersededError";
+   }
+}
+
+/**
  * A query that reaches a model file a published version's load refused
  * (docs/inputs.md, §5): 409 `MODEL_REFUSED`, with the finding. A file is
  * refused only when it, or a file it imports (`load-import-refused`), did not
@@ -3664,6 +3703,7 @@ type BadRequestKind =
    | "table_ownership"
    | "build_instructions_invalid"
    | "contract_unreadable"
+   | "contract_location_not_allowed"
    | "extract_target_refused"
    | "extract_refinement_refused"
    | "extract_timezone_refused"
@@ -3710,6 +3750,7 @@ interface ErrorByKind {
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
    contract_unreadable: ContractLocationUnreadableError;
+   contract_location_not_allowed: ContractLocationNotAllowedError;
    extract_target_refused: ExtractTargetRefusedError;
    extract_refinement_refused: ExtractRefinementRefusedError;
    extract_timezone_refused: ExtractTimezoneRefusedError;
@@ -3776,6 +3817,7 @@ interface ErrorByKind {
    source_refused: SourceRefusedError;
    inputs_refused: InputsRefusedError;
    inputs_generation_stale: InputsGenerationStaleError;
+   compile_superseded: CompileSupersededError;
    model_refused: ModelRefusedError;
    version_load_refused: VersionLoadRefusedError;
    materialized_table_drop_refused: MaterializedTableDropRefusedError;
@@ -3843,6 +3885,7 @@ const ERROR_CLASSES: {
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
    contract_unreadable: ContractLocationUnreadableError,
+   contract_location_not_allowed: ContractLocationNotAllowedError,
    extract_target_refused: ExtractTargetRefusedError,
    extract_refinement_refused: ExtractRefinementRefusedError,
    extract_timezone_refused: ExtractTimezoneRefusedError,
@@ -3909,6 +3952,7 @@ const ERROR_CLASSES: {
    source_refused: SourceRefusedError,
    inputs_refused: InputsRefusedError,
    inputs_generation_stale: InputsGenerationStaleError,
+   compile_superseded: CompileSupersededError,
    model_refused: ModelRefusedError,
    version_load_refused: VersionLoadRefusedError,
    materialized_table_drop_refused: MaterializedTableDropRefusedError,
@@ -4200,6 +4244,19 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          suggestions: [
             "This is a host's write, not a query: the contractLocation it names holds no contract this server can read. The message says why.",
             "Nothing the request named was recorded: fix the location so it holds a contract a publish or capture load returned, and send again. When the version's recorded location can no longer be read either, run the capture load (reload=true&strict=true) and name the location of the contract it returns.",
+         ],
+      },
+   },
+   contract_location_not_allowed: {
+      status: 400,
+      reason: "CONTRACT_LOCATION_NOT_ALLOWED",
+      // Raised by a host's route, never while a model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is a host's write, not a query: the contractLocation it names is outside where this server may read a contract. The message says why.",
+            "Name a location under this server's package storage or a contractLocationRoots root, with no . or .. segment, percent-encoding or control character. Nothing the request named was recorded.",
          ],
       },
    },
@@ -4775,6 +4832,18 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "This is a host's write, not a query: the version has applied a newer binding record. Send the record as it now stands, with a newer generation.",
+         ],
+      },
+   },
+   compile_superseded: {
+      status: 409,
+      reason: "COMPILE_SUPERSEDED",
+      // A query's lazy load of a version can meet it.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The version's host sent newer binding records while it compiled, several times in a row. Nothing is wrong with the request: send it again.",
          ],
       },
    },

@@ -1633,6 +1633,35 @@ describe("PackageController.dryRunPackage", () => {
       await controller.dryRunPackage("env", withRecord("orders") as never);
    });
 
+   it("passes a binding record over on a copy with no contract, and captures none for a host's manifest, as the publish does", async () => {
+      let applied = 0;
+      const { controller, seen } = controllerWith(async (options) => {
+         const pkg = {
+            ...loadedPackage,
+            getInputContract: () => undefined,
+            formatInvalidExplores: () => "",
+            formatInvalidPersistencePolicy: () => "",
+            formatLoadGateText: () => "",
+            getInputFindings: () => [],
+            applyRecordedVerdicts: () => {
+               applied += 1;
+               return true;
+            },
+         };
+         options.validate?.(pkg);
+         return options.describe(pkg, undefined);
+      });
+      await controller.dryRunPackage("env", {
+         ...body,
+         manifestLocation: "gs://bucket/manifest.json",
+         bindingRecord: { generation: 1, handles: [] },
+      } as never);
+      expect(applied).toBe(0);
+      expect((seen[0] as { inputs?: unknown }).inputs).toEqual({
+         capture: false,
+      });
+   });
+
    it("forwards the input contract a dry run's load captured", async () => {
       const inputs = {
          inferredContracts: [{ connectionName: "lake", table: "orders" }],
