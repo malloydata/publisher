@@ -253,6 +253,11 @@ function wording(
             message: `The stored table of ${source} was taken out of serving.`,
             why: "Its freshness.fallback is refuse, so it never answers live, and its table no longer holds what its contract records (a column or the table changed since its build), or could not be read, so no stored table of it serves. It answers again once a build lands and passes its check, or a read finds it unchanged.",
          };
+      case "load-table-key-conflict":
+         return {
+            message: `Two manifest entries claim the compiler key of the stored table of ${source}.`,
+            why: "Two stored sources with the same SQL share one Malloy build key, and the bound manifest gives them different tables (or binds one and refuses the other), so the key names neither, and a query that reads it is refused rather than read one source's table for the other. Both tables may be healthy, and a build alone does not clear it: the host must send one, binding a manifest in which a single entry claims the key.",
+         };
       case "load-table-unbuilt":
          return {
             message: `No stored table of ${source} is built yet.`,
@@ -954,7 +959,8 @@ export function finishFinding(
 export type UnservedTableCode =
    | "load-table-expired"
    | "load-table-unbuilt"
-   | "load-table-withdrawn";
+   | "load-table-withdrawn"
+   | "load-table-key-conflict";
 
 /**
  * The `load-table-expired` finding for `sourceName`, whose stored table (or
@@ -969,7 +975,8 @@ export function tableExpiredFinding(
    /**
     * `load-table-unbuilt` for a `refuse` table before its first build,
     * `load-table-withdrawn` for one taken out for drift or an
-    * incompatibility.
+    * incompatibility, `load-table-key-conflict` for a build key two
+    * manifest entries claim.
     */
    code: UnservedTableCode = "load-table-expired",
 ): LoadFinding {

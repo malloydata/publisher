@@ -757,7 +757,7 @@ query: b_extract is pg.table('public.t') -> { select: * }
       ]);
    });
 
-   it("resolves an extract's window from the tag, the model file, then the package, and checks freshness.max against it", async () => {
+   it("resolves an extract's window from the tag, then the package, never the model file, and checks freshness.max against it", async () => {
       const files = (model: string) => ({
          "publisher.json": JSON.stringify({
             name: "p",
@@ -771,32 +771,39 @@ query: a_extract is pg.table('public.t') -> { select: * }
 query: b_extract is pg.table('public.t') -> { select: * }
 #(extract) into="credible.c" freshness.max="3h"
 query: c_extract is pg.table('public.t') -> { select: * }
+#(extract) into="credible.d" freshness.window="6h" freshness.max="3h"
+query: d_extract is pg.table('public.t') -> { select: * }
 `,
       });
-      const fromPackage = await scanExtracts({ packagePath: pkg(files("")) });
-      expect(
-         fromPackage.declarations.map((d) => [d.queryName, d.freshnessWindow]),
-      ).toEqual([
-         ["a_extract", "1h"],
-         ["b_extract", "6h"],
-      ]);
-      expect(fromPackage.findings.map((f) => [f.code, f.message])).toEqual([
-         [
-            "extract-invalid",
-            "#(extract) on c_extract: freshness.max= is shorter than its freshness window (6h): an extract would fail before it is ever stale",
-         ],
-      ]);
-      const fromFile = await scanExtracts({
-         packagePath: pkg(files(`## freshness.window="2h"`)),
-      });
-      expect(fromFile.findings).toEqual([]);
-      expect(
-         fromFile.declarations.map((d) => [d.queryName, d.freshnessWindow]),
-      ).toEqual([
-         ["a_extract", "1h"],
-         ["b_extract", "2h"],
-         ["c_extract", "2h"],
-      ]);
+      for (const model of ["", `## freshness.window="2h"`]) {
+         // The model file's ## freshness is no longer a layer (freshness
+         // v1): the package's 6h applies with or without it.
+         const scan = await scanExtracts({ packagePath: pkg(files(model)) });
+         expect(
+            scan.declarations.map((d) => [d.queryName, d.freshnessWindow]),
+            model,
+         ).toEqual([
+            ["a_extract", "1h"],
+            ["b_extract", "6h"],
+            ["c_extract", "6h"],
+         ]);
+         // A max under its own tag's window fails the load, as before.
+         expect(
+            scan.findings.map((f) => [f.code, f.message]),
+            model,
+         ).toEqual([
+            [
+               "extract-invalid",
+               "#(extract) on d_extract: freshness.max= is shorter than its freshness window (6h): an extract would fail before it is ever stale",
+            ],
+         ]);
+         // Under the package default only, a warning for one release: with
+         // a model-file 2h window c's 3h max loaded before 0.26.0.
+         expect(
+            (scan.freshnessWarnings ?? []).map((w) => [w.code, w.subject]),
+            model,
+         ).toEqual([["freshness-max-below-window", "c_extract"]]);
+      }
       // With no layer setting one, an extract has no window: never late.
       const none = await scanExtracts({
          packagePath: pkg({

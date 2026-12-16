@@ -56,6 +56,10 @@ import type { UpstreamSchemaReadings } from "./domain/upstream_schemas";
 import type { PlannedExtract } from "./domain/extract_generation";
 import { ExtractPlanState } from "./extract_plan_state";
 import { withExtractPlan } from "./plan/extract_plan";
+import {
+   noFreshnessFacts,
+   type FreshnessFacts,
+} from "./domain/freshness_facts";
 import { withStoredUpstreams } from "../extracts/extract_stored_upstreams";
 
 // A worker load that failed or timed out never returns its plan; the
@@ -128,6 +132,8 @@ interface PlanRecord {
     * (`withheldKeysOf`): no manifest handed to Malloy holds one.
     */
    withheldKeys: ReadonlySet<string>;
+   /** See PackagePlan.freshnessFacts. */
+   freshnessFacts: FreshnessFacts;
 }
 
 /** A record holding nothing: no plan, eligibility unknown. */
@@ -151,6 +157,7 @@ const EMPTY_RECORD: PlanRecord = {
    connectionDigests: {},
    rollupBases: {},
    withheldKeys: new Set(),
+   freshnessFacts: noFreshnessFacts(),
 };
 
 /**
@@ -384,6 +391,10 @@ export class PlanLifecycle {
    get persistedQueries(): Record<string, PersistedQueryName> {
       return this.serving().persistedQueries;
    }
+   /** What the freshness checks read beside the plan (plan/freshness_facts.ts). */
+   get freshnessFacts(): FreshnessFacts {
+      return this.serving().freshnessFacts;
+   }
    /**
     * The readings of the tables the plan's sources read, as its load read
     * them (PackagePlan.upstreamSchemas): a run reuses them, so it addresses
@@ -534,6 +545,7 @@ export class PlanLifecycle {
          connectionDigests: outcome.connectionDigests,
          rollupBases: rollupBasesOf(outcome.tables),
          withheldKeys: withheldKeysOf(outcome.addresses),
+         freshnessFacts: outcome.freshnessFacts ?? noFreshnessFacts(),
       };
    }
 

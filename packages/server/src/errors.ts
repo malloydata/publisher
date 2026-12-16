@@ -144,6 +144,13 @@ export type ErrorReason =
    // (its memory limit, its concurrency or dry-run slots); the request itself
    // is fine, so retry it later or elsewhere.
    | "ADMISSION_REFUSED"
+   // 503, no Retry-After: this server finished draining for shutdown and
+   // answers nothing but its probes and metrics; send the request to another
+   // replica. Written by the drain guard (health.ts), not ERROR_TABLE.
+   | "SERVER_DRAINING"
+   // 429: this client passed the opt-in per-client rate limit
+   // (`rateLimit`). Written by the limiter (rate_limit.ts), not ERROR_TABLE.
+   | "RATE_LIMITED"
    // 503 (with Retry-After): every database session one connection may open
    // from this server was busy for the whole wait. Scoped to that connection,
    // which the message names: the server's other connections have room.
@@ -195,7 +202,8 @@ export type ErrorReason =
    // this package's.
    | "TABLE_OWNERSHIP_UNVERIFIED"
    // 409: a caller's drop of a materialized table refused because a
-   // committed run of the package, or a loaded package's binding, names it.
+   // committed run of the package, a loaded package's binding, or a
+   // registered version's manifest names it (the body's `heldBy` says which).
    | "TABLE_IN_USE"
    // 400: a materialization create's body or build instructions are not a
    // run this package can take (a field of the wrong shape, an unknown
@@ -204,8 +212,9 @@ export type ErrorReason =
    | "BUILD_INSTRUCTIONS_INVALID"
    // 400: a `contractLocation` a request named (a placement, a manifest
    // bind, a reload) holds no contract, or one that cannot be read: nothing
-   // is there, it is over the size limit, or it is not a contract. A host
-   // starts recovery on it: clear its record, capture again, send again.
+   // is there, it is a directory or other non-file, it is over the size
+   // limit, or it is not a contract. A host starts recovery on it: clear
+   // its record, capture again, send again.
    | "CONTRACT_UNREADABLE"
    // 400: a package-scoped read of a connection's table that the package
    // declares an extract target (`extract-target-introspection`): the
@@ -745,6 +754,8 @@ export interface ErrorDetailFields {
    pool?: SessionPoolExhaustion;
    /** With `QUERY_RESOURCES_EXHAUSTED`: why the query did not fit. */
    cause?: QueryResourcesExhaustedCause;
+   /** With `TABLE_IN_USE`: what on this server holds the table. */
+   heldBy?: TableHeldBy;
 }
 
 /** What {@link internalErrorToHttpError} answers with. */
@@ -920,6 +931,8 @@ export function errorDetailFields(
    }
    const cause = row.cause?.(e);
    if (cause !== undefined) fields.cause = cause;
+   const heldBy = row.heldBy?.(e);
+   if (heldBy !== undefined) fields.heldBy = { ...heldBy };
    return Object.keys(fields).length > 0 ? fields : undefined;
 }
 
@@ -1043,10 +1056,10 @@ export class BuildInstructionsInvalidError extends BadRequestError {
 
 /**
  * A `contractLocation` that holds no contract, or one that cannot be read
- * (docs/inputs.md, §2): nothing is at it, it is over the size limit, or what
- * is there is not a contract. 400 with `reason: CONTRACT_UNREADABLE`; the
- * message says which. A malformed location, or one outside the allowed
- * roots, is a plain 400.
+ * (docs/inputs.md, §2): nothing is at it, it is a directory or other
+ * non-file, it is over the size limit, or what is there is not a contract.
+ * 400 with `reason: CONTRACT_UNREADABLE`; the message says which. A
+ * malformed location, or one outside the allowed roots, is a plain 400.
  */
 export class ContractLocationUnreadableError extends BadRequestError {
    override get kind(): "contract_unreadable" {
@@ -2043,7 +2056,16 @@ export class VersionFilesMissingError extends Error {
       return "version_files_missing";
    }
 
-   constructor(message: string) {
+   /**
+    * `retryable`: the files could not be fetched again from where the
+    * version was published (or a recent fetch failed and is backed off), so
+    * a later request may restore them; false when the location no longer
+    * holds what was published.
+    */
+   constructor(
+      message: string,
+      readonly retryable = false,
+   ) {
       super(message);
       this.name = "VersionFilesMissingError";
    }
@@ -2910,9 +2932,26 @@ export class MaterializedTableDropRefusedError extends Error {
          | "TABLE_OWNED_ELSEWHERE"
          | "TABLE_OWNERSHIP_UNVERIFIED",
       message: string,
+      /** With `TABLE_IN_USE`: what on this server holds the table, when one thing does. */
+      readonly heldBy?: TableHeldBy,
    ) {
       super(message);
    }
+}
+
+/**
+ * What on this server holds a table a caller's drop refused `TABLE_IN_USE`
+ * (the body's `heldBy`): a package's unversioned slot (no `versionId`) or one
+ * of its versions, whether a copy of it is loaded here, and how it holds the
+ * table: a committed `run` of it names it, a loaded copy is bound to it
+ * (`binding`), or the manifest it binds names it, or could not be read
+ * (`manifest`).
+ */
+export interface TableHeldBy {
+   packageName: string;
+   versionId?: string;
+   loaded: boolean;
+   via: "run" | "binding" | "manifest";
 }
 
 /**
@@ -3977,6 +4016,8 @@ export interface ErrorMapping<E> {
    appliedGeneration?: (error: E) => number | undefined;
    /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
+   /** The HTTP body's `heldBy`, beside `reason: TABLE_IN_USE`. */
+   heldBy?: (error: E) => TableHeldBy | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
    log?: LogLine | ((error: E) => LogLine | undefined);
    /** The HTTP body also carries the compile problems. */
@@ -3993,6 +4034,12 @@ const STORED_TABLE_SUGGESTIONS: Readonly<Record<string, string>> = {
    "load-table-unbuilt": "a stored table it reads has not been built yet",
    "load-table-withdrawn":
       "a stored table it reads was taken out of serving because it no longer matches its build",
+};
+
+/** The MCP suggestions for a SOURCE_REFUSED a host's manifest must fix. */
+const HOST_MANIFEST_SUGGESTIONS: Readonly<Record<string, string>> = {
+   "load-table-key-conflict":
+      "two manifest entries claim this table's compiler key; the host must send one",
 };
 
 const UNHANDLED_LOG: LogLine = {
@@ -4020,13 +4067,22 @@ export const BACK_PRESSURE_SUGGESTIONS: readonly string[] = [
    "If this persists, raise the limit or scale up the pod.",
 ];
 
-/** Seconds an `ADMISSION_REFUSED` 503 asks a caller to wait, sent as Retry-After. */
+/** Seconds a busy database's 503 asks a caller to wait, sent as Retry-After. */
 const ADMISSION_RETRY_AFTER = { "Retry-After": "5" } as const;
+
+/**
+ * The Retry-After an `ADMISSION_REFUSED` 503 sends, in whole seconds: from
+ * 5 to 10, uniformly. One back-pressure episode refuses every caller at
+ * once, so a fixed wait would bring them all back in the same second.
+ */
+export function admissionRetryAfterSeconds(): number {
+   return 5 + Math.floor(Math.random() * 6);
+}
 
 const BACK_PRESSURE = {
    status: 503,
    reason: "ADMISSION_REFUSED",
-   headers: () => ADMISSION_RETRY_AFTER,
+   headers: () => ({ "Retry-After": String(admissionRetryAfterSeconds()) }),
    mcp: { advice: "fixed", suggestions: BACK_PRESSURE_SUGGESTIONS },
    mcpSetup: "resource",
 } as const satisfies ErrorMapping<ServiceUnavailableError>;
@@ -4616,6 +4672,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    materialized_table_drop_refused: {
       status: 409,
       reason: (error) => error.reason,
+      heldBy: (error) => error.heldBy,
       mcp: { advice: "internal" },
    },
    index_source_unbuilt: {
@@ -4656,6 +4713,13 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
                   error.finding.code === "load-table-unbuilt"
                      ? "Retry once the extract is built."
                      : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
+               ];
+            }
+            const hostManifest = HOST_MANIFEST_SUGGESTIONS[error.finding.code];
+            if (hostManifest) {
+               return [
+                  `The query is fine. Do not rewrite it, and do not query another source in its place: ${hostManifest}.`,
+                  "A build alone does not clear it; it answers again once the host binds a manifest in which one entry claims the key. The rest of the package still answers.",
                ];
             }
             const builtTable = STORED_TABLE_SUGGESTIONS[error.finding.code];
