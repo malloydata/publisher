@@ -732,9 +732,6 @@ function widens(
    return losslessWidening(from, to) && !losslessWidening(to, from);
 }
 
-/** Dialects whose collation names are told apart by case. */
-const CASE_SENSITIVE_COLLATION_DIALECTS = new Set(["postgres"]);
-
 /**
  * Two collations alike: on a dialect whose collation names are case
  * sensitive (Postgres, where `"en_US"` and `"en_us"` are two collations)
@@ -746,8 +743,7 @@ function sameCollation(
    dialect: string | undefined,
 ): boolean {
    if (a === null || b === null) return a === b;
-   return dialect !== undefined &&
-      CASE_SENSITIVE_COLLATION_DIALECTS.has(dialect)
+   return capabilitiesOf(dialect).caseSensitiveCollationNames
       ? a === b
       : a.toLowerCase() === b.toLowerCase();
 }
