@@ -363,6 +363,33 @@ describe("superseded extract generations", () => {
       expect(await tablesInLake()).toEqual(gens.map(name).sort());
    });
 
+   it("reclaims past a registered location that holds no usable manifest, which names nothing", async () => {
+      const gens = await buildGenerations(4);
+      const runs = gens.map((g, i) => run(String(i + 1), i + 1, [g]));
+      await reclaimer(runs, {
+         versions: [
+            {
+               packageName: "other",
+               versionId: "2.0.0",
+               manifestPath: "s3://m/gone.json",
+               hostOwned: true,
+            },
+            {
+               packageName: "other",
+               versionId: "3.0.0",
+               manifestPath: "s3://m/3.json",
+               hostOwned: true,
+            },
+         ],
+         unusable: ["s3://m/gone.json"],
+         // A readable manifest still keeps what it names.
+         manifests: { "s3://m/3.json": [gens[0]] },
+      }).reclaimSupersededGenerations(ENV, PKG, "4", {}, true);
+      expect(await tablesInLake()).toEqual(
+         [gens[0], gens[2], gens[3]].map(name).sort(),
+      );
+   });
+
    it("reads each registered manifest once per reclaim, before its run lock", async () => {
       const gens = await buildGenerations(4);
       const runs = gens.map((g, i) => run(String(i + 1), i + 1, [g]));

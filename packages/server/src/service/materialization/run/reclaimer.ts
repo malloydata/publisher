@@ -3214,6 +3214,8 @@ export class Reclaimer {
       );
       for (const [index, result] of results.entries()) {
          if (result.status === "rejected") {
+            // Nothing usable is there, so it binds nothing.
+            if (result.reason instanceof ManifestUnusableError) continue;
             return {
                unreadable: [...all.values()][index],
                error: result.reason,
