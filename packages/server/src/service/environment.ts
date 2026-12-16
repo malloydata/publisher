@@ -11085,11 +11085,23 @@ export class Environment {
       // Run by the reopen once the deleted generation's instance has closed,
       // so the moved files can go at once.
       let movedAside = false;
-      const retired = await retireDuckDBFile(duckdbPath, async () => {
-         await moveAside();
-         movedAside = true;
-         await removeMoved();
-      });
+      const retired = await retireDuckDBFile(
+         duckdbPath,
+         async () => {
+            await moveAside();
+            movedAside = true;
+            await removeMoved();
+         },
+         { root: this.environmentPath, connection: connectionName },
+      );
+      if (retired.ownedByAnother) {
+         // Another connection's path reaches this file and holds it open:
+         // the file is that connection's, so it stays where it is.
+         logger.warn(
+            `The DuckDB file of deleted connection ${connectionName} in environment ${this.environmentName} is open for another connection, so it is left in place`,
+         );
+         return async () => {};
+      }
       const tryMove = async (when: string): Promise<boolean> => {
          if (movedAside) return true;
          // Run by a reopen, or superseded by a later delete of a connection

@@ -829,6 +829,15 @@ export function installDuckDBInstanceSharing(): void {
          openFiles.delete(file);
          open = undefined;
       }
+      if (open && open.scope !== scope) {
+         // Never aliased across scopes, and never a second instance of one
+         // file: another environment, package or connection reaches this
+         // file (through a symlink, or a path differing only in case).
+         // Refused before any wait on a retired instance, as it is refused
+         // when no connection of it was deleted.
+         this.setupError = new DuckDBFileScopeConflictError(file);
+         return Promise.resolve();
+      }
       if (open && retiredInstances.has(open.activeDB)) {
          // Its connection was deleted: never joined, and never a second
          // instance of the path while it is open. Wait for the deleted
@@ -856,13 +865,6 @@ export function installDuckDBInstanceSharing(): void {
                this.setupError = new DuckDBInstanceReplacingError();
             },
          );
-      }
-      if (open && open.scope !== scope) {
-         // Never aliased across scopes, and never a second instance of one
-         // file: another environment, package or connection reaches this
-         // file (through a symlink, or a path differing only in case).
-         this.setupError = new DuckDBFileScopeConflictError(file);
-         return Promise.resolve();
       }
       if (open && open.instanceKey !== instanceKey) {
          if (differsOnlyInLockedSetup(open.instanceKey, instanceKey)) {
@@ -993,16 +995,32 @@ let bindingWarned = false;
  * of the file in flight is waited for first, so the instance it registers is
  * retired too. Returns what forgets the pending move once the caller has
  * moved the file itself, and whether its move is still the pending one.
+ *
+ * `owner` names the deleted connection (its isolation root and name). When
+ * the instance holding the file was opened for another connection (one
+ * whose path reaches the same file, through a symlink or a name differing
+ * only in case), the file is that connection's: nothing is retired or moved,
+ * and `ownedByAnother` says so.
  */
 export async function retireDuckDBFile(
    databasePath: string,
    moveAside: () => Promise<void>,
+   owner?: { root: string; connection: string },
 ): Promise<RetiredDuckDBFile> {
    const file = canonicalDuckDBFile(databasePath);
    if (!file) return { forget: () => {}, isCurrent: () => true };
    await pendingOpens.get(file)?.catch(() => undefined);
    const open = openFiles.get(file);
-   if (open && isLive(open)) retiredInstances.add(open.activeDB);
+   if (open && isLive(open)) {
+      if (owner && heldForAnother(open.scope, owner)) {
+         return {
+            forget: () => {},
+            isCurrent: () => false,
+            ownedByAnother: true,
+         };
+      }
+      retiredInstances.add(open.activeDB);
+   }
    pendingMoves.set(file, moveAside);
    return {
       forget: () => {
@@ -1012,8 +1030,20 @@ export async function retireDuckDBFile(
    };
 }
 
+/** Whether an instance opened for `scope` serves a connection other than `owner`; an unscoped one names no connection, so it is not known to. */
+function heldForAnother(
+   scope: string,
+   owner: { root: string; connection: string },
+): boolean {
+   if (scope === UNSCOPED) return false;
+   const held = describeScope(scope);
+   return held.root !== owner.root || held.connection !== owner.connection;
+}
+
 /** A retired file's pending move, as {@link retireDuckDBFile} registered it. */
 export interface RetiredDuckDBFile {
+   /** The live instance holding the file serves another connection: nothing was retired, and the caller must not move the file. */
+   ownedByAnother?: boolean;
    /** Drop the pending move: the caller moved the file itself. */
    forget(): void;
    /** Whether the move is still pending: not yet run by a reopen, and not superseded by a later retirement of the same path. */

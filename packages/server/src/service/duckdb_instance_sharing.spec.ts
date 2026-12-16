@@ -20,6 +20,7 @@ import {
    canonicalDuckDBFile,
    dbDuckDBInternalsMatch,
    deadDuckDBFilesForTesting,
+   DuckDBFileScopeConflictError,
    DuckDBInstanceSettingsChangedError,
    installDuckDBInstanceSharing,
    instanceKeyOf,
@@ -2049,6 +2050,59 @@ describe("a release under a running call", () => {
 });
 
 describe("a deleted connection's file (retireDuckDBFile)", () => {
+   it("refuses a connection of another scope reaching the file at once, not after the retired instance's wait", async () => {
+      const file = path.join(dir, "retired-cross-scope.duckdb");
+      const inScope = (root: string) =>
+         withDuckDBIsolationScope(
+            { owner: "environment", root, kind: "duckdb" },
+            () => open({ databasePath: file }),
+         );
+      const deleted = inScope(dir);
+      await deleted.runSQL("SELECT 1");
+      await retireDuckDBFile(file, async () => {});
+
+      setDuckDBLockedReopenWaitMsForTesting(3_000);
+      try {
+         const started = Date.now();
+         const other = await inScope(path.join(dir, "elsewhere"))
+            .runSQL("SELECT 1")
+            .catch((error: unknown) => error);
+         expect(other).toBeInstanceOf(DuckDBFileScopeConflictError);
+         expect(Date.now() - started).toBeLessThan(2_000);
+      } finally {
+         setDuckDBLockedReopenWaitMsForTesting(undefined);
+      }
+   });
+
+   it("retires nothing when the instance holding the file serves another connection", async () => {
+      const file = path.join(dir, "retired-other-owner.duckdb");
+      const other = () =>
+         withDuckDBIsolationScope(
+            { owner: "environment", root: dir, kind: "duckdb" },
+            () => open({ databasePath: file, name: "other" }),
+         );
+      await other().runSQL("CREATE TABLE kept AS SELECT 7 AS v");
+      let moved = false;
+      const retired = await retireDuckDBFile(
+         file,
+         async () => {
+            moved = true;
+         },
+         { root: dir, connection: "duck" },
+      );
+      expect(retired.ownedByAnother).toBe(true);
+
+      setDuckDBLockedReopenWaitMsForTesting(100);
+      try {
+         // Another wrapper of the other connection still joins its instance.
+         const rows = await other().runSQL("SELECT v FROM kept");
+         expect(rows.rows).toEqual([{ v: 7 }]);
+         expect(moved).toBe(false);
+      } finally {
+         setDuckDBLockedReopenWaitMsForTesting(undefined);
+      }
+   });
+
    it("is never joined again, even through a join that was in flight when it was retired", async () => {
       const file = path.join(dir, "retired-join.duckdb");
       const scoped = () =>
