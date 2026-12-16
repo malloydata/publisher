@@ -327,7 +327,7 @@ There is no directory scan: a package on disk serves only once it is registered.
   reload bind from it rather than from the recorded location, which has lost the signature; deleting the
   package or version drops it. A restart, an archive, an eviction from the in-memory cap, or a first signed
   bind that failed transiently leaves none: bind again with a fresh link, and a lazy load serves live
-  meanwhile. A `PATCH` or `PUT` that names the location again reads it afresh.
+  meanwhile. A `PATCH` or `PUT` that names the location again with a signed link reads it afresh; naming the bare recorded URL binds the kept copy.
   The download connects to the host directly and does not use `HTTPS_PROXY`, so a server whose only
   egress is a proxy cannot fetch an https location. See
   [configuration.md](configuration.md#bring-your-own-config) for the full recipe.

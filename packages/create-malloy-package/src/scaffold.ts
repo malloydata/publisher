@@ -1486,7 +1486,6 @@ function isPublisherScript(
  * Why a scripts entry was not adopted, or undefined when it was (and undefined
  * when there is no entry at all: nothing was declined, so there is nothing to
  * report). requireInit is for `reset`, which is the same boot plus --init.
-
  *
  * The reason is carried rather than collapsed to a boolean because the caller
  * prints it, and "this directory's package.json has no Publisher start script"
