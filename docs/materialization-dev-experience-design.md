@@ -38,7 +38,7 @@ through the [connection stats API](#the-connection-stats-api).
 | [3. Worth it](#step-3-worth-it)                                   | Is it worth building?         | An `estimating` skill reference over existing tools              |
 | [4. Skills](#step-4-skills-land-with-2065-in-2039s-shape)         | How does an agent drive it?   | Skill content shipping with #2065, in #2039's shape              |
 
-Kyle builds the simulation mode and the estimating reference. The ladder: local simulation (no data),
+The maintainers build the simulation mode and the estimating reference. The ladder: local simulation (no data),
 then a [draft on a DuckLake branch](#next-rung-a-draft-on-a-branch-future) (real tables, isolated),
 then publish as a merge. An earlier design that wrote tables locally is withdrawn.
 
@@ -164,7 +164,7 @@ host's existing tables, their columns and row counts.
 ## Step 2: Simulated materialization
 
 Simulation is the real serving code over placeholder tables, so it cannot drift and every surface
-shows it. #1611 (Kyle's parked what-if) proved the core against real builds; its `routeWithoutRunning`
+shows it. #1611 (a parked what-if) proved the core against real builds; its `routeWithoutRunning`
 and Malloy-typed bindings move into this mode, and it closes.
 
 ### 1. Load and plan, predicting the host
@@ -444,7 +444,7 @@ come in two tiers:
 2. **Last resort, shape changes:** a child-grain source, a selective extension, a domain rollup source,
    any restructuring; each with its diff, approved one by one.
 
-**Kept from #945** (Girish's skills, minus v1 tag placement and the probe package): the
+**Kept from #945** (the skills from #945, minus v1 tag placement and the probe package): the
 **narrow-table rule** (a narrow table backs a source only if the source statically pins everything it
 narrows on, or a caller-varied filter returns empty); **measure first** (per-entity rows, filter
 selectivity, then grain and fan-out censuses); and **honesty** (catalog facts apart from counted ones,
