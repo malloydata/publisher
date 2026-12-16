@@ -463,8 +463,15 @@ describe.skipIf(!url)(
          expect(Object.keys(await tablesIn("main", [table]))).toEqual([table]);
          expect(await tablesIn("extracts", [table])).toEqual({});
          expect(server.output()).toContain(
-            "Ignoring BuildInstruction.destination on a stored table of a managed connection",
+            "BuildInstruction.destination 'lake' on a stored table of managed connection 'credible' is ignored",
          );
+         expect(
+            (
+               built.metadata as
+                  | { deprecations?: { code: string }[] }
+                  | undefined
+            )?.deprecations?.map((d) => d.code),
+         ).toEqual(["deprecated-build-instruction-destination"]);
       });
 
       it("keeps the 400 for a destination on any other stored table", async () => {
