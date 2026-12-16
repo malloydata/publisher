@@ -23,10 +23,12 @@ import { BuildCancelledError } from "../domain/build_cancelled";
 import { DatabaseTier } from "./database_build_strategy";
 import type { DatabaseBuildRequest } from "./tier";
 import { applyDeltaScript, warehouseDeltaTarget } from "./incremental_apply";
+import * as incrementalBuild from "./incremental_build";
 import {
    applyIncrementalStep,
    type IncrementalRunContext,
 } from "./incremental_build";
+import { buildDatabaseDelta } from "./incremental_delta_strategy";
 import {
    createIsolatedBuildSession,
    interruptOnAbort,
@@ -334,5 +336,100 @@ describe("P5-10: a cancelled run stops its read", () => {
       } finally {
          await duckdb.close();
       }
+   });
+   it("stops a Snowflake delta, whose script takes no signal, when the run is aborted before the script", async () => {
+      const statements: string[] = [];
+      const run = new AbortController();
+      const upserted: unknown[] = [];
+      const lineage = {
+         physicalTableName: "analytics.by_day",
+         connectionName: "sf",
+         sourceEntityId: "sid",
+         watermarkName: "d",
+         watermarkType: "date",
+         mergeKeys: ["v"],
+         scopeColumns: [],
+         strategy: "merge" as const,
+      };
+      const context = {
+         environmentId: "env",
+         packageName: "pkg",
+         materializationId: "run",
+         reseed: false,
+         now: new Date("2024-07-01T00:00:00Z"),
+         declarations: {},
+         ledger: {
+            upsertIncrementalLedgerEntry: async (e: unknown) => {
+               upserted.push(e);
+               return e;
+            },
+         },
+      } as unknown as IncrementalRunContext;
+      let target:
+         | Parameters<typeof applyIncrementalStep>[0]["target"]
+         | undefined;
+      // The planner is replaced by a delta whose last read, the null-key
+      // probe, is where the run is stopped; the target is the one
+      // buildDatabaseDelta builds for Snowflake.
+      const refresh = spyOn(
+         incrementalBuild,
+         "refreshOneSourceIncrementally",
+      ).mockImplementation(async (params) => {
+         target = params.target;
+         await applyIncrementalStep({
+            context: params.context,
+            lineage: params.lineage,
+            step: {
+               mode: "delta",
+               start: { malloyType: "date", value: "2024-06-01" },
+               end: { malloyType: "date", value: "2024-07-01" },
+               coveredThrough: { malloyType: "date", value: "2024-06-30" },
+               statements: [
+                  "EXECUTE IMMEDIATE $$ BEGIN MERGE INTO t USING s ON true; END $$",
+               ],
+               nullKeyProbe: "SELECT 1 AS null_key WHERE false",
+            } as never,
+            target: params.target,
+            sourceName: "by_day",
+         });
+         return undefined;
+      });
+      try {
+         const connection = {
+            dialectName: "snowflake",
+            runSQL: async (sql: string) => {
+               statements.push(sql);
+               if (sql.includes("null_key")) run.abort();
+               return { rows: [] };
+            },
+         } as unknown as Connection;
+         await expect(
+            buildDatabaseDelta({
+               persistSource: {
+                  name: "by_day",
+                  connectionName: "sf",
+                  dialectName: "snowflake",
+               } as unknown as PersistSource,
+               instruction: {
+                  sourceEntityId: "00000000-0000-0000-0000-000000000002",
+                  physicalTableName: "analytics.by_day",
+               },
+               connection,
+               manifest: { update: () => {} },
+               buildSQL: "SELECT 1 AS v, DATE '2024-06-30' AS d",
+               runOptions: {},
+               upstreamReuse: {},
+               incrementalRefresh: { context, lineage },
+               signal: run.signal,
+            } as unknown as DatabaseBuildRequest),
+         ).rejects.toBeInstanceOf(BuildCancelledError);
+      } finally {
+         refresh.mockRestore();
+      }
+      // Snowflake's statements never take the signal; the check before the
+      // commit is what stopped the script.
+      expect(target?.abortSignal).toBeUndefined();
+      expect(statements).toEqual(["SELECT 1 AS null_key WHERE false"]);
+      expect(upserted).toEqual([]);
    });
 });
