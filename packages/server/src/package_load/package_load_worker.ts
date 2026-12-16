@@ -81,6 +81,7 @@ import {
    PackageScope,
    materializationWithQueryMetadata,
    parsePackageMaterialization,
+   materializationKeyFindings,
    queryBoundaryActive,
    assertQueryMetadataStrings,
    resolveExplores,
@@ -188,6 +189,7 @@ import {
 import { getDialect } from "@malloydata/malloy";
 import { errorCodeOf } from "../error_code";
 import { ContractSchemas } from "../service/inputs/contract_schemas";
+import { currentRelease } from "../service/inputs/release";
 
 /** The `contractLargeColumns` default, for a job that names none. */
 const DEFAULT_CONTRACT_LARGE_COLUMNS = 5000;
@@ -1314,7 +1316,11 @@ async function readPackageMetadata(
       // the load by name, and a prompt edit takes effect on reload.
       retrieval: await readPackageRetrieval(packagePath, parsed.retrieval),
       // Findings with a code, which a manifestWarning has none of.
-      manifestFindings: agentsNotReadFindings(parsed),
+      manifestFindings: [
+         ...agentsNotReadFindings(parsed),
+         // Keys under `materialization` nothing reads (freshness v1).
+         ...materializationKeyFindings(parsed.materialization),
+      ],
       workflowsRead,
       walked,
    };
@@ -2520,6 +2526,7 @@ async function checkInputs(
             live.get(key) ?? {},
             sources,
             untypedSourcesOf(input),
+            contract.capturedBy,
          );
          findings.push(...checked.findings);
          if (checked.declared) declared.push(input);
@@ -2785,6 +2792,7 @@ async function captureContract(
                nativeTypeOf(nativeTypes.get(inputKey(c, p)), column),
          },
          new Date(),
+         currentRelease(),
       );
       // The main thread decodes the contract by these rules (a handle's
       // length, a field's depth): one it would refuse is no capture, never

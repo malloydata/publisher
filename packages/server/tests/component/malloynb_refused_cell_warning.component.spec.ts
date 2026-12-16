@@ -278,16 +278,17 @@ describe("a .malloynb cell the query route refuses warns at load", () => {
       }
    });
 
-   it("each join check on its own: the early one before the prepare stage, the compiled one for a join the text cannot follow", () => {
-      // Cell 8 joins hidden to the required-filter source: the early join
-      // check refuses it (404) before the filter is read. Cell 9 joins hq, a
-      // query over hidden: only the compiled join check sees hidden.
+   it("each check on its own: the prepare stage before the compile, the compiled join check for a join the text cannot follow", () => {
+      // Cell 8 joins hidden to the required-filter source: hidden names
+      // nothing in the namespace the cell compiles in, so, as for a missing
+      // name, the filter refuses it first. Cell 9 joins hq, a query over
+      // hidden: only the compiled join check sees hidden.
       expect(
          reasons(curated.pkg, "route_text.malloynb").filter(
             ([cell]) => (cell as number) >= 8,
          ),
       ).toEqual([
-         [8, "off_surface"],
+         [8, "required_filter"],
          [9, "off_surface"],
       ]);
       // With no surface, the filter is what refuses cell 8, and cell 9 runs.

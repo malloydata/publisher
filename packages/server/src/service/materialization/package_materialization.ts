@@ -30,6 +30,7 @@
 
 import { UPSTREAM_CHECK_INCOMPLETE } from "./domain/omitted_sources";
 import { mkSourceID, parseSourceID } from "../source_identity";
+import type { WidenedTable } from "./serve/bind";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
 import * as path from "path";
@@ -60,16 +61,23 @@ import type { PackageModelPolicy } from "../model_policy";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import {
    collisionGateLines,
+   freshnessGateFindings,
    invalidFindingLines,
    loadGateText,
    nearMissGateLines,
    planCollisions,
 } from "./plan/load_gate_text";
+import { indexFreshnessFactsOf } from "../annotation_facts";
+import type { FreshnessCheckFinding } from "./plan/freshness_checks";
 import { incrementalPolicyAdvisories } from "./plan/incremental_policy";
 import type { PersistNameProblem } from "./domain/package_plan";
 import type { PlannedExtract } from "./domain/extract_generation";
 import { type Snapshot } from "./domain/binding";
 import { type ServeVerdict } from "./serve/serve_verdict";
+import { withDeclaredFreshness } from "./domain/freshness";
+import type { FreshnessFacts } from "./domain/freshness_facts";
+import { tableFreshnessStatus } from "./freshness_status";
+import { getMaterializationSchedulerConfig } from "../../config";
 import * as warnings from "./package_warnings";
 import type { IncrementalCheckState } from "./package_warnings";
 import type { IncrementalCheckFinding } from "./domain/incremental";
@@ -93,6 +101,8 @@ import {
 import { type DeploymentFacts, ServeVerdicts } from "./serve_verdicts";
 import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
+import { declaredFreshnessIndex } from "./run/freshness_stamp";
+import { newestVersions, scopeOf } from "./run/schedule_eligibility";
 import type { KeptTable } from "./domain/types";
 import { type UnprovenGeneration } from "./run/incremental_upstream";
 import { splitManifestEntries } from "./run/manifest_loader";
@@ -235,6 +245,12 @@ export class PackageMaterialization {
     * failure is forgotten ({@link pruneSupersededExtractFailures}).
     */
    private extractFailureGenerations = new Map<string, number>();
+   /**
+    * Why this server's last run skipped each table's due refresh, by
+    * sourceEntityId: a run that builds a table clears it
+    * (skip_unchanged_inputs.ts).
+    */
+   private skippedRefreshes: Record<string, string> = {};
    /** {@link materializationDigest}, briefly kept for `/status` polls. */
    private digestMemo:
       | {
@@ -580,6 +596,11 @@ export class PackageMaterialization {
       return this.binding;
    }
 
+   /** See {@link BindingLifecycle.widenedTables}. */
+   widenedTables(): readonly WidenedTable[] {
+      return this.binding.widenedTables();
+   }
+
    /** See {@link BindingLifecycle.reportIncompatible}. */
    reportIncompatible(handles: readonly string[]): void {
       this.binding.reportIncompatible(handles);
@@ -876,24 +897,124 @@ export class PackageMaterialization {
     */
    serveVerdicts(): ServeVerdict[] {
       return this.withExtractVerdicts(
-         this.withAsOfBuild(this.verdicts.verdicts()),
+         this.withFreshnessStatus(this.withAsOfBuild(this.verdicts.verdicts())),
          this.plannedExtracts(),
       );
+   }
+
+   /**
+    * Each planned table's verdict with its freshness status
+    * (freshness_status.ts): its window and where it came from, its state
+    * while bound, when it is next due, and why its last refresh was skipped.
+    */
+   private withFreshnessStatus(verdicts: ServeVerdict[]): ServeVerdict[] {
+      // Status only adds to the verdicts: a plan or binding that cannot be
+      // read leaves them as they are.
+      let sources: NonNullable<BuildPlan["sources"]>;
+      let bound: FreshnessManifest;
+      let materialization: ApiPackage["materialization"];
+      let declared: ReturnType<typeof declaredFreshnessIndex>;
+      let facts: FreshnessFacts;
+      try {
+         sources = this.plan.buildPlan?.sources ?? {};
+         bound = this.binding.boundDatabaseEntries() ?? {};
+         materialization = this.owner.metadata?.().materialization;
+         // A bound entry carries only its `dataAsOf`: held to the
+         // declarations serving holds it to (binding_lifecycle.ts).
+         declared = declaredFreshnessIndex(this.plan.servingPlan());
+         facts = this.plan.freshnessFacts;
+      } catch {
+         return verdicts;
+      }
+      const schedule = this.armedSchedule(materialization?.schedule);
+      const now = new Date();
+      return verdicts.map((verdict) => {
+         const source = sources[verdict.sourceID];
+         if (!source) return verdict;
+         const entry = bound[source.sourceEntityId];
+         // Where the planner resolved the window from: the table's own
+         // declaration, or the stored base a rollup follows.
+         const follows = facts.follows[verdict.sourceID];
+         const ownWindow =
+            facts.declared[verdict.sourceID]?.window ??
+            (follows ? facts.declared[follows]?.window : undefined);
+         const status = tableFreshnessStatus({
+            window: source.freshness?.window,
+            ownWindow,
+            packageWindow: materialization?.freshness?.window,
+            schedule,
+            bound: entry
+               ? withDeclaredFreshness(
+                    entry,
+                    declared.factsAt(source.sourceEntityId),
+                 )
+               : undefined,
+            skipReason: this.skippedRefreshes[source.sourceEntityId],
+            now,
+         });
+         return { ...verdict, ...status };
+      });
    }
 
    // ---- The materialization summary ---------------------------------------
 
    /**
+    * The package schedule when this server's scheduler arms it, else
+    * undefined: the scheduler is off, a host owns the binding (a manifest
+    * location, or one bound before), or the persistence policy disarms it
+    * (a schedule beside a window).
+    */
+   private armedSchedule(
+      schedule: string | null | undefined,
+   ): string | undefined {
+      if (!schedule || getMaterializationSchedulerConfig() === null) {
+         return undefined;
+      }
+      if (this.hostOwned) return undefined;
+      try {
+         const metadata = this.owner.metadata();
+         if (metadata.manifestLocation) return undefined;
+         if (this.persistencePolicyWarnings().length > 0) return undefined;
+         // A published version arms a package-scoped schedule only while it
+         // is its package's newest active version; a version-scoped one,
+         // always (schedule_eligibility.ts, as the scheduler reads it).
+         const versionId = this.owner.versionId();
+         if (versionId !== undefined) {
+            const scope = scopeOf(metadata.scope, metadata.materialization);
+            if (scope === null) return undefined;
+            const packageName = this.owner.packageName();
+            const versions = this.deploymentFacts?.versionsOf?.(packageName);
+            if (
+               scope !== "version" &&
+               versions !== undefined &&
+               newestVersions(versions.filter((v) => !v.archived)).get(
+                  packageName,
+               )?.versionId !== versionId
+            ) {
+               return undefined;
+            }
+         }
+      } catch {
+         return undefined;
+      }
+      return schedule;
+   }
+
+   /**
     * Record a run's outcome for the summary: the addresses it built clear
-    * any failure recorded for them, and its failures are recorded.
+    * any failure or skip recorded for them, and its failures and skips are
+    * recorded.
     */
    noteRunOutcome(
       built: Iterable<string>,
       failures: Readonly<Record<string, { reason: string }>>,
+      skipped: Readonly<Record<string, string>> = {},
    ): void {
       const next = { ...this.buildFailures };
+      const skips = { ...this.skippedRefreshes, ...skipped };
       for (const sourceEntityId of built) {
          delete next[sourceEntityId];
+         delete skips[sourceEntityId];
          this.extractFailureGenerations.delete(sourceEntityId);
       }
       const extracts = Object.keys(failures).length
@@ -901,6 +1022,8 @@ export class PackageMaterialization {
          : [];
       for (const [sourceEntityId, failure] of Object.entries(failures)) {
          next[sourceEntityId] = { reason: failure.reason };
+         // A table this run tried to build was not skipped.
+         delete skips[sourceEntityId];
          const extract = extracts.find(
             (p) => p.sourceEntityId === sourceEntityId,
          );
@@ -912,6 +1035,7 @@ export class PackageMaterialization {
          }
       }
       this.buildFailures = next;
+      this.skippedRefreshes = skips;
    }
 
    /**
@@ -1254,7 +1378,7 @@ export class PackageMaterialization {
             verdict: serves ? "serves" : "awaiting_build",
             message: serves
                ? `A generation of ${p.target} is bound: queries on it read that copy, never its origin.`
-               : `No generation of ${p.target} serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt, legacy reason EXTRACT_AWAITING_BUILD; load-table-expired past its bound, legacy reason EXTRACT_EXPIRED) until a build binds one, and are never answered live.`,
+               : `No generation of ${p.target} serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt; load-table-expired past its bound) until a build binds one, and are never answered live.`,
          });
       }
       return added.length > 0 ? [...verdicts, ...added] : verdicts;
@@ -1508,6 +1632,70 @@ export class PackageMaterialization {
    incrementalPolicyAdvisories(): ApiPackageWarning[] {
       return incrementalPolicyAdvisories(this.plan.incrementalPolicySources);
    }
+
+   /**
+    * The freshness checks' findings (plan/freshness_checks.ts) over the
+    * plan in force, its facts, the package's `materialization` and its
+    * models' `#(index)` dimensions, as package warnings: each warns for one
+    * release before it fails the load.
+    */
+   freshnessCheckWarnings(): ApiPackageWarning[] {
+      return warnings.freshnessCheckWarnings(this.freshnessCheckFindings());
+   }
+
+   /**
+    * The findings behind {@link freshnessCheckWarnings}, each with whether
+    * it fails the load once the checks are enforced (a structural chain
+    * link never does). None while the plan is failed: a package whose plan
+    * fails is not checked. Over the stored entries and the planned
+    * extracts: the plan the memo holds changes when either does.
+    */
+   freshnessCheckFindings(): FreshnessCheckFinding[] {
+      if (this.plan.failed) return [];
+      const stored = this.plan.buildPlan;
+      // The checks read the extracts' entries too (check 9 holds an
+      // extract's freshness.max to the schedule as a stored table's), once
+      // they are planned; until then the stored entries alone.
+      const plan =
+         this.plannedExtracts().length > 0
+            ? this.plan.servedBuildPlan(stored ?? EMPTY_SERVED_PLAN)
+            : stored;
+      const facts = this.plan.freshnessFacts;
+      const models = this.owner.models();
+      const materialization = this.owner.metadata().materialization;
+      // Once per plan generation: a package read lists its warnings, and
+      // the checks walk every model's index notes and a schedule's gaps.
+      const memo = this.freshnessFindingsMemo;
+      const config = JSON.stringify(materialization ?? null);
+      if (
+         memo &&
+         memo.plan === plan &&
+         memo.facts === facts &&
+         memo.models === models &&
+         memo.config === config
+      ) {
+         return memo.findings;
+      }
+      const findings = freshnessGateFindings(
+         { plan, freshnessFacts: facts },
+         materialization,
+         indexFreshnessFactsOf(models, stored, facts),
+         warnings.scheduleGapSeconds,
+      );
+      this.freshnessFindingsMemo = { plan, facts, models, config, findings };
+      return findings;
+   }
+
+   /** {@link freshnessCheckFindings}' last answer, and what it was over. */
+   private freshnessFindingsMemo:
+      | {
+           plan: unknown;
+           facts: unknown;
+           models: unknown;
+           config: string;
+           findings: FreshnessCheckFinding[];
+        }
+      | undefined;
 
    /** See `persistencePolicyWarnings` in package_warnings.ts. */
    persistencePolicyWarnings(): string[] {

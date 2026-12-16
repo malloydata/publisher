@@ -88,6 +88,7 @@
  */
 
 import { compileFacts } from "../../compile_facts";
+import { surfaceOf } from "../../surface_view";
 import { mkSourceID, parseSourceID } from "../../source_identity";
 import type { RollupQuery } from "./rollup_gates";
 import type {
@@ -194,7 +195,6 @@ import {
    type KeyedTable,
    manifestUnderCompilerKey,
    type Pinned,
-   underCompilerKeys,
 } from "../domain/binding";
 import {
    isDeclineOf,
@@ -1082,9 +1082,9 @@ export class RollupVariantServe {
             "the query does not compile against the rollup",
          );
       }
-      const runnable = variant.materializer.loadRestrictedQuery(
-         q.args.queryString,
-      );
+      const runnable = (
+         await surfaceOf(variant.materializer)
+      ).loadRestrictedQuery(q.args.queryString);
       const databaseTable =
          table.sourceEntityId !== undefined
             ? q.args.pinned.compilerManifest.entries[table.sourceEntityId]
@@ -1098,10 +1098,7 @@ export class RollupVariantServe {
          result = await compileFacts(runnable, {
             ...(q.args.givens ? { givens: q.args.givens as never } : {}),
             buildManifest: manifestUnderCompilerKey(
-               underCompilerKeys(
-                  q.args.pinned.compilerManifest,
-                  q.args.pinned.snapshot.compilerKeys,
-               ),
+               q.args.pinned.store.file(q.args.pinned.compilerManifest),
                table.keyedTable,
             ),
          } as never);
@@ -1277,9 +1274,9 @@ export class RollupVariantServe {
             "the query does not compile against the rollup",
          );
       }
-      const runnable = variant.materializer.loadRestrictedQuery(
-         args.queryString,
-      );
+      const runnable = (
+         await surfaceOf(variant.materializer)
+      ).loadRestrictedQuery(args.queryString);
       // A database rollup is read through the build manifest: built and
       // fresh only when the manifest holds its entry.
       const databaseTable =
@@ -1304,10 +1301,7 @@ export class RollupVariantServe {
             buildManifest: table.virtualMap
                ? EMPTY_BUILD_MANIFEST
                : manifestUnderCompilerKey(
-                    underCompilerKeys(
-                       args.pinned.compilerManifest,
-                       args.pinned.snapshot.compilerKeys,
-                    ),
+                    args.pinned.store.file(args.pinned.compilerManifest),
                     table.keyedTable,
                  ),
          } as never);
