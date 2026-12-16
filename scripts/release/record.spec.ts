@@ -1,7 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  setDefaultTimeout,
+} from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +23,12 @@ import {
   unfinishedTags,
   verifyRecord,
 } from "./record.mjs";
+
+// verifyRecord's tests run real git commands. On a Windows runner a git start
+// costs far more and varies widely: next-release.spec.ts, built the same way,
+// had a test take 1 s to 7.6 s across one day's Windows gate runs and fail at
+// bun's 5 s default. Same limit as there.
+setDefaultTimeout(30_000);
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const server = Buffer.from("server tarball");
