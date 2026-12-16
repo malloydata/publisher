@@ -53,17 +53,35 @@ export function markDuckDBKiller(error: Error): void {
 
 /**
  * The fixed words to record for `error` when it, or an error in its `cause`
- * chain, is a DuckDB INTERNAL or FATAL error, or undefined for any other. For
+ * chain, is a DuckDB INTERNAL or FATAL error, at the top of its message or
+ * wrapped after other text (a query error, a worker's plan error naming its
+ * model), or undefined for any other. For
  * a reader that records an error's text without the hard close having marked
  * it ({@link markDuckDBKiller}): a materialization build session runs with
  * invalidation off, so its instance survives the error, is never marked, and
  * DuckDB's text, which can quote a value or a server path, would be kept as
  * written (#2379). The invalidation answer is DuckDB's fixed text and stays.
+ * A query that crashed no instance gets here too, and so does one that ran on
+ * an instance that survived.
  */
 export function withheldFatalMessage(error: unknown): string | undefined {
-   for (const at of causeChain(error))
-      if (isKillerMessage(at.message))
-         return `${fatalErrorType(at)} Error: ${KILLER_WORDS}`;
+   for (const at of causeChain(error)) {
+      const fatal = wrappedFatalAt(at.message);
+      if (fatal) return `${fatal.type} Error: ${KILLER_WORDS}`;
+   }
+   return undefined;
+}
+
+/** Where fatal text that is not the invalidation answer starts: at the top, or wrapped after a word boundary (`Invalid SQL, INTERNAL Error: …`, `a.malloy: FATAL Error: …`). Unanchored, so a quoted `FATAL Error:` matches too: that only withholds more. */
+const WRAPPED_FATAL = /(?<![A-Za-z])(INTERNAL|FATAL) Error:/g;
+
+function wrappedFatalAt(
+   text: string,
+): { at: number; type: "INTERNAL" | "FATAL" } | undefined {
+   for (const match of text.matchAll(WRAPPED_FATAL)) {
+      if (DUCKDB_INVALIDATED_ERROR.test(text.slice(match.index))) continue;
+      return { at: match.index, type: match[1] as "INTERNAL" | "FATAL" };
+   }
    return undefined;
 }
 
