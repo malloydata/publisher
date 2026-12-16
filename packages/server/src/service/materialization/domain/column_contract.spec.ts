@@ -645,3 +645,61 @@ describe("a recorded bigquery:NULL collation", () => {
       ).toEqual({ ok: true });
    });
 });
+
+describe("compatible: a type spelled another way by another release", () => {
+   // The synonyms an input's check folds (native_synonyms.ts releaseSpelling,
+   // C2): a stored table whose reader spells one of them another way still
+   // holds every value it was built with, so it is not retyped.
+   const cases: [string, string, string][] = [
+      ["duckdb", "TIMESTAMPTZ", "TIMESTAMP WITH TIME ZONE"],
+      ["duckdb", "BOOL", "BOOLEAN"],
+      ["postgres", "timestamptz", "timestamp with time zone"],
+      ["postgres", "bool", "boolean"],
+   ];
+   for (const [dialect, recorded, now] of cases) {
+      it(`${dialect}: ${recorded} read as ${now}, and back, is the same type`, () => {
+         for (const [a, b] of [
+            [recorded, now],
+            [now, recorded],
+         ]) {
+            const contract = parseContract({
+               v: 1,
+               dialect,
+               columns: [
+                  {
+                     name: "c",
+                     nativeType: a,
+                     collation: null,
+                     compare: "exact",
+                  },
+               ],
+            })!;
+            expect(
+               compatible(contract, {
+                  columns: [{ name: "c", nativeType: b }],
+               }),
+            ).toEqual({ ok: true });
+         }
+      });
+   }
+
+   it("still reports a change of type family as retyped", () => {
+      const contract = parseContract({
+         v: 1,
+         dialect: "duckdb",
+         columns: [
+            {
+               name: "c",
+               nativeType: "BOOL",
+               collation: null,
+               compare: "exact",
+            },
+         ],
+      })!;
+      expect(
+         compatible(contract, {
+            columns: [{ name: "c", nativeType: "TIMESTAMPTZ" }],
+         }),
+      ).toEqual({ ok: false, code: "column_retyped", columns: ["c"] });
+   });
+});
