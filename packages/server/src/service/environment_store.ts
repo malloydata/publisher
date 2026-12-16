@@ -160,6 +160,7 @@ import {
    resolvePackageLocation,
 } from "./package_sources";
 import { sessionBroker } from "./sessions/instance";
+import { environmentKeyOf, type EnvironmentKey } from "./registry_keys";
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiConnection = components["schemas"]["Connection"];
 /** A load failure's `codes`, when its message carries any (`[code]` lines). */
@@ -670,7 +671,8 @@ export class EnvironmentStore
       StatusReader
 {
    public serverRootPath: string;
-   private environments: Map<string, Environment> = new Map();
+   /** The environment registry (§1.1), keyed as spelled (registry_keys.ts). */
+   private environments: Map<EnvironmentKey, Environment> = new Map();
    /**
     * Environments that were configured but did not load, keyed by name: the
     * only record that one is missing rather than never asked for, since a
@@ -1255,7 +1257,10 @@ export class EnvironmentStore
       // Only record an environment that is genuinely absent. A throw from the
       // tail of setup can land here after the environment is live; recording
       // it would contradict `environments` and never be cleared.
-      if (environmentName && !this.environments.has(environmentName)) {
+      if (
+         environmentName &&
+         !this.environments.has(environmentKeyOf(environmentName))
+      ) {
          // Redacted: bound for an HTTP response body.
          this.failedEnvironments.set(
             environmentName,
@@ -1406,7 +1411,10 @@ export class EnvironmentStore
             environmentInstance.registerConfiguredPackage(pkg.name);
          });
 
-         this.environments.set(dbEnvironment.name, environmentInstance);
+         this.environments.set(
+            environmentKeyOf(dbEnvironment.name),
+            environmentInstance,
+         );
 
          await environmentInstance.loadRegisteredPackages();
       } catch (error) {
@@ -1767,8 +1775,10 @@ export class EnvironmentStore
       } catch (error) {
          // A throw before the store opened never reached setup's own cleanup.
          noLogsStore();
-         const environment = this.environments.get(LOGS_ENVIRONMENT);
-         this.environments.delete(LOGS_ENVIRONMENT);
+         const environment = this.environments.get(
+            environmentKeyOf(LOGS_ENVIRONMENT),
+         );
+         this.environments.delete(environmentKeyOf(LOGS_ENVIRONMENT));
          await environment?.closeAllConnections().catch((closeError) =>
             logger.warn("Logs environment's connections not closed", {
                code: errorCodeOf(closeError),
@@ -1870,7 +1880,7 @@ export class EnvironmentStore
       this.storeRowsMissing = this.storeRowsMissing.filter(
          (folder) =>
             !this.environments
-               .get(folder.environment)
+               .get(environmentKeyOf(folder.environment))
                ?.isPackageServing(folder.package),
       );
    }
@@ -2560,7 +2570,7 @@ export class EnvironmentStore
                // with its own versionId), not once as its latest.
                const versionEntries =
                   (await this.environments
-                     .get(environment.name ?? "")
+                     .get(environmentKeyOf(environment.name ?? ""))
                      ?.listVersionEntries(options)) ?? new Map();
                const packages =
                   versionEntries.size === 0
@@ -2757,7 +2767,7 @@ export class EnvironmentStore
       >,
    ): void {
       this.environments
-         .get(candidate.environmentName)
+         .get(environmentKeyOf(candidate.environmentName))
          ?.unloadVersionForMemory(candidate.packageName, candidate.versionId);
    }
 
@@ -2834,7 +2844,7 @@ export class EnvironmentStore
     * Never loads, so it cannot bring back an environment that was removed.
     */
    public peekEnvironment(name: string): Environment | undefined {
-      return this.environments.get(name);
+      return this.environments.get(environmentKeyOf(name));
    }
 
    public async getEnvironment(
@@ -2845,7 +2855,9 @@ export class EnvironmentStore
       // The sink-side check (path_safety.ts); the brand says it already ran.
       assertSafePackageName(environmentName);
 
-      const environment = this.environments.get(environmentName);
+      const environment = this.environments.get(
+         environmentKeyOf(environmentName),
+      );
       // The built-in environment is not in the config to reload from: a
       // reload answers it as it is.
       if (
@@ -2865,7 +2877,9 @@ export class EnvironmentStore
       // Serialize so concurrent requests do not create the environment twice,
       // nor load it while a create, update or delete of it runs.
       const run = this.withEnvironmentLock(environmentName, async () => {
-         const existingEnvironment = this.environments.get(environmentName);
+         const existingEnvironment = this.environments.get(
+            environmentKeyOf(environmentName),
+         );
          if (existingEnvironment !== undefined && !reload) {
             return existingEnvironment;
          }
@@ -3042,7 +3056,9 @@ export class EnvironmentStore
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
       }
-      const existingEnvironment = this.environments.get(environmentName);
+      const existingEnvironment = this.environments.get(
+         environmentKeyOf(environmentName),
+      );
       if (!existingEnvironment && syncPath === "request") {
          // Refused on a create only: a configured pair that loads today keeps
          // loading, with a warning (getProcessedPublisherConfig).
@@ -3087,7 +3103,10 @@ export class EnvironmentStore
                      ),
                },
             );
-            this.environments.set(environmentName, updatedEnvironment);
+            this.environments.set(
+               environmentKeyOf(environmentName),
+               updatedEnvironment,
+            );
             // Loads its packages, and writes a row for any that has none (a
             // first create whose package row did not save): never over one.
             await this.writePackageRows(updatedEnvironment, environmentId);
@@ -3095,7 +3114,10 @@ export class EnvironmentStore
          }
          const updatedEnvironment =
             await existingEnvironment.update(environment);
-         this.environments.set(environmentName, updatedEnvironment);
+         this.environments.set(
+            environmentKeyOf(environmentName),
+            updatedEnvironment,
+         );
          if (storageDestinationsAreFallback) {
             updatedEnvironment.markStorageDestinationsUnknown();
          }
@@ -3164,7 +3186,7 @@ export class EnvironmentStore
          );
          throw error;
       }
-      this.environments.set(environmentName, newEnvironment);
+      this.environments.set(environmentKeyOf(environmentName), newEnvironment);
       // It loaded, so any earlier failure for this name is stale.
       this.failedEnvironments.delete(environmentName);
 
@@ -3214,7 +3236,9 @@ export class EnvironmentStore
       // this answers 404) or waits for it: an update never brings a deleted
       // environment, or its rows, back.
       return this.withEnvironmentLock(environmentName, async () => {
-         const existingEnvironment = this.environments.get(environmentName);
+         const existingEnvironment = this.environments.get(
+            environmentKeyOf(environmentName),
+         );
          if (!existingEnvironment) {
             throw new EnvironmentNotFoundError(
                `Environment ${environmentName} not found`,
@@ -3237,7 +3261,10 @@ export class EnvironmentStore
                   ),
             },
          );
-         this.environments.set(environmentName, updatedEnvironment);
+         this.environments.set(
+            environmentKeyOf(environmentName),
+            updatedEnvironment,
+         );
          // v0 answers with the environment's packages loaded, as before.
          await updatedEnvironment.loadRegisteredPackages();
          return updatedEnvironment;
@@ -3334,7 +3361,9 @@ export class EnvironmentStore
    private async deleteEnvironmentLocked(
       environmentName: string,
    ): Promise<Environment | undefined> {
-      const environment = this.environments.get(environmentName);
+      const environment = this.environments.get(
+         environmentKeyOf(environmentName),
+      );
       if (!environment) {
          return;
       }
@@ -3343,7 +3372,7 @@ export class EnvironmentStore
 
       await environment.closeAllConnections();
 
-      this.environments.delete(environmentName);
+      this.environments.delete(environmentKeyOf(environmentName));
       // Its lost-row records (#2345) go with it: a recovered package's would
       // read as lost again, and the folders the others name are removed below.
       this.storeRowsMissing = this.storeRowsMissing.filter(
