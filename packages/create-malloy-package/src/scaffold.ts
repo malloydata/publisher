@@ -1953,6 +1953,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--retrieval-embedding-location",
    "--retrieval-embedding-query-prefix",
    "--retrieval-embedding-document-prefix",
+   "--retrieval-embedding-timeout-ms",
    "--retrieval-embedding-credential-file",
    "--retrieval-llm-credential-file",
    "--mcp-app-origin",

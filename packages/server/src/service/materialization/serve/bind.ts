@@ -537,7 +537,9 @@ function asHeldDoubles(b: Binding, doubles: readonly string[]): Binding {
  * A table left out answers live until a build rebuilds it: never cast or
  * narrowed. A kept table's columns are declared as the types it holds, and a
  * column its engine holds as a DOUBLE (a DuckLake 128-bit integer) is left out
- * of every read. With no observation (`observed` undefined) everything with a
+ * of every read. A kept table the observation places elsewhere for the
+ * package's model SQL ({@link ObservedColumns} `servedAt`) is bound at that
+ * path. With no observation (`observed` undefined) everything with a
  * contract is returned as is.
  */
 export function applyObservedColumns(args: {
@@ -713,6 +715,10 @@ export function applyObservedColumns(args: {
       // a fact of what the build wrote, which the served copy reads its
       // columns by, never a drift.
       b = asStored(b, reads.get(b.virtualHandle));
+      // Read where the package's model SQL names it (an extract-bound
+      // view's destination path), never where it was built.
+      const servedAt = observed.get(b.virtualHandle)?.servedAt;
+      if (servedAt !== undefined) b = { ...b, tablePath: servedAt };
       const doubles = lossy.get(b.virtualHandle);
       return [doubles ? asHeldDoubles(b, doubles) : b];
    });

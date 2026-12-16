@@ -188,6 +188,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
       "PUBLISHER_RETRIEVAL_EMBEDDING_QUERY_PREFIX",
    "retrieval.embedding.documentPrefix":
       "PUBLISHER_RETRIEVAL_EMBEDDING_DOCUMENT_PREFIX",
+   "retrieval.embedding.timeoutMs": "PUBLISHER_RETRIEVAL_EMBEDDING_TIMEOUT_MS",
    "retrieval.embedding.credentialFile":
       "PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE",
    "retrieval.llm.credentialFile": "PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE",

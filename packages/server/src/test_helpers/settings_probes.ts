@@ -64,6 +64,7 @@ import {
    setRetrievalConfig,
    type RetrievalLlmConfig,
 } from "../retrieval/config";
+import { EMBEDDING_BATCH_TIMEOUT_MS } from "../retrieval/defaults";
 import { callerHeaderName } from "../service/access_record";
 import { catalogAdminConfig } from "../service/catalog_admin";
 import { sessionsPerDestination } from "../service/destination_sessions";
@@ -311,6 +312,9 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       getRetrievalConfig(context.serverRoot)?.embedding?.queryPrefix ?? "",
    "retrieval.embedding.documentPrefix": (context) =>
       getRetrievalConfig(context.serverRoot)?.embedding?.documentPrefix ?? "",
+   "retrieval.embedding.timeoutMs": (context) =>
+      getRetrievalConfig(context.serverRoot)?.embedding?.timeoutMs ??
+      EMBEDDING_BATCH_TIMEOUT_MS,
    "retrieval.dimensionValues.enabled": (context) =>
       inForce(context, () => getDimensionValueSettings().enabled),
    "retrieval.dimensionValues.givens": (context) =>

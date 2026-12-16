@@ -450,8 +450,8 @@ export async function boundCatalogReads(
    return boundCatalogReadsInParse(parsed.statements, scope);
 }
 
-/** Where one table reference moves, or why it may not. */
-export type TableMove = { to: string } | { refused: string };
+/** Where one table reference moves, that it stays as written, or why it may not. */
+export type TableMove = { to: string } | { keep: true } | { refused: string };
 
 /**
  * `sql`, one SELECT, with each table it names rewritten where `place` puts
@@ -495,7 +495,7 @@ export async function moveTableReferences(
       const move = place(parts);
       if (end === undefined) refused = `'${parts.join(".")}'`;
       else if ("refused" in move) refused = move.refused;
-      else edits.set(start, { end, to: move.to });
+      else if ("to" in move) edits.set(start, { end, to: move.to });
       return refused !== undefined;
    });
    if (refused !== undefined) return { refused };

@@ -262,6 +262,45 @@ for (const site of SITES) {
          });
       });
 
+      it("reports the holder as loaded when it was loaded between the reads and the locks", async () => {
+         // Listed unloaded before the locks, loaded by the time they are held.
+         const err = await refusal(
+            site.drop(
+               environment(
+                  [
+                     [manifest("gs://b/m1.json")],
+                     [manifest("gs://b/m1.json", { loaded: true })],
+                  ],
+                  naming,
+               ),
+            ),
+         );
+         expect(err.message).toContain("is registered on this server (loaded)");
+         expect(err.heldBy).toEqual({
+            packageName: PKG,
+            versionId: "1.0.0",
+            loaded: true,
+            via: "manifest",
+         });
+      });
+
+      it("reports an unreadable manifest's holder as the listing under the locks has it", async () => {
+         const err = await refusal(
+            site.drop(
+               environment(
+                  [
+                     [manifest("gs://b/m1.json", { loaded: true })],
+                     [manifest("gs://b/m1.json")],
+                  ],
+                  async () => {
+                     throw new Error("503 Service Unavailable");
+                  },
+               ),
+            ),
+         );
+         expect(err.heldBy?.loaded).toBe(false);
+      });
+
       it("lets the drop through when no registered manifest names it", async () => {
          await passes(
             site,

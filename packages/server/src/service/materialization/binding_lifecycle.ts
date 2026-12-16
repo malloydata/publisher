@@ -80,6 +80,12 @@ import {
    underCompilerKeys,
    withExtracts,
 } from "./domain/binding";
+import {
+   type BoundCatalogScope,
+   catalogConnection,
+   extractScopeOf,
+} from "../connection_type";
+import { destinationTableParts } from "./domain/destination_table_path";
 import { observedDatabaseColumns } from "./run/database_column_read";
 import {
    applyObservedColumns,
@@ -94,7 +100,7 @@ import {
    persistStoredColumnsOf,
 } from "./serve/bind";
 import type { ContractVerdict } from "./serve/serve_verdict";
-import { TablePath } from "../quoting";
+import { TablePath, UnquotableIdentifierError } from "../quoting";
 import * as warnings from "./package_warnings";
 import type { PlanLifecycle } from "./plan_lifecycle";
 import type { BoundTables } from "./host";
@@ -144,6 +150,13 @@ function tableNameOf(name: string | undefined): { tableName?: string } {
 
 /** Tries to read a table a bind left unread, before polls alone retry it. */
 const UNREAD_RETRY_ATTEMPTS = 10;
+
+/**
+ * Tries to read a table whose read failed for a reason of its own (not a
+ * transient database error, a timeout or the session broker), which reading
+ * again would only repeat.
+ */
+const NON_TRANSIENT_RETRY_ATTEMPTS = 1;
 /** The first retry's delay; each next one doubles, up to {@link UNREAD_RETRY_MAX_MS}. */
 const UNREAD_RETRY_BASE_MS = 1_000;
 const UNREAD_RETRY_MAX_MS = 60_000;
@@ -195,6 +208,8 @@ export interface ObservedColumnsSource {
 interface WarehouseColumnsDeps {
    plan: PlanLifecycle;
    connection(connectionName: string): Promise<Connection>;
+   /** A connection's configuration, which a failure to open it is redacted against. */
+   connectionConfig?(connectionName: string): object | undefined;
 }
 
 /** The tables as their warehouse holds them now, each read counted. */
@@ -229,7 +244,7 @@ export function simulatedColumns(build: SimulatedBuild): ObservedColumnsSource {
    };
 }
 
-function readDatabaseTables(
+async function readDatabaseTables(
    deps: WarehouseColumnsDeps,
    entries: FreshnessManifest,
 ): Promise<ReadonlyMap<string, ObservedColumns>> {
@@ -239,13 +254,90 @@ function readDatabaseTables(
          planConnections.set(source.sourceEntityId, source.connectionName);
       }
    }
-   return observedDatabaseColumns({
+   const connectionNameOf = (id: string) =>
+      entries[id]?.connectionName ?? planConnections.get(id);
+   const observed = await observedDatabaseColumns({
       entries,
-      connectionNameOf: (id) =>
-         entries[id]?.connectionName ?? planConnections.get(id),
-      connection: (name) => deps.connection(name),
+      connectionNameOf,
+      connection: (name) => catalogConnection(deps.connection(name)),
+      ...(deps.connectionConfig
+         ? { connectionConfig: (name) => deps.connectionConfig!(name) }
+         : {}),
    });
+   return servedThroughBoundViews(observed, entries, connectionNameOf, deps);
 }
+
+/**
+ * `observed`, each table on a package's extract-bound view of a managed
+ * connection that has a storage destination placed where that view's
+ * statements read it: the view runs them on the destination's session, held
+ * to names in full (`boundCatalogReads`), so a table the managed connection
+ * names bare, or by its own catalog name, is read at the destination's name
+ * for it ({@link destinationTableParts}, the move the view makes of a
+ * `.table()` path). The path comes from the bound table's manifest entry and
+ * the view's own scope, never from model text. A table the move cannot
+ * place is unread (`unparseable`), so it answers live, as one the view
+ * could not read. Any other table is as observed.
+ */
+async function servedThroughBoundViews(
+   observed: Map<string, ObservedColumns>,
+   entries: FreshnessManifest,
+   connectionNameOf: (sourceEntityId: string) => string | undefined,
+   deps: WarehouseColumnsDeps,
+): Promise<Map<string, ObservedColumns>> {
+   const scopes = new Map<
+      string,
+      Promise<{ scope: BoundCatalogScope; dialect: string } | undefined>
+   >();
+   const scopeOf = (name: string) => {
+      let scope = scopes.get(name);
+      if (!scope) {
+         scope = deps.connection(name).then(
+            (c) => {
+               const s = extractScopeOf(c);
+               return s ? { scope: s, dialect: c.dialectName } : undefined;
+            },
+            () => undefined,
+         );
+         scopes.set(name, scope);
+      }
+      return scope;
+   };
+   for (const [id, read] of observed) {
+      const name = connectionNameOf(id);
+      const tableName = entries[id]?.tableName;
+      if (!name || !tableName) continue;
+      const bound = await scopeOf(name);
+      if (!bound) continue;
+      let servedAt: string | undefined;
+      try {
+         // The name as written, which a manifest may quote, as its parts,
+         // kept as parts: a quoted part may itself hold a dot.
+         const parts = TablePath.manifestParts(tableName, bound.dialect);
+         const placed = destinationTableParts(parts, {
+            connection: name,
+            destination: bound.scope.catalog,
+            schemas: bound.scope.schemas,
+         });
+         servedAt = placed && TablePath.render(placed, bound.dialect);
+      } catch (err) {
+         if (!(err instanceof UnquotableIdentifierError)) throw err;
+      }
+      observed.set(
+         id,
+         servedAt !== undefined
+            ? { ...read, servedAt }
+            : {
+                 unread: "unparseable",
+                 detail: `${tableName} has no name on ${name}'s storage destination`,
+              },
+      );
+   }
+   return observed;
+}
+
+/** The unread tables the "Gave up reading bound tables again" warning names, at most. */
+const GAVE_UP_TABLES_LOGGED = 10;
 
 /** What a {@link BindingLifecycle} reads of the package that holds it. */
 export interface BindingLifecycleOwner {
@@ -310,10 +402,21 @@ export class BindingLifecycle implements BoundTables {
    private disposed = false;
    /** The capability reads still running, stopped by {@link dispose}. */
    private readonly capabilityRounds = new Set<CapabilityReadRound>();
-   /** The pending re-read of the tables the last read left unread. */
+   /** The pending re-read of the tables the last read left unread: `ids`, the tables it reads. */
    private unreadRetry:
-      | { timer: ReturnType<typeof setTimeout>; attempt: number }
+      | {
+           timer: ReturnType<typeof setTimeout>;
+           attempt: number;
+           ids: ReadonlySet<string>;
+        }
       | undefined;
+   /**
+    * In this bind's retries, the attempt at which each table's read was
+    * first seen failing for a reason of its own ({@link failsAgain}): each
+    * table is read again {@link NON_TRANSIENT_RETRY_ATTEMPTS} times from
+    * there, whatever the attempts before it found.
+    */
+   private readonly failingSince = new Map<string, number>();
    /** What the last snapshot found of the observation: tables left out, and why. */
    private observedOutcome: {
       unread: UnreadTable[];
@@ -676,7 +779,14 @@ export class BindingLifecycle implements BoundTables {
             return o !== undefined && "unread" in o && o.brokerRefused === true;
          }),
       );
+      // Checked again inside the commit: a bind queued ahead of it replaces
+      // the entries these reads were for.
+      let superseded = false;
       await this.commit(() => {
+         if (observed && this.databaseEntries !== database) {
+            superseded = true;
+            return;
+         }
          if (observed) this.observedColumns = observed;
          this.readFailed = new Set(
             [...this.readFailed].filter(
@@ -684,6 +794,7 @@ export class BindingLifecycle implements BoundTables {
             ),
          );
       });
+      if (superseded) return false;
       this.logObservedOutcome();
       // A table still unread (a swap's rename window outlasting the read) is
       // read again with backoff, as a bind's are, and serves once it is.
@@ -1473,31 +1584,73 @@ export class BindingLifecycle implements BoundTables {
       unread: number,
       /** Of `unread`, the tables kept bound on their contracts (`UnreadTable.kept`). */
       kept = 0,
+      /** The unread tables, by sourceEntityId: what the warning names. */
+      ids: readonly string[] = [],
    ): boolean {
       if (unread === 0) {
          if (attempt > 1) recordReadRetry(tier, "recovered");
          return false;
       }
       if (attempt > UNREAD_RETRY_ATTEMPTS) {
-         recordReadRetry(tier, "exhausted");
-         logger.warn(
-            kept === 0
-               ? "Gave up reading bound tables again; they answer live until the next bind"
-               : kept === unread
-                 ? "Gave up reading bound tables again; they keep serving on their column contracts until the next bind reads them"
-                 : "Gave up reading bound tables again; those not kept on their column contracts answer live until the next bind",
-            {
-               packageName: this.owner.packageName(),
-               tier,
-               attempts: UNREAD_RETRY_ATTEMPTS,
-               tableCount: unread,
-               ...(kept > 0 ? { keptCount: kept } : {}),
-            },
-         );
+         this.giveUp(tier, UNREAD_RETRY_ATTEMPTS, unread, kept, ids);
          return false;
       }
       recordReadRetry(tier, "scheduled");
       return true;
+   }
+
+   /**
+    * Give up reading `unread` tables again after `attempts` tries, counting
+    * it (`exhausted`) and warning with the tables it names.
+    */
+   private giveUp(
+      tier: BuildTier,
+      attempts: number,
+      unread: number,
+      kept: number,
+      ids: readonly string[],
+   ): void {
+      recordReadRetry(tier, "exhausted");
+      logger.warn(
+         kept === 0
+            ? "Gave up reading bound tables again; they answer live until the next bind"
+            : kept === unread
+              ? "Gave up reading bound tables again; they keep serving on their column contracts until the next bind reads them"
+              : "Gave up reading bound tables again; those not kept on their column contracts answer live until the next bind",
+         {
+            packageName: this.owner.packageName(),
+            tier,
+            attempts,
+            tableCount: unread,
+            ...(kept > 0 ? { keptCount: kept } : {}),
+            ...(ids.length > 0
+               ? {
+                    tables: ids.slice(0, GAVE_UP_TABLES_LOGGED).map((id) => ({
+                       sourceEntityId: id,
+                       ...this.unreadFields(id),
+                    })),
+                 }
+               : {}),
+         },
+      );
+   }
+
+   /**
+    * Whether `sourceEntityId`'s last read failed for a reason of its own
+    * that reading again would only repeat: the catalog query or the
+    * connection failed, not on a transient database error, not turned away
+    * by this server's session broker, and not a timeout.
+    */
+   private failsAgain(sourceEntityId: string): boolean {
+      const o = this.observedColumns?.get(sourceEntityId);
+      return (
+         o !== undefined &&
+         "unread" in o &&
+         (o.unread === "catalog_query_failed" ||
+            o.unread === "connection_failed") &&
+         !o.transient &&
+         !o.brokerRefused
+      );
    }
 
    /** A retry's commit of what it read, counted as a rebind. */
@@ -1531,7 +1684,7 @@ export class BindingLifecycle implements BoundTables {
       const entries = this.databaseEntries;
       if (!observed || !entries) return;
       // Only tables a source here reads: another definition's never is.
-      const unread = this.knownUnread()
+      let unread = this.knownUnread()
          .map((u) => u.sourceEntityId)
          .filter((id) => {
             const o = observed.get(id);
@@ -1544,6 +1697,40 @@ export class BindingLifecycle implements BoundTables {
             .filter((u) => u.kept)
             .map((u) => u.sourceEntityId),
       );
+      // A read that failed for a reason of its own is read again once, then
+      // given up: only a transient failure (and one the broker turned
+      // away, below) takes every try. Counted per table, from the attempt
+      // its read first failed so, not from the bind.
+      if (attempt === 1) this.failingSince.clear();
+      for (const id of unread) {
+         if (!this.failsAgain(id)) this.failingSince.delete(id);
+         else if (!this.failingSince.has(id)) {
+            this.failingSince.set(id, attempt);
+         }
+      }
+      const triesSince = (id: string) => {
+         const since = this.failingSince.get(id);
+         return since === undefined ? -1 : attempt - since;
+      };
+      const settled = unread.filter(
+         (id) => triesSince(id) >= NON_TRANSIENT_RETRY_ATTEMPTS,
+      );
+      if (settled.length > 0) {
+         const settledNow = settled.filter(
+            (id) => triesSince(id) === NON_TRANSIENT_RETRY_ATTEMPTS,
+         );
+         if (settledNow.length > 0) {
+            this.giveUp(
+               "database",
+               NON_TRANSIENT_RETRY_ATTEMPTS,
+               settledNow.length,
+               settledNow.filter((id) => keptIds.has(id)).length,
+               settledNow,
+            );
+         }
+         unread = unread.filter((id) => !settled.includes(id));
+         if (unread.length === 0) return;
+      }
       const kept = unread.filter((id) => keptIds.has(id)).length;
       // A read the session broker turned away said nothing of its table and
       // is never abandoned: past the retries, those alone are read again,
@@ -1564,11 +1751,14 @@ export class BindingLifecycle implements BoundTables {
                attempt,
                unread.length - brokerIds.length,
                kept - brokerIds.filter((id) => keptIds.has(id)).length,
+               unread.filter((id) => !brokerIds.includes(id)),
             );
          }
          recordReadRetry("database", "scheduled");
          toRead = brokerIds;
-      } else if (!this.retryDue("database", attempt, unread.length, kept)) {
+      } else if (
+         !this.retryDue("database", attempt, unread.length, kept, unread)
+      ) {
          return;
       }
       const delay = Math.min(
@@ -1583,7 +1773,7 @@ export class BindingLifecycle implements BoundTables {
          delay,
       );
       (timer as { unref?: () => void }).unref?.();
-      this.unreadRetry = { timer, attempt };
+      this.unreadRetry = { timer, attempt, ids: new Set(toRead) };
    }
 
    private async retryUnread(
@@ -1610,7 +1800,12 @@ export class BindingLifecycle implements BoundTables {
       const judged = [...reread]
          .filter(([, o]) => !("unread" in o && o.brokerRefused))
          .map(([id]) => id);
+      // Checked again inside the commit: a bind queued ahead of it replaces
+      // the entries this read was for, and the read is then dropped.
+      let applied = false;
       await this.retryCommit(() => {
+         if (!current()) return;
+         applied = true;
          this.observedColumns = next;
          if (judged.some((id) => this.readFailed.has(id))) {
             this.readFailed = new Set(
@@ -1618,6 +1813,7 @@ export class BindingLifecycle implements BoundTables {
             );
          }
       });
+      if (!applied) return;
       // Only what this retry read: the rest was logged and counted already.
       this.logObservedOutcome(new Set(unread));
       this.scheduleUnreadRetry(attempt + 1);
@@ -1873,9 +2069,27 @@ export class BindingLifecycle implements BoundTables {
                packageName: this.owner.packageName(),
                sourceEntityId: miss.sourceEntityId,
                reason: miss.reason,
+               ...this.unreadFields(miss.sourceEntityId),
             },
          );
       }
+   }
+
+   /**
+    * What the bind's read of `sourceEntityId` said, for the log: the read's
+    * own error, its connection's secrets redacted, and whether this
+    * server's session broker turned it away.
+    */
+   private unreadFields(sourceEntityId: string): {
+      detail?: string;
+      brokerRefused?: true;
+   } {
+      const o = this.observedColumns?.get(sourceEntityId);
+      if (!o || !("unread" in o)) return {};
+      return {
+         ...(o.detail !== undefined ? { detail: o.detail } : {}),
+         ...(o.brokerRefused ? { brokerRefused: true as const } : {}),
+      };
    }
 
    /** The database entries bound now, by identity: a bind replaces them wholesale. */
@@ -2307,14 +2521,20 @@ export class BindingLifecycle implements BoundTables {
       return warnings.databaseTableUnreadWarnings(
          this.knownUnread()
             .filter((u) => !u.kept)
-            .map((u) => ({
-               ...u,
-               ...tableNameOf(
-                  this.databaseEntries?.[u.sourceEntityId]?.tableName,
-               ),
-            })),
+            .map((u) => {
+               const { detail } = this.unreadFields(u.sourceEntityId);
+               return {
+                  ...u,
+                  ...tableNameOf(
+                     this.databaseEntries?.[u.sourceEntityId]?.tableName,
+                  ),
+                  ...(detail !== undefined ? { detail } : {}),
+               };
+            }),
          this.plan.servingPlan() ?? this.plan.buildPlan,
-         this.unreadRetry !== undefined,
+         // Per table: one given up, or left to the broker's retries while
+         // others gave up, has none pending.
+         (id) => this.unreadRetry?.ids.has(id) === true,
       );
    }
 }
