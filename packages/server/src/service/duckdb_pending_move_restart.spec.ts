@@ -162,6 +162,7 @@ describe("a deleted DuckDB file's move a previous run did not finish", () => {
       // retry's write of the record stops after truncating what it writes.
       const rename = fs.promises.rename.bind(fs.promises);
       const writeFile = fs.promises.writeFile.bind(fs.promises);
+      const open = fs.promises.open.bind(fs.promises);
       const refuse = spyOn(fs.promises, "rename").mockImplementation(
          async (from, to) => {
             if (String(from).endsWith(`${path.sep}x.duckdb`)) {
@@ -170,23 +171,43 @@ describe("a deleted DuckDB file's move a previous run did not finish", () => {
             return rename(from, to);
          },
       );
-      const stop = spyOn(fs.promises, "writeFile").mockImplementation(
+      // Whichever way the record is written (a whole-file write, or a file
+      // opened for writing), the write truncates the file it writes and stops.
+      let stops = 0;
+      const stopped = () => {
+         stops += 1;
+         return Object.assign(new Error("stopped"), { code: "EIO" });
+      };
+      const stopWrite = spyOn(fs.promises, "writeFile").mockImplementation(
          async (file, ...rest) => {
             if (String(file).includes("pending-move.json")) {
                await writeFile(file, "");
-               throw Object.assign(new Error("stopped"), { code: "EIO" });
+               throw stopped();
             }
             return writeFile(file, ...(rest as [never]));
          },
       );
+      const stopOpen = spyOn(fs.promises, "open").mockImplementation((async (
+         file: fs.PathLike,
+         flags?: string | number,
+         ...rest: unknown[]
+      ) => {
+         if (String(file).includes("pending-move.json") && flags === "w") {
+            await writeFile(file as string, "");
+            throw stopped();
+         }
+         return (open as (...a: unknown[]) => unknown)(file, flags, ...rest);
+      }) as typeof fs.promises.open);
       let env: Environment | undefined;
       try {
          env = await Environment.create(ENV, dir, []);
          created.push(env);
       } finally {
-         stop.mockRestore();
+         stopOpen.mockRestore();
+         stopWrite.mockRestore();
          refuse.mockRestore();
       }
+      expect(stops).toBeGreaterThan(0);
       expect(JSON.parse(fs.readFileSync(marker, "utf-8"))).toEqual({
          files: ["x.duckdb", "x.duckdb.wal"],
       });
