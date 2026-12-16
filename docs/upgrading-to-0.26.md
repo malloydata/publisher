@@ -95,25 +95,35 @@ compares those strings as the base does.
 | The same join, whose stages compare no string | Served from the stored table | Unchanged | Nothing | #2606 |
 | An `#(extract)` whose query reads such a join over a stored table, and whose stages group, order or compare a string the stored table does not compare as its source does | Built from the stored table | Its build fails, as one no leg answers ([extracts.md](extracts.md)); an extract never reads its origin instead. Under a host's run, the generation already bound keeps serving until it expires. Under a standalone run, its manifest has no entry for the extract, so once the run commits the extract awaits a build: its readers get 409 `SOURCE_REFUSED` (`load-table-unbuilt`) until a build succeeds | Materialize the joined source (or its base) too, or keep strings out of its stages | #2606 |
 
-### Some queries answered live where a table answered them wrongly (0.26.1)
+### Every string a query's conditions read is judged (0.26.1)
 
-A 0.26.1 patch. It is stricter only: nothing is refused, no load fails, and answers do not change.
-Some queries that a stored table answered, wrongly, are now answered live, which costs more
-warehouse compute.
+A 0.26.1 patch. It is stricter only, and answers do not change: no load fails, and a query that
+was answered from a stored table is answered from it, or answered live. An `#(extract)` build can
+fail, as the last row below says.
 
 A query answered from a stored table compares its strings under the stored columns' collation, so
-Publisher checks that the stored columns compare as the source's do. A query's conditions (its
-`where:` and `having:` terms, and a join's `on`) are now judged by the fail-closed rule the check
-of its filters already used: a condition that compares a string by anything but equality needs a
-binary collation on the stored column. Separately, [simulated
-materialization](materialization.md#simulated-materialization) now decides each table with the
-function the run that follows it uses, so it no longer predicts a table built that the run refuses.
+Publisher checks that the stored columns compare as the source's do. Two checks share that work:
+the check of a query's filters, and the check of what its result groups and orders by. They
+disagreed on a condition (a `where:` or `having:` term, a join's `on`) that compares a string by
+anything but equality or through a value computed from it, such as `length(c) > 3`,
+`lower(c) = 'x'`, `c ~ 'b%'`, `amt > 1 and c = 'x'`, or `lc = 'x'` where `lc is lower(c)`. The
+filter check read such a string as ordered. The result check read it as grouped, or, through
+`length`, as not compared at all. The result check now reads it as ordered too. The change shows
+only where the result check judges a stored table that the filter check does not.
+
+Most models see no change. A Postgres stored table is judged column by column, on whether each
+column keeps its source's collation, so an `en_US` column that does still serves these queries.
+DuckDB and BigQuery tables under their default binary collation serve them as before. Separately,
+[simulated materialization](materialization.md#simulated-materialization) now decides each table
+with the same function as the run that follows it, so it no longer predicts that a table the run
+refuses will be built.
 
 | Written | 0.26.0 | 0.26.1 | What to do |
 | --- | --- | --- | --- |
-| A condition that compares a string through a function, a pattern or a range, or beside a range on another field: `length(c) > 3`, `lower(c) = 'x'`, `upper(c) = 'B'`, `concat(c, 'y') = 'y'`, `starts_with(c, 'b')`, `c ~ 'b%'`, `amt > 1 and c = 'x'`, or `lc = 'x'` where `lc is lower(c)` | Its strings read as compared for equality (or, through `length`, as not compared): served from a stored column under a deterministic collation | Its strings read as ordered: served from a stored table only when the stored column's collation is binary (`C`, `POSIX`), and otherwise answered live, with the same answer | Nothing. To serve such a query from the table, build it in a database or column whose collation is binary |
-| A condition that compares strings only by equality (`c = 'x'`, `c != 'x'`, `c = 'x' or c = 'y'`, `amt = 2 and c = 'x'`), or compares no string | Served under a deterministic collation | Unchanged | Nothing |
-| A `#(materialize)` source whose inlined `join_one` matches a row more than once, its key types or collations unproved, under simulated materialization | Predicted built and served, though a run refuses it; a persisted view or named query over it predicted built too | Left out (`inline_join`), answered live, as a run leaves it; a view or query over its table left out too (`upstream_not_built`) | Nothing; fix the join's key to build it |
+| A condition that compares a string by anything but equality, or through a value computed from it, over a stored table only the result check judges | The result check read the string as grouped or not compared, and the query was served from the table without proof that the table orders that string as its source does | Served from the table when that proof holds, and otherwise answered live, with the same answer | Nothing |
+| A condition that compares strings only by equality (`c = 'x'`, `c != 'x'`, `c = 'x' or c = 'y'`), or compares no string | Judged as grouped | Unchanged | Nothing |
+| An `#(extract)` whose query has such a condition over a stored table that does not order the string as its source does | Built from the stored table | Its build fails, as a build fails when no leg answers it ([extracts.md](extracts.md)); an extract never reads its origin instead. Under a host's run, the generation already bound keeps serving until it expires. Under a standalone run, its manifest has no entry for the extract, so once the run commits, the extract waits for a build: its readers get 409 `SOURCE_REFUSED` (`load-table-unbuilt`) until a build succeeds | Compare the string only by equality, or keep the stored table under its source's collation |
+| A `#(materialize)` source whose inlined `join_one` matches a row more than once, or whose key types or collations are not proved, under simulated materialization | Predicted built and served, though a run refuses it; a persisted view or named query over it was predicted built too | Left out (`inline_join`) and answered live, as a run leaves it; a view or query over its table is left out too (`upstream_not_built`) | Nothing; fix the join's key to build it |
 
 ## 2. API clients and hosts
 
