@@ -22,6 +22,7 @@ import type { ManifestEntry } from "../domain/types";
 import { autoExtractOrders } from "./extract_auto_orders";
 import type { ExtractBuildContext } from "./extract_build";
 import { installSettings } from "../../../test_helpers/settings_env";
+import { ManifestUnusableError } from "./manifest_loader";
 import { Reclaimer, supersededGraceFrom } from "./reclaimer";
 
 const A = "orders__x0123456789abcdef";
@@ -173,6 +174,10 @@ function reclaimer(
       underLock?: () => void;
       /** The grace in ms; null reads it from the settings. */
       graceMs?: number | null;
+      /** Locations that hold no usable manifest (ManifestUnusableError). */
+      unusable?: string[];
+      /** Each manifest read, by location. */
+      reads?: string[];
    } = {},
 ): Reclaimer {
    const versions = options.versions ?? [];
@@ -212,6 +217,13 @@ function reclaimer(
          })),
       ],
       readRegisteredManifest: async (location: string) => {
+         options.reads?.push(location);
+         if (options.unusable?.includes(location)) {
+            throw new ManifestUnusableError(
+               "not_found",
+               `No build manifest at ${location}`,
+            );
+         }
          const entries = options.manifests?.[location];
          if (!entries) throw new Error(`no manifest at ${location}`);
          return {
@@ -349,6 +361,35 @@ describe("superseded extract generations", () => {
          ],
       }).reclaimSupersededGenerations(ENV, PKG, "4", {}, true);
       expect(await tablesInLake()).toEqual(gens.map(name).sort());
+   });
+
+   it("reads each registered manifest once per reclaim, before its run lock", async () => {
+      const gens = await buildGenerations(4);
+      const runs = gens.map((g, i) => run(String(i + 1), i + 1, [g]));
+      const reads: string[] = [];
+      let readsBeforeLock = -1;
+      await reclaimer(runs, {
+         versions: [
+            {
+               packageName: "other",
+               versionId: "1.0.0",
+               manifestPath: "s3://m/1.json",
+               hostOwned: true,
+            },
+            {
+               packageName: "other",
+               versionId: "2.0.0",
+               manifestPath: "s3://m/2.json",
+               hostOwned: true,
+            },
+         ],
+         manifests: { "s3://m/1.json": [], "s3://m/2.json": [] },
+         reads,
+         underLock: () => (readsBeforeLock = reads.length),
+      }).reclaimSupersededGenerations(ENV, PKG, "4", {}, true);
+      expect(await tablesInLake()).toEqual([gens[2], gens[3]].map(name).sort());
+      expect(reads.sort()).toEqual(["s3://m/1.json", "s3://m/2.json"]);
+      expect(readsBeforeLock).toBe(2);
    });
 
    it("leaves a host-owned version's generations, and a line its package did not bind, untouched", async () => {

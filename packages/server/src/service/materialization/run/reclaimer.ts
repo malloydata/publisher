@@ -323,6 +323,24 @@ export function supersededGraceFrom(timeouts: {
 /** The least a superseded generation stays (see {@link supersededGraceFrom}). */
 export const SUPERSEDED_GRACE_FLOOR_MS = 60 * 60 * 1000;
 
+/**
+ * Every unarchived registered manifest's location, by its holder's label.
+ * Throws for a holder whose location cannot be told (a publisher.json that
+ * could not be read).
+ */
+function unarchivedLocations(
+   listed: readonly RegisteredManifest[],
+): Map<string, string> {
+   const locations = new Map<string, string>();
+   for (const m of listed) {
+      const label = manifestLabel(m);
+      if (m.unreadable) throw new Error(`${label}: ${m.unreadable}`);
+      if (m.archived) continue;
+      locations.set(m.manifestLocation, label);
+   }
+   return locations;
+}
+
 /** Whether two maps hold the same keys. */
 function sameKeys(a: Map<string, unknown>, b: Map<string, unknown>): boolean {
    return a.size === b.size && [...a.keys()].every((k) => b.has(k));
@@ -2199,6 +2217,12 @@ export class Reclaimer {
          references?: (other: Materialization) => boolean;
          writer?: string;
          inFlight?: readonly string[];
+         /**
+          * The tables the registered manifests name, as the occasion already
+          * read them: not read again (see
+          * {@link reclaimSupersededGenerations}).
+          */
+         registered?: { names: readonly string[] };
       },
    ): Promise<
       { keep: Set<string>; boundOnly: Set<string> } | { unknownCopy: string }
@@ -2233,7 +2257,9 @@ export class Reclaimer {
       // not: what its next load or rebind binds (a caller drop's guard 4,
       // here for every reclaim). One that cannot be listed or read drops
       // nothing.
-      const registered = await this.registeredManifestTables(environment);
+      const registered =
+         options.registered ??
+         (await this.registeredManifestTables(environment));
       if ("unreadable" in registered) {
          return { unknownCopy: registered.unreadable };
       }
@@ -2952,7 +2978,7 @@ export class Reclaimer {
                   runId,
                   reader,
                   now,
-                  named.entries,
+                  named,
                );
             },
          );
@@ -3023,12 +3049,13 @@ export class Reclaimer {
          line: Materialization[];
          superseded: ManifestEntry[][];
       },
-      named: readonly ManifestEntry[],
+      named: { entries: readonly ManifestEntry[]; names: readonly string[] },
    ): Promise<void> {
       const { runs, line, superseded } = decided;
       const lineIds = new Set(line.map((m) => m.id));
       const kept = await this.keepSet(environment, environmentId, runs, {
          references: (other) => !lineIds.has(other.id),
+         registered: { names: named.names },
       });
       if ("unknownCopy" in kept) {
          logger.warn(
@@ -3038,7 +3065,7 @@ export class Reclaimer {
          return;
       }
       const stillReferenced = kept.keep;
-      for (const e of named) {
+      for (const e of named.entries) {
          stillReferenced.add(referencedTableKey(e));
          stillReferenced.add(leafReferenceKey(e.physicalTableName));
       }
@@ -3105,7 +3132,7 @@ export class Reclaimer {
          environment,
          dropped,
          runs.filter((other) => !lineIds.has(other.id)),
-         [...named, ...lineKept],
+         [...named.entries, ...lineKept],
       );
    }
 
@@ -3137,54 +3164,71 @@ export class Reclaimer {
    private async registeredManifestLocations(
       environment: MaterializationEnvironment,
    ): Promise<Map<string, string>> {
-      const locations = new Map<string, string>();
-      for (const m of await environment.registeredManifests()) {
-         const label =
-            m.versionId !== undefined
-               ? `version ${m.versionId} of package '${m.packageName}'`
-               : `package '${m.packageName}'`;
-         if (m.unreadable) throw new Error(`${label}: ${m.unreadable}`);
-         if (m.archived) continue;
-         locations.set(m.manifestLocation, label);
-      }
-      return locations;
+      return unarchivedLocations(await environment.registeredManifests());
    }
 
    /**
-    * The storage-destination entries (extract generations) of every
-    * unarchived registered manifest ({@link registeredManifestLocations}),
-    * with the locations read. `unreadable` names the first that could not
-    * be read, or the registry that could not be listed.
+    * What every registered manifest of the environment names, read once for
+    * a superseded-generation reclaim, before its run lock: the
+    * storage-destination entries (extract generations, for the snapshots
+    * they keep), every table name (for {@link keepSet}, which then reads
+    * none again under the lock), and the unarchived locations
+    * ({@link registeredManifestLocations}), which the lock compares against
+    * a fresh listing. Archived versions' manifests are read too, as the
+    * keep-set reads them. A location that holds no usable manifest
+    * ({@link ManifestUnusableError}: none there, or not a manifest) names
+    * nothing, as the keep-set has it; any other failed read, or a registry
+    * that cannot be listed, is `unreadable`, and the reclaim drops nothing.
     */
    private async registeredManifestEntries(
       environment: MaterializationEnvironment,
    ): Promise<
-      | { entries: ManifestEntry[]; locations: Map<string, string> }
+      | {
+           entries: ManifestEntry[];
+           names: string[];
+           locations: Map<string, string>;
+        }
       | { unreadable: string; error?: unknown }
    > {
+      let listed: RegisteredManifest[];
       let locations: Map<string, string>;
       try {
-         locations = await this.registeredManifestLocations(environment);
+         listed = await environment.registeredManifests();
+         locations = unarchivedLocations(listed);
       } catch (error) {
          return { unreadable: "the registered manifests", error };
       }
-      if (locations.size === 0) return { entries: [], locations };
+      const all = new Map<string, string>();
+      for (const m of listed) {
+         if (!all.has(m.manifestLocation)) {
+            all.set(m.manifestLocation, manifestLabel(m));
+         }
+      }
       const entries: ManifestEntry[] = [];
+      const names: string[] = [];
+      if (all.size === 0) return { entries, names, locations };
       const results = await Promise.allSettled(
-         [...locations.keys()].map((location) =>
+         [...all.keys()].map((location) =>
             environment.readRegisteredManifest(location),
          ),
       );
       for (const [index, result] of results.entries()) {
          if (result.status === "rejected") {
             return {
-               unreadable: [...locations.values()][index],
+               unreadable: [...all.values()][index],
                error: result.reason,
             };
          }
-         entries.push(...Object.values(result.value.extractEntries));
+         const { tableNameManifest, extractEntries } = result.value;
+         for (const e of Object.values(tableNameManifest)) {
+            names.push(e.tableName);
+         }
+         for (const e of Object.values(extractEntries)) {
+            entries.push(e);
+            names.push(e.physicalTableName);
+         }
       }
-      return { entries, locations };
+      return { entries, names, locations };
    }
 
    /**
