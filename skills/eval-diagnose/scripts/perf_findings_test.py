@@ -74,7 +74,7 @@ class Findings(unittest.TestCase):
     def test_a_rerun_replaces_its_own_issues(self):
         pf.write(self.run)
         pf.write(self.run)
-        issues = [e for e in ledger.read_jsonl(self.run / "events.jsonl") if e["kind"] == "issue"]
+        issues = [e for e in ledger.read_findings(self.run) if e["kind"] == "issue"]
         self.assertEqual(len(issues), 4)
 
 

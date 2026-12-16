@@ -398,6 +398,53 @@ describe("an unversioned package bound from a credentialed read", () => {
       }
    });
 
+   describe("a reinstall from a location", () => {
+      const reinstall = async () => {
+         const source = path.join(rootDir, "source");
+         writePackageFiles(
+            source,
+            { "m.malloy": `source: base is duckdb.sql("SELECT 1 AS a")\n` },
+            { manifest: { name: "pkg" } },
+         );
+         return env.installPackage(
+            "pkg",
+            async (staging) => fs.cp(source, staging, { recursive: true }),
+            { update: { location: source }, reload: true },
+         );
+      };
+
+      it("binds the kept credentialed location before it commits, from the record, with no read of it", async () => {
+         await credentialedBind();
+         const fetches = spyOn(
+            env as unknown as {
+               fetchManifestEntriesWithTimeout(
+                  location: string,
+               ): Promise<unknown>;
+            },
+            "fetchManifestEntriesWithTimeout",
+         );
+         try {
+            const reloaded = await reinstall();
+            expect(fetches).not.toHaveBeenCalled();
+            expect(reads).toBe(1);
+            expect(reloaded.getManifestLocation()).toBe(SIGNED_LOCATION);
+            expect(env.boundManifestEntries(reloaded)?.digest).toBe("d1");
+            expect(internals().lastBoundManifests.size).toBe(1);
+         } finally {
+            fetches.mockRestore();
+         }
+      });
+
+      it("keeps a cleared location cleared, and its record dropped", async () => {
+         await credentialedBind();
+         await env.updatePackage("pkg", { manifestLocation: null }, {});
+         const reloaded = await reinstall();
+         expect(reloaded.getManifestLocation() ?? null).toBeNull();
+         expect(env.boundManifestEntries(reloaded)).toBeUndefined();
+         expect(internals().lastBoundManifests.size).toBe(0);
+      });
+   });
+
    it("keeps nothing from a read that held no credential", async () => {
       const file = path.join(rootDir, "manifest.json");
       await fs.writeFile(file, JSON.stringify({ entries: {} }));

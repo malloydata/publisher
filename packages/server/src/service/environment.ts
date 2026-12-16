@@ -690,6 +690,26 @@ function versionKey(packageName: string, versionId: string): string {
    return `${packageName}@${versionId}`;
 }
 
+/** What {@link Environment.deletePackage} is told about the package it deletes. */
+export interface DeletePackageOptions {
+   /**
+    * The package had published versions, and the caller has already
+    * removed their rows.
+    */
+   versioned?: boolean;
+   /**
+    * Remove the package's rows, holding the package's lock, so a first
+    * versioned publish cannot commit between the delete's decision and
+    * the rows going. For a package with versions, before anything else
+    * goes: once the rows are gone no request can resolve a version, so
+    * none can fetch a version's files again while they are removed. For
+    * one without, after it is unloaded, as before. Returns the ids of
+    * the versions it removed, whose reclaim then runs; without them,
+    * the versions read before it are reclaimed.
+    */
+   removeRecords?: () => Promise<string[] | void>;
+}
+
 /** What an environment request changed: an absent field was not carried. */
 export interface EnvironmentUpdate {
    readme?: string;
@@ -7546,8 +7566,23 @@ export class Environment {
    private async prepareServeBindings(
       pkg: Package,
       replaces: Package | undefined,
+      /**
+       * A reload's kept `manifestLocation`, which the copy holds in memory
+       * only until the install records it: the bind's recompile re-reads
+       * the downloaded publisher.json, which may not name it, so it is put
+       * back before the rebind below judges whether a manifest binds the
+       * package (rebindFromReplaced would otherwise restore the replaced
+       * copy's tables over the manifest's).
+       */
+      keptManifestLocation?: string | null,
    ): Promise<void> {
       await this.bindManifestIfConfigured(pkg);
+      if (
+         keptManifestLocation !== undefined &&
+         (pkg.getManifestLocation() ?? null) !== keptManifestLocation
+      ) {
+         pkg.updateStoredMetadata({ manifestLocation: keptManifestLocation });
+      }
       await this.rebindServeBindingsFromLocalStore(pkg, replaces);
    }
 
@@ -8039,13 +8074,17 @@ export class Environment {
       }
 
       // A reload keeps the manifest the served copy binds now, read under
-      // this lock: a PATCH that landed after the reload began is kept.
-      const keptManifestLocation = options.reload
-         ? oldPackage?.getManifestLocation()
-         : undefined;
-      const update = keptManifestLocation
-         ? { ...options.update, manifestLocation: keptManifestLocation }
-         : options.update;
+      // this lock: a PATCH that landed after the reload began is kept, a
+      // PATCH that cleared it included (null: none). The downloaded
+      // publisher.json's `manifestLocation` is never bound.
+      const keptManifestLocation: string | null | undefined =
+         options.reload && oldPackage
+            ? oldPackage.getManifestLocation() || null
+            : undefined;
+      const update =
+         keptManifestLocation !== undefined
+            ? { ...options.update, manifestLocation: keptManifestLocation }
+            : options.update;
 
       let newPackage: Package;
       try {
@@ -8059,6 +8098,13 @@ export class Environment {
             undefined,
             { dryRun: false },
          );
+         // Set before the bind below, so the bind the load's deadline and
+         // cancel judge is the kept manifest's, not the downloaded file's.
+         if (keptManifestLocation !== undefined) {
+            newPackage.updateStoredMetadata({
+               manifestLocation: keptManifestLocation,
+            });
+         }
          // The body's listing decides what the gates judge, so a refusal
          // here rolls the swap back rather than 400ing a tree already live.
          const gateMsg = update
@@ -8073,15 +8119,17 @@ export class Environment {
          // back and the old copy serves on. An ordinary bind failure is not
          // thrown (the copy serves live), so it still installs.
          const prepared = newPackage;
-         await this.prepareServeBindings(prepared, oldPackage).catch(
-            async (error: unknown) => {
-               await Environment.releasePackageConnections(
-                  prepared,
-                  `cancelled install of ${packageName}`,
-               );
-               throw error;
-            },
-         );
+         await this.prepareServeBindings(
+            prepared,
+            oldPackage,
+            keptManifestLocation,
+         ).catch(async (error: unknown) => {
+            await Environment.releasePackageConnections(
+               prepared,
+               `cancelled install of ${packageName}`,
+            );
+            throw error;
+         });
          await this.commitOrRelease(newPackage, packageName);
          logger.debug("install.phase2.committed", {
             environmentName: this.environmentName,
@@ -8123,6 +8171,9 @@ export class Environment {
             await this._updatePackageLocked(packageName, update, {
                recordLocation: true,
                regated: true,
+               // A reload bound its kept manifest before it committed: the
+               // update records it, and binds nothing again.
+               manifestBound: keptManifestLocation !== undefined,
             });
          } catch (error) {
             logger.error(
@@ -9745,6 +9796,11 @@ export class Environment {
          regated?: boolean;
          /** The request's read of the body's `manifestLocation`, when its URL carried a credential. */
          manifestPreread?: ManifestPreread;
+         /**
+          * The install already bound the body's `manifestLocation` (or, null,
+          * none) before it committed: it is recorded, not bound again.
+          */
+         manifestBound?: boolean;
       },
    ) {
       const _package = this.packages.get(packageName);
@@ -9891,7 +9947,10 @@ export class Environment {
       };
       // Apply a manifestLocation change now: a URI rebinds, null/empty binds
       // what this server's own store holds, else reverts to live.
-      if (body.manifestLocation && refusesFailedBind) {
+      if (options.manifestBound) {
+         // The surface may have changed with no file changing.
+         await _package.relintReports();
+      } else if (body.manifestLocation && refusesFailedBind) {
          // May recompile, so reported as loading; and refused, it is undone
          // within the same load, reporting the binding from before it.
          await this.refusableBind(_package, async () => {
@@ -10545,26 +10604,43 @@ export class Environment {
       this.lifecycle.apply(packageName, callerVisibleEvent(event));
    }
 
+   /**
+    * Names whose delete is under way, with how many deletes of each are
+    * running. See {@link isDeletingPackage}.
+    */
+   private readonly packagesBeingDeleted = new Map<string, number>();
+
+   /**
+    * A delete of this package name is under way. Retrieval reads it when an
+    * index build that a reload or a new version replaced finishes: a delete
+    * purges the name's rows before it unloads the package, so a build that
+    * writes in between must delete its own rows rather than keep them for a
+    * package that is about to go.
+    */
+   public isDeletingPackage(packageName: string): boolean {
+      return (this.packagesBeingDeleted.get(packageName) ?? 0) > 0;
+   }
+
    public async deletePackage(
       packageName: string,
-      options: {
-         /**
-          * The package had published versions, and the caller has already
-          * removed their rows.
-          */
-         versioned?: boolean;
-         /**
-          * Remove the package's rows, holding the package's lock, so a first
-          * versioned publish cannot commit between the delete's decision and
-          * the rows going. For a package with versions, before anything else
-          * goes: once the rows are gone no request can resolve a version, so
-          * none can fetch a version's files again while they are removed. For
-          * one without, after it is unloaded, as before. Returns the ids of
-          * the versions it removed, whose reclaim then runs; without them,
-          * the versions read before it are reclaimed.
-          */
-         removeRecords?: () => Promise<string[] | void>;
-      } = {},
+      options: DeletePackageOptions = {},
+   ): Promise<void> {
+      this.packagesBeingDeleted.set(
+         packageName,
+         (this.packagesBeingDeleted.get(packageName) ?? 0) + 1,
+      );
+      try {
+         await this.deletePackageMarked(packageName, options);
+      } finally {
+         const left = (this.packagesBeingDeleted.get(packageName) ?? 1) - 1;
+         if (left > 0) this.packagesBeingDeleted.set(packageName, left);
+         else this.packagesBeingDeleted.delete(packageName);
+      }
+   }
+
+   private async deletePackageMarked(
+      packageName: string,
+      options: DeletePackageOptions = {},
    ): Promise<void> {
       assertSafePackageName(packageName);
       // Under simulation, refused while it holds what only a reclaim or a

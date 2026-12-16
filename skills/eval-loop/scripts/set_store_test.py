@@ -97,7 +97,7 @@ class RoundTrip(unittest.TestCase):
         b = self.tmp / "b"
         set_store.write_set("t", rows, b)
         working = {json.loads(l)["qid"]: json.loads(l) for l in (b / "cases.jsonl").read_text().splitlines()}
-        # The working copy holds every question, and the dev keys only.
+        # The working copy holds every question, and the dev goldens only.
         self.assertEqual(sorted(working), sorted(c["qid"] for c in CASES))
         self.assertIn("golden", working["t-scalar"])
         for q in ("t-rows", "t-gap"):
@@ -172,8 +172,8 @@ class RoundTrip(unittest.TestCase):
         make_set(self.tmp / "a")
         b = self.tmp / "b"
         set_store.write_set("t", set_store.rows_from_set(self.tmp / "a", "t", "w", "x"), b)
-        # A dev line that still says keySealed and also carries a key of its
-        # own: the sealed key it named stays where it is.
+        # A dev line that still says keySealed and also carries a golden of its
+        # own: the sealed golden it named stays where it is.
         lines = [json.loads(l) for l in (b / "cases.jsonl").read_text().splitlines()]
         for c in lines:
             if c["qid"] == "t-gap":
@@ -191,8 +191,26 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual((self.tmp / "b" / "eval.toml").read_text(), "[model]\n")
 
     def test_an_unknown_golden_status_is_refused(self):
+        # `suspect` is the judge's doubt about a golden, not a golden status.
         with self.assertRaises(ValueError):
             set_store.golden_row({"qid": "x", "golden": {"status": "suspect"}}, None, "t", "w", "x")
+
+    def test_every_status_a_file_may_carry_is_stored(self):
+        # Storage once refused ambiguous, invalid and verified_wrong, which a
+        # set's files allow, so storing such a set failed.
+        from boxes.golden_rules import STATUSES
+        for st in STATUSES:
+            row = set_store.golden_row({"qid": "x", "golden": {"status": st}}, None, "t", "w", "x")
+            self.assertEqual(row["status"], st)
+
+    def test_a_key_that_needs_review_says_why(self):
+        row = set_store.golden_row({"qid": "x", "golden": {"status": "provisional", "value": 1}}, None, "t", "w",
+                                   "x", "needs_review", "disagreed")
+        self.assertEqual((row["needs_review_because"], row["golden_json"]), ("disagreed", ""))
+        # Read back, the case carries it as the set file writes it.
+        self.assertEqual(set_store.to_case({"qid": "x"}, row, [], "dev")["golden"]["needsReviewBecause"], "disagreed")
+        with self.assertRaises(ValueError):
+            set_store.golden_row({"qid": "x", "golden": {}}, None, "t", "w", "x", "needs_review", "guess")
 
     def test_no_set_meta_is_refused_with_a_fix(self):
         with self.assertRaises(SystemExit) as e:
@@ -228,11 +246,17 @@ class Rules(unittest.TestCase):
         self.assertEqual(cases["a"]["question"], "a r3")
         self.assertEqual((cases["a"]["golden"]["value"], cases["a"]["goldenRevision"]), ({"n": 2}, 2))
 
-    def test_a_split_never_moves(self):
+    def test_a_split_moves_only_from_held_out_to_working(self):
         r = self.rows()
-        r["case"] = [self.case("a", 2, split="test"), self.case("a", 1, split="holdout")]
+        # holdout to test: not a move a split may make.
+        r["case"] = [self.case("a", 2, split="test"), self.case("a", 1, split="holdout"),
+                     # holdout to working, as a new revision: kept; then back: ignored.
+                     self.case("b", 1, split="holdout"), self.case("b", 2, split="dev"),
+                     self.case("b", 3, split="holdout"),
+                     # working never moves out.
+                     self.case("c", 1, split="dev"), self.case("c", 2, split="test")]
         _, cases = self.written(r)
-        self.assertEqual(cases["a"]["split"], "holdout")
+        self.assertEqual({q: c["split"] for q, c in cases.items()}, {"a": "holdout", "b": "dev", "c": "dev"})
 
     def test_only_selected_cases_are_written(self):
         r = self.rows()
@@ -287,23 +311,16 @@ class Rules(unittest.TestCase):
                                            {"target": "t", "qid": "a", "revision": 1, "v": "local"}])
                          [("t", "a")]["v"], "local")
 
-    def test_a_set_stored_with_a_per_target_history_package_reads_the_shared_one(self):
-        """Its truth model moved from <target>-opt's truth/ to the shared
-        package's truth/<target>/."""
+    def test_set_json_is_written_as_stored(self):
+        # No reading of an older per-target history package: a set stored
+        # that way is converted once, not read around.
         import record  # it imports check_contamination's HISTORY_PACKAGE
         self.assertEqual(set_store.HISTORY_PACKAGE, record.HISTORY_PACKAGE)
-        old = {"name": "n", "truthPackage": "t-opt", "truthModel": "truth/truth.malloy"}
-        self.assertEqual(set_store.moved_truth("t", old),
-                         {"name": "n", "truthPackage": "optimization", "truthModel": "truth/t/truth.malloy"})
-        self.assertEqual(set_store.moved_truth("t", {"truthPackage": "t-opt"})["truthModel"], "truth/t/truth.malloy")
-        for kept in ({"truthPackage": "other", "truthModel": "truth/x.malloy"}, {"name": "n"},
-                     {"truthPackage": "optimization", "truthModel": "truth/t/truth.malloy"}):
-            self.assertEqual(set_store.moved_truth("t", kept), kept)
-        meta = [{"target": "t", "revision": 1, "set_json": json.dumps(old)}]
+        sj = {"name": "n", "truthPackage": "optimization", "truthModel": "truth/t/truth.malloy"}
+        meta = [{"target": "t", "revision": 1, "set_json": json.dumps(sj)}]
         with tempfile.TemporaryDirectory() as d:
             set_store.write_set("t", {"set_meta": meta, "case": [], "golden": [], "review": []}, pathlib.Path(d))
-            self.assertEqual(json.loads((pathlib.Path(d) / "set.json").read_text())["truthModel"],
-                             "truth/t/truth.malloy")
+            self.assertEqual(json.loads((pathlib.Path(d) / "set.json").read_text()), sj)
 
 
 class DanglingHashesTest(unittest.TestCase):
@@ -366,6 +383,29 @@ class SetBehindTest(unittest.TestCase):
             d = pathlib.Path(d)
             (d / "cases.jsonl").write_text(json.dumps({**c, "goldenRevision": 1}) + "\n")
             self.assertEqual(set_store.set_behind(d, "t", stored), [])
+
+
+class ShippedSets(unittest.TestCase):
+    """Every set shipped under examples/ seeds an empty store from its file
+    alone: each caseSha and goldenSha stamp names the row the file makes."""
+
+    def test_each_stamp_names_the_row_its_set_file_makes(self):
+        import record
+        root = pathlib.Path(__file__).resolve().parents[3] / "examples"
+        sets = sorted(p.parent for p in root.glob("*/**/set.json") if (p.parent / "cases.jsonl").is_file())
+        self.assertIn(root / "feederwatch-evals" / "quality", sets)
+        stale, n = [], 0
+        for d in sets:
+            rows = set_store.rows_from_set(d, "t", "", "")
+            cases = {c["qid"]: c for c in set_store.read_cases(d)}
+            for t, stamp in (("case", "caseSha"), ("golden", "goldenSha")):
+                for r in rows[t]:
+                    want = cases[r["qid"]].get(stamp)
+                    n += bool(want)
+                    if want and want != record.content_sha(r):
+                        stale.append(f"{d.name}/{r['qid']} {stamp}")
+        self.assertEqual(stale, [])
+        self.assertEqual(n, 6)
 
 
 if __name__ == "__main__":

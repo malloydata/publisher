@@ -25,17 +25,19 @@ and precision and latency side by side. No verdict is involved. Run it on two
 replays of one configuration to see how many answers move with nothing changed.
 
 Two query replays (`query_replay.py`, phase `query-replay`) are compared on
-speed instead: rows first (a query whose rows changed blocks, exit 1), then
-which queries got faster or slower than `--latency-band` (default: the newer
-replay's `latencyBand`, else 0.2). Run it on two replays of one version to see
-how far timings move with nothing changed.
+speed instead, as the replay itself compares them (`boxes/chain.rows_lists`):
+rows first (a query whose rows changed blocks, exit 1), a query whose
+source's data moved set aside, then which queries got faster or slower than
+the band (`--latency-band`, else the newer replay's `latencyBand`, else
+boxes/decide_rules.py's). When the newer replay was compared with the older
+one as it ran, that recorded comparison is printed. Run it on two replays of
+one version to see how far timings move with nothing changed.
 """
 from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
 
 import argparse
 import json
-import statistics
 import sys
 import time
 from pathlib import Path
@@ -44,69 +46,13 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
 import slices  # noqa: E402
 
-# A flip is movement between PASS and FAIL. Everything else is neither.
-#
-# `near_match` is deliberately in NEITHER set. It means "defensibly different" --
-# a tie broken the other way, a caveat buried, a reading the rubric allows but
-# did not prefer -- and a verdict whose whole content is "this is arguable" has
-# no business deciding an acceptance check. As a pass it was a large share of the measured
-# noise -- the judge stepping across the match/near_match line on an unchanged
-# answer, which is noise wearing a verdict's clothes. It is still counted and
-# reported, just not as a pass or a fail. Per-set numbers live in that set's
-# calibration record, not here, where they would go stale unnoticed.
-#
-# Answer verdicts only. Retrieval scoring folds near_match into recall and
-# precision on purpose (`score_retrieval.py`), because there "the concept
-# overlaps" is a genuine retrieval success.
-PASS = {"match"}
-FAIL = {"no_match", "wrong", "refused_wrongly"}
-NEITHER = {"near_match", "needs_human"}
-
-
-def passed(verdict: str | None) -> bool | None:
-    """True for a pass, False for a fail, None for neither: outcome() as the
-    value a table column or a rate needs."""
-    return {"pass": True, "fail": False}.get(outcome(verdict))
-
-
-def outcome(verdict: str | None) -> str:
-    """"pass" / "fail" / "neither" -- the ONE classification of a verdict.
-
-    Exported because the run package used to re-derive this in Malloy and got a
-    different answer: it read anything that was not `match` as a non-pass, so a
-    judge that hedged in one arm and not the other manufactured a flip. The
-    package now reads this column instead of re-deciding, on the same grounds
-    build_run_package already imports its scoring rather than reimplementing it.
-
-    Anything unrecognised is "neither", never "fail". A verdict vocabulary this
-    file has not been taught is not evidence that a case failed.
-    """
-    if verdict in PASS:
-        return "pass"
-    if verdict in FAIL:
-        return "fail"
-    return "neither"
-
-
-# A golden a person has established is WRONG. Its verdict says nothing about
-# the model -- the answer was scored against a key that does not hold -- so it
-# leaves every aggregate.
-EXCLUDED_GOLD = {"verified_wrong"}
-
-
-def counts_toward_score(gold_status: str | None) -> bool:
-    """Does this score belong in the run's aggregates?
-
-    Exported for the same reason `outcome` is. `run_baseline.py` dropped
-    `verified_wrong` before counting, `eval_run.malloy` did not, and the
-    package's own doc comment on `gold_status` said it did -- so one
-    `verified_wrong` golden made the printed pass rate and the notebook's
-    `pass_rate` disagree (92.31% against 91.67% on a real 13-case run) with
-    nothing to say which was right. One rule, three readers: this function,
-    the `counts` column `build_run_package.py` writes from it, and the
-    measures in `eval_run.malloy` that filter on that column.
-    """
-    return gold_status not in EXCLUDED_GOLD
+# A flip is movement between pass and fail. What is a pass, a fail or neither,
+# and which scored answers count at all, are Score's rules: score_rules.outcome
+# and score_rules.counts. Imported here, under the names other scripts already
+# read from this module.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from boxes.score_rules import FAIL, PASS, UNSURE, outcome, passed  # noqa: E402,F401
+from boxes.score_rules import counts  # noqa: E402
 
 
 def verdicts(run: Path) -> dict[str, dict[str, Any]]:
@@ -138,15 +84,17 @@ def verdicts(run: Path) -> dict[str, dict[str, Any]]:
             "reason": (e.get("reason") or "")[:200],
             "final_query": queries.get(e["qid"]),
             "final_givens": givens.get(e["qid"]),
-            # What the verdict was about: the question as sealed, and the key's
+            # What the verdict was about: the question as sealed, and the golden's
             # revision. A case whose question or key moved between two runs is
             # not the same case, and a "flip" across that edit is the edit.
             "golden_revision": e.get("golden_revision"),
-            # near_match and needs_human are neither: counting either as a fail
-            # would manufacture a flip every time the judge hedged in one run
-            # and not the other.
+            # needs_human is neither: counting it as a fail would manufacture a
+            # flip every time the judges left one run's answer for a person.
             "outcome": outcome(v),
-            "passed": {"pass": True, "fail": False}.get(outcome(v)),
+            # None for neither, and for an answer that does not count (the
+            # judge says its golden is wrong): it is in no pass rate.
+            "passed": passed(v) if counts(e) else None,
+            "judge_doubt": e.get("judge_doubt"),
         }
     # Filled after the loop: an attempt event may follow its score event.
     for q, row in out.items():
@@ -288,15 +236,17 @@ def completeness_note(ca: dict, cb: dict, la: str, lb: str,
                     and theirs[q]["passed"] is not None]
         if not excluded:
             continue
-        # Name why each one is out. A near_match is the judge calling the
-        # answer arguable, not an attempt that ran long, and blaming truncation
-        # for it sent a reader looking for a turn limit that was never hit.
+        # Name why each one is out. A needs_human is the judges leaving the
+        # answer for a person, not an attempt that ran long, and blaming
+        # truncation for it sent a reader looking for a turn limit never hit.
         tally: dict[str, int] = {}
-        truncated = set(cfg.get("truncated") or [])
+        # Which void each one is, as the run named it (Measure's
+        # measure_rules.voided_in_run: truncated, contaminated or failed).
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from boxes.measure_rules import voided_in_run
+        void = voided_in_run(cfg)
         for q in excluded:
-            why_q = ("truncated" if q in truncated
-                     else "contaminated" if q in (cfg.get("contaminated") or [])
-                     else mine[q].get("verdict") or "unscored")
+            why_q = void.get(q) or mine[q].get("verdict") or "unscored"
             tally[why_q] = tally.get(why_q, 0) + 1
         why = ", ".join(f"{n} {k}" for k, n in sorted(tally.items()))
         print(f"\n  ! {label} left {len(excluded)} case(s) unscored that "
@@ -312,7 +262,7 @@ def retrieval_gate(ca: dict, cb: dict, la: str, lb: str,
                    allow: bool) -> int:
     """Refuse a pair whose runs used different retrievers.
 
-    Local retrieval is lexical when no embedding key is set. With a key, the
+    Local retrieval is lexical when no embedding key is set. With a golden, the
     server never answers lexically: it returns `indexing` or `error` instead,
     which reads as an empty or failed call. Either way the two arms searched
     differently, and the flips that produces read as a model
@@ -416,8 +366,7 @@ def retrieval_pins_gate(ca: dict, cb: dict, la: str, lb: str,
 
 
 def calibration_block(ca: dict, cb: dict, la: str, lb: str, pa: int, pb: int,
-                      scored: int, flips: int, stable_near: list[str],
-                      picked: dict | None = None) -> str:
+                      scored: int, flips: int, picked: dict | None = None) -> str:
     """The set's CALIBRATION.md entry for this pair, ready to append.
 
     A band is only quotable against the configuration it was measured on, and
@@ -444,8 +393,6 @@ def calibration_block(ca: dict, cb: dict, la: str, lb: str, pa: int, pb: int,
         f"- **Flips: {flips}** over {scored} cases scored in both arms.",
         f"- Passed {pa} and {pb}, a difference of {pb - pa:+d} with no change "
         f"between the arms.",
-        f"- Stable near_match: {len(stable_near)}"
-        + (f" ({', '.join(stable_near)})" if stable_near else ""),
         "",
         "Quote this band only for a run whose pins above all match. One that "
         "differs in any of them is a different measurement.",
@@ -624,7 +571,8 @@ def retrieval_report(args: argparse.Namespace, la: str, lb: str, phases: list[An
 
 def speed_report(args: argparse.Namespace, la: str, lb: str, phases: list[Any]) -> int:
     """Two query replays, query by query: rows first, then speed."""
-    from query_replay import compare, fmt_compare, load_rows
+    from boxes.chain import rows_lists
+    from query_replay import fmt_compare, load_rows
     if phases != ["query-replay", "query-replay"]:
         print(f"one run is a query replay and the other is not ({phases[0]}, {phases[1]}): "
               "a speed comparison needs two query replays.")
@@ -633,7 +581,25 @@ def speed_report(args: argparse.Namespace, la: str, lb: str, phases: list[Any]) 
     for k in ("environment", "package", "repeats"):
         if ca.get(k) != cb.get(k):
             print(f"note: {k} differs ({ca.get(k)} vs {cb.get(k)})")
-    band = args.latency_band or cb.get("latencyBand") or 0.2
+    from boxes.decide_rules import LATENCY_BAND, MIN_DELTA_MS
+
+    def summary(run: Path) -> dict[str, Any]:
+        try:
+            return json.loads((run / "summary.json").read_text())
+        except (OSError, ValueError):
+            return {}
+    band = args.latency_band or cb.get("latencyBand") or LATENCY_BAND
+    sa, sb = summary(args.a), summary(args.b)
+    # The comparison the recorder made, when the newer replay compared with
+    # this one: the same moved sources and the same touched sources.
+    recorded = sb.get("compare") or {}
+    if (recorded.get("baseline") == args.a.name and not (args.slice or args.tag)
+            and args.latency_band in (None, recorded.get("band"))):
+        print(f"{la}: version {(ca.get('packageVersion') or {}).get('id') or 'working copy'}    "
+              f"{lb}: version {(cb.get('packageVersion') or {}).get('id') or 'working copy'}")
+        print("(the comparison recorded when the newer replay ran)")
+        print("\n".join(fmt_compare(recorded, la, lb)))
+        return 1 if recorded.get("blocked") else 0
     A = load_rows(args.a, [json.loads(x) for x in (args.a / "results.jsonl").read_text().splitlines() if x.strip()])
     B = load_rows(args.b, [json.loads(x) for x in (args.b / "results.jsonl").read_text().splitlines() if x.strip()])
     if args.slice or args.tag:
@@ -648,7 +614,10 @@ def speed_report(args: argparse.Namespace, la: str, lb: str, phases: list[Any]) 
     va = (ca.get("packageVersion") or {}).get("id") or "working copy"
     vb = (cb.get("packageVersion") or {}).get("id") or "working copy"
     print(f"{la}: version {va}    {lb}: version {vb}")
-    c = compare(A, B, band)
+    # As the recorder compares (query_replay.replay): moved from the two
+    # replays' source counts, and the sources the edit touched (--touched).
+    c = rows_lists(A, B, band, MIN_DELTA_MS, sa.get("source_rows"), sb.get("source_rows"),
+                   touched={x.strip() for x in args.touched.split(",") if x.strip()} if args.touched is not None else None)
     print("\n".join(fmt_compare(c, la, lb)))
     return 1 if c["blocked"] else 0
 
@@ -678,6 +647,9 @@ def main() -> int:
     slices.add_arguments(p)
     p.add_argument("--latency-band", type=float, default=None,
                    help="for two query replays: a change under this fraction is noise")
+    p.add_argument("--touched", default=None,
+                   help="for two query replays: the sources the edit changed, comma-separated, as "
+                        "query-replay --touched; a result the row limit cut off blocks only on these")
     p.add_argument("--calibration", action="store_true",
                    help="print the set's CALIBRATION.md entry for this pair, "
                         "ready to append. Use it on an A/A.")
@@ -753,21 +725,20 @@ def main() -> int:
     print(f"  {lb:<24} {pb:>3} / {scored} passed")
     print(f"  {'difference':<24} {pb - pa:>+3}\n")
 
-    print(f"  stable pass            {len(both_pass):>3}")
-    print(f"  stable fail            {len(both_fail):>3}")
+    print(f"  passed in both         {len(both_pass):>3}")
+    print(f"  failed in both         {len(both_fail):>3}")
     print(f"  flipped                {flips:>3}"
           f"  ({flips / scored * 100:.0f}% of scored)" if scored else "")
     print(f"    {la} only            {len(a_only):>3}")
     print(f"    {lb} only            {len(b_only):>3}")
     if unscored:
-        # Broken out rather than lumped as "unscored", because the two mean
-        # different things: near_match is the judge saying the answer is
-        # arguable, needs_human is it declining to say anything. Excluding both
-        # from the band is right; hiding how many there were is not, since a
-        # rising near_match count is a rubric going vague.
+        # Broken out rather than lumped as "unscored": needs_human is the
+        # judges leaving the answer for a person, which is not the same as no
+        # verdict at all. Excluding both from the band is right; hiding how
+        # many there were is not.
         def why(q: str) -> str:
             for v in (A[q]["verdict"], B[q]["verdict"]):
-                if v in NEITHER:
+                if v == UNSURE:
                     return v
             return "not scored"
         tally: dict[str, int] = {}
@@ -785,7 +756,7 @@ def main() -> int:
               "and one wrong one. The band says how much movement there is;\n"
               "  these say what it IS.\n")
         # The verdicts and the query diff, never the judge's reason: it quotes
-        # the key, and the conductor reads this console.
+        # the golden, and the conductor reads this console.
         for q in a_only + b_only:
             print(f"  {q}\n     {la}: {A[q]['verdict']}  ->  "
                   f"{lb}: {B[q]['verdict']}")
@@ -793,23 +764,6 @@ def main() -> int:
 
     if a_args.targets:
         targeted_report(a_args, A, B, la, lb, B2)
-
-    # Stable on both sides: the judge is not hedging at random, it is saying
-    # the model cannot distinguish two readings the question does. That is a
-    # coverage finding for eval-diagnose, which selects no_match by default and
-    # so never sees these.
-    stable_near = sorted(q for q in shared
-                         if A[q]["verdict"] == "near_match"
-                         and B[q]["verdict"] == "near_match")
-    if stable_near:
-        print(f"\nstable near_match ({len(stable_near)})\n"
-              f"{'-' * 20}")
-        print("  near_match in BOTH arms, so not judge noise. Each is a "
-              "coverage gap, not a rubric to soften:")
-        for q in stable_near:
-            print(f"    {q}")
-        print(f"  diagnose.py --only {','.join(stable_near)} "
-              f"--verdicts near_match")
 
     cfg_a, cfg_b = config(a_args.a), config(a_args.b)
     for line in pin_report(cfg_a, cfg_b):
@@ -831,8 +785,7 @@ def main() -> int:
     if a_args.calibration:
         print("\n--- CALIBRATION.md entry, append to the set "
               "---------------------\n")
-        print(calibration_block(cfg_a, cfg_b, la, lb, pa, pb, scored, flips,
-                                stable_near, picked))
+        print(calibration_block(cfg_a, cfg_b, la, lb, pa, pb, scored, flips, picked))
 
     return gate
 

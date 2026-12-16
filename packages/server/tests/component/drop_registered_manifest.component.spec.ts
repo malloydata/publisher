@@ -24,6 +24,7 @@ import {
    describe,
    expect,
    it,
+   spyOn,
 } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -34,6 +35,7 @@ import {
 import { Environment } from "../../src/service/environment";
 import type { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { runStoreBindingResolverFor } from "../../src/service/versions/materialization_scope";
+import { VersionService } from "../../src/service/versions/version_service";
 import type { ResourceRepository } from "../../src/storage/DatabaseInterface";
 import type { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
@@ -289,5 +291,66 @@ describe("a drop against the manifests registered on this server", () => {
       expect(err.heldBy).toMatchObject({ packageName: "pb", loaded: true });
       expect(err.heldBy).not.toHaveProperty("versionId");
       expect(await tableExists()).toBe(true);
+   });
+
+   it("refuses a table only a version's previous manifest names while a rebind of it is under way, and keeps it when the bind fails", async () => {
+      // The drop resolves (and loads) the package's latest: 2.0.0.
+      await publish("2.0.0");
+      const previous = writeManifest("v1", [TABLE]);
+      await repo.setVersionManifestPath(ENV_ID, PKG, "1.0.0", previous);
+      env.getVersionService()!.cache.evict(PKG, "1.0.0");
+      expect(env.getLoadedVersionIds(PKG)).not.toContain("1.0.0");
+
+      // The rebind of the unloaded version writes the new manifestPath, then
+      // its load (and bind) is held here, and then fails.
+      let reached!: () => void;
+      const atBind = new Promise<void>((r) => (reached = r));
+      let release!: () => void;
+      const released = new Promise<void>((r) => (release = r));
+      const load = spyOn(
+         VersionService.prototype as unknown as {
+            loadOrRefuse: (...args: unknown[]) => Promise<unknown>;
+         },
+         "loadOrRefuse",
+      ).mockImplementation(async () => {
+         reached();
+         await released;
+         throw new Error("the bind failed");
+      });
+      try {
+         const rebind = env
+            .getVersionService()!
+            .setManifest(PKG, "1.0.0", writeManifest("v1-next", ["other_t"]))
+            .then(
+               () => undefined,
+               (e: unknown) => e,
+            );
+         await atBind;
+         expect(
+            (await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.manifestPath,
+         ).not.toBe(previous);
+
+         // Neither manifest is bound by a loaded copy, and the row names the
+         // new one: the previous one still holds the table.
+         const err = await refusedWith("TABLE_IN_USE");
+         expect(err.heldBy).toMatchObject({
+            packageName: PKG,
+            versionId: "1.0.0",
+            loaded: false,
+         });
+         expect(await tableExists()).toBe(true);
+
+         release();
+         expect(await rebind).toBeInstanceOf(Error);
+      } finally {
+         load.mockRestore();
+      }
+      // The failed bind put the previous manifest back, and its table is
+      // still there.
+      expect((await repo.getVersion(ENV_ID, PKG, "1.0.0"))?.manifestPath).toBe(
+         previous,
+      );
+      expect(await tableExists()).toBe(true);
+      await refusedWith("TABLE_IN_USE");
    });
 });

@@ -29,6 +29,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
+from boxes import golden_rules  # noqa: E402
 import ledger  # noqa: E402
 import rules  # noqa: E402
 import run_index  # noqa: E402
@@ -55,7 +56,7 @@ def all_cases(cfg: config.Config) -> dict[str, dict[str, Any]]:
     for f in [cfg.set_dir / "cases.jsonl",
               *sorted((cfg.optimization_dir() / "sets").glob("*/cases.jsonl"))]:
         if f.is_file():
-            for c in ledger.read_cases(f.parent):  # the held-out keys too: the app shows them to a person
+            for c in ledger.read_cases(f.parent):  # the held-out goldens too: the app shows them to a person
                 out.setdefault(c["qid"], c)
     return out
 
@@ -131,7 +132,7 @@ def routine_rows(workdir: pathlib.Path) -> list[dict[str, Any]]:
                                        + (imp.get("costUsd") or 0), 4) if cost or imp else None),
                     "keys_verified": r.get("keysVerified", True if r.get("kind") == "quality" else None),
                     "edits_tried": len(edits) if imp else None,
-                    "edits_accepted": sum(e.get("outcome") == "accepted" for e in edits) if imp else None,
+                    "edits_accepted": sum(e.get("outcome") == "kept" for e in edits) if imp else None,
                     "branch": imp.get("branch")})
     out.sort(key=lambda x: x["started"] or "")
     return out
@@ -207,7 +208,7 @@ def question_rows(cfg: config.Config, cases: dict[str, dict[str, Any]]) -> list[
                     "split": r.get("split") or "dev", "golden_kind": g.get("kind"),
                     "golden_status": g.get("status"),
                     "golden_value": export_run.as_text(g.get("value")),
-                    "rubric": g.get("rubric") or g.get("criteria"), "must_state": g.get("mustState"),
+                    "rubric": golden_rules.rubric_text(g) or g.get("criteria"), "must_state": g.get("mustState"),
                     "derived_first": ver.get("primaryAxis"), "derived_second": ver.get("variesAxis"),
                     "verify_note": ver.get("note"), "canonical_query": g.get("canonicalQuery"),
                     "verify_query": ver.get("verifyQuery"), "source_note": note})
@@ -248,8 +249,9 @@ def quality_rows(path: pathlib.Path, cases: dict[str, dict[str, Any]]) -> dict[s
                         if ranked else None,
             "n_returned": len(ranked) if ranked else None, "retrieval_mode": e.get("retrieval_mode"),
             "error": e.get("error") if isinstance(e.get("error"), str) else export_run.as_text(e.get("error"))})
-    status = {e.get("issue_id"): e.get("status") for e in events if e.get("kind") == "issue_status"}
-    for e in events:
+    findings = ledger.read_findings(path)
+    status = {e.get("issue_id"): e.get("status") for e in findings if e.get("kind") == "issue_status"}
+    for e in findings:
         if e.get("kind") != "issue":
             continue
         for q in e.get("qids") or [None]:
@@ -353,8 +355,8 @@ def touch_rows(cfg: config.Config, questions: list[dict[str, Any]],
             seen.add((origin, qid, kind, name))
             out.append({"origin": origin, "qid": qid, "kind": kind, "name": name})
     for q in questions:
-        # A key that names its entities (`expectedEntities`) says exactly what
-        # it needs, in the served model's names; otherwise read the key's
+        # A golden that names its entities (`expectedEntities`) says exactly what
+        # it needs, in the served model's names; otherwise read the golden's
         # query, which may be written against the truth package's names.
         exp = (cases.get(q["qid"]) or {}).get("expectedEntities") or {}
         ids = [*(exp.get("required") or []), *[e for g in exp.get("requiredAnyOf") or [] for e in g[:1]]]

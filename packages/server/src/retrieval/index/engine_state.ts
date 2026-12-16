@@ -251,10 +251,42 @@ export function stillServed(args: {
 }
 
 /**
- * After a build: when the package went away while it ran, drop its state and
- * remove the rows the build wrote, since the delete's own cleanup may have
- * run before them. The stored values are warehouse data and must not
- * outlive the package.
+ * Whether any package is served under `args`' environment and name: the
+ * same one, or one that replaced it (a reload, a watch recompile, a new
+ * version). A versioned package counts while it has a `latest`, loaded or
+ * not yet loaded. A name whose delete is under way does not count: the
+ * delete purges the name's rows before it unloads the package, so rows this
+ * build wrote after that purge would otherwise outlive the delete. When the
+ * versions cannot be read the name does not count either: purging a served
+ * package's rows costs a rebuild, keeping a deleted one's keeps its stored
+ * warehouse values.
+ */
+async function nameStillServed(
+   args: Parameters<typeof stillServed>[0],
+): Promise<boolean> {
+   const store = args.environmentStore;
+   if (typeof store.peekEnvironment !== "function") return true;
+   const environment = store.peekEnvironment(args.environmentName);
+   if (!environment) return false;
+   if (environment.isDeletingPackage?.(args.packageName)) return false;
+   if (environment.peekPackage?.(args.packageName) !== undefined) return true;
+   const versions = environment.getVersionService?.();
+   if (!versions) return false;
+   try {
+      return (await versions.latestOf(args.packageName)) !== null;
+   } catch {
+      return false;
+   }
+}
+
+/**
+ * After a build: when the package went away while it ran, drop its state.
+ * When no package of its name is served any more (unloaded or deleted),
+ * also remove the rows the build wrote, since the delete's own cleanup may
+ * have run before them: the stored values are warehouse data and must not
+ * outlive the package. A package replaced under the same name keeps them:
+ * the rows are keyed by name, so they are the replacement's rows too, and
+ * its build reuses every one whose input is unchanged.
  */
 async function droppedDuringBuild(
    args: Parameters<typeof kickFcjBuild>[0],
@@ -262,6 +294,7 @@ async function droppedDuringBuild(
 ): Promise<boolean> {
    if (stillServed(args)) return false;
    states.delete(args.pkg);
+   if (await nameStillServed(args)) return true;
    try {
       await deleteEngineRows(
          args.catalog.getDuckDbConnection(),
