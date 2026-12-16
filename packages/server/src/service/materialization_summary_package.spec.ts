@@ -6,7 +6,16 @@
  * load: the serve verdicts joined with the plan, and a build's failures
  * recorded on the facade.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import {
+   afterAll,
+   afterEach,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   spyOn,
+} from "bun:test";
+import type { Version } from "../storage/DatabaseInterface";
 import {
    loadTempPackage,
    usePackageLoadPool,
@@ -16,6 +25,7 @@ import path from "path";
 import { OUTSIDE_PACKAGE } from "../package_relative_text";
 import { contractFor } from "../test_helpers/contract_fixture";
 import { recordConnectionsAsForTests } from "./connection_type";
+import { installSettings } from "../test_helpers/settings_env";
 
 let restoreConnectionTypes: () => void;
 beforeAll(() => {
@@ -121,6 +131,205 @@ describe("a package's materialization summary", () => {
       const after = mz.materializationDigest();
       expect(after).not.toBe(first);
       expect(after?.counts.failed).toBe(1);
+   });
+
+   it("reports each table's freshness window, origin and last skip reason", async () => {
+      loaded = await loadTempPackage(
+         {
+            "orders.malloy": `##! experimental.persistence
+#(materialize) name="orders_t" freshness.window="1h"
+source: orders is ${ROWS} -> { select: * }
+
+#(materialize) name="staging_t"
+source: staging is ${ROWS} -> { group_by: region; aggregate: total is amount.sum() }
+`,
+         },
+         {
+            manifest: {
+               name: "pkg",
+               materialization: { freshness: { window: "24h" } },
+            },
+         },
+      );
+      const mz = loaded.pkg.materialization();
+      const item = (name: string) =>
+         mz.materializationSummary()?.items.find((i) => i.name === name);
+      expect(item("orders")).toMatchObject({
+         freshnessWindow: "1h",
+         freshnessOrigin: "table",
+      });
+      expect(item("staging")).toMatchObject({
+         freshnessWindow: "24h",
+         freshnessOrigin: "package",
+      });
+      // Nothing bound: no state, and nothing to age a due time by.
+      expect(item("orders")?.freshnessState).toBeUndefined();
+      expect(item("orders")?.nextDueAt).toBeUndefined();
+
+      const address = Object.values(
+         loaded.pkg.getBuildPlan()?.sources ?? {},
+      ).find((source) => source.name === "staging")?.sourceEntityId;
+      loaded.pkg.noteRunOutcome([], {}, { [address!]: "inputs_unchanged" });
+      expect(item("staging")?.lastSkipReason).toBe("inputs_unchanged");
+      expect(
+         mz.serveVerdicts().find((v) => v.sourceName === "staging")
+            ?.lastSkipReason,
+      ).toBe("inputs_unchanged");
+      // A run that builds it clears the reason.
+      loaded.pkg.noteRunOutcome([address!], {});
+      expect(item("staging")?.lastSkipReason).toBeUndefined();
+   });
+
+   it("judges a bound table's state by its declared window, not by fields its entry does not carry", async () => {
+      loaded = await loadTempPackage({
+         "orders.malloy": `##! experimental.persistence
+#(materialize) name="orders_t" freshness.window="1h"
+source: orders is ${ROWS} -> { select: * }
+`,
+      });
+      const mz = loaded.pkg.materialization();
+      const address = Object.values(
+         loaded.pkg.getBuildPlan()?.sources ?? {},
+      ).find((source) => source.name === "orders")?.sourceEntityId;
+      // A manifest entry carries its dataAsOf only: 90 minutes old.
+      await mz.bindCompiled({
+         database: {
+            [address!]: {
+               tableName: "orders_t",
+               connectionName: "duckdb",
+               contract: contractFor(),
+               dataAsOf: new Date(Date.now() - 90 * 60_000).toISOString(),
+            },
+         },
+      });
+      const orders = mz
+         .materializationSummary()
+         ?.items.find((i) => i.name === "orders");
+      expect(orders?.freshnessState).toBe("stale");
+   });
+
+   it("clears a recorded skip when a later run fails to build the table", async () => {
+      loaded = await loadTempPackage({ "orders.malloy": ORDERS });
+      const mz = loaded.pkg.materialization();
+      const address = Object.values(
+         loaded.pkg.getBuildPlan()?.sources ?? {},
+      ).find((source) => source.name === "staging")?.sourceEntityId;
+      const skipOf = () =>
+         mz.materializationSummary()?.items.find((i) => i.name === "staging")
+            ?.lastSkipReason;
+      loaded.pkg.noteRunOutcome([], {}, { [address!]: "inputs_unchanged" });
+      expect(skipOf()).toBe("inputs_unchanged");
+      loaded.pkg.noteRunOutcome([], { [address!]: { reason: "boom" } });
+      expect(skipOf()).toBeUndefined();
+      // A skip and a failure for one table in one run: it was built, and failed.
+      loaded.pkg.noteRunOutcome(
+         [],
+         { [address!]: { reason: "boom" } },
+         { [address!]: "inputs_unchanged" },
+      );
+      expect(skipOf()).toBeUndefined();
+   });
+
+   it("reports a schedule's next due time only when this server's scheduler arms it", async () => {
+      const MODEL = `##! experimental.persistence
+#(materialize) name="orders_t"
+source: orders is ${ROWS} -> { select: * }
+`;
+      const nextDue = async (
+         manifest: Record<string, unknown>,
+         schedulerOn: boolean,
+         hostOwned = false,
+      ) => {
+         const { restore } = installSettings({
+            env: schedulerOn
+               ? { PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED: "true" }
+               : {},
+         });
+         try {
+            loaded = await loadTempPackage(
+               { "orders.malloy": MODEL },
+               { manifest: { name: "pkg", ...manifest } },
+            );
+            const mz = loaded.pkg.materialization();
+            if (hostOwned) mz.markHostOwned();
+            return mz.materializationSummary()?.items[0]?.nextDueAt;
+         } finally {
+            await loaded?.cleanup();
+            loaded = undefined;
+            restore();
+         }
+      };
+      const schedule = { materialization: { schedule: "0 6 * * *" } };
+      expect(await nextDue(schedule, true)).toBeDefined();
+      expect(await nextDue(schedule, false)).toBeUndefined();
+      expect(await nextDue(schedule, true, true)).toBeUndefined();
+      // A schedule beside a window: the policy disarms it.
+      expect(
+         await nextDue(
+            {
+               materialization: {
+                  schedule: "0 6 * * *",
+                  freshness: { window: "1h" },
+               },
+            },
+            true,
+         ),
+      ).toBeUndefined();
+   });
+
+   it("reports a package-scoped schedule's next due time only on its package's newest active version, as the scheduler arms it", async () => {
+      const MODEL = `##! experimental.persistence
+#(materialize) name="orders_t"
+source: orders is ${ROWS} -> { select: * }
+`;
+      const row = (versionId: string, archived = false) =>
+         ({
+            packageName: "pkg",
+            versionId,
+            archived,
+            createdAt: new Date("2026-12-01T00:00:00Z"),
+         }) as unknown as Version;
+      const nextDue = async (
+         scope: "package" | "version",
+         versionId: string,
+         versions: Version[],
+      ) => {
+         const { restore } = installSettings({
+            env: { PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED: "true" },
+         });
+         try {
+            loaded = await loadTempPackage(
+               { "orders.malloy": MODEL },
+               {
+                  manifest: {
+                     name: "pkg",
+                     materialization: { schedule: "0 6 * * *", scope },
+                  },
+               },
+            );
+            spyOn(loaded.pkg, "getVersionId").mockReturnValue(versionId);
+            const mz = loaded.pkg.materialization();
+            mz.setDeploymentFacts({
+               connectionCanHoldTable: () => undefined,
+               versionsOf: () => versions,
+            });
+            return mz.materializationSummary()?.items[0]?.nextDueAt;
+         } finally {
+            await loaded?.cleanup();
+            loaded = undefined;
+            restore();
+         }
+      };
+      const two = [row("1.0.0"), row("2.0.0")];
+      expect(await nextDue("package", "2.0.0", two)).toBeDefined();
+      // An older active version: the scheduler never fires its schedule.
+      expect(await nextDue("package", "1.0.0", two)).toBeUndefined();
+      // Newest once the newer one is archived.
+      expect(
+         await nextDue("package", "1.0.0", [row("1.0.0"), row("2.0.0", true)]),
+      ).toBeDefined();
+      // A version-scoped schedule fires for each version.
+      expect(await nextDue("version", "1.0.0", two)).toBeDefined();
    });
 
    it("names no server path in a recorded failure", async () => {

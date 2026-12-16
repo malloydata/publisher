@@ -22,6 +22,7 @@ import {
 } from "../../materialization_metrics";
 import { errorCodeOf } from "../../error_code";
 import type { Model } from "../model";
+import type { Version } from "../../storage/DatabaseInterface";
 import { collectEntryPointGates } from "../gate_classification";
 import { structsReachedFrom } from "../governance/ir/source_graph";
 import { keepsGatesWhenReadExact } from "./domain/admission";
@@ -83,6 +84,12 @@ export interface DeploymentFacts {
     * destination or connection names was found recording at its last attach.
     */
    dataInliningLimit?(name: string): number | undefined;
+   /**
+    * The package's version rows as this server last read them (archived
+    * ones included), or undefined when it holds none: which version's
+    * package-scoped schedule the scheduler arms.
+    */
+   versionsOf?(packageName: string): readonly Version[] | undefined;
 }
 
 /** What the verdicts read of the facade that holds them. */

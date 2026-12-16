@@ -12,7 +12,7 @@
 // Dropped and recreated, as in 0009, with the same cost.
 
 import { logger } from "../../logger";
-import { hasRows, primaryKey } from "./guards";
+import { hasRows, primaryKey } from "./introspect";
 import type { Migration } from "./migration";
 
 export const incrementalLedgerByDestination: Migration = {

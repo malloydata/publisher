@@ -28,6 +28,18 @@ import {
    spyOn,
 } from "bun:test";
 import { withPinnedExtracts } from "./extract_pin";
+import { makeSnapshot, pin } from "../materialization/domain/binding";
+import type { ManifestEntry } from "../materialization/domain/types";
+
+/** A query's pin over a snapshot holding `entries` as its extract generations. */
+function pinnedOver(entries: readonly unknown[]) {
+   return pin(
+      makeSnapshot([], {}, undefined, undefined, undefined, [
+         ...entries,
+      ] as ManifestEntry[]),
+      new Date(),
+   );
+}
 import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
@@ -81,10 +93,12 @@ import {
    ExtractDeclarationError,
    extractBinderOf,
    type ExtractEnvironment,
-   type ExtractManifestEntry,
-   DATA_AS_OF_SKEW_MS,
    REFUSED_STAND_IN_COLUMN,
 } from "./extract_binding";
+import {
+   DATA_AS_OF_SKEW_MS,
+   type ExtractManifestEntry,
+} from "../materialization/domain/extract_resolution";
 import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import { NO_EXTRACTS, type ExtractScan } from "./extract_scan";
 
@@ -1158,7 +1172,7 @@ query: flip_extract is pg.table('main.src_orders') -> { select: id }
          // The query begins at `start`, however long setting up took: the
          // entry is then 1s inside its bound.
          setSystemTime(new Date(start));
-         await withPinnedExtracts([...manifest] as never, async () => {
+         await withPinnedExtracts(pinnedOver(manifest), async () => {
             expect((await read(crossing)).rows).toEqual([{ id: 1 }]);
             setSystemTime(new Date(start + 10_000));
             expect((await read(crossing)).rows).toEqual([{ id: 1 }]);
@@ -1168,21 +1182,31 @@ query: flip_extract is pg.table('main.src_orders') -> { select: id }
       }
    });
 
+   /** The refusal's reason and finding code: expired, not any other refusal. */
+   const findingOf = (error: unknown) => {
+      expect(errorReason(error)).toBe("SOURCE_REFUSED");
+      return (
+         internalErrorToHttpError(error as Error, { log: false }).json as {
+            finding?: { code?: string };
+         }
+      ).finding?.code;
+   };
+
    it("K-D: an extract past its bound when the query began is refused before its statement runs, whatever the clock reads then", async () => {
       const { manifest, crossing, late, start, read } =
          await pinnedSetUp("pinned_late");
       try {
-         await withPinnedExtracts([...manifest] as never, async () => {
-            expect(errorReason(await failureOf(read(late)))).toBe(
-               "SOURCE_REFUSED",
+         await withPinnedExtracts(pinnedOver(manifest), async () => {
+            expect(findingOf(await failureOf(read(late)))).toBe(
+               "load-table-expired",
             );
          });
          // Begun past the bound, then the clock reads earlier: still refused.
          setSystemTime(new Date(start + 120_000));
-         await withPinnedExtracts([...manifest] as never, async () => {
+         await withPinnedExtracts(pinnedOver(manifest), async () => {
             setSystemTime(new Date(start - 120_000));
-            expect(errorReason(await failureOf(read(crossing)))).toBe(
-               "SOURCE_REFUSED",
+            expect(findingOf(await failureOf(read(crossing)))).toBe(
+               "load-table-expired",
             );
          });
       } finally {
@@ -1202,7 +1226,7 @@ query: flip_extract is pg.table('main.src_orders') -> { select: id }
          ...two,
          extract: { ...two.extract, snapshot: next },
       });
-      await withPinnedExtracts([...manifest] as never, async () => {
+      await withPinnedExtracts(pinnedOver(manifest), async () => {
          expect((await read(flip)).rows).toEqual([{ id: 1 }]);
          // Generation 2 lands mid-query, at the snapshot the entry names:
          // a statement deciding afresh would now read it.
@@ -1210,7 +1234,7 @@ query: flip_extract is pg.table('main.src_orders') -> { select: id }
          expect((await read(flip)).rows).toEqual([{ id: 1 }]);
       });
       // The next query reads generation 2.
-      await withPinnedExtracts([...manifest] as never, async () => {
+      await withPinnedExtracts(pinnedOver(manifest), async () => {
          expect((await read(flip)).rows).toEqual([{ id: 2 }]);
       });
    });
@@ -3758,10 +3782,29 @@ describe("the extract outcome rule, standalone and hosted alike", () => {
          .noticeWarnings()
          .filter((w) => w.code.startsWith("extract-"))
          .map((w) => w.code);
+      // A busy origin: what a read resolves too, which a status may mask.
+      const reads: string[] = [];
+      if (originDown === "busy") {
+         const internals = bound as unknown as {
+            destinationConnection(): Promise<Connection>;
+            boundTargets(): Promise<{ target: { address: string } }[]>;
+            targetStates(
+               targets: unknown[],
+               destination: Connection,
+            ): Promise<Map<string, { state: string }>>;
+         };
+         const targets = (await internals.boundTargets()).map((t) => t.target);
+         const states = await internals.targetStates(
+            targets,
+            await internals.destinationConnection(),
+         );
+         reads.push(`reads ${states.get(targets[0].address)?.state}`);
+      }
       return [
          status.state,
          ...(status.finding ? [`finding ${status.finding.code}`] : []),
          ...warned.map((c) => `warns ${c}`),
+         ...reads,
       ].join(" ");
    }
 
@@ -3952,14 +3995,14 @@ query: p_plain is pg.table('main.src_orders') -> { select: id }
             "plain",
             [],
             "busy",
-            "awaiting_build",
+            "awaiting_build reads awaiting_build",
          ],
          [
             "a describe the session broker turned away, a generation bound",
             "plain",
             [entryOf("credible.p_plain", plainAddress, 1)],
             "busy",
-            "bound finding extract-origin-unreachable warns extract-origin-unreachable",
+            "bound finding extract-origin-unreachable warns extract-origin-unreachable reads bound",
          ],
       ];
       for (const [row, k, entries, down, expected] of rows) {

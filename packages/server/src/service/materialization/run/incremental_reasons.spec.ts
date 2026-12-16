@@ -20,6 +20,7 @@ import {
 import {
    advanceLedgerAfterSeed,
    applyIncrementalStep,
+   indexDroppedLedger,
    mergeKeyNotUniqueFields,
    planSourceRefresh,
    type IncrementalRunContext,
@@ -171,11 +172,11 @@ describe("incremental refresh fallback reasons", () => {
             ...context(),
             forceRefresh,
             callerLedger: new Map(),
-            malformedCallerLedger: new Map([
-               [
-                  "analytics.daily",
-                  "'strategy' must be 'merge' or 'range_replace'",
-               ],
+            malformedCallerLedger: indexDroppedLedger([
+               {
+                  physicalTableName: "analytics.daily",
+                  defect: "'strategy' must be 'merge' or 'range_replace'",
+               },
             ]),
          }) as unknown as IncrementalRunContext;
       const step = await planSourceRefresh({
@@ -230,6 +231,65 @@ describe("incremental refresh fallback reasons", () => {
             columns: COLUMNS,
          }),
       ).toMatchObject({ mode: "seed", reasonCode: "no_boundary" });
+   });
+
+   it("seeds with lineage_changed, and does not fail the run, when the caller's stale entry was dropped", async () => {
+      const caller = {
+         ...context(),
+         callerLedger: new Map(),
+         malformedCallerLedger: indexDroppedLedger([
+            {
+               physicalTableName: "analytics.daily",
+               connectionName: "wh",
+               defect: "it was measured under a different definition",
+               reasonCode: "lineage_changed",
+            },
+         ]),
+      } as unknown as IncrementalRunContext;
+      const step = await planSourceRefresh({
+         context: caller,
+         lineage: LINEAGE,
+         target: target(),
+         columns: COLUMNS,
+      });
+      expect(step).toMatchObject({
+         mode: "seed",
+         reasonCode: "lineage_changed",
+      });
+      expect(step.mode === "seed" && step.reason).toContain(
+         "was stale (it was measured under a different definition)",
+      );
+      // The same table on another connection sent no entry: its first build.
+      expect(
+         await planSourceRefresh({
+            context: caller,
+            lineage: { ...LINEAGE, connectionName: "other" },
+            target: target(),
+            columns: COLUMNS,
+         }),
+      ).toMatchObject({ mode: "seed", reasonCode: "no_boundary" });
+   });
+
+   it("seeds with table_renamed, and does not fail the run, when the caller's entry named another table of its source", async () => {
+      const caller = {
+         ...context(),
+         callerLedger: new Map(),
+         malformedCallerLedger: indexDroppedLedger([
+            {
+               physicalTableName: "analytics.daily",
+               connectionName: "wh",
+               defect: "it names a table this run's instructions do not build",
+               reasonCode: "table_renamed",
+            },
+         ]),
+      } as unknown as IncrementalRunContext;
+      const step = await planSourceRefresh({
+         context: caller,
+         lineage: LINEAGE,
+         target: target(),
+         columns: COLUMNS,
+      });
+      expect(step).toMatchObject({ mode: "seed", reasonCode: "table_renamed" });
    });
 
    it("seeds with plan_error when the delta cannot be planned", async () => {
