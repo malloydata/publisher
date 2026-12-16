@@ -111,6 +111,8 @@ is no longer read.
 | A placement (publish), manifest bind, reload or dry run naming a `contractLocation` that holds a contract in a later format (`formatVersion` above this release's) | `400 CONTRACT_UNREADABLE`; nothing placed | Placed, compiled live and unchecked, with the warning `load-contract-unreadable`; the location is recorded | Nothing to unblock; alert on `load-contract-unreadable` in `/status` `inputFindings` to catch a contract a worker cannot read | #2608 |
 | The same, when only some inputs cannot be decoded (a field or kind from a later release, a malformed entry, an input named twice) | `400 CONTRACT_UNREADABLE` | Those inputs compile live and unchecked; every other input is held to the contract. One `load-contract-unreadable` warning whose detail names each input left out | As above | #2608 |
 | A `contractLocation` with nothing there, a directory or other non-file, over the size limit, not UTF-8 JSON, JSON that is not a contract (a build manifest, `{}`), or a declared type the check cannot declare | `400 CONTRACT_UNREADABLE` | Unchanged | Nothing | #2608 |
+| Any request answered `503` because a part of the server is unavailable for now (the package-load worker pool failed, the theme store is still initializing) | `503` `reason: ADMISSION_REFUSED`, `Retry-After: 5`, and over MCP the advice to raise the server's memory or concurrency limit | **Breaking:** `503` `reason: UNAVAILABLE`, no `Retry-After`; the message names what is unavailable. `ADMISSION_REFUSED` now means only that the server has no room for the request (its memory limit, query concurrency cap, dry-run slots, live-reload streams or the package-load memory governor) | A client that retries `ADMISSION_REFUSED` also retries `UNAVAILABLE`, after a short wait of its own | #2598 |
+| A query that reads an extract past its freshness bound | `409` `SOURCE_REFUSED`, `finding.code` `load-table-expired`, a generic `Source … is refused` message, no `extract` object, not counted | The same status, `reason` and `finding`, now with the `extract` object (v1 `details`, `ExtractUnavailableDetails`) and the contract's `EXTRACT_EXPIRED: …` message; counted in `publisher_extract_refusals_total{reason="expired"}` | Nothing | #2598 |
 | A binding-record push (`PUT …/versions/{v}/inputs`) of the record already applied, at its generation (a retry) | `409 INPUTS_GENERATION_STALE` | `200`, nothing applied again. The same generation with another record, or a lower one, is still a 409 | Treat the 200 as the retry's answer | #2609 |
 | A load that newer binding records superseded while it compiled, three times in a row | `409` with no `reason` | `409 COMPILE_SUPERSEDED` | Retry on that reason | #2609 |
 | A `contractLocation` outside the package storage and every `contractLocationRoots` root, or with a `.`/`..` segment, percent-encoding or a control character | `400` with no `reason` | `400 CONTRACT_LOCATION_NOT_ALLOWED` | Branch on the reason; name a location under an allowed root | #2609 |
@@ -181,7 +183,13 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 
 ## 3. Operators
 
-Nothing yet.
+### Logs
+
+| Log line | 0.25.x | 0.26.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| "Query parsing error" (warn), "Query execution error" (error) | The caller's whole query as `query` | `queryLength`; no query text | A log query that read `query` reads `queryLength` | #2598 |
+| "Rejected client-supplied given" | The package under `environmentName` | `packageName` | A log query that read `environmentName` reads `packageName` | #2598 |
+| "Row-level authorize attach failed; denying" | `debug` | `warn` | Alert on it: every query of that gate is denied until it attaches | #2598 |
 
 ## 4. Check before you upgrade
 
@@ -196,3 +204,11 @@ Nothing yet.
    0.27.0, where they fail the load.
 5. Search clients for `legacyReason` (and `errorLegacyReason`): branch on `finding.code` and the
    `extract` object instead ([section 2](#extract-refusals-detaillegacyreason-removed)).
+6. **Find clients that branch on `ADMISSION_REFUSED`** and make them treat `UNAVAILABLE` the same
+   way ([section 2](#http-statuses-and-request-shapes)).
+7. **Check that every manifest a host binds carries `dataAsOf`** on each stored entry whose source
+   declares a freshness window or max ([section 2](#manifest-binds)).
+8. Look for `metadata.deprecations` on a host's runs, or `publisher_deprecated_usage_total` with
+   `feature` `build_instruction_destination`, `extract_generation` or `extract_generation_entry`
+   above zero, and make the change each names
+   ([section 2](#deprecated-in-0260-refusal-planned-for-0270)).
