@@ -401,6 +401,13 @@ export class BindingLifecycle implements BoundTables {
    private unreadRetry:
       | { timer: ReturnType<typeof setTimeout>; attempt: number }
       | undefined;
+   /**
+    * In this bind's retries, the attempt at which each table's read was
+    * first seen failing for a reason of its own ({@link failsAgain}): each
+    * table is read again {@link NON_TRANSIENT_RETRY_ATTEMPTS} times from
+    * there, whatever the attempts before it found.
+    */
+   private readonly failingSince = new Map<string, number>();
    /** What the last snapshot found of the observation: tables left out, and why. */
    private observedOutcome: {
       unread: UnreadTable[];
@@ -1675,22 +1682,37 @@ export class BindingLifecycle implements BoundTables {
       );
       // A read that failed for a reason of its own is read again once, then
       // given up: only a transient failure (and one the broker turned
-      // away, below) takes every try.
-      if (attempt > NON_TRANSIENT_RETRY_ATTEMPTS) {
-         const settled = unread.filter((id) => this.failsAgain(id));
-         if (settled.length > 0) {
-            if (attempt === NON_TRANSIENT_RETRY_ATTEMPTS + 1) {
-               this.giveUp(
-                  "database",
-                  NON_TRANSIENT_RETRY_ATTEMPTS,
-                  settled.length,
-                  settled.filter((id) => keptIds.has(id)).length,
-                  settled,
-               );
-            }
-            unread = unread.filter((id) => !settled.includes(id));
-            if (unread.length === 0) return;
+      // away, below) takes every try. Counted per table, from the attempt
+      // its read first failed so, not from the bind.
+      if (attempt === 1) this.failingSince.clear();
+      for (const id of unread) {
+         if (!this.failsAgain(id)) this.failingSince.delete(id);
+         else if (!this.failingSince.has(id)) {
+            this.failingSince.set(id, attempt);
          }
+      }
+      const triesSince = (id: string) => {
+         const since = this.failingSince.get(id);
+         return since === undefined ? -1 : attempt - since;
+      };
+      const settled = unread.filter(
+         (id) => triesSince(id) >= NON_TRANSIENT_RETRY_ATTEMPTS,
+      );
+      if (settled.length > 0) {
+         const settledNow = settled.filter(
+            (id) => triesSince(id) === NON_TRANSIENT_RETRY_ATTEMPTS,
+         );
+         if (settledNow.length > 0) {
+            this.giveUp(
+               "database",
+               NON_TRANSIENT_RETRY_ATTEMPTS,
+               settledNow.length,
+               settledNow.filter((id) => keptIds.has(id)).length,
+               settledNow,
+            );
+         }
+         unread = unread.filter((id) => !settled.includes(id));
+         if (unread.length === 0) return;
       }
       const kept = unread.filter((id) => keptIds.has(id)).length;
       // A read the session broker turned away said nothing of its table and

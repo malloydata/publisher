@@ -209,6 +209,47 @@ describe("the unread-table retry", () => {
       }
    });
 
+   it("counts a table's one more read from its first failure of its own, not from the bind", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const { m, state, pending } = await facade();
+         await m.bindCompiled({
+            database: entries(),
+            databaseAsGiven: true,
+            observed: new Map([
+               [
+                  ADDRESS,
+                  { unread: "catalog_query_failed" as const, transient: true },
+               ],
+            ]),
+         });
+         // Three transient failures, read again each time.
+         await advance(1_000);
+         await advance(2_000);
+         await advance(4_000);
+         expect(state.reads).toBe(3);
+         // The fourth fails for a reason of its own: it is read once more.
+         state.permanent = true;
+         await advance(8_000);
+         expect(state.reads).toBe(4);
+         expect(pending()).toBe(true);
+         await advance(10 * 60_000);
+         expect(state.reads).toBe(5);
+         expect(pending()).toBe(false);
+         expect(
+            (warn.mock.calls as unknown as unknown[][])
+               .filter(
+                  ([message]) =>
+                     message ===
+                     "Gave up reading bound tables again; they answer live until the next bind",
+               )
+               .map(([, fields]) => (fields as { attempts: number }).attempts),
+         ).toEqual([1]);
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
    it("stops once the table reads", async () => {
       const { m, state, pending } = await facade();
       await m.bindCompiled({
