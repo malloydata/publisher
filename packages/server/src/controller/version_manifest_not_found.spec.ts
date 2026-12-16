@@ -142,7 +142,7 @@ describe("PUT …/versions/{v}/manifest answers what is missing", () => {
       expect(res.body.reason).toBe("MANIFEST_UNAVAILABLE");
    });
 
-   it.skipIf(process.getuid?.() === 0)(
+   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       "a manifest this server cannot read from its own disk is a 500, not a location that refused it",
       async () => {
          await publish("1.0.0");
@@ -275,6 +275,10 @@ describe("every version route names a package held nowhere", () => {
                .send({ generation: 1, handles: [] }),
       ],
       [
+         "GET …/versions/{v}/contract",
+         (pkg) => request(app()).get(`${base(pkg)}/versions/1.0.0/contract`),
+      ],
+      [
          "POST …/versions/{v}/checks",
          (pkg) =>
             request(app())
@@ -303,5 +307,16 @@ describe("every version route names a package held nowhere", () => {
       const res = await request(app()).get(`${base("gone")}/versions`);
       expect(res.status).toBe(404);
       expect(res.body.reason).toBe("PACKAGE_NOT_FOUND");
+   });
+});
+
+describe("GET …/versions/{v}/contract on a held version with no contract", () => {
+   it("stays a 404 with no reason", async () => {
+      await publish("1.0.0");
+      const res = await request(app()).get(
+         `/api/v0/environments/${ENV}/packages/${PKG}/versions/1.0.0/contract`,
+      );
+      expect(res.status).toBe(404);
+      expect(res.body.reason).toBeUndefined();
    });
 });

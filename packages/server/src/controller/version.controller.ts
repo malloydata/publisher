@@ -286,8 +286,14 @@ export class VersionController {
       packageName: string,
       version: unknown,
    ): Promise<ApiVersionContract> {
-      const { versions, environment } = await this.service(environmentName);
-      const row = await versions.getVersion(packageName, version);
+      const service = await this.service(environmentName);
+      const { versions, environment } = service;
+      const row = await this.refusingMissingPackage(
+         service,
+         environmentName,
+         packageName,
+         () => versions.getVersion(packageName, version),
+      );
       const held = await environment.storedVersionContract(packageName, row);
       if (!held) {
          // Not PackageNotFoundError, which answers `PACKAGE_NOT_FOUND`: the package is held.
