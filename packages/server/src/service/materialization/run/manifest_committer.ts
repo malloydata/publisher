@@ -44,6 +44,7 @@ import {
    SourceFailure,
    entryDestination,
 } from "../domain/types";
+import { addressMoved } from "../domain/binding";
 import {
    fetchManifestEntries,
    MANIFEST_FETCH_TIMEOUT_MS,
@@ -336,6 +337,11 @@ export class ManifestCommitter {
                   ? { contract: entry.contract }
                   : {}),
                ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
+               // The address its build ran at: a bind declines it filed
+               // under another (`address_moved`).
+               ...(entry.builtAddress !== undefined
+                  ? { builtAddress: entry.builtAddress }
+                  : {}),
                // The stored tables its build read, as a load from the store
                // binds them (manifest_loader.ts): read admission judges a
                // column read through a query-shaped base by them.
@@ -485,16 +491,63 @@ export class ManifestCommitter {
    }
 
    /**
+    * The entries an orchestrated run starts from: its caller's upstream
+    * references. A reference is an IDENTITY, not a full copy. Upstream
+    * entries are filled in DESCENDING precedence from:
+    *   1. the `referenceManifest` in this call;
+    *   2. the package's BOUND manifest (`manifestLocation`), which lets a
+    *      worker that never built the upstream reuse its table;
+    *   3. this worker's most recent local manifest.
+    * Each fills the fields a reference omits (sourceName, schema). Each step
+    * is best-effort: a fetch/read failure leaves the entries as they are. A
+    * reference built at another address than its own (`address_moved`) seeds
+    * nothing, and no bound entry stands in for it.
+    */
+   async seedFromReferences(
+      referenceManifest: ManifestReference[] | undefined,
+      pkg: { getPackageMetadata(): { manifestLocation?: string | null } },
+      instructions: BuildInstruction[],
+      store: {
+         environmentId: string;
+         packageName: string;
+         excludeId: string;
+         reader?: ServingReader;
+      },
+   ): Promise<Record<string, ManifestEntry>> {
+      const carried = referenceManifestToEntries(referenceManifest);
+      await this.seedFromBoundManifest(
+         carried,
+         pkg,
+         instructions,
+         movedReferences(referenceManifest),
+      );
+      if (Object.keys(carried).length > 0) {
+         await this.resolveReferencesFromStore(
+            carried,
+            store.environmentId,
+            store.packageName,
+            store.excludeId,
+            store.reader,
+         );
+      }
+      return carried;
+   }
+
+   /**
     * Seed upstream reuse from the package's BOUND manifest (`manifestLocation`),
     * so a worker that never built an upstream can still reuse its table. Adds
     * bound upstreams not already carried and fills gaps in thin references; an
     * explicit `referenceManifest` field always wins. Sources this build produces
-    * are skipped. Best-effort: a fetch failure is ignored. Mutates `carried`.
+    * are skipped, and so are the addresses in `declined` (a reference the run
+    * declined, which the bound entry never stands in for) and a bound entry
+    * whose `builtAddress` is not its key (`address_moved`). Best-effort: a
+    * fetch failure is ignored. Mutates `carried`.
     */
    async seedFromBoundManifest(
       carried: Record<string, ManifestEntry>,
       pkg: { getPackageMetadata(): { manifestLocation?: string | null } },
       instructions: BuildInstruction[],
+      declined: ReadonlySet<string> = new Set(),
    ): Promise<void> {
       const manifestLocation = pkg.getPackageMetadata().manifestLocation;
       if (!manifestLocation) return;
@@ -529,6 +582,10 @@ export class ManifestCommitter {
                // Which build of an incremental table it is, for an extension
                // over it (incremental_upstream.ts).
                ...(e.builtAt ? { builtAt: e.builtAt } : {}),
+               // The address it was built at, held to its key below.
+               ...(e.builtAddress !== undefined
+                  ? { builtAddress: e.builtAddress }
+                  : {}),
                ...(e.ledger ? { ledger: e.ledger } : {}),
                // How old its rows are, for an extract built over it.
                ...(e.dataAsOf ? { dataAsOf: e.dataAsOf } : {}),
@@ -547,7 +604,11 @@ export class ManifestCommitter {
       }
       const building = new Set(instructions.map((i) => i.sourceEntityId));
       for (const [eid, entry] of Object.entries(bound)) {
-         if (building.has(eid)) continue;
+         if (building.has(eid) || declined.has(eid)) continue;
+         if (addressMoved(eid, entry) !== undefined) {
+            logAddressMoved("bound manifest entry", eid);
+            continue;
+         }
          const existing = carried[eid];
          if (!existing) {
             carried[eid] = entry;
@@ -701,17 +762,45 @@ export class ManifestCommitter {
    }
 }
 
+/** Log a reference or bound entry no build reads: built at another address. */
+function logAddressMoved(what: string, sourceEntityId: string): void {
+   logger.warn(
+      `Build upstream resolution: a ${what} names a table built at another content address than its own, so no build reads it and it is not carried`,
+      { sourceEntityId, reason: "address_moved" },
+   );
+}
+
+/**
+ * The addresses of the references whose `builtAddress` is not their own
+ * (`address_moved`): each names a table built for another definition, so it
+ * neither seeds a build nor is carried, and nothing stands in for it.
+ */
+export function movedReferences(
+   referenceManifest: ManifestReference[] | undefined,
+): Set<string> {
+   return new Set(
+      (referenceManifest ?? [])
+         .filter((ref) => addressMoved(ref.sourceEntityId, ref) !== undefined)
+         .map((ref) => ref.sourceEntityId),
+   );
+}
+
 /**
  * Project the caller's upstream reference manifest into the seed entry map
  * the instructed build consumes, keyed by sourceEntityId. The optional
  * `connectionName` lets the seed be dialect-quoted (see quoteSeedTablePath);
- * without it the seed is unquoted.
+ * without it the seed is unquoted. A reference whose `builtAddress` is not
+ * its key ({@link movedReferences}) is left out, and logged.
  */
 export function referenceManifestToEntries(
    referenceManifest: ManifestReference[] | undefined,
 ): Record<string, ManifestEntry> {
    const entries: Record<string, ManifestEntry> = {};
    for (const ref of referenceManifest ?? []) {
+      if (addressMoved(ref.sourceEntityId, ref) !== undefined) {
+         logAddressMoved("manifest reference", ref.sourceEntityId);
+         continue;
+      }
       entries[ref.sourceEntityId] = {
          sourceEntityId: ref.sourceEntityId,
          physicalTableName: ref.physicalTableName,
@@ -723,6 +812,11 @@ export function referenceManifestToEntries(
          ...(ref.dataAsOf ? { dataAsOf: ref.dataAsOf } : {}),
          // Which build of it a downstream's builtFrom names.
          ...(ref.builtAt ? { builtAt: ref.builtAt } : {}),
+         // The address it was built at (its own), carried onto the run's
+         // manifest with the entry.
+         ...(typeof ref.builtAddress === "string"
+            ? { builtAddress: ref.builtAddress }
+            : {}),
          // Its column contract, as the host stored it.
          ...(ref.contract !== undefined ? { contract: ref.contract } : {}),
          // Its ledger entry, as the host stored it: which build of the table

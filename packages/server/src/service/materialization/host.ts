@@ -267,6 +267,12 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * Required, as {@link boundTableNames} is.
     */
    boundStorageTableNames(destination?: string): string[];
+   /**
+    * The host manifest the copy binds (`publisher.json`'s
+    * `manifestLocation`, or a version's), if any: a registered manifest a
+    * superseded-generation reclaim keeps every table of.
+    */
+   getManifestLocation?(): string | null | undefined;
 }
 
 /** The part of an environment's version registry a run consults. */
@@ -396,8 +402,9 @@ export interface MaterializationEnvironment {
     * each registered version's `manifestLocation` (archived ones included,
     * flagged), and each unversioned package's, from its publisher.json and
     * its loaded copy. A caller's drop refuses a table one of them names
-    * (Reclaimer.dropRecordedTable). Required: an environment without it
-    * refuses every drop.
+    * (Reclaimer.dropRecordedTable), and a superseded-generation reclaim keeps
+    * one an unarchived one names (Reclaimer.reclaimSupersededGenerations).
+    * Required: an environment without it refuses every drop.
     */
    registeredManifests(): Promise<RegisteredManifest[]>;
    /**

@@ -7541,6 +7541,13 @@ export class Environment {
           * record one).
           */
          update?: ApiPackage;
+         /**
+          * A reload's reinstall of the package being served. Read under the
+          * lock: a package deleted meanwhile is refused with 404, never
+          * installed again, and the served copy's `manifestLocation` is
+          * kept, so a PATCH of it that landed meanwhile is not undone.
+          */
+         reload?: boolean;
       } = {},
    ): Promise<Package> {
       assertSafePackageName(packageName);
@@ -7796,7 +7803,7 @@ export class Environment {
    private async _installPackageTracked(
       packageName: string,
       downloader: (stagingPath: string) => Promise<void>,
-      options: { update?: ApiPackage },
+      options: { update?: ApiPackage; reload?: boolean },
    ): Promise<Package> {
       const stagingPath = await this.stageDownload(packageName, downloader);
       // Set once the lock is held, from where the callback owns the staging
@@ -7840,13 +7847,17 @@ export class Environment {
    private async _installStagedLocked(
       packageName: string,
       stagingPath: string,
-      options: { update?: ApiPackage },
+      options: { update?: ApiPackage; reload?: boolean },
    ): Promise<Package> {
       try {
          await this.assertNotVersionedLocked(
             packageName,
             this.packages.get(packageName),
          );
+         if (options.reload && !this.packages.has(packageName)) {
+            // Deleted since the reload read it: a reload never recreates it.
+            throw new PackageNotFoundError(`Package ${packageName} not found`);
+         }
       } catch (err) {
          await this.removeStagedTree(packageName, stagingPath);
          throw err;
@@ -7880,7 +7891,14 @@ export class Environment {
          });
       }
 
-      const update = options.update;
+      // A reload keeps the manifest the served copy binds now, read under
+      // this lock: a PATCH that landed after the reload began is kept.
+      const keptManifestLocation = options.reload
+         ? oldPackage?.getManifestLocation()
+         : undefined;
+      const update = keptManifestLocation
+         ? { ...options.update, manifestLocation: keptManifestLocation }
+         : options.update;
 
       let newPackage: Package;
       try {
