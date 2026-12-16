@@ -64,6 +64,29 @@ describe("the rows query", () => {
       );
    });
 
+   it("keeps a constant group-by's literal code verbatim, not back-quoted", () => {
+      const query = rowsQuery({
+         target: { source: "orders", filters: [] },
+         field: "flag",
+         rawValue: "x",
+         label: "x",
+         dimensions: [
+            {
+               code: "true",
+               value: { kind: "boolean_literal", boolean_value: true },
+            },
+            {
+               code: "FALSE",
+               value: { kind: "boolean_literal", boolean_value: false },
+            },
+            { code: "null", value: { kind: "null_literal" } },
+         ],
+      });
+      expect(query).toBe(
+         "run: orders -> { where: true = true, FALSE = false, null is null; select: *; limit: 200 }",
+      );
+   });
+
    it("writes a click with no row by its own value, and nothing it cannot spell", () => {
       const target = { source: "overview", filters: [] };
       expect(

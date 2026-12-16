@@ -126,9 +126,12 @@ function sourceName(name: string): string | undefined {
  * A dimension's code as an operand: parenthesized unless it is a plain name
  * or dotted path, since `region = 'East' or region = 'West' = false` binds
  * the `=` to the last disjunct only. A lone name that is a reserved word
- * (`timestamp`) is back-quoted, or it does not compile (#2043).
+ * (`timestamp`) is back-quoted, or it does not compile (#2043). A constant
+ * group-by's code is its own text, so a literal keyword (`true`, `null`)
+ * stays verbatim: back-quoted, it names a field that does not exist.
  */
 function operand(code: string): string {
+   if (/^(true|false|null|now)$/i.test(code)) return code;
    const segment = "(?:[A-Za-z_][A-Za-z0-9_]*|`[^`\\\\]+`)";
    if (!new RegExp(`^${segment}(\\.${segment})*$`).test(code))
       return `(${code})`;
