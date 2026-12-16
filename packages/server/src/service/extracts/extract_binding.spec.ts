@@ -113,15 +113,22 @@ const lake = path.join(tmp, "data") + "/";
  * spec's instance, and the instance closes with the last of these.
  */
 /**
- * The reason 0.24.x answered an extract's reader with, kept on a
- * `SOURCE_REFUSED` body's `detail.legacyReason` (every one of them answers
- * `SOURCE_REFUSED` since 0.25.0); the body's own reason for any other.
+ * Why an extract refused its reader: the `<reason>:` its `SOURCE_REFUSED`
+ * message opens with (`EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED`), which
+ * the body's finding code agrees with (`load-table-unbuilt` for one not
+ * built); the body's own reason for any other. The body carries no
+ * `detail` since 0.26.0.
  */
-function legacyReasonOf(error: unknown): string | undefined {
+function extractReasonOf(error: unknown): string | undefined {
    const reason = errorReason(error);
-   const legacy = errorDetailFields(error)?.detail?.legacyReason;
-   if (legacy !== undefined) expect(reason).toBe("SOURCE_REFUSED");
-   return legacy ?? reason;
+   const fields = errorDetailFields(error);
+   expect(fields ?? {}).not.toHaveProperty("detail");
+   if (reason !== "SOURCE_REFUSED" || !fields?.extract) return reason;
+   const prefix = /^(EXTRACT_[A-Z_]+):/.exec((error as Error).message)?.[1];
+   expect(fields.finding?.code === "load-table-unbuilt").toBe(
+      prefix === "EXTRACT_AWAITING_BUILD",
+   );
+   return prefix;
 }
 
 function session(name: string): DuckDBConnection {
@@ -557,14 +564,12 @@ describe("a package's extract-bound connection", () => {
          bound.runSQL(`SELECT * FROM credible.extracts.${address}`),
       );
       expect(error).toBeInstanceOf(SourceRefusedError);
-      expect(legacyReasonOf(error)).toBe("EXTRACT_AWAITING_BUILD");
+      expect(extractReasonOf(error)).toBe("EXTRACT_AWAITING_BUILD");
       const http = internalErrorToHttpError(error as Error, { log: false });
-      // Since 0.25.0 every extract refusal answers SOURCE_REFUSED, the old
-      // reason kept on detail.legacyReason and the finding load-table-unbuilt.
+      // Every extract refusal answers SOURCE_REFUSED, with the finding
+      // load-table-unbuilt; since 0.26.0 no detail.legacyReason.
       expect([http.status, http.json.reason]).toEqual([409, "SOURCE_REFUSED"]);
-      expect(http.json.detail).toEqual({
-         legacyReason: "EXTRACT_AWAITING_BUILD",
-      });
+      expect(http.json).not.toHaveProperty("detail");
       expect(http.json.finding?.code).toBe("load-table-unbuilt");
       expect(http.json.message).toContain("credible.orders");
       expect(http.json.message).not.toContain(address);
@@ -577,7 +582,7 @@ describe("a package's extract-bound connection", () => {
       const decoy = await failureOf(
          bound.runSQL("SELECT * FROM credible.main.orders"),
       );
-      expect(legacyReasonOf(decoy)).toBe("EXTRACT_AWAITING_BUILD");
+      expect(extractReasonOf(decoy)).toBe("EXTRACT_AWAITING_BUILD");
       await lakeSQL(`DROP TABLE credible.extracts.${address}`);
    });
 
@@ -585,7 +590,7 @@ describe("a package's extract-bound connection", () => {
       await generation(address, 1, `SELECT 1::BIGINT AS id, 'Acme' AS name`);
       // Named, but not yet bound: still not built.
       expect(
-         legacyReasonOf(
+         extractReasonOf(
             await failureOf(
                bound.runSQL(`SELECT name FROM credible.extracts.${address}`),
             ),
@@ -1094,9 +1099,24 @@ query: defaulted_extract is pg.table('main.src_orders') -> { select: id }
       expect(errorReason(error)).toBe("SOURCE_REFUSED");
       const body = internalErrorToHttpError(error as Error, {
          log: false,
-      }).json as { finding?: { code?: string; cause?: string } };
+      }).json as {
+         finding?: { code?: string; cause?: string };
+         extract?: Record<string, unknown>;
+         message?: string;
+      };
       expect(body.finding?.code).toBe("load-table-expired");
       expect(body.finding?.cause).toBe("origin");
+      // The extract contract's body and message, as every other extract
+      // refusal answers: `extract` alone tells it from an expired stored
+      // table since 0.26.0 removed detail.legacyReason.
+      expect(body.extract).toEqual({
+         target: "credible.fresh",
+         queryName: "fresh_extract",
+         modelPath: "f.malloy",
+      });
+      expect(body.message).toStartWith(
+         "EXTRACT_EXPIRED: the extract into credible.fresh (query fresh_extract in f.malloy) cannot answer: its bound generation is past its freshness bound.",
+      );
       // The default bound is twice the window.
       expect(
          errorReason(
@@ -1340,7 +1360,7 @@ query: sibling_extract is pg.table('main.src_orders') -> { select: id }
       const error = await failureOf(
          served.runSQL(`SELECT id FROM credible.extracts.${t}`),
       );
-      expect(legacyReasonOf(error)).toBe("EXTRACT_REFUSED");
+      expect(extractReasonOf(error)).toBe("EXTRACT_REFUSED");
       expect((error as Error).message).toContain(
          "(extract-type-unmapped: tagged_extract.tags is MAP on pg; no DuckDB type holds it exactly",
       );
@@ -2026,7 +2046,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       const address = [...bound.addresses][0];
       await generation(address, 1, `SELECT 1 AS id`);
       const reason = async () =>
-         legacyReasonOf(
+         extractReasonOf(
             await failureOf(
                bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
             ),
@@ -2090,7 +2110,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       const fresh = (await setUp("incremental_fresh")).bound;
       const freshAddress = [...fresh.addresses][0];
       expect(
-         legacyReasonOf(
+         extractReasonOf(
             await failureOf(
                fresh.runSQL(`SELECT 1 FROM credible.extracts.${freshAddress}`),
             ),
@@ -2099,7 +2119,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       // An entry with no snapshot binds nothing.
       const { snapshot: _none, ...unsnapped } = full.extract!;
       manifest.splice(0, manifest.length, { ...full, extract: unsnapped });
-      expect(legacyReasonOf(await failureOf(count()))).toBe(
+      expect(extractReasonOf(await failureOf(count()))).toBe(
          "EXTRACT_AWAITING_BUILD",
       );
    });
@@ -2314,7 +2334,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
    });
 
-   it("#14: each extract refusal's 409 SOURCE_REFUSED body carries its legacy reason, its finding, and the extract object with exactly the fields the spec declares", async () => {
+   it("#14: each extract refusal's 409 SOURCE_REFUSED body carries its reason as the message's prefix, its finding, no detail, and the extract object with exactly the fields the spec declares", async () => {
       const schemas = parseYaml(
          fs.readFileSync(
             path.resolve(import.meta.dir, "../../../../../api-doc.yaml"),
@@ -2335,6 +2355,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       /** The fields only some reasons carry, by reason. */
       const BY_REASON: Record<string, string[]> = {
          EXTRACT_AWAITING_BUILD: [],
+         EXTRACT_EXPIRED: [],
          EXTRACT_REFUSED: ["findingCode"],
       };
       const reasonFields = new Set(Object.values(BY_REASON).flat());
@@ -2342,20 +2363,24 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          answer: Awaited<ReturnType<typeof bodyOf>>,
          reason: string,
       ) => {
-         // SOURCE_REFUSED since 0.25.0, the old reason on detail.legacyReason
-         // and a finding: the refusal's own code, or load-table-unbuilt.
+         // SOURCE_REFUSED, the reason the message's prefix, and a finding:
+         // the refusal's own code, or load-table-unbuilt. No detail since
+         // 0.26.0.
          expect([answer.status, String(answer.json.reason)]).toEqual([
             409,
             "SOURCE_REFUSED",
          ]);
-         expect(answer.json.detail?.legacyReason).toBe(reason as never);
+         expect(answer.json).not.toHaveProperty("detail");
+         expect(answer.json.message.startsWith(`${reason}:`)).toBe(true);
          expect(answer.json.finding?.code).toBe(
             reason === "EXTRACT_AWAITING_BUILD"
                ? "load-table-unbuilt"
-               : String(
-                    (answer.json.extract as { findingCode?: string })
-                       .findingCode,
-                 ),
+               : reason === "EXTRACT_EXPIRED"
+                 ? "load-table-expired"
+                 : String(
+                      (answer.json.extract as { findingCode?: string })
+                         .findingCode,
+                   ),
          );
          const extract = answer.json.extract as unknown as Record<
             string,
@@ -2389,8 +2414,9 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          ),
          "EXTRACT_AWAITING_BUILD",
       );
-      // Past its freshness.max: SOURCE_REFUSED, load-table-expired, no
-      // extract object (EXTRACT_EXPIRED is retired).
+      // Past its freshness.max: SOURCE_REFUSED, load-table-expired, and the
+      // extract object, which alone tells it from an expired stored table
+      // since 0.26.0 removed detail.legacyReason. No reason's own fields.
       const expired = await setUp("body_expired");
       expired.manifest.push(
          entryOf(
@@ -2400,19 +2426,14 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
             new Date(Date.now() - 3 * 3600_000).toISOString(),
          ),
       );
-      const expiredBody = internalErrorToHttpError(
-         (await failureOf(
+      check(
+         await bodyOf(
             expired.bound.runSQL(
                `SELECT id FROM credible.extracts.${expired.address}`,
             ),
-         )) as Error,
-         { log: false },
+         ),
+         "EXTRACT_EXPIRED",
       );
-      expect([expiredBody.status, expiredBody.json.reason]).toEqual([
-         409,
-         "SOURCE_REFUSED",
-      ]);
-      expect(expiredBody.json.extract).toBeUndefined();
       // Refused at load by a finding of its origin's state.
       await origin.runSQL(
          "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, MAP {'a': 'b'} AS tags",
@@ -2579,7 +2600,7 @@ query: body_tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
       const error = await failureOf(
          bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
       );
-      expect(legacyReasonOf(error)).toBe("EXTRACT_AWAITING_BUILD");
+      expect(extractReasonOf(error)).toBe("EXTRACT_AWAITING_BUILD");
       expect(String((error as Error).message)).not.toMatch(/__g[0-9]|__x/);
    });
 });
@@ -2727,7 +2748,7 @@ query: n_extract is gone.table('main.t') -> { select: * }
             `SELECT * FROM credible.extracts.${[...bound.addresses][0]}`,
          ),
       );
-      expect(legacyReasonOf(error)).toBe("EXTRACT_REFUSED");
+      expect(extractReasonOf(error)).toBe("EXTRACT_REFUSED");
       expect((error as Error).message).toContain(
          "extract-origin-unreachable: gone could not describe n_extract: no connection gone",
       );
@@ -3015,7 +3036,7 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
             `SELECT * FROM credible.extracts.${[...bound.addresses][0]}`,
          ),
       );
-      expect(legacyReasonOf(error)).toBe("EXTRACT_REFUSED");
+      expect(extractReasonOf(error)).toBe("EXTRACT_REFUSED");
       expect((error as Error).message).toContain(
          "(extract-origin-unreachable: pg could not describe q_extract: data/*.csv matches no file)",
       );

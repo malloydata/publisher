@@ -129,6 +129,8 @@ export const ANNOTATION_FINDING_CODES = [
    "given-control-unknown-key",
    "dashboard-unknown-key",
    "drill-unknown-key",
+   // A model file's `## freshness`, no longer read (freshness v1).
+   "freshness-key-unknown",
    // A valid annotation not built here.
    "persist-not-built",
    "persist-view-not-built",
@@ -673,6 +675,7 @@ export function recordScheduledFire(
  */
 export const EXTRACT_REFUSAL_REASONS = [
    "awaiting_build",
+   "expired",
    "refused",
    "refinement",
    "timezone",

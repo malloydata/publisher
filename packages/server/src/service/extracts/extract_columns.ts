@@ -15,7 +15,7 @@
  *
  * A column it cannot map refuses the extract: the readers compile against a
  * stand-in column (`VARCHAR`), and every query that reads the extract fails
- * `SOURCE_REFUSED` (legacy reason `EXTRACT_REFUSED`) with the reason, while the rest of the file serves.
+ * `SOURCE_REFUSED` (its own `extract-*` finding) with the reason, while the rest of the file serves.
  */
 
 import type { FieldDef } from "@malloydata/malloy";

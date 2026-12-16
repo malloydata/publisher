@@ -50,6 +50,8 @@ export {
 export { parseOwnedTableComment } from "./run/table_mark_sql";
 export { MaterializationScheduler } from "./run/materialization_scheduler";
 export { CronEvaluator } from "./run/cron_evaluator";
+// The live-source index window rule, read by the index refresh.
+export { resolveIndexFreshness } from "./plan/freshness_checks";
 // The statements the raw-SQL route tries, in order (Postgres needs row_to_json).
 export {
    driverStatements,

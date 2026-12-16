@@ -2177,12 +2177,17 @@ paths:
             `contractLocationRoots` setting (a gs:// or s3:// prefix, or an
             absolute path), matched by whole path segments. Anything else, a
             `.` or `..` segment, percent-encoding, or a symlink leading out, is
-            refused with 400. It is read now, so one that holds no contract,
-            or one that cannot be read (nothing there, a directory or other
-            non-file, over the size limit, or not a contract; any other read failure, such as a permission
-            denial or a timeout, is a 500), is refused with 400 `CONTRACT_UNREADABLE`, and
-            read in place of a capture at the version's next load
-            (docs/inputs.md, §2). Only an absent parameter names none: an
+            refused with 400. It is read now, so one that holds no contract
+            (nothing there, a directory or other
+            non-file, over the size limit, not JSON, JSON that is not a
+            contract, or a contract whose declared type the check cannot
+            declare; any other read failure, such as a permission denial or a
+            timeout, is a 500) is refused with 400 `CONTRACT_UNREADABLE`. A
+            contract this release cannot fully decode is never refused: an
+            input it cannot read, or the whole contract when its
+            `formatVersion` is later than this release's, compiles live with
+            the warning `load-contract-unreadable`. It is read in place of a capture at
+            the version's next load (docs/inputs.md, §2). Only an absent parameter names none: an
             empty value is refused with 400.
           required: false
           schema:
@@ -3356,9 +3361,7 @@ paths:
         or from a same-named table of the managed database. When that table cannot answer, the
         query answers 409 SOURCE_REFUSED, with a `finding` (`load-table-unbuilt` when no table
         is built for the target here yet, the extract's own `extract-*` code when it was
-        refused when the package loaded, `load-table-expired` past its freshness bound) and the
-        reason 0.24.x answered on `detail.legacyReason` (EXTRACT_AWAITING_BUILD,
-        EXTRACT_REFUSED, EXTRACT_EXPIRED), kept for one minor. The message names the
+        refused when the package loaded, `load-table-expired` past its freshness bound). The message names the
         target as the model writes it and the extract's target, never a physical table. A
         query that calls an extract's target (`queryName` naming it, `run: <source> ->
         <view>`, or any query on a query-shaped source) is answered from its stored copy,
@@ -5082,9 +5085,22 @@ paths:
             table with this name in any place; the run `materializationId`
             names is the one a version or the package serves; or a loaded
             copy of any package in the environment is bound to a table with
-            this name; or the warehouse refused the drop because other
-            objects depend on the table (Postgres 2BP01). Delete or replace
-            that run, or those objects, first.
+            this name, in a database or a storage destination; or a registered
+            version on this server, loaded or not (an archived one included),
+            or an unversioned package's `manifestLocation`, binds a build
+            manifest that names it, as its bytes read at the drop (bytes
+            rewritten at the same location during the drop are judged as read
+            before its locks), or whose manifest cannot be read, or changed
+            while the drop was checked; or the
+            warehouse refused the drop because other objects depend on the
+            table (Postgres 2BP01). Delete or replace that run, delete or
+            rebind that version (archiving does not release a connection's
+            table: an archived version's manifest still holds it), or remove
+            those objects, first. A manifest that could not be read (a
+            timeout or a server error) is retried on the same server. The
+            body's `heldBy` names the holder when one package or version
+            holds it; without it, the message says what to do. Never retry
+            it on another replica: the holder is on this one.
           * 409 `TABLE_OWNED_ELSEWHERE`: the table carries another package's
             ownership mark, or the name is held by a view Publisher did not
             create or another package's view; or the warehouse refused the
@@ -5199,12 +5215,28 @@ paths:
           * 409 `TABLE_IN_USE`: a committed run of a loaded (not archived or deleted) version of the package, other than the one `materializationId` names, names the table, so the runs of archived versions in an incremental chain do not block the drop; the run `materializationId` names is the one a version or the package serves; or a loaded copy on this server of any package in the environment is bound to it, through its storage binding or
             through a bound manifest that names an extract generation on it
             (any generation on that table counts: an incremental generation
-            shares its base's table). Delete or replace that run, or rebind
-            that copy, first.
+            shares its base's table); or a registered, unarchived version on
+            this server, loaded or not, would serve as its newest run a run
+            that names it (a `scope: package` version reads an archived
+            version's runs); or a registered, unarchived version on
+            this server, loaded or not, or an unversioned package's
+            `manifestLocation`, binds a build manifest that names it, as its
+            bytes read at the drop (bytes rewritten at the same location
+            during the drop are judged as read before its locks), or whose
+            manifest cannot be read, or changed while the drop was checked. Delete or replace that run, or
+            archive, delete or rebind that version, first; a manifest that
+            could not be read (a timeout or a server error) is retried on the
+            same server. The body's `heldBy` names the holder when one package
+            or version holds it; without it, the message says what to do.
+            Never retry it on another replica: the holder is on this one.
 
         A table that is already gone answers 204 when a run record of this
         package still records it in this destination, so a retried drop
-        succeeds. For a DuckLake destination the drop retires the table in
+        succeeds. A record is a terminal run's manifest entry. The tables a
+        run recorded writing before it failed count only for that retry: a
+        table they alone name answers 204 once it is gone, and 404
+        `TABLE_NOT_FOUND` while it is there. A loaded copy's binding refuses the drop
+        in either kind, a database's or a storage destination's. For a DuckLake destination the drop retires the table in
         the catalog; its data files stay until the snapshots that reference
         them are expired and a file cleanup runs.
       parameters:
@@ -5234,7 +5266,8 @@ paths:
         "204":
           description: |
             The table was dropped, or is already gone and a run record of
-            this package records it in this destination.
+            this package (a manifest entry, or a failed run's recorded
+            writes) records it in this destination.
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
@@ -5455,8 +5488,7 @@ components:
           * EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED: deprecated and never sent
             since 0.25.0. A query that reads an extract with no table for its
             target here, or one refused when the package loaded, answers
-            SOURCE_REFUSED, with the old reason on `detail.legacyReason` for
-            one minor.
+            SOURCE_REFUSED; `finding.code` says which.
           * SOURCE_REFUSED: a query read a source of a published version that
             no binding satisfies (docs/inputs.md, §5): an input it reads (a
             table it reads, or one a source it extends or joins reads) fails
@@ -5475,14 +5507,12 @@ components:
             extract cannot answer answers this too, since 0.25.0: with
             `load-table-unbuilt` when no table is built for its target here,
             the extract's own `extract-*` code when it was refused at load,
-            and `load-table-expired` past its bound; `detail.legacyReason`
-            carries the reason 0.24.x answered (EXTRACT_AWAITING_BUILD,
-            EXTRACT_REFUSED, EXTRACT_EXPIRED) for one minor, and `extract`
-            names the extract. Not retried on another replica, with one
+            and `load-table-expired` past its bound, and `extract` names the
+            extract. Not retried on another replica, with one
             exception: `finding.code` `load-table-unbuilt` with an `extract`
             object (an extract with no generation bound or visible here) is
             worth one retry on another replica, which may hold a newer
-            generation. Branch on those two, not on `detail.legacyReason`;
+            generation. Branch on those two;
             `load-table-expired` is never retried. Over MCP the same fields
             are a tool error's `details.finding` and `details.extract`.
           * MODEL_REFUSED: a query read a model file of a published version
@@ -5895,11 +5925,14 @@ components:
             under this server's package storage or a root of the
             `contractLocationRoots` setting (anything else is refused with
             400). It is read before anything is bound, so one that holds no
-            contract, or one that cannot be read (nothing there, a directory or
-            other non-file, over the size limit, or not a contract; any other read failure, such as a
-            permission denial or a timeout, is a 500), is refused with 400
-            `CONTRACT_UNREADABLE` and binds nothing; the version's next load reads it in
-            place of capturing its own.
+            contract (nothing there, a directory or other non-file, over the size limit, not JSON, or JSON
+            that is not a contract; any other read failure, such as a
+            permission denial or a timeout, is a 500) is refused with 400
+            `CONTRACT_UNREADABLE` and binds nothing. A contract this release
+            cannot fully decode (an input it cannot read, or a later
+            `formatVersion`) is not refused: that part compiles live with the
+            warning `load-contract-unreadable`.
+            The version's next load reads it in place of capturing its own.
 
             A copy of the version already loaded against another location (or
             none) is never left unloaded by the bind. When the contract there
@@ -6963,8 +6996,7 @@ components:
             bound table. `after_build`: nothing is bound yet; they are
             answered live now and from its table once a build binds one (an
             `extract` item's are never answered live: they fail 409
-            `SOURCE_REFUSED`, `detail.legacyReason` `EXTRACT_AWAITING_BUILD`,
-            until then).
+            `SOURCE_REFUSED` with `load-table-unbuilt` until then).
             `live`: answered live, for `reason`, and a build alone does not
             change that (a failed item with nothing bound is `live`).
             `extract`: a `refused` item with no table of its own whose queries
@@ -6972,8 +7004,7 @@ components:
             (`reason` `extract_reader_stored`). `not_judged`: no serve verdict
             was computed: any other refused item (a refused `extract` item,
             `reason` `extract_finding`, whose queries fail 409
-            `SOURCE_REFUSED`, `detail.legacyReason` `EXTRACT_REFUSED`,
-            included), or a draft a compile planned
+            `SOURCE_REFUSED` with its own `extract-*` finding, included), or a draft a compile planned
             without binding. Releases before 0.23.0 said `not_judged` for an
             `extract` item.
         queries:
@@ -7104,7 +7135,12 @@ components:
           additionalProperties: true
           description: >-
             The machine form Publisher compiles and checks against: a
-            `formatVersion` (1), `capturedAt`, and `inputs`, each with its
+            `formatVersion` (1; a release reads every format up to its own,
+            and compiles a contract of a later one live, with a warning),
+            `capturedAt`, `capturedBy` (the release that captured it:
+            `publisher`, and `malloy` when known; absent from a contract
+            captured before 0.26.0, which reads as before), and `inputs`, each
+            with its
             connection, handle, kind, origin, columns (Malloy type, number kind,
             native type) and the serialized schema Malloy compiled against when
             it was captured. Opaque to a host, which stores it as returned.
@@ -7231,12 +7267,21 @@ components:
             `origin`: a table or column the version reads is gone or changed.
             `connection`: a connection cannot be opened, or refuses to read
             what the version reads. `model_text`: the package's own text.
-            `contract`: the version's input contract could not be read.
+            `contract`: the version's input contract could not be read, or
+            was captured by a release that reads a column's type with another
+            spelling (`load-type-field-remapped`).
         code:
           type: string
           description: >-
             Kebab-case: `load-type-field-missing`, `load-type-field-mismatch`,
-            `load-type-field-widened`, `load-type-field-precision`,
+            `load-type-field-widened`, `load-type-field-remapped` (warn: a
+            column of an inferred contract reads, on this release, as another
+            spelling of the same type, such as a native-type synonym or
+            another number kind or `sql native` on one side and a type of
+            its own on the other, over one native type, members of a record or
+            an array included; the table did not
+            change, and the column is checked as this release reads it),
+            `load-type-field-precision`,
             `load-table-missing` (the database says the bound table is not
             there, still so on a second read a few seconds later),
             `load-table-unreadable` (a declared contract's type check failed
@@ -7254,8 +7299,9 @@ components:
             covers the query, is refused rather than answered live),
             `load-connection-unavailable` (not reported by the binding
             check in this release), `load-contract-large`,
-            `load-contract-unreadable` (warn: the contract could not be read,
-            so the version compiles live and is not checked),
+            `load-contract-unreadable` (warn: the contract, or some of its
+            inputs, could not be read, a later format's say; what could not be
+            read compiles live and is not checked, and every other input is),
             `load-input-type-unchecked` (warn: the contract was refused because
             a declared input's type holds a column the binding check cannot
             declare, such as `json`; the version runs with no input checks),
@@ -7283,6 +7329,7 @@ components:
             `strictPublish` setting) answers 424 `INPUTS_REFUSED` on any
             `error` finding, whatever `refuseOnDrift` says: the two settings
             are independent. `warn` refuses nothing (`load-type-field-widened`,
+            `load-type-field-remapped`,
             `load-type-field-precision`, `load-contract-large`); `info`
             refuses nothing and reports no fault
             (`load-input-columns-added`: the table or query gained columns
@@ -7320,8 +7367,9 @@ components:
             `compilerCode`, Malloy's code, for a declared contract. On
             `load-input-columns-added`, `columnsAdded`: the table's or query's columns
             its schema did not have when the contract was captured, in the names and order the
-            connection reports. On `load-contract-large`, `columns` and
-            `tables`.
+            connection reports. On `load-type-field-remapped`, `capturedBy`:
+            the release that captured the contract, when it recorded one. On
+            `load-contract-large`, `columns` and `tables`.
     InferredContract:
       type: object
       description: >-
@@ -8630,11 +8678,14 @@ components:
             may be. The load
             reads it in place of capturing its own, so every replica checks
             against the same capture. Anything else is refused with 400. One
-            that holds no contract, or one that cannot be read (nothing there,
-            a directory or other non-file, over the size limit, or not a
-            contract; any other read failure,
-            such as a permission denial or a timeout, is a 500), is refused with 400
-            `CONTRACT_UNREADABLE`, and nothing is published.
+            that holds no contract (nothing there, a directory or other
+            non-file, over the size limit, not
+            JSON, or JSON that is not a contract; any other read failure, such
+            as a permission denial or a timeout, is a 500) is refused with 400
+            `CONTRACT_UNREADABLE`, and nothing is published. A contract this
+            release cannot fully decode (an input it cannot read, or a later
+            `formatVersion`) publishes: that part compiles live, with the
+            warning `load-contract-unreadable`.
         bindingRecord:
           allOf:
             - $ref: "#/components/schemas/BindingRecord"
@@ -13570,6 +13621,30 @@ components:
                 its ceiling, or the other lanes' floors are held. `statements`:
                 the database's statement cap. `login_rate`: the login token
                 bucket. `total`: this server's sessions across every database.
+        heldBy:
+          type: object
+          description: >-
+            With `reason: TABLE_IN_USE` from a table drop: what on this server
+            holds the table, when one package or version does. `packageName`,
+            and `versionId` for a version (absent for the package's
+            unversioned slot); `loaded`, whether a copy of it is in memory
+            here; `via`, how it holds the table: `run` (a committed run of it
+            names the table), `binding` (a loaded copy is bound to it) or
+            `manifest` (the build manifest it binds when it loads names it,
+            could not be read, or changed while the drop was checked). Absent
+            when nothing on this server is named, such as a refusal for
+            dependent objects.
+          required: [packageName, loaded, via]
+          properties:
+            packageName:
+              type: string
+            versionId:
+              type: string
+            loaded:
+              type: boolean
+            via:
+              type: string
+              enum: [run, binding, manifest]
         unbuiltReason:
           type: string
           description: >-
@@ -13617,20 +13692,10 @@ components:
           $ref: "#/components/schemas/ExtractUnavailableDetails"
           description: >-
             With `reason` SOURCE_REFUSED for an extract's reader (a
-            `detail.legacyReason` of EXTRACT_AWAITING_BUILD or
-            EXTRACT_REFUSED), or EXTRACT_REFINEMENT_REFUSED (a 400): the
+            `finding` of `load-table-unbuilt` or the extract's own
+            `extract-*` code), or EXTRACT_REFINEMENT_REFUSED (a 400): the
             extract that refused the query, and, for a refused one, its
             refusing finding's code. Absent otherwise.
-        detail:
-          type: object
-          description: >-
-            With `reason` SOURCE_REFUSED for an extract's reader: the reason
-            0.24.x answered, kept for one minor so a client can migrate.
-            Absent otherwise.
-          properties:
-            legacyReason:
-              type: string
-              enum: [EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED, EXTRACT_EXPIRED]
         cause:
           type: string
           enum: [memory, spill_refused]
@@ -13714,6 +13779,12 @@ components:
             query concurrency or dry-run slots, its live-reload connections,
             or the package-load memory governor. The request is fine; retry
             it later, here or on another server.
+
+            UNAVAILABLE, on a 503 with no `Retry-After`, means a part
+            of this server is unavailable for now, and the message says which:
+            the package-load worker pool failed, or the theme store is still
+            initializing. It is not a limit, so there is nothing to raise;
+            retry shortly, and if it persists the server's log says why.
 
             CONNECTION_POOL_EXHAUSTED, on a 503 with `Retry-After: 5`, means
             every session this server may open to one connection's database
@@ -13864,10 +13935,9 @@ components:
             answer it answers 409 SOURCE_REFUSED since 0.25.0: none for the
             target here (`load-table-unbuilt`), refused when the package
             loaded (the extract's own `extract-*` code), or past its
-            freshness bound (`load-table-expired`). `detail.legacyReason`
-            carries the reason 0.24.x answered (EXTRACT_AWAITING_BUILD,
-            EXTRACT_REFUSED, EXTRACT_EXPIRED) for one minor; none of the
-            three is sent as `reason`. An extract is
+            freshness bound (`load-table-expired`); none of
+            EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED or EXTRACT_EXPIRED is sent
+            as `reason`. An extract is
             never answered live: not from its origin, and not from a table of
             the managed database that shares the target's name. Each is
             deferred, not wrong: the same query succeeds once the extract's
@@ -13923,16 +13993,28 @@ components:
             any version, names a table with that name (other than the run the
             caller named, unless that run is the one a version or the package
             serves); a loaded copy of any package in the environment, or any
-            loaded version of one, is bound to a table with that name; or the
-            warehouse refused the drop because other objects depend on the
-            table. Delete or replace that run, rebind that copy, or drop
-            those objects first.
+            loaded version of one, is bound to a table with that name; a
+            registered version, loaded or not, or an unversioned package
+            binds a build manifest that names it (or that cannot be read); or
+            the warehouse refused the drop because other objects depend on
+            the table. Delete or replace that run, delete or rebind that
+            version or copy (archiving releases only a storage destination's
+            table), or drop those objects first; a manifest read that timed
+            out or met a server error is retried on the same server, while one
+            that is not there or not a manifest needs a readable binding or
+            the version removed. `heldBy` names the holder
+            when one package or version holds it; without it, the message
+            says what to do.
 
             CONTRACT_UNREADABLE, on a 400 from a placement (publish), a
             manifest bind or a reload that names a `contractLocation`, means
-            the location holds no contract this server can read: nothing is
-            there, it is a directory or other non-file, it is over the size
-            limit, or what is there is not a contract; the message says which. Any other read failure (a
+            the location holds no contract this server can use: nothing is
+            there, it is a directory or other non-file, it is over the size limit, what is there is not JSON or not
+            a contract, or a declared type in it is one the check cannot
+            declare; the message says which. A contract this release cannot
+            fully decode (an input it cannot read, or a later
+            `formatVersion`) is never refused: that part compiles live with
+            the warning `load-contract-unreadable`. Any other read failure (a
             permission denial, a timeout) is a 500, and a malformed location,
             or one outside the allowed roots, a 400 with no reason. Nothing
             the request names is recorded, so a location recorded before
@@ -14058,7 +14140,7 @@ components:
             CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
-            STORED_DATA_MISSING, ADMISSION_REFUSED,
+            STORED_DATA_MISSING, ADMISSION_REFUSED, UNAVAILABLE,
             CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY,
             PACKAGE_LOAD_TIMEOUT, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
@@ -14731,7 +14813,14 @@ components:
             the cancel raced, which `error` reports only as "Cancelled".
             `keptTables` (array) is set on an auto-run that lists the tables
             a rename or move left and Publisher keeps rather than drops (see
-            the `table-kept` warning).
+            the `table-kept` warning). `deprecations` (array) is set on a run
+            whose instructions used a deprecated input it still honours, one
+            `{code, sourceEntityId, message}` per use: `code`
+            `deprecated-build-instruction-destination` (a destination on a
+            managed connection's stored table, ignored) or
+            `deprecated-extract-generation-alias` (an extract's generation
+            sent only as `extract.generation`). Refusing both is planned for
+            0.27.0.
           additionalProperties: true
           properties:
             keptTables:
@@ -15066,7 +15155,7 @@ components:
           description: >-
             Present exactly when the refused declaration is an extract:
             the load finding that refused it, with its fix. Its readers fail
-            `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`) (never live), and `neverLive` is true once
+            `SOURCE_REFUSED` (its own `extract-*` finding) (never live), and `neverLive` is true once
             Publisher emits it.
         origin:
           type: string
@@ -15173,7 +15262,7 @@ components:
 
 
             `extract_finding`: an extract (`#(extract) into=`) refused by a load
-            finding, which `extractFinding` carries; its readers fail `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`), never live.
+            finding, which `extractFinding` carries; its readers fail `SOURCE_REFUSED` (its own `extract-*` finding), never live.
 
 
             `extract_reader_stored`: a stored source (`#(materialize)`, `#(rollup)`,
@@ -15446,8 +15535,8 @@ components:
             `freshness.fallback` is `refuse` (or the retired `stale_ok`),
             and an extract's table (`#(extract) into=`), which has no live
             answer. A missing, refused or expired such table is an error
-            (`SOURCE_REFUSED`, with `detail.legacyReason`
-            `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`), never a
+            (`SOURCE_REFUSED`, with `load-table-unbuilt`, the extract's own
+            `extract-*` finding or `load-table-expired`), never a
             fallback to the origin. Absent means false: the table is a cache
             of a live source. A host must not plan or serve a `neverLive`
             entry with a live fallback.
@@ -16171,8 +16260,11 @@ components:
             sequence for an incremental one. Required on an extract's
             instruction, here or as the deprecated `extract.generation`, and
             refused (400) on any other. When both are sent they must be equal,
-            or the request answers 400. `extract.generation` is read as an
-            alias of this field for one release.
+            or the request answers 400. `extract.generation` is read as a
+            deprecated alias of this field: deprecated in 0.26.0, refusal
+            (400) planned for 0.27.0. A run that read it records a
+            `deprecated-extract-generation-alias` entry in its
+            `metadata.deprecations`.
         extract:
           $ref: "#/components/schemas/ExtractInstruction"
           description: >-
@@ -16853,7 +16945,10 @@ components:
             here and, for one release, also as the deprecated
             `extract.generation`; it reads this field first, and an entry
             whose two values differ is refused. A host stores and echoes
-            whichever it was given.
+            whichever it was given. An entry whose host sends only
+            `extract.generation` is read in 0.26.0, counted and logged
+            (`deprecated-extract-generation-entry`); refusing it is planned
+            for 0.27.0, so a host sends `generation`.
         extract:
           $ref: "#/components/schemas/ExtractManifestFields"
           description: >-
@@ -16883,9 +16978,11 @@ components:
             from: `persist` for a source the modeler wrote `#@ persist` on, which
             is the meaning of an absent value, and `rollup` for a rollup
             synthesized from `#(rollup)` measures.
-            `preaggregate` is input-only: Publisher never writes it, and reads
-            it as `rollup` on an entry a host stored from an older release and
-            echoes back. The
+            `preaggregate` is a deprecated, input-only alias of `rollup`:
+            Publisher has not written it since 0.23.0, and reads it as `rollup`
+            on an entry a host stored from an older release and echoes back. A
+            host writes `rollup`; the alias will be removed in a later minor
+            once no host sends it. The
             plan's other values (`materialize`, `view`, `query`) are accepted;
             `persist` or an absent value stays valid for every entry that is not
             a rollup, since a host echoes the entries it stored, and Publisher
@@ -17115,24 +17212,25 @@ components:
             entry names none is anchored at the epoch (`1970-01-01T00:00:00Z`),
             never newer than its data: it reads as past any window, and a
             `refuse` table refuses until it is built again. A standalone run
-            rebuilds such a table rather than carry it.
+            rebuilds such a table rather than carry it. A bound entry with no
+            `dataAsOf`, or one that is not a timestamp, is read the same way:
+            under a window or max it is expired, so a `live` source answers
+            live and a `refuse` source refuses. A host sends it on every
+            entry it binds.
         freshnessWindowSeconds:
-          type: integer
-          format: int64
           deprecated: true
           description: >-
-            Ignored. A table's freshness window, fallback and `freshness.max`
+            Ignored, and any value is accepted (any type, or null). A table's freshness window, fallback and `freshness.max`
             are its declaration's alone (`PersistSourcePlan.freshness`,
             `PersistSourcePlan.freshnessMaxSeconds`); an entry carries only
             its `dataAsOf`. A value a host still sends is neither read nor
             refused, and no run writes one. Before 0.25.0 it was the table's
             window.
         freshnessFallback:
-          type: string
-          enum: [live, refuse, stale_ok]
           deprecated: true
           description: >-
-            Ignored, as `freshnessWindowSeconds` is: a table answers past its
+            Ignored, and any value is accepted (`stale_ok`, any other string,
+            any type, or null), as for `freshnessWindowSeconds`: a table answers past its
             bound per its declaration's `freshness.fallback`. A value a host
             still sends, `fail` included, is neither read nor refused, and no
             run writes one. Before 0.25.0 it was the table's fallback.
@@ -17274,16 +17372,16 @@ components:
         target is re-rooted on the copy. The query is built for no caller, which is stricter than a stored table's build: one whose copied query part reads a given, or passes through a gated source, through its own sources and their extend/derive chains at any depth, a joined source's gate included, is refused (`extract-caller-dependent`). A gate or a given on the target source itself, or in its extension (outside the copied `-> { … }` part), refuses nothing: it is enforced per caller over the copy, which holds the same rows, so it is as strict as it is live.
         The freshness window is the plan entry's own `freshness` window, a
         signal that a refresh is due and never a refusal: optional, resolved
-        as a stored table's is (the tag's `freshness.window=`, then the model
-        file's, then the package's), and absent when no layer sets one, so
-        the extract is never late. Its
+        as a stored table's is (the tag's `freshness.window=`, else the
+        package's; a model file's `## freshness` is not read since 0.26.0),
+        and absent when neither sets one, so the extract is never late. Its
         `freshness.max=`, read from the tag only and never inherited, is the
         plan entry's own max (v0
         `PersistSourcePlan.freshnessMaxSeconds`, v1
         `BuildPlanEntry.freshness.maxSeconds`). An extract never answers
         live, so a `freshness.fallback=` written on `#(extract)` is refused
-        (`extract-unknown-key`, failing the load), and one inherited from the
-        model file or the package is ignored. The plan entry's
+        (`extract-unknown-key`, failing the load), and one in the package
+        default is ignored. The plan entry's
         `sourceEntityId` is the extract's `address`, so its manifest and
         `failures` entries are keyed by it. docs/extracts.md is the reference, and the source of truth for
         these shapes and their wording.
@@ -17478,7 +17576,7 @@ components:
           deprecated: true
           description: >-
             DEPRECATED: send `BuildInstruction.generation`. Read as its alias
-            for one release; when both are sent they must be equal.
+            (refusal, 400, planned for 0.27.0); when both are sent they must be equal.
         mode:
           type: string
           enum: [full, incremental]
@@ -17546,7 +17644,7 @@ components:
 
         A manifest with no entries (v0 `{"entries": {}}`, v1 an external
         manifest `[]`) is a valid bind: it replaces the previous manifest, and
-        every target reports `awaiting_build` (readers 409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`)).
+        every target reports `awaiting_build` (readers 409 `SOURCE_REFUSED` (`load-table-unbuilt`)).
         That is how a host unbinds a version's extracts.
 
 
@@ -17590,11 +17688,17 @@ components:
         Deleting a run is record-only. Every other generation, including one
         a host instructed and never bound, is the host's to drop, under the
         rule above. In v1, drop it with `drop-table`, which refuses
-        `TABLE_IN_USE` while a run or a loaded copy still names it. In v0,
+        `TABLE_IN_USE` while a run, a loaded copy, or a registered version's
+        manifest (loaded or not) still names it. In v0,
         drop it with `drop-storage-materialized-table`, which checks this
-        package's run records and this server's loaded copies, and refuses
-        `TABLE_IN_USE` while a run of a loaded (not archived or deleted)
-        version names the table or a loaded copy here binds it; the host
+        package's run records, this server's loaded copies and the manifests
+        registered here, and refuses `TABLE_IN_USE` while a run of an
+        unarchived version names the table, a registered version (loaded or
+        not) would serve as its newest run one that names it, a loaded copy
+        here binds it, or the manifest a registered, unarchived version or an
+        unversioned package's `manifestLocation` binds names it (or cannot be
+        read); so archive, delete or rebind a version before dropping its
+        generations. The host
         still checks the other replicas' `/status` itself, and drops before
         deleting the last run record that names the table (with none, the
         route answers 404). Until a release serves that
@@ -17619,8 +17723,11 @@ components:
           deprecated: true
           description: >-
             DEPRECATED: read `ManifestEntry.generation`, which Publisher
-            writes beside it and reads first. Written for one release, and
-            read when the entry has no top-level `generation`. Publisher
+            writes beside it and reads first. Read when the entry has no
+            top-level `generation` (a host that sends only
+            `extract.generation`), counted and logged
+            (`deprecated-extract-generation-entry`); refusing such an entry is
+            planned for 0.27.0. Publisher
             orders nothing by the generation: a host may bind an older
             generation again (a rollback to the last good table) by echoing
             its entry.
@@ -17799,7 +17906,7 @@ components:
               find in the destination (its `snapshot` missing from the table,
               or not tagged with this address and generation) with none bound
               before, or its entry was not accepted (`problem`). Readers fail 409
-              `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_AWAITING_BUILD`).
+              `SOURCE_REFUSED` (`load-table-unbuilt`).
             * `refused`: a finding from the origin's state
               (`extract-origin-unreachable`, `extract-origin-incompatible`,
               `extract-type-unmapped`, `extract-numeric-unconstrained`,
@@ -17807,7 +17914,7 @@ components:
               `extract-collation-unsupported` and
               `extract-watermark-unsupported`) when this version loaded
               (`finding`), with no generation bound, or
-              `extract-upstream-refused`. Readers fail 409 `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`);
+              `extract-upstream-refused`. Readers fail 409 `SOURCE_REFUSED` (its own `extract-*` finding);
               the file's other sources still serve. A finding from the
               author's text or the configuration fails the package's load
               instead (`ExtractFindingCode`). With a generation bound at its
@@ -17944,7 +18051,7 @@ components:
         `extract-collation-unsupported`, `extract-watermark-unsupported`)
         never fails the load: with no generation bound at the extract's
         address the extract alone is refused (`error`), its readers failing
-        `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`) while the rest of the package serves; with one
+        `SOURCE_REFUSED` (its own `extract-*` finding) while the rest of the package serves; with one
         bound it keeps serving that generation, warned, while its builds
         fail. `extract-upstream-refused` never
         fails the load either: the build plan refused a stored table the
@@ -17952,7 +18059,7 @@ components:
         rollup's base, a persisted view or query), and an extract is built
         over that table, never from its origin's raw rows, so the extract
         alone is refused, whatever generation is bound, its readers failing
-        `SOURCE_REFUSED` (`detail.legacyReason` `EXTRACT_REFUSED`) with a message naming that upstream.
+        `SOURCE_REFUSED` (its own `extract-*` finding) with a message naming that upstream.
 
         Five codes are a build's failure, never decided at load:
         `extract-precision-lost`, `extract-merge-key-not-unique`,
@@ -18378,9 +18485,8 @@ components:
       type: object
       description: >-
         What a 409 `SOURCE_REFUSED` for an extract's reader (whose
-        `detail.legacyReason` is `EXTRACT_AWAITING_BUILD` or
-        `EXTRACT_REFUSED`, the reason 0.24.x answered, kept for one minor),
-        or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
+        `finding` is `load-table-unbuilt`, `load-table-expired` or the extract's
+        own `extract-*` code), or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
         writes it and the target's declaration (a query, a view or a
         source), never a physical table. A `SOURCE_REFUSED` is not retried on
@@ -18388,8 +18494,7 @@ components:
         another replica, which may hold a newer generation, a refusal whose
         finding's code is `load-table-unbuilt` and that carries this object
         (an extract with no generation bound or visible here). Branch on
-        those two, not on `detail.legacyReason`, which is kept for one minor
-        only. Nothing else is retried: one past its bound
+        those two. Nothing else is retried: one past its bound
         (`load-table-expired`) is not retried, since every replica computes
         the same instant; one refused when the package loaded (an `extract-*`
         finding) is the version's own and is not retried, nor are
@@ -18397,11 +18502,12 @@ components:
         and `EXTRACT_TIMEZONE_REFUSED` (each a 400, not a 409), which answer a
         refinement of the target that the stored copy cannot answer, and a
         `timezone:` query over a stored truncation that cannot be carried. The body's `message` reads:
-        `<legacy reason>: the extract into <target> (<what> in <modelPath>) cannot
+        `<reason>: the extract into <target> (<what> in <modelPath>) cannot
         answer: <phrase>[ (<detail>)]. Its readers are
         answered only from its own table, never from its origin or from
         another table of <connection>.`, where `<phrase>` is "it has no built
-        table here yet", "it was refused when the package loaded", "a refinement of it cannot
+        table here yet", "it was refused when the package loaded", "its bound
+        generation is past its freshness bound", "a refinement of it cannot
         be answered from its stored copy" or "a timezone: query reads a
         stored truncation its copy holds in the build's zone"; `<what>` is `query <queryName>`,
         `view <sourceName>.<viewName>` or `source <sourceName>`; and
@@ -18431,7 +18537,7 @@ components:
           description: Version-relative path of the file that declares it.
         findingCode:
           $ref: "#/components/schemas/ExtractFindingCode"
-          description: With the legacy reason `EXTRACT_REFUSED`, the refusing finding's code. Absent otherwise.
+          description: For an extract refused when the package loaded (an `extract-*` finding), the refusing finding's code. Absent otherwise.
         field:
           type: string
           description: >-

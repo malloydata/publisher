@@ -95,6 +95,7 @@ import {
    ResponseUnserializableError,
    ServerConfigurationError,
    ServiceUnavailableError,
+   AdmissionRefusedError,
    SkillNotFoundError,
    StorageCatalogNotFoundError,
    StorageAccessDeniedError,
@@ -846,11 +847,13 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
-      // An extract past its freshness bound: EXTRACT_EXPIRED is retired.
+      // An extract past its freshness bound: EXTRACT_EXPIRED is retired, and
+      // its `extract` object (since 0.26.0) tells it from a stored table's.
       "SourceRefusedError load-table-expired",
       () =>
-         new SourceRefusedError(
+         errors.extractExpired(
             "credible.orders",
+            { queryName: "orders_extract", modelPath: "sales.malloy" },
             tableExpiredFinding(
                "credible.orders",
                { environment: "prod", package: "sales" },
@@ -859,17 +862,16 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
-      // The same, with its 0.24.x reason kept on detail.legacyReason.
-      "SourceRefusedError load-table-expired, an extract's",
+      // A stored table past its bound, with a refusing fallback: no extract.
+      "SourceRefusedError load-table-expired stored table",
       () =>
          new SourceRefusedError(
-            "credible.orders",
+            "orders",
             tableExpiredFinding(
-               "credible.orders",
+               "orders",
                { environment: "prod", package: "sales" },
                new Date("2026-12-12T00:00:00.000Z"),
             ),
-            "EXTRACT_EXPIRED",
          ),
    ],
    [
@@ -974,7 +976,14 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    [
       "ServiceUnavailableError",
-      () => new ServiceUnavailableError("memory limit reached"),
+      () =>
+         new ServiceUnavailableError(
+            "Theme storage is still initializing. Retry shortly.",
+         ),
+   ],
+   [
+      "AdmissionRefusedError",
+      () => new AdmissionRefusedError("memory limit reached"),
    ],
    [
       "PackageAdmissionRefusedError",
