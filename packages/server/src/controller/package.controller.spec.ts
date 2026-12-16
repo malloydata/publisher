@@ -1118,6 +1118,8 @@ describe("PackageController.updatePackage on a versioned package", () => {
             describePackage: sinon
                .stub()
                .resolves({ name: "pkg", versionId: "2.0.0" }),
+            withPackageLock: async (_n: string, fn: () => Promise<unknown>) =>
+               fn(),
          }),
       });
       return {
