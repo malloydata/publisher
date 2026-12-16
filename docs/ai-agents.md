@@ -170,6 +170,10 @@ The names in the URL are not checked when a client connects. On a URL naming a p
 
 The `.mcp.json` the server writes names `/mcp`; to use a package URL, point the client at it yourself.
 
+A client that supports the [MCP Skills extension](https://skills.extensions.modelcontextprotocol.io/specification/beta/skills) can discover the package's default guides on its package URL, then open a guide and its supporting text files when needed. For example, a library package can advertise a guide called `loan-rules` so the client can find its renewal rules even if the question never mentions loans. The client can see what guidance is available without putting every guide into the conversation. The existing `get_skill` tool also works for clients without the extension and for selecting a package on `/mcp`.
+
+Guides must meet the [Agent Skills format](https://agentskills.io/specification) to appear in the extension. Guides that use older Publisher naming rules remain available through `get_skill`.
+
 ### With a stdio-only client through mcp-remote
 
 Some clients (for example older Claude Desktop builds) speak only stdio MCP, not HTTP. Bridge them to the HTTP endpoint with [`mcp-remote`](https://www.npmjs.com/package/mcp-remote), which needs no extra script. In the client's MCP config (for Claude Desktop, Settings > Developer > Edit Config) add:

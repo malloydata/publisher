@@ -1,14 +1,17 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import {
+   McpServer,
+   ProtocolError,
+   ProtocolErrorCode,
+} from "@modelcontextprotocol/server";
 import { registerTool } from "../register_tool";
 import {
    InvalidArgumentError,
    InvalidQueryRequestError,
    modelNotQueryable,
 } from "../../errors";
-import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod/v3";
 import type { GivenValue } from "@malloydata/malloy";
 import { logger } from "../../logger";
@@ -225,7 +228,7 @@ export function registerExecuteQueryTool(
                },
                new InvalidArgumentError(message),
             );
-            throw new McpError(ErrorCode.InvalidParams, message);
+            throw invalidQueryParameters(message);
          }
          let refusal: ErrorDetails | undefined;
          let pkg: Package | undefined;
@@ -349,7 +352,7 @@ export function registerExecuteQueryTool(
             // The request's shape (query_target.ts), refused inside the
             // record and answered as the protocol error.
             if (queryError instanceof InvalidQueryRequestError) {
-               throw new McpError(ErrorCode.InvalidParams, queryError.message);
+               throw invalidQueryParameters(queryError.message);
             }
             if (refusal) {
                return jsonToolError(
@@ -400,4 +403,8 @@ export function registerExecuteQueryTool(
          }
       },
    );
+}
+function invalidQueryParameters(message: string): ProtocolError {
+   const code = ProtocolErrorCode.InvalidParams;
+   return new ProtocolError(code, `MCP error ${code}: ${message}`);
 }
