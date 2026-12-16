@@ -5,9 +5,10 @@ import { describe, expect, it } from "bun:test";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { BadRequestError } from "../errors";
+import { MANIFEST_HTTPS_FOR_TESTS } from "../service/materialization/run/manifest_loader";
 import {
    isManifestLocation,
-   versionManifestLocation,
+   versionManifestRequest,
 } from "./manifest_location";
 
 // A file URL for an absolute path on the platform the test runs on. On Windows
@@ -20,6 +21,7 @@ describe("isManifestLocation", () => {
       for (const location of [
          "gs://bucket/pkg/manifest.json",
          "s3://bucket/pkg/manifest.json",
+         "https://storage.example.com/pkg/manifest.json?sig=abc",
          fileUrl("/srv/manifests/pkg.json"),
          "/srv/manifests/pkg.json",
          "/tmp/gcs_mock/bucket/pkg___1.0.0.manifest.json",
@@ -38,7 +40,11 @@ describe("isManifestLocation", () => {
          "manifest.json",
          "./manifests/pkg.json",
          "../manifests/pkg.json",
-         "https://example.com/manifest.json",
+         "http://example.com/manifest.json",
+         "https://",
+         "https:///manifest.json",
+         "https://?x=1",
+         "ftp://example.com/manifest.json",
          "gs://",
          "gs://bucket",
          "s3://bucket/",
@@ -59,27 +65,77 @@ describe("isManifestLocation", () => {
    });
 });
 
-describe("versionManifestLocation", () => {
+describe("versionManifestRequest", () => {
    it("passes a manifest location through, and reads null or empty as serve live", () => {
-      expect(versionManifestLocation("/srv/m.json")).toBe("/srv/m.json");
-      expect(versionManifestLocation(fileUrl("/srv/m.json"))).toBe(
-         fileUrl("/srv/m.json"),
-      );
-      expect(versionManifestLocation(null)).toBeNull();
-      expect(versionManifestLocation("")).toBeNull();
-      expect(versionManifestLocation(undefined)).toBeUndefined();
+      expect(versionManifestRequest("/srv/m.json")).toEqual({
+         location: "/srv/m.json",
+      });
+      expect(versionManifestRequest(fileUrl("/srv/m.json"))).toEqual({
+         location: fileUrl("/srv/m.json"),
+      });
+      expect(versionManifestRequest(null)).toEqual({ location: null });
+      expect(versionManifestRequest("")).toEqual({ location: null });
+      expect(versionManifestRequest(undefined)).toEqual({
+         location: undefined,
+      });
    });
 
    it("refuses a relative path or a non-string with a 400 naming what it takes", () => {
       for (const value of ["m.json", 3, ["gs://b/k"]]) {
          let error: unknown;
          try {
-            versionManifestLocation(value);
+            versionManifestRequest(value);
          } catch (err) {
             error = err;
          }
          expect(error).toBeInstanceOf(BadRequestError);
          expect((error as Error).message).toContain("an absolute path");
       }
+   });
+});
+
+describe("a signed https manifest location", () => {
+   const signed =
+      "https://u:p@storage.example.com/pkg/manifest.json?sig=s3cr3t#frag";
+   const stored = "https://storage.example.com/pkg/manifest.json";
+
+   it("is stored without userinfo, query and fragment, and its read is the only holder of them", async () => {
+      const requests: string[] = [];
+      const original = MANIFEST_HTTPS_FOR_TESTS.fetch;
+      MANIFEST_HTTPS_FOR_TESTS.fetch = async (url) => {
+         requests.push(url);
+         return Response.json({ entries: {} });
+      };
+      try {
+         const { location, preread } = versionManifestRequest(signed);
+         expect(location).toBe(stored);
+         expect(preread?.location).toBe(stored);
+         expect(JSON.stringify({ location, preread })).not.toContain("s3cr3t");
+         await preread!.read();
+         expect(requests).toEqual([signed]);
+      } finally {
+         MANIFEST_HTTPS_FOR_TESTS.fetch = original;
+      }
+   });
+
+   it("reads an upper-case scheme as https, stored in lower case", () => {
+      const { location, preread } = versionManifestRequest(
+         "HTTPS://storage.example.com/pkg/manifest.json?sig=s3cr3t",
+      );
+      expect(location).toBe(stored);
+      expect(preread).toBeDefined();
+      expect(
+         versionManifestRequest("HTTPS://storage.example.com/pkg/m.json")
+            .location,
+      ).toBe("https://storage.example.com/pkg/m.json");
+   });
+
+   it("has no read when it carries nothing to strip", () => {
+      const plain = "https://storage.example.com/pkg/other-manifest.json";
+      expect(versionManifestRequest(plain)).toEqual({ location: plain });
+   });
+
+   it("is refused when it names no host", () => {
+      expect(() => versionManifestRequest("https://")).toThrow(BadRequestError);
    });
 });

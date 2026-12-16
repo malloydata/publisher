@@ -21,6 +21,7 @@ import {
 } from "@opentelemetry/semantic-conventions";
 import type { Request, Response } from "express";
 import { logger } from "./logger";
+import { httpSpanAttributes, undiciSpanAttributes } from "./otel_url_redaction";
 import { logStoreExporter } from "./service/logs/log_store_exporter";
 import { publisherMeter } from "./telemetry";
 import { SERVER_VERSION } from "./version";
@@ -82,6 +83,13 @@ function instrument() {
          "@opentelemetry/instrumentation-express": {
             ignoreLayersType: [ExpressLayerType.MIDDLEWARE],
             ignoreLayers: [/\/health/, /\/metrics/],
+         },
+         // A download by location can carry a signed URL: its query is not exported.
+         "@opentelemetry/instrumentation-undici": {
+            startSpanHook: undiciSpanAttributes,
+         },
+         "@opentelemetry/instrumentation-http": {
+            startOutgoingSpanHook: httpSpanAttributes,
          },
       }),
    ];

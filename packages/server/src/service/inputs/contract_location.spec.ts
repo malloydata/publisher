@@ -15,11 +15,11 @@ import {
    assertContractLocationAllowed,
    isTransientRead,
    readContractLocation,
-   requestContractLocation,
    setContractReadRetryDelaysForTests,
    hasDotSegment,
    localPathRefusal,
    localRootsOf,
+   requestContractLocation,
    within,
 } from "./contract_location";
 
@@ -265,6 +265,26 @@ describe("a local contractLocation, as POSIX and Windows read it", () => {
          "/srv/contracts",
          "C:\\contracts",
       ]);
+   });
+});
+
+describe("requestContractLocation", () => {
+   it("stays local-only: an https URL, signed or not, is a 400, whatever the manifestLocation next to it may be", () => {
+      for (const value of [
+         "https://h.test/contract.json",
+         "https://h.test/contract.json?sig=s3cr3t",
+         "http://h.test/contract.json",
+      ]) {
+         expect(() => requestContractLocation(value), value).toThrow(
+            BadRequestError,
+         );
+      }
+   });
+
+   it("takes an object-store URI, a file URL or an absolute path, and reads absent as none", () => {
+      expect(requestContractLocation("gs://b/c.json")).toBe("gs://b/c.json");
+      expect(requestContractLocation("/mnt/c.json")).toBe("/mnt/c.json");
+      expect(requestContractLocation(undefined)).toBeUndefined();
    });
 });
 

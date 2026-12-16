@@ -22,6 +22,9 @@ import { logger } from "../../logger";
 import type { TransactionQueries } from "../../storage/duckdb/DuckDBConnection";
 import { isConnectionFailure } from "../../storage/postgres/catalog_health";
 import { assertSafePackageName } from "../../path_safety";
+import { redactLocation } from "../../redaction";
+import type { ManifestPreread } from "../materialization/domain/types";
+import { isHttpsArchiveURL } from "../package_sources/https_archive_source";
 import {
    CapturedVersionContract,
    PromoteRule,
@@ -158,8 +161,15 @@ export interface VersionHost<P> {
     * Run `fn` fetching each build manifest at most once: a load and a bind
     * inside it that name the same location share one fetch, and its error.
     * One request's scope, so a later request reads the manifest again.
+    * `preread` is the request's own read of its manifest, used for that
+    * location instead of fetching it.
     */
-   shareManifestFetches?<T>(fn: () => Promise<T>): Promise<T>;
+   shareManifestFetches?<T>(
+      fn: () => Promise<T>,
+      preread?: ManifestPreread,
+      /** The location the request names, with or without a credential: read fresh, never from the manifest last bound. */
+      named?: string | null,
+   ): Promise<T>;
    /**
     * Whether the loaded version carries the host-owned mark: a host manifest
     * it names actually bound, or a host built it. Not merely naming one.
@@ -321,7 +331,10 @@ export interface RecordedContractLocation<P> {
 }
 
 export interface PublishOptions<P> {
-   /** The location the version is fetched from, recorded as given. */
+   /**
+    * The location the version is fetched from, recorded as `redactLocation` leaves it: a URL's
+    * userinfo, query and fragment are dropped (a GitHub location keeps its ref).
+    */
    sourceLocation: string;
    /**
     * Where the version's host keeps its input contract (docs/inputs.md,
@@ -335,6 +348,8 @@ export interface PublishOptions<P> {
    bindingRecord?: BindingRecord;
    /** A build manifest to bind the version to; null or absent serves live. */
    manifestLocation?: string | null;
+   /** The request's read of `manifestLocation`, when its URL carried a credential. */
+   manifestPreread?: ManifestPreread;
    /** The create request's description: the PACKAGE's, when sent. */
    description?: string;
    promotion: VersionPromotionMode;
@@ -758,13 +773,27 @@ export class VersionService<P = unknown> {
       const publish = async () =>
          this.publishStagedVersion(
             await store.stage(packageName, downloader),
-            options,
+            // A signed URL's query is a credential: never recorded. A GitHub location keeps its ref, which a restore fetches again.
+            {
+               ...options,
+               sourceLocation: redactLocation(options.sourceLocation, {
+                  keepGitHubRef: true,
+               }),
+            },
          );
-      // One deadline from the fetch to the commit (package_load_deadline.ts).
-      return withPackageLoadDeadline(packageName, () =>
+      const tracked = () =>
          host.trackPublish
             ? host.trackPublish(packageName, publish)
-            : publish(),
+            : publish();
+      // One deadline from the fetch to the commit (package_load_deadline.ts).
+      return withPackageLoadDeadline(packageName, () =>
+         options.manifestPreread
+            ? this.sharingManifestFetches(
+                 tracked,
+                 options.manifestPreread,
+                 options.manifestLocation,
+              )
+            : tracked(),
       );
    }
 
@@ -1242,81 +1271,85 @@ export class VersionService<P = unknown> {
          versionId,
          options.contractLocation !== undefined ? resident : NO_RESIDENT,
          () =>
-            this.sharingManifestFetches(async () => {
-               // A binding record the placement would refuse changes nothing: it
-               // is checked against the version's contract before the manifest is
-               // written or bound (docs/inputs.md, §3: an invalid record binds
-               // nothing).
-               if (
-                  newManifest &&
-                  options.bindingRecord &&
-                  host.checkBindingRecord
-               ) {
-                  host.checkBindingRecord(
-                     packageName,
-                     versionId,
-                     await this.cache.get(packageName, versionId),
-                     options.bindingRecord,
-                  );
-               }
-               if (newManifest) {
-                  // The publish commits as it writes the row: a cancel past
-                  // here waits for the bind below, so the row never names a
-                  // binding the served copy did not adopt.
-                  commitLoad();
-                  version = await this.registry.setVersionManifestPath(
-                     this.environmentId,
-                     packageName,
-                     versionId,
-                     newManifest,
-                  );
-                  const resident = this.cache.peek(packageName, versionId);
-                  if (resident !== undefined) {
-                     await host.bindVersionManifest(resident, newManifest);
+            this.sharingManifestFetches(
+               async () => {
+                  // A binding record the placement would refuse changes nothing: it
+                  // is checked against the version's contract before the manifest is
+                  // written or bound (docs/inputs.md, §3: an invalid record binds
+                  // nothing).
+                  if (
+                     newManifest &&
+                     options.bindingRecord &&
+                     host.checkBindingRecord
+                  ) {
+                     host.checkBindingRecord(
+                        packageName,
+                        versionId,
+                        await this.cache.get(packageName, versionId),
+                        options.bindingRecord,
+                     );
                   }
-               }
-
-               // Loaded before `latest` can point at it: a version that cannot load
-               // must never become what every request without a version reaches.
-               // A load that runs out of time after the row was written says
-               // so: the new manifest location stays recorded.
-               const loaded = await this.cache
-                  .get(packageName, versionId)
-                  .catch((error: unknown) => {
-                     if (
-                        newManifest &&
-                        error instanceof PackageLoadTimeoutError
-                     ) {
-                        throw new PackageLoadTimeoutError(
-                           error.packageName,
-                           error.phase,
-                           error.setting,
-                           error.limitMs,
-                           `version ${versionId}'s manifest location ${newManifest} was recorded before the load, and stays: the version binds it when it next loads`,
-                        );
+                  if (newManifest) {
+                     // The publish commits as it writes the row: a cancel past
+                     // here waits for the bind below, so the row never names a
+                     // binding the served copy did not adopt.
+                     commitLoad();
+                     version = await this.registry.setVersionManifestPath(
+                        this.environmentId,
+                        packageName,
+                        versionId,
+                        newManifest,
+                     );
+                     const resident = this.cache.peek(packageName, versionId);
+                     if (resident !== undefined) {
+                        await host.bindVersionManifest(resident, newManifest);
                      }
-                     throw error;
-                  });
-               // A load already running when the manifest was written binds the
-               // one it read before; bring it up to the row.
-               if (
-                  newManifest &&
-                  host.boundManifestOf &&
-                  host.boundManifestOf(loaded) !== newManifest
-               ) {
-                  await host.bindVersionManifest(loaded, newManifest);
-               }
-               // The placement's binding record, on the copy it serves.
-               if (options.bindingRecord) {
-                  host.applyBindingRecord?.(
-                     packageName,
-                     versionId,
-                     loaded,
-                     options.bindingRecord,
-                  );
-               }
-               return loaded;
-            }),
+                  }
+
+                  // Loaded before `latest` can point at it: a version that cannot load
+                  // must never become what every request without a version reaches.
+                  // A load that runs out of time after the row was written says
+                  // so: the new manifest location stays recorded.
+                  const loaded = await this.cache
+                     .get(packageName, versionId)
+                     .catch((error: unknown) => {
+                        if (
+                           newManifest &&
+                           error instanceof PackageLoadTimeoutError
+                        ) {
+                           throw new PackageLoadTimeoutError(
+                              error.packageName,
+                              error.phase,
+                              error.setting,
+                              error.limitMs,
+                              `version ${versionId}'s manifest location ${newManifest} was recorded before the load, and stays: the version binds it when it next loads`,
+                           );
+                        }
+                        throw error;
+                     });
+                  // A load already running when the manifest was written binds the
+                  // one it read before; bring it up to the row.
+                  if (
+                     newManifest &&
+                     host.boundManifestOf &&
+                     host.boundManifestOf(loaded) !== newManifest
+                  ) {
+                     await host.bindVersionManifest(loaded, newManifest);
+                  }
+                  // The placement's binding record, on the copy it serves.
+                  if (options.bindingRecord) {
+                     host.applyBindingRecord?.(
+                        packageName,
+                        versionId,
+                        loaded,
+                        options.bindingRecord,
+                     );
+                  }
+                  return loaded;
+               },
+               undefined,
+               newManifest,
+            ),
       );
       try {
          // A publish that bound nothing commits here, before its first write.
@@ -1888,38 +1921,52 @@ export class VersionService<P = unknown> {
       contractLocation?: string,
       /** The version's binding record, with its generation (docs/inputs.md, §3, I16). */
       bindingRecord?: BindingRecord,
+      /** The request's read of `manifestLocation`, when its URL carried a credential. */
+      preread?: ManifestPreread,
    ): Promise<P> {
       refuseUnderSimulation("binding a version's manifest");
       const versionId = requiredVersionId(rawVersion);
       this.requireHost();
       // Looked up before the lock, so a request naming a version that does
       // not exist leaves no lock behind.
-      await this.getVersion(packageName, versionId);
+      const existing = await this.getVersion(packageName, versionId);
+      // A request that names a location other than the recorded one reads it
+      // afresh; naming the recorded one again with no credential binds the
+      // manifest last bound from a credentialed read, whose stored location
+      // has lost the credential.
+      const named =
+         manifestLocation && manifestLocation !== existing.manifestPath
+            ? manifestLocation
+            : undefined;
       // One fetch of the manifest per request: a version not loaded binds
       // it as it loads, and a failed bind there reports no bound manifest,
       // so the refusing bind would read it again.
       return this.withVersionWrite(packageName, versionId, () =>
-         this.sharingManifestFetches(async () => {
-            // Registered before the row is written and kept until the bind
-            // settles (and, on failure, the row is put back), so a reclaim
-            // in between always sees the previous manifest (pendingRebinds).
-            const key = versionKeyOf(packageName, versionId);
-            this.pendingRebinds.set(
-               key,
-               await this.getVersion(packageName, versionId),
-            );
-            try {
-               return await this.setManifestLocked(
-                  packageName,
-                  versionId,
-                  manifestLocation,
-                  contractLocation,
-                  bindingRecord,
+         this.sharingManifestFetches(
+            async () => {
+               // Registered before the row is written and kept until the bind
+               // settles (and, on failure, the row is put back), so a reclaim
+               // in between always sees the previous manifest (pendingRebinds).
+               const key = versionKeyOf(packageName, versionId);
+               this.pendingRebinds.set(
+                  key,
+                  await this.getVersion(packageName, versionId),
                );
-            } finally {
-               this.pendingRebinds.delete(key);
-            }
-         }),
+               try {
+                  return await this.setManifestLocked(
+                     packageName,
+                     versionId,
+                     manifestLocation,
+                     contractLocation,
+                     bindingRecord,
+                  );
+               } finally {
+                  this.pendingRebinds.delete(key);
+               }
+            },
+            preread,
+            named,
+         ),
       );
    }
 
@@ -2228,9 +2275,13 @@ export class VersionService<P = unknown> {
    }
 
    /** Run `fn` with one fetch per build manifest (VersionHost.shareManifestFetches). */
-   private sharingManifestFetches<T>(fn: () => Promise<T>): Promise<T> {
+   private sharingManifestFetches<T>(
+      fn: () => Promise<T>,
+      preread?: ManifestPreread,
+      named?: string | null,
+   ): Promise<T> {
       return this.host?.shareManifestFetches
-         ? this.host.shareManifestFetches(fn)
+         ? this.host.shareManifestFetches(fn, preread, named)
          : fn();
    }
 
@@ -2532,6 +2583,16 @@ export class VersionService<P = unknown> {
          Date.now() - failedAt < RESTORE_RETRY_AFTER_MS
       ) {
          throw missing;
+      }
+      // The recorded location lost its query, which held the signature, so an
+      // unsigned fetch of it would be refused: the restore refuses instead.
+      if (
+         row.sourceLocation !== null &&
+         isHttpsArchiveURL(row.sourceLocation)
+      ) {
+         throw new VersionFilesMissingError(
+            `The files of version ${versionId} of package ${packageName} are missing, and it was installed from an https URL: publish it again.`,
+         );
       }
       const restored =
          row.sourceLocation === null

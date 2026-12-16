@@ -4,14 +4,16 @@
 import type { Storage } from "@google-cloud/storage";
 import * as fs from "fs";
 import * as path from "path";
-import { EnvironmentNotFoundError } from "../../errors";
 import { logger } from "../../logger";
+import { redactLocation } from "../../redaction";
 import {
    assertSafeEnvironmentPath,
    safeJoinUnderRoot,
 } from "../../path_safety";
 import { assertGoogleCredentialsIsNotADirectory } from "../google_credentials";
 import {
+   asFetchFailure,
+   nothingAt,
    settledOrThrow,
    unlessAborted,
    type PackageFetchOptions,
@@ -32,7 +34,7 @@ export class GcsPackageSource implements PackageSource {
    async fetch(
       gcsPath: string,
       absoluteDirPath: string,
-      { environmentName, signal }: PackageFetchOptions,
+      { signal }: PackageFetchOptions,
    ): Promise<void> {
       signal?.throwIfAborted();
       const isCompressedFile = gcsPath.endsWith(".zip");
@@ -42,36 +44,39 @@ export class GcsPackageSource implements PackageSource {
       const [bucketName, ...prefixParts] = trimmedPath.split("/");
       const prefix = prefixParts.join("/");
       // The client takes no signal: a cancelled fetch stops waiting on it.
+      const failed = asFetchFailure(gcsPath, signal);
       const [files] = await unlessAborted(
          this.client().bucket(bucketName).getFiles({ prefix }),
          signal,
-      );
-      if (files.length === 0) {
-         throw new EnvironmentNotFoundError(
-            `Environment ${environmentName} not found in ${gcsPath}`,
-         );
-      }
+      ).catch(failed);
+      if (files.length === 0) throw nothingAt(gcsPath);
       if (isCompressedFile) {
          // One archive, extracted beside itself into the target, then removed.
          const archivePath = `${absoluteDirPath}.zip`;
-         await downloadAndUnzip(archivePath, async () => {
-            await fs.promises.mkdir(path.dirname(archivePath), {
-               recursive: true,
-            });
-            await settledOrThrow(
-               files.filter((file) => !file.name.endsWith("/")),
-               signal,
-               async (file, group) => {
-                  // Not started once cancelled: only a download already
-                  // running is left to finish unwaited.
-                  group.throwIfAborted();
-                  return fs.promises.writeFile(
-                     archivePath,
-                     await unlessAborted(file.download(), group),
-                  );
-               },
-            );
-         });
+         await downloadAndUnzip(
+            archivePath,
+            async () => {
+               await fs.promises.mkdir(path.dirname(archivePath), {
+                  recursive: true,
+               });
+               await settledOrThrow(
+                  files.filter((file) => !file.name.endsWith("/")),
+                  signal,
+                  async (file, group) => {
+                     // Not started once cancelled: only a download already
+                     // running is left to finish unwaited.
+                     group.throwIfAborted();
+                     return fs.promises.writeFile(
+                        archivePath,
+                        await unlessAborted(file.download(), group).catch(
+                           failed,
+                        ),
+                     );
+                  },
+               );
+            },
+            redactLocation(gcsPath),
+         );
          logger.info(
             `Downloaded GCS zip file ${gcsPath} to ${absoluteDirPath}`,
          );
@@ -106,7 +111,7 @@ export class GcsPackageSource implements PackageSource {
          group.throwIfAborted();
          return fs.promises.writeFile(
             absoluteFilePath,
-            await unlessAborted(file.download(), group),
+            await unlessAborted(file.download(), group).catch(failed),
          );
       });
       logger.info(`Downloaded GCS directory ${gcsPath} to ${absoluteDirPath}`);

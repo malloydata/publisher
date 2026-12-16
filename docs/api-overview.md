@@ -265,7 +265,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `MATERIALIZATION_CONFLICT`        | 409                | A materialization run conflicts with another run or the package's binding. |
 | `BUILD_PLAN_UNAVAILABLE`          | 409                | The package's build plan could not be derived at load. Reload the package. |
 | `BUILD_PLAN_REFRESHING`           | 503                | The build plan is being derived again after a connection change. `Retry-After: 5`. |
-| `MANIFEST_UNAVAILABLE`            | 400, 422, 503, 500 | A build manifest could not be fetched or bound, and nothing of it was applied: nothing at the location (400), not a build manifest (422), a transient database error (503, `Retry-After: 5`), or another server-side failure (500). |
+| `MANIFEST_UNAVAILABLE`            | 400, 422, 503, 500 | A build manifest could not be fetched or bound, and nothing of it was applied: nothing at the location, or the location refused the read, an expired signed URL included (400), not a build manifest (422), the location could not be reached or a transient database error (503, `Retry-After: 5`), or another server-side failure (500). The message names the class and no upstream status. |
 | `INDEX_SOURCE_UNBUILT`            | 409                | An index query's source has no ready stored table; `unbuiltReason` says why. |
 | `EXTRACT_AWAITING_BUILD`          | 409                | Deprecated: never sent since 0.25.0. An extract not built here answers `SOURCE_REFUSED` (`load-table-unbuilt`); 0.26.0 removed `detail.legacyReason`. |
 | `EXTRACT_REFUSED`                 | 409                | Deprecated: never sent since 0.25.0. An extract refused when the package loaded answers `SOURCE_REFUSED` (its own `extract-*` finding code); 0.26.0 removed `detail.legacyReason`. |
@@ -296,6 +296,9 @@ read a value you do not know as the status's generic case. Every value the serve
 | `PACKAGE_VERSION_INVALID`         | 400                | A versioned publish whose `version` is not a semantic version. |
 | `VERSION_ID_INVALID`              | 400                | A requested `versionId` is not a semantic version. |
 | `VERSION_NOT_FOUND`               | 404                | The package has no such version. |
+| `PACKAGE_FETCH_FAILED`            | 424, 502           | A package location (an https, `gs://` or `s3://` one) could not be fetched. 424: it answered no (nothing is there, or the request or its credential was refused, an expired signed URL included, or a path of this server's that holds nothing); re-sign or fix the location, and send again. 502: it could not be reached (a 408, 429 or 5xx, a reset, a timeout, a TLS error); send again shortly. The message says which, and names no upstream status. |
+| `PACKAGE_ARCHIVE_INVALID`         | 400                | What a location served is not a package this server loads: an archive it will not extract (not a zip, corrupt, or holding a symbolic link), or a tree with no `publisher.json`. Never retried. |
+| `INVALID_REQUEST`                 | 400                | A package `location` the URL parser rejects is malformed; resending it unchanged fails the same way. |
 | `VERSION_CONFLICT`                | 409                | That version is already published with different content. |
 | `PACKAGE_IS_VERSIONED`            | 409                | The package has published versions, which are immutable, so it cannot be changed in place. |
 | `PACKAGE_NOT_VERSIONED`           | 409                | A package update named a new `location` for a package with no versions: publish it as a version. |

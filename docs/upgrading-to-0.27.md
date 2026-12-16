@@ -1,0 +1,42 @@
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+
+# Upgrading to 0.27.0
+
+This guide lists every change in 0.27.0 by who has to act:
+
+2. [API clients and hosts](#2-api-clients-and-hosts): statuses, request shapes and response fields.
+4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
+
+The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
+the full note for each change.
+
+## 2. API clients and hosts
+
+### HTTP statuses and request shapes
+
+| Request | 0.26.x | 0.27.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| A package `location`, on a publish or in a configured package, that is a GitHub location with a `?` query (`https://github.com/<owner>/<repo>/tree/<ref>?…`, with no directory after the ref) | Not refused: the `?` and what follows stayed in the ref, repository or package name, so `…/tree/<ref>?…` named a ref no repository has and was cloned at the default branch with a warning (a publish answered 2xx); with a directory after the ref the publish already failed, as the package path did not exist | A publish answers `400`, `A GitHub package location takes no query`; a configured package fails to load, and only that package does. Name a branch or tag as `…/tree/<ref>`, never in a query | Write the ref in the path | this PR |
+| A `PATCH` of an unversioned package whose `manifestLocation` is a relative path | Bound when the path named a file under the server's working directory (it was read against it); otherwise refused as a manifest that does not bind. A `file:/abs` form was already refused | `400`: it must be a `gs://`, `s3://`, `https://` or `file://` URI or an absolute path, as on a version's routes | Give an absolute path | this PR |
+
+### Package-fetch reasons
+
+| Response | 0.26.x | 0.27.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| A publish or a configured package whose `gs://`, `s3://` or https `.zip` location cannot be fetched or extracted | An empty `gs://` or `s3://` prefix answered a `404`; a failed object-store call answered a 500 carrying no reason; an archive that is no zip, is corrupt or holds a symbolic link answered a 400 or 500 with no reason; no bound on what an archive expands to | `424 PACKAGE_FETCH_FAILED` when the location says no (an empty prefix, a 4xx but 408 and 429, a 400 for an expired signed URL, a refused redirect or address, an unresolvable host, a path of this server that holds nothing), `502 PACKAGE_FETCH_FAILED` when it could not be reached (a 408, a 429, a 5xx, a reset, a timeout, a TLS error), and `400 PACKAGE_ARCHIVE_INVALID` for what is served that is no package this server loads (an archive it will not extract, or a tree with no `publisher.json`, which answered a `404`); a location the URL parser rejects answers `400 INVALID_REQUEST`; an archive that expands past 8 GiB or 100,000 entries answers `413`, with no reason. The messages name the class and no upstream status, errno or server path. A manifest bind keeps its statuses: `400 MANIFEST_UNAVAILABLE` when the location says no, `503` when it cannot be reached | A host re-signs the location and sends again on a `424`, sends again on a `502`, and treats a `400` or `413` as final; a client that branched on `PACKAGE_NOT_FOUND` or a 5xx for a failed download branches on `PACKAGE_FETCH_FAILED` | this PR |
+
+### Locations a package is installed or bound from
+
+| Location | 0.26.x | 0.27.0 | What to do | PR |
+| --- | --- | --- | --- | --- |
+| `location` of a package published from an `https://` URL (a signed `.zip`), and a `manifestLocation` bound to an `https://` URL | No such package: a non-GitHub `https://` location was not installable, and a version's routes refused an `https://` `manifestLocation` | Installed and bound, and stored, logged, traced and answered without userinfo, query and fragment, since a signed URL's query is a credential | A client that stored or compared the raw URL compares it with those parts stripped, and cannot re-fetch from the recorded location: publish again. A `PATCH` that echoes the redacted `location` is accepted. A versioned `PATCH` echoing the bound `manifestLocation` rebinds nothing; an unversioned one binds the manifest kept in memory for that URL, or, with none kept, reads the bare URL, which a host that needs the signature refuses: send the signed URL. `contractLocation` still takes no `https://` URL. The server keeps the manifest a signed request read in memory, so a memory unload or a reload binds from that copy and deleting the version or package drops it; after a restart, an archive, an eviction from the in-memory cap or a first signed bind that failed transiently there is none, a bind of the unsigned location is refused when the host needs the signature (`400 MANIFEST_UNAVAILABLE`) and a lazy load serves live, and one that does not binds what the bare URL serves; the host binds again with a fresh link. Version rows an earlier release stored keep the `sourceLocation` they recorded, userinfo included: a restore of one reads that text as it was written, and an earlier GitHub location with a `?` query now refuses to restore, as a publish of it refuses | this PR |
+
+## 4. Check before you upgrade
+
+1. **Find package locations that are a GitHub URL with a `?` query**, in `publisher.config.json` and in
+   the publish calls of your tooling, and write the branch or tag as `…/tree/<ref>`; and find `PATCH`
+   calls that send a relative `manifestLocation`, and send an absolute path or a URI
+   ([section 2](#http-statuses-and-request-shapes)).

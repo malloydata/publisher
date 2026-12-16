@@ -2049,10 +2049,44 @@ paths:
           $ref: "#/components/responses/Conflict"
         "410":
           $ref: "#/components/responses/Gone"
+        "413":
+          description: >-
+            An archive is past a limit the server holds it to, which is fixed
+            and is not a setting, and answers with no `reason`: an `https://`
+            `.zip` download passed 2 GiB, or any archive (an `https://`,
+            `gs://`, `s3://` or local `.zip`) would expand past 8 GiB or hold
+            more than 100,000 entries. The download or extract stops and
+            nothing is installed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "424":
-          $ref: "#/components/responses/PackageManifestError"
+          description: >-
+            Either the package's publisher.json cannot be used as written (see
+            `PackageManifestError`), or the package's location answered no, with
+            `reason` `PACKAGE_FETCH_FAILED`: nothing is there, or the location
+            refused the request or its credential (a 4xx but 408 and 429, a 400
+            for an expired signed URL, a refused redirect or address, an
+            unresolvable host, a missing local path). Fix the location or
+            re-sign its URL and send again. The message names no upstream
+            status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/InternalServerError"
+        "502":
+          description: >-
+            The package's location could not be reached (a 408, a 429, a 5xx, a
+            reset, a timeout, a TLS error), `reason` `PACKAGE_FETCH_FAILED`.
+            Nothing is installed; send the request again shortly. The message
+            names no upstream status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
         "504":
@@ -5935,7 +5969,12 @@ components:
           type: ["string", "null"]
           minLength: 1
           description: >-
-            Where the build manifest to bind is: a gs:// or s3:// URI, a
+            Where the build manifest to bind is: a gs:// or s3:// URI, an
+            https:// URL (a signed one is answered and recorded without its
+            userinfo, query and fragment, and is read once, by the request
+            that binds it; a restart, an archive, an eviction from the in-memory
+            cap or a first signed bind that failed transiently leaves no copy,
+            so bind it again), a
             file:// URL, or an absolute path on this server (a mounted volume).
             Once one binds, the version is the host's from then on, as it is
             once a host's instructed run of it has run, even one whose
@@ -8309,7 +8348,8 @@ components:
             Package location. A LOCAL path must start with `./`, `../`, `~/`,
             or `/`; a `./` or `../` path resolves against the config file's
             directory, and `~/` against the home directory. Anything else is
-            read as a remote URI (github, s3, gcs, https), so a bare name like
+            read as a remote URI (github, s3, gcs, or an https URL of a
+            `.zip`, which may be a short-lived signed URL), so a bare name like
             `sales` is not local and the package is skipped with
             "Invalid package path" in the server's loadErrors. At boot a local
             package is COPIED into publisher_data/ and the copy is served, so
@@ -8318,8 +8358,12 @@ components:
             and live-reloads them instead. The mount is chosen when the
             environment is first loaded from config, so adding `--watch-env`
             to a later boot needs `--init` to re-mount a package already
-            copied. On an update, a `location` equal to the one the package
-            was installed from is a metadata update and nothing is fetched; a
+            copied. An https location is answered and recorded without its
+            userinfo, query and fragment (a signed URL's query is a
+            credential), so a package installed from a signed URL is not
+            fetched again, and publishing it again takes a new URL. On an
+            update, a `location` equal to the one the package
+            was installed from, compared after that stripping, is a metadata update and nothing is fetched; a
             different one reinstalls the package from it, and an update that
             arrives while an install is in progress waits for it and is decided
             against the copy that install leaves resident. To fetch the same
@@ -8637,11 +8681,17 @@ components:
           type: ["string", "null"]
           description: |
             Where the externally-computed manifest for this package is: a gs://
-            or s3:// URI, a file:// URL, or an absolute path on this server (a
-            mounted volume). On (re)load the publisher reads it and binds
-            persist references (sourceEntityId -> physicalTableName). Null =
-            serve live. For a package with published versions, a relative path
-            is refused with 400.
+            or s3:// URI, an https:// URL (a signed one is answered and recorded
+            without its userinfo, query and fragment, and is read once by the
+            request that names it. An unload or a reload binds the copy the
+            server kept, without reading the URL; a restart, an archive, an
+            eviction from the in-memory cap or a first signed bind that failed
+            transiently leaves none, so name the URL again), a file:// URL, or
+            an absolute path on this server (a mounted volume).
+            On (re)load the publisher reads it and binds persist references
+            (sourceEntityId -> physicalTableName). Null = serve live. A
+            relative path is refused with 400, on a PATCH of an unversioned
+            package as on a version's routes.
         queryMetadata:
           oneOf:
             - $ref: "#/components/schemas/QueryMetadata"
@@ -13775,6 +13825,12 @@ components:
             says nothing about whether the caller reached the right server; the
             latter is a routing problem worth retrying elsewhere.
 
+            A location that cannot be fetched is PACKAGE_FETCH_FAILED (424 when
+            the location answered no or refused the request or its credential,
+            502 when it could not be reached), with PACKAGE_ARCHIVE_INVALID (400)
+            for what a location served that is no package this server loads (an
+            archive it will not extract, or a tree with no publisher.json).
+
             CONNECTION_FAILED, on a 502, means the database could not be
             reached (the connection was refused, reset or timed out, or the
             server closed it), so the query never ran. The query and the model
@@ -14223,8 +14279,9 @@ components:
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
-            VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED,
-            VERSION_REGISTRY_UNBOUND,
+            VERSION_NOT_LATEST, VERSION_NOT_FOUND,
+            PACKAGE_FETCH_FAILED, PACKAGE_ARCHIVE_INVALID, INVALID_REQUEST,
+            VERSION_ARCHIVED, VERSION_REGISTRY_UNBOUND,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE.
         problems:

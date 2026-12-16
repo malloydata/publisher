@@ -6,7 +6,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import type { simpleGit } from "simple-git";
-import { GitPackageSource } from "./git_source";
+import { assertNoGitHubQuery, GitPackageSource } from "./git_source";
 
 /** A simple-git stand-in: each clone answers with the next result. */
 function fakeGit(results: (Error | null)[]) {
@@ -61,6 +61,41 @@ describe("GitPackageSource", () => {
       expect(calls[1]["--branch"]).toBeUndefined();
    });
 
+   it.each([
+      ["https://github.com/o/r/tree/rélease/données", "rélease", "données"],
+      [
+         "https://tok:pw@github.com/o/r/tree/rélease/données",
+         "rélease",
+         "données",
+      ],
+      [
+         "https:///tok:pw@github.com/o/r/tree/feat{1}/my pkg",
+         "feat{1}",
+         "my pkg",
+      ],
+   ])(
+      "hands git the ref and the directory of %s as written, not as the URL parser spells them",
+      async (location, ref, directory) => {
+         const calls: { url: string; options: Record<string, unknown> }[] = [];
+         const git = (() => ({
+            clone(
+               url: string,
+               dir: string,
+               options: Record<string, unknown>,
+               callback: (err: Error | null) => void,
+            ) {
+               calls.push({ url, options });
+               fs.mkdirSync(path.join(dir, directory));
+               callback(null);
+            },
+         })) as unknown as typeof simpleGit;
+         await new GitPackageSource(git).fetch(location, target());
+         expect(calls).toHaveLength(1);
+         expect(calls[0].options["--branch"]).toBe(ref);
+         expect(calls[0].url).not.toContain("pw");
+      },
+   );
+
    it("does not retry any other clone failure", async () => {
       const { git, calls } = fakeGit([
          new Error("fatal: repository not found"),
@@ -72,6 +107,99 @@ describe("GitPackageSource", () => {
          ),
       ).rejects.toThrow("repository not found");
       expect(calls).toHaveLength(1);
+   });
+
+   it("keeps a `#` in a ref: the branch name is the whole segment", async () => {
+      const calls: Record<string, unknown>[] = [];
+      const git = (() => ({
+         clone(
+            _url: string,
+            dir: string,
+            options: Record<string, unknown>,
+            callback: (err: Error | null) => void,
+         ) {
+            calls.push(options);
+            fs.mkdirSync(path.join(dir, "pkg"));
+            callback(null);
+         },
+      })) as unknown as typeof simpleGit;
+      await new GitPackageSource(git).fetch(
+         "https://github.com/owner/repo/tree/fix#1/pkg",
+         target(),
+      );
+      expect(calls).toHaveLength(1);
+      expect(calls[0]["--branch"]).toBe("fix#1");
+   });
+
+   it("never hands git a location with userinfo", async () => {
+      const urls: string[] = [];
+      const git = (() => ({
+         clone(
+            url: string,
+            _dir: string,
+            _options: unknown,
+            callback: (err: Error | null) => void,
+         ) {
+            urls.push(url);
+            callback(null);
+         },
+      })) as unknown as typeof simpleGit;
+      await new GitPackageSource(git).fetch(
+         "https://x-access-token:s3cr3t@github.com/owner/repo",
+         target(),
+      );
+      expect(urls).toEqual(["https://github.com/owner/repo"]);
+   });
+});
+
+describe("assertNoGitHubQuery", () => {
+   it("refuses a GitHub location with a query, naming it without the query or userinfo and the /tree/<ref> form", () => {
+      for (const location of [
+         "https://github.com/owner/repo?ref=v1.2",
+         "https://github.com/owner/repo/tree/main/pkg?x=1",
+         "https://x-access-token:s3cr3t@github.com/owner/repo?ref=v1.2",
+         "git@github.com:owner/repo?ref=v1.2",
+      ]) {
+         let message = "";
+         try {
+            assertNoGitHubQuery(location);
+         } catch (error) {
+            message = (error as Error).message;
+         }
+         expect(message).toContain("takes no query");
+         expect(message).toContain("tree/<ref>");
+         expect(message).not.toContain("ref=v1.2");
+         expect(message).not.toContain("s3cr3t");
+      }
+   });
+
+   it("refuses a GitHub location with a query however its scheme and host are cased", () => {
+      for (const location of [
+         "HTTPS://GitHub.com/owner/repo?ref=v1.2",
+         "https://GITHUB.COM/owner/repo/tree/main?x=1",
+         "git@GitHub.com:owner/repo?ref=v1.2",
+      ]) {
+         expect(() => assertNoGitHubQuery(location), location).toThrow(
+            "A GitHub package location takes no query",
+         );
+      }
+   });
+
+   it("names a location with a `#` in its ref whole, cutting only at the query", () => {
+      expect(() =>
+         assertNoGitHubQuery("https://u:p@github.com/o/r/tree/fix#1/pkg?x=1"),
+      ).toThrow('"https://github.com/o/r/tree/fix#1/pkg"');
+   });
+
+   it("lets a `#`, a plain location and a non-GitHub location with a query through", () => {
+      for (const location of [
+         "https://github.com/owner/repo/tree/fix#1/pkg",
+         "https://github.com/owner/repo",
+         "git@github.com:owner/repo",
+         "https://signed.example.test/sales.zip?sig=abc",
+      ]) {
+         expect(() => assertNoGitHubQuery(location)).not.toThrow();
+      }
    });
 });
 
