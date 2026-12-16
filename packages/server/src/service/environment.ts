@@ -302,6 +302,8 @@ async function moveDeletedDuckDBFiles(
    files: readonly string[],
 ): Promise<void> {
    await fs.promises.mkdir(retiredDir, { recursive: true });
+   // The entry itself, so the record renamed into it survives a power loss.
+   await syncDirectory(path.dirname(retiredDir));
    const marker = safeJoinUnderRoot(retiredDir, PENDING_DUCKDB_MOVE);
    // Written aside, flushed, and renamed over the record, so a stop
    // mid-write (a retry's included) or a power loss never leaves a record
