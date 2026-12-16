@@ -19,6 +19,7 @@ import {
    openTempStorage,
 } from "../../test_helpers/temp_storage";
 import { writePackageFiles } from "../../test_helpers/temp_package";
+import { manifestFromBytes } from "../materialization/run/manifest_loader";
 import { Environment } from "../environment";
 import { Package } from "../package";
 import type { BindingRecord } from "./binding_record";
@@ -247,11 +248,11 @@ describe("a manifest bind naming a contract location", () => {
                   location,
                   read: async () => {
                      reads++;
-                     return {
-                        tableNameManifest: {},
-                        extractEntries: {},
-                        digest: "d1",
-                     };
+                     // As a read of the location makes it: parsed from bytes, which are what is kept.
+                     return manifestFromBytes(
+                        Buffer.from(JSON.stringify({ entries: {} })),
+                        location,
+                     );
                   },
                },
             },

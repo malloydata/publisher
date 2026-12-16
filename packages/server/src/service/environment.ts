@@ -7625,16 +7625,11 @@ export class Environment {
       const packageName = pkg.getPackageName();
       const credentialed = this.credentialedReads.has(manifest);
       if (pkg.getVersionId()) {
-         const keptDir = this.keptDirOf(packageName, pkg.getPackagePath());
          try {
+            const keptDir = this.keptDirOf(packageName, pkg.getPackagePath());
             const bytes = manifestBytesOf(manifest);
             if (credentialed && bytes && manifest.digest) {
-               await keepManifest(
-                  keptDir,
-                  location,
-                  manifest.digest,
-                  bytes,
-               );
+               await keepManifest(keptDir, location, manifest.digest, bytes);
                return;
             }
             // A refused bind's restore binds again what was kept (the same

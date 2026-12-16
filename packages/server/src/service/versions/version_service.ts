@@ -1844,7 +1844,14 @@ export class VersionService<P = unknown> {
       this.requireHost();
       // Looked up before the lock, so a request naming a version that does
       // not exist leaves no lock behind.
-      await this.getVersion(packageName, versionId);
+      const existing = await this.getVersion(packageName, versionId);
+      // A request that names a location other than the recorded one reads it
+      // afresh; naming the recorded one again with no credential binds what
+      // the version kept, since its stored location has lost the credential.
+      const named =
+         manifestLocation && manifestLocation !== existing.manifestPath
+            ? manifestLocation
+            : undefined;
       // One fetch of the manifest per request: a version not loaded binds
       // it as it loads, and a failed bind there reports no bound manifest,
       // so the refusing bind would read it again.
@@ -1859,7 +1866,7 @@ export class VersionService<P = unknown> {
                   bindingRecord,
                ),
             preread,
-            manifestLocation,
+            named,
          ),
       );
    }
