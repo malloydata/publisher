@@ -39,6 +39,13 @@ const LEGACY_DIR_NAME = ".legacy";
  */
 const DIR_NAME_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:[-_][0-9A-Za-z._-]*)?$/;
 
+/**
+ * Server-owned, beside the version folders and never inside one: what the
+ * server keeps for a version that a package archive must not be able to write
+ * (the manifest a signed request read). `.kept/<pkg>/<dir>/`.
+ */
+const KEPT_DIR_NAME = ".kept";
+
 /** A downloaded tree, read and hashed, not yet placed. */
 export interface StagedVersion {
    packageName: string;
@@ -81,6 +88,18 @@ export class VersionStore {
       assertSafePackageName(packageName);
       assertSafeDirName(dirName);
       return safeJoinUnderRoot(this.environmentPath, packageName, dirName);
+   }
+
+   /** Where the server keeps what it holds for a version outside its tree; removed with the version. */
+   keptPath(packageName: string, dirName: string): string {
+      assertSafePackageName(packageName);
+      assertSafeDirName(dirName);
+      return safeJoinUnderRoot(
+         this.environmentPath,
+         KEPT_DIR_NAME,
+         packageName,
+         dirName,
+      );
    }
 
    /**
@@ -173,12 +192,16 @@ export class VersionStore {
     */
    async remove(packageName: string, dirName: string): Promise<void> {
       await removeQuietly(this.versionPath(packageName, dirName));
+      await removeQuietly(this.keptPath(packageName, dirName));
    }
 
    /** Remove every version folder of a package, with the package folder. */
    async removePackage(packageName: string): Promise<void> {
       assertSafePackageName(packageName);
       await removeQuietly(safeJoinUnderRoot(this.environmentPath, packageName));
+      await removeQuietly(
+         safeJoinUnderRoot(this.environmentPath, KEPT_DIR_NAME, packageName),
+      );
    }
 
    /**

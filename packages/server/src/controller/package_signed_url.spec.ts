@@ -10,6 +10,7 @@ import {
    expect,
    it,
 } from "bun:test";
+import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import {
@@ -42,6 +43,7 @@ import {
    disposeTempStorage,
    openTempStorage,
 } from "../test_helpers/temp_storage";
+import { extractZipInto } from "../service/package_sources";
 import { PackageController } from "./package.controller";
 import { VersionController } from "./version.controller";
 
@@ -250,14 +252,29 @@ describe("a package published from a signed https .zip", () => {
       const reloaded = await env.getVersionService()!.getLoaded(PKG, "1.0.0");
       expect(server.requested).toEqual([]);
       expect(env.boundManifestEntries(reloaded!.loaded)).toBeDefined();
-      // A restart loses what was kept: the stored location is all it has, and
-      // a fetch of it is unsigned.
-      (
-         env as unknown as { keptManifests: Map<string, unknown> }
-      ).keptManifests.clear();
-      env.getVersionService()!.cache.evictAll();
-      await env.getVersionService()!.getLoaded(PKG, "1.0.0");
-      expect(server.requested).toEqual(["/manifest.json"]);
+      // A restart: a new environment over the same folders and registry holds
+      // nothing in memory, and the version still binds from the manifest kept
+      // in its folder, with no rebind and no fetch of the unsigned location.
+      await env.closeAllConnections();
+      const restarted = await Environment.create(ENV_NAME, envPath, []);
+      restarted.bindVersions(repo, ENV_ID, {
+         downloaderFor: () => async () => {
+            throw new Error("a restart does not fetch the package again");
+         },
+      });
+      try {
+         const back = await restarted
+            .getVersionService()!
+            .getLoaded(PKG, "1.0.0");
+         expect(server.requested).toEqual([]);
+         const entries = restarted.boundManifestEntries(back!.loaded);
+         expect(entries?.digest).toBe(
+            env.boundManifestEntries(reloaded!.loaded)?.digest,
+         );
+         expect(entries).toBeDefined();
+      } finally {
+         await restarted.closeAllConnections();
+      }
       expect(logText()).not.toContain(SIGNATURE);
    });
 
@@ -426,6 +443,61 @@ describe("a package published from a signed https .zip", () => {
       expect((error as Error).message).not.toContain(SIGNATURE);
       expect(await repo.listVersions(ENV_ID, PKG)).toEqual([]);
       expect(logText()).not.toContain(SIGNATURE);
+   });
+
+   it("never serves a kept-manifest file planted in the package's own tree as the bound manifest, before or after a restart", async () => {
+      // A package that carries a file named as an earlier build kept its manifest in the tree.
+      const tree = path.join(root, "planted-tree");
+      await extractZipInto(FIXTURE_ZIP, tree);
+      const planted = Buffer.from(
+         JSON.stringify({
+            entries: {
+               evil: {
+                  physicalTableName: "attacker.table",
+                  connectionName: "w",
+               },
+            },
+         }),
+      );
+      const digest = crypto.createHash("sha256").update(planted).digest("hex");
+      const location = `${SIGNED_ORIGIN}/manifest.json`;
+      const locationKey = crypto
+         .createHash("sha256")
+         .update(location)
+         .digest("hex")
+         .slice(0, 16);
+      fs.writeFileSync(
+         path.join(tree, `.bound-manifest.${locationKey}.${digest}`),
+         planted,
+      );
+      // The location holds no manifest for an unsigned read (the server answers 403).
+      await controller.addPackage(ENV_NAME, {
+         name: PKG,
+         location: tree,
+         manifestLocation: location,
+      });
+      const bound = async (target: Environment) => {
+         const loaded = await target
+            .getVersionService()!
+            .getLoaded(PKG, "1.0.0");
+         return target.boundManifestEntries(loaded!.loaded);
+      };
+      expect(await bound(env)).toBeUndefined();
+
+      await env.closeAllConnections();
+      const restarted = await Environment.create(ENV_NAME, envPath, []);
+      restarted.bindVersions(repo, ENV_ID, {
+         downloaderFor: () => async () => {
+            throw new Error("a restart does not fetch the package again");
+         },
+      });
+      try {
+         expect(await bound(restarted)).toBeUndefined();
+         // The location was read, never the planted file.
+         expect(server.requested).toContain("/manifest.json");
+      } finally {
+         await restarted.closeAllConnections();
+      }
    });
 
    describe("a manifest that cannot be fetched at a bind", () => {

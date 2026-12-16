@@ -156,6 +156,8 @@ export interface VersionHost<P> {
    shareManifestFetches?<T>(
       fn: () => Promise<T>,
       preread?: ManifestPreread,
+      /** The location the request names, with or without a credential: read fresh, never from what the version kept. */
+      named?: string | null,
    ): Promise<T>;
    /**
     * Whether the loaded version carries the host-owned mark: a host manifest
@@ -747,7 +749,11 @@ export class VersionService<P = unknown> {
       // One deadline from the fetch to the commit (package_load_deadline.ts).
       return withPackageLoadDeadline(packageName, () =>
          options.manifestPreread
-            ? this.sharingManifestFetches(tracked, options.manifestPreread)
+            ? this.sharingManifestFetches(
+                 tracked,
+                 options.manifestPreread,
+                 options.manifestLocation,
+              )
             : tracked(),
       );
    }
@@ -1194,81 +1200,85 @@ export class VersionService<P = unknown> {
          versionId,
          options.contractLocation !== undefined ? resident : NO_RESIDENT,
          () =>
-            this.sharingManifestFetches(async () => {
-               // A binding record the placement would refuse changes nothing: it
-               // is checked against the version's contract before the manifest is
-               // written or bound (docs/inputs.md, §3: an invalid record binds
-               // nothing).
-               if (
-                  newManifest &&
-                  options.bindingRecord &&
-                  host.checkBindingRecord
-               ) {
-                  host.checkBindingRecord(
-                     packageName,
-                     versionId,
-                     await this.cache.get(packageName, versionId),
-                     options.bindingRecord,
-                  );
-               }
-               if (newManifest) {
-                  // The publish commits as it writes the row: a cancel past
-                  // here waits for the bind below, so the row never names a
-                  // binding the served copy did not adopt.
-                  commitLoad();
-                  version = await this.registry.setVersionManifestPath(
-                     this.environmentId,
-                     packageName,
-                     versionId,
-                     newManifest,
-                  );
-                  const resident = this.cache.peek(packageName, versionId);
-                  if (resident !== undefined) {
-                     await host.bindVersionManifest(resident, newManifest);
+            this.sharingManifestFetches(
+               async () => {
+                  // A binding record the placement would refuse changes nothing: it
+                  // is checked against the version's contract before the manifest is
+                  // written or bound (docs/inputs.md, §3: an invalid record binds
+                  // nothing).
+                  if (
+                     newManifest &&
+                     options.bindingRecord &&
+                     host.checkBindingRecord
+                  ) {
+                     host.checkBindingRecord(
+                        packageName,
+                        versionId,
+                        await this.cache.get(packageName, versionId),
+                        options.bindingRecord,
+                     );
                   }
-               }
-
-               // Loaded before `latest` can point at it: a version that cannot load
-               // must never become what every request without a version reaches.
-               // A load that runs out of time after the row was written says
-               // so: the new manifest location stays recorded.
-               const loaded = await this.cache
-                  .get(packageName, versionId)
-                  .catch((error: unknown) => {
-                     if (
-                        newManifest &&
-                        error instanceof PackageLoadTimeoutError
-                     ) {
-                        throw new PackageLoadTimeoutError(
-                           error.packageName,
-                           error.phase,
-                           error.setting,
-                           error.limitMs,
-                           `version ${versionId}'s manifest location ${newManifest} was recorded before the load, and stays: the version binds it when it next loads`,
-                        );
+                  if (newManifest) {
+                     // The publish commits as it writes the row: a cancel past
+                     // here waits for the bind below, so the row never names a
+                     // binding the served copy did not adopt.
+                     commitLoad();
+                     version = await this.registry.setVersionManifestPath(
+                        this.environmentId,
+                        packageName,
+                        versionId,
+                        newManifest,
+                     );
+                     const resident = this.cache.peek(packageName, versionId);
+                     if (resident !== undefined) {
+                        await host.bindVersionManifest(resident, newManifest);
                      }
-                     throw error;
-                  });
-               // A load already running when the manifest was written binds the
-               // one it read before; bring it up to the row.
-               if (
-                  newManifest &&
-                  host.boundManifestOf &&
-                  host.boundManifestOf(loaded) !== newManifest
-               ) {
-                  await host.bindVersionManifest(loaded, newManifest);
-               }
-               // The placement's binding record, on the copy it serves.
-               if (options.bindingRecord) {
-                  host.applyBindingRecord?.(
-                     packageName,
-                     versionId,
-                     loaded,
-                     options.bindingRecord,
-                  );
-               }
-               return loaded;
-            }),
+                  }
+
+                  // Loaded before `latest` can point at it: a version that cannot load
+                  // must never become what every request without a version reaches.
+                  // A load that runs out of time after the row was written says
+                  // so: the new manifest location stays recorded.
+                  const loaded = await this.cache
+                     .get(packageName, versionId)
+                     .catch((error: unknown) => {
+                        if (
+                           newManifest &&
+                           error instanceof PackageLoadTimeoutError
+                        ) {
+                           throw new PackageLoadTimeoutError(
+                              error.packageName,
+                              error.phase,
+                              error.setting,
+                              error.limitMs,
+                              `version ${versionId}'s manifest location ${newManifest} was recorded before the load, and stays: the version binds it when it next loads`,
+                           );
+                        }
+                        throw error;
+                     });
+                  // A load already running when the manifest was written binds the
+                  // one it read before; bring it up to the row.
+                  if (
+                     newManifest &&
+                     host.boundManifestOf &&
+                     host.boundManifestOf(loaded) !== newManifest
+                  ) {
+                     await host.bindVersionManifest(loaded, newManifest);
+                  }
+                  // The placement's binding record, on the copy it serves.
+                  if (options.bindingRecord) {
+                     host.applyBindingRecord?.(
+                        packageName,
+                        versionId,
+                        loaded,
+                        options.bindingRecord,
+                     );
+                  }
+                  return loaded;
+               },
+               undefined,
+               newManifest,
+            ),
       );
       try {
          // A publish that bound nothing commits here, before its first write.
@@ -1846,6 +1856,7 @@ export class VersionService<P = unknown> {
                   bindingRecord,
                ),
             preread,
+            manifestLocation,
          ),
       );
    }
@@ -2147,9 +2158,10 @@ export class VersionService<P = unknown> {
    private sharingManifestFetches<T>(
       fn: () => Promise<T>,
       preread?: ManifestPreread,
+      named?: string | null,
    ): Promise<T> {
       return this.host?.shareManifestFetches
-         ? this.host.shareManifestFetches(fn, preread)
+         ? this.host.shareManifestFetches(fn, preread, named)
          : fn();
    }
 

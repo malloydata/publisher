@@ -391,7 +391,28 @@ export async function fetchManifestEntries(
       }
       throw err;
    }
+   return manifestFromBytes(bytes, uri);
+}
 
+/** The bytes a {@link FetchedManifest} was parsed from, held only as long as it lives. */
+const BYTES_OF = new WeakMap<FetchedManifest, Uint8Array>();
+
+/** The bytes `manifest` was read from, when it was parsed from some. */
+export function manifestBytesOf(
+   manifest: FetchedManifest,
+): Uint8Array | undefined {
+   return BYTES_OF.get(manifest);
+}
+
+/**
+ * Parse a build manifest's `bytes` (read from `uri`, named in messages) and
+ * split it by tier; its digest is the bytes'. What a fetch does after the read,
+ * and what a manifest kept with a version is loaded by.
+ */
+export function manifestFromBytes(
+   bytes: Uint8Array,
+   uri: string,
+): FetchedManifest {
    // Decoded strictly: bytes that are not UTF-8 would decode to other text
    // (U+FFFD), so the manifest bound would not be the bytes the digest
    // covers. A leading byte-order mark is dropped from the text, and stays
@@ -438,10 +459,12 @@ export async function fetchManifestEntries(
    // declaration alone decides a table's freshness (domain/freshness.ts), so
    // a host that still sends one is neither refused nor obeyed.
 
-   return {
+   const manifest: FetchedManifest = {
       ...splitManifestEntries(entries ?? {}, uri),
       digest: createHash("sha256").update(bytes).digest("hex"),
    };
+   BYTES_OF.set(manifest, bytes);
+   return manifest;
 }
 
 /**

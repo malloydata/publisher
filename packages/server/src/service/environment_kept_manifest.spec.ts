@@ -29,6 +29,7 @@ type Internals = {
    shareManifestFetches: <T>(
       fn: () => Promise<T>,
       preread?: ManifestPreread,
+      named?: string | null,
    ) => Promise<T>;
    prereadOf: (
       location: string,
@@ -153,6 +154,30 @@ describe("an unversioned package bound from a credentialed read", () => {
       );
       expect(fresh).toBe(1);
       expect(reads).toBe(1);
+   });
+
+   it("is read fresh when a request names the location without a credential", async () => {
+      await credentialedBind();
+      const fetches = spyOn(
+         env as unknown as {
+            fetchManifestEntriesWithTimeout(location: string): Promise<unknown>;
+         },
+         "fetchManifestEntriesWithTimeout",
+      ).mockResolvedValue({
+         tableNameManifest: {},
+         extractEntries: {},
+         digest: "d3",
+      });
+      try {
+         await internals().shareManifestFetches(
+            () => internals().bindManifestIfConfigured(pkg),
+            undefined,
+            SIGNED_LOCATION,
+         );
+         expect(fetches).toHaveBeenCalledWith(SIGNED_LOCATION);
+      } finally {
+         fetches.mockRestore();
+      }
    });
 
    it("keeps what it kept when a clear fails, which leaves the location bound", async () => {
