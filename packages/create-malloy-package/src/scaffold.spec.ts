@@ -128,19 +128,16 @@ function resolveCommand(command: string, scripts: Record<string, string>) {
  * The value of the last --host Publisher would actually read off a command line,
  * quotes stripped, and undefined when it would read none.
  *
- * Whitespace only, never `--host=<addr>`. This is the second opinion on
- * scaffold.ts's own parser, so it is written from the server's source rather
- * than from what the line looks like it means: the flag reader in
- * packages/server/src/settings/settings.ts matches `--host` as a whole argument
- * and takes the next one.
- * The joined form matches no flag it knows, is dropped in silence, and the bind
- * falls back to `PUBLISHER_HOST || "0.0.0.0"`. A helper that accepted `=` here
- * agreed with the bug it was supposed to catch, and the whole matrix below went
- * green over a workspace serving the LAN.
+ * `--host <addr>` or `--host=<addr>`, the two spellings the flag reader in
+ * packages/server/src/settings/settings.ts accepts. This is the second opinion
+ * on scaffold.ts's own parser, so it is written from the server's source rather
+ * than from what the line looks like it means.
  */
 function lastHostFlag(command: string): string | undefined {
    let value: string | undefined;
-   for (const match of command.matchAll(/--host\s+("[^"]*"|'[^']*'|\S+)/g)) {
+   for (const match of command.matchAll(
+      /--host(?:\s+|=)("[^"]*"|'[^']*'|\S+)/g,
+   )) {
       value = match[1].replace(/^["']|["']$/g, "");
    }
    return value;
@@ -1783,17 +1780,12 @@ describe("scaffold: AGENTS.md across every start/reset script state", () => {
  * the package name alone put the unauthenticated REST and MCP endpoints on the
  * LAN while AGENTS.md said the opposite in the same file.
  *
- * The `--host=<addr>` rows are the second round of the same defect, and they are
- * why this table is judged against Publisher's parser rather than against what a
- * command line looks like it means. Publisher matches `--host` as a whole
- * argument and reads the address out of the next one
- * (the flag reader in packages/server/src/settings/settings.ts), so the
- * joined form matches nothing it knows, is dropped without a word, and the bind
- * falls back to 0.0.0.0. Reading it as loopback was exactly backwards: it
- * suppressed the exposure warning on the one shape that looks safest and serves
- * the whole network. tests/e2e/scaffold.e2e.spec.ts boots a real server with the
- * joined form and asks the network what it bound, which is the only thing that
- * keeps this table honest if that parser ever changes.
+ * The `--host=<addr>` rows are why this table is judged against Publisher's
+ * parser rather than against what a command line looks like it means. Publisher
+ * reads `--host <addr>` and `--host=<addr>` alike (the flag reader in
+ * packages/server/src/settings/settings.ts). tests/e2e/scaffold.e2e.spec.ts boots
+ * a real server with the joined form and asks the network what it bound, which is
+ * the only thing that keeps this table honest if that parser ever changes.
  */
 describe("scaffold: which existing start script counts as ours", () => {
    const cases: { host: string; adopted: boolean }[] = [
@@ -1809,14 +1801,15 @@ describe("scaffold: which existing start script counts as ours", () => {
       { host: "--host 192.168.1.9", adopted: false },
       // A different flag that merely starts with the same letters.
       { host: "--hostname 127.0.0.1", adopted: false },
-      // The joined form. Publisher drops it and binds 0.0.0.0, so this is the
-      // same exposure as carrying no --host at all.
-      { host: "--host=127.0.0.1", adopted: false },
-      { host: "--host=localhost", adopted: false },
+      // The joined form, which Publisher reads as the two-argument one.
+      { host: "--host=127.0.0.1", adopted: true },
+      { host: "--host=localhost", adopted: true },
       { host: "--host=0.0.0.0", adopted: false },
-      // And a joined form cannot rescue a real one, in either order.
+      // An empty joined value is ignored, so the bind is the default.
+      { host: "--host=", adopted: false },
+      // The last one wins, in either spelling and either order.
       { host: "--host=127.0.0.1 --host 0.0.0.0", adopted: false },
-      { host: "--host 0.0.0.0 --host=127.0.0.1", adopted: false },
+      { host: "--host 0.0.0.0 --host=127.0.0.1", adopted: true },
       { host: "", adopted: false },
    ];
 
@@ -1902,23 +1895,32 @@ describe("scaffold: which existing start script counts as ours", () => {
 
    /**
     * The declined script has to reach the caller with a reason, because the
-    * caller is what prints the warning. A `--host=` script that is merely not
-    * adopted, with nothing recorded, is silently identical to a script that has
-    * nothing to do with Publisher, and that is the case the CLI prints nothing
-    * for. index.spec.ts checks the printed half.
+    * caller is what prints the warning. A `--host=0.0.0.0` script that is merely
+    * not adopted, with nothing recorded, is silently identical to a script that
+    * has nothing to do with Publisher, and that is the case the CLI prints
+    * nothing for. index.spec.ts checks the printed half.
     */
-   test("a joined --host is reported as a declined Publisher script", () => {
+   test("a joined non-loopback --host is reported as a declined Publisher script", () => {
+      writePackageJson({
+         start:
+            `npx -y @malloy-publisher/server --root . ` +
+            `--config ./publisher.config.json --host=0.0.0.0 ` +
+            `--watch-env default`,
+      });
+      const result = run();
+      expect(result.hasStartScript).toBe(false);
+      expect(result.declinedStartScript?.reason).toBe("non-loopback-host");
+      expect(result.declinedStartScript?.host).toBe("0.0.0.0");
+   });
+
+   test("a joined --host=127.0.0.1 is adopted as the generated boot it is", () => {
       writePackageJson({
          start:
             `npx -y @malloy-publisher/server --root . ` +
             `--config ./publisher.config.json --host=127.0.0.1 ` +
             `--watch-env default`,
       });
-      const result = run();
-      expect(result.hasStartScript).toBe(false);
-      expect(result.declinedStartScript).toBeDefined();
-      // Not "nothing to do with Publisher": it is Publisher, on 0.0.0.0.
-      expect(result.declinedStartScript?.reason).not.toBe("not-publisher");
+      expect(run().hasStartScript).toBe(true);
    });
 
    /**
@@ -1955,7 +1957,7 @@ describe("scaffold: which existing start script counts as ours", () => {
       writePackageJson({
          start:
             `npx -y @malloy-publisher/server --root . ` +
-            `--config ./publisher.config.json --host=127.0.0.1 ` +
+            `--config ./publisher.config.json --host=0.0.0.0 ` +
             `--watch-env default`,
       });
       const result = run();
@@ -1978,8 +1980,8 @@ describe("scaffold: which existing start script counts as ours", () => {
             throw new Error(
                `AGENTS.md tells this workspace it is bound to loopback: ` +
                   `"${sentence.trim()}". Its package.json start script is a ` +
-                  `Publisher boot carrying --host=127.0.0.1, which Publisher ` +
-                  `drops, so npm start here serves 0.0.0.0.`,
+                  `Publisher boot carrying --host=0.0.0.0, so npm start here ` +
+                  `serves 0.0.0.0.`,
             );
          }
       }
@@ -2898,9 +2900,9 @@ describe("scaffold: what the run asserts about the boot it names", () => {
     *
     * Written from the server's argv walk rather than from what the line looks
     * like it means: it matches `--port` as a whole argument, so the flag is a
-    * whole argument and its value is the next one. A joined `--port=4100`
-    * matches no flag, is dropped in silence, and the bind falls back to the
-    * default, which is why the `=` form is deliberately not read here.
+    * whole argument and its value is the next one. A script carrying the joined
+    * `--port=4100` is declined (the generated boot writes no --port), so it
+    * never reaches this reader and the `=` form is not read here.
     */
    function lastFlagValue(command: string, flag: string): string | undefined {
       let value: string | undefined;

@@ -1573,40 +1573,31 @@ describe("formatSuccess: a package.json this run could not read", () => {
 });
 
 /**
- * The joined `--host=<addr>` form, from the CLI's side. Publisher reads `--host`
- * and its address as two arguments, so the joined form matches nothing, is
- * dropped in silence, and the bind falls back to 0.0.0.0. Adopted as loopback,
- * it was the one shape that suppressed the exposure warning while serving the
- * whole network, and the shape most easily written by accident.
+ * The joined `--host=<addr>` form, from the CLI's side. Publisher reads it as it
+ * reads `--host <addr>`, so a loopback one is adopted and a non-loopback one is
+ * declined with the exposure named.
  */
 describe("formatSuccess: a start script writing --host=<address>", () => {
-   const script =
+   const script = (host: string) =>
       "npx -y @malloy-publisher/server --root . " +
-      "--config ./publisher.config.json --host=127.0.0.1 --watch-env default";
+      `--config ./publisher.config.json --host=${host} --watch-env default`;
 
-   test("npm start is not offered, and the exposure is named", () => {
-      writeForeignPackageJson({ start: script });
+   test("a loopback address is offered as npm start", () => {
+      writeForeignPackageJson({ start: script("127.0.0.1") });
+      const result = runHere();
+      expect(result.hasStartScript).toBe(true);
+      expect(offeredCommands(formatSuccess(result))).toContain("npm start");
+   });
+
+   test("npm start is not offered over 0.0.0.0, and the exposure is named", () => {
+      writeForeignPackageJson({ start: script("0.0.0.0") });
       const result = runHere();
       const output = formatSuccess(result);
 
       expect(result.hasStartScript).toBe(false);
       expect(offeredCommands(output)).not.toContain("npm start");
       expect(offeredCommands(output)).toContain(result.startCommand);
-      // The warning has to say what would happen, not merely that something is
-      // wrong: this is the one moment the tool sees an unauthenticated REST and
-      // MCP endpoint about to be served to the network.
-      expect(output).toMatch(/0\.0\.0\.0|every interface/);
-   });
-
-   test("the reader is not told there is no --host in a script that writes one", () => {
-      writeForeignPackageJson({ start: script });
-      const output = formatSuccess(runHere());
-      const bareNoHost = output
-         .split("\n")
-         .filter((line) => /no --host/.test(line) && !/--host=/.test(line));
-      // Told "no --host" over a line whose own text holds --host=127.0.0.1, a
-      // reader concludes the tool cannot read and ignores the warning under it.
-      expect(bareNoHost).toEqual([]);
+      expect(output).toMatch(/0\.0\.0\.0/);
    });
 });
 

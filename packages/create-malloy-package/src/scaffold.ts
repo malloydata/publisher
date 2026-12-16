@@ -76,15 +76,6 @@ export interface DeclinedScript {
       | "no-init-flag";
    /** The --host value the script carries, when it carries one. */
    host?: string;
-   /**
-    * The value written as `--host=<value>`, which Publisher's own argument
-    * parser does not accept (it matches the whole argv entry `--host` and takes
-    * the next one), so the flag is dropped in silence and the bind falls back
-    * to 0.0.0.0. Carried alongside `reason: "no-host-flag"`, which is what such a
-    * script really is as far as the server is concerned, so a caller can say
-    * which of the two shapes it saw without guessing.
-    */
-   joinedHostFlag?: string;
 }
 
 /**
@@ -1484,14 +1475,8 @@ function declineReasonFor(
    }
    const host = hostFlagOf(script);
    if (host === undefined) {
-      // Publisher's own default is 0.0.0.0, so no flag is not loopback. A
-      // `--host=<value>` counts as no flag here, because that is what it is to
-      // the server: it matches none of its argument branches, is dropped without
-      // a word, and the bind falls back to 0.0.0.0.
-      const joined = joinedHostFlagOf(script);
-      return joined === undefined
-         ? { script, reason: "no-host-flag" }
-         : { script, reason: "no-host-flag", joinedHostFlag: joined };
+      // Publisher's own default is 0.0.0.0, so no flag is not loopback.
+      return { script, reason: "no-host-flag" };
    }
    if (!isLoopbackHost(host)) {
       return { script, reason: "non-loopback-host", host };
@@ -1605,6 +1590,17 @@ function matchesGeneratedInvocation(
    let init = false;
    const rest = tokens.slice(index + 1).map(unquote);
    for (let i = 0; i < rest.length; i++) {
+      const joined = joinedValueFlag(rest[i]);
+      if (joined) {
+         // `--flag=value`, which the server reads as `--flag value`.
+         const joinedFlag =
+            GENERATED_FLAG_SPELLINGS[joined.flag] ?? joined.flag;
+         if (GENERATED_FLAGS[joinedFlag] === undefined || !joined.value) {
+            return false;
+         }
+         values.set(joinedFlag, joined.value);
+         continue;
+      }
       const flag = GENERATED_FLAG_SPELLINGS[rest[i]] ?? rest[i];
       if (GENERATED_BOOLEAN_FLAGS.has(flag)) {
          init = init || flag === "--init";
@@ -1612,8 +1608,9 @@ function matchesGeneratedInvocation(
       }
       const accepts = GENERATED_FLAGS[flag];
       if (accepts === undefined) {
-         // A joined `--flag=value`, a positional argument, and a flag this tool
-         // does not write all land here.
+         // A positional argument, a joined boolean (`--init=true`, which the
+         // server does not read) and a flag this tool does not write all land
+         // here.
          return false;
       }
       const value = rest[i + 1];
@@ -1828,22 +1825,6 @@ function isSingleServerInvocation(script: string): boolean {
 }
 
 /**
- * The value of the last `--host <value>` in a command line, if it carries one.
- *
- * Whitespace only, because that is the whole of what Publisher accepts: the
- * flag reader in `packages/server/src/settings/settings.ts` looks each argv
- * entry up by its exact name and takes the next entry as its value.
- * `--host=127.0.0.1` is the name of no flag, and an unknown flag is only warned
- * about, so the flag is dropped and PUBLISHER_HOST falls back to "0.0.0.0" for
- * the REST listener. The MCP listener reads MCP_HOST first and defaults to
- * loopback on its own, so a dropped --host exposes REST and leaves MCP where it
- * was.
- *
- * Accepting the `=` form here was worse than useless: it made the one shape that
- * looks private and is not the one shape this tool called safest, suppressing the
- * exposure warning that a script with no --host at all correctly gets.
- */
-/**
  * The server flags that consume the following argv entry, mirroring
  * `flagsTakingAValue()` in `packages/server/src/settings/settings.ts`: every
  * setting's flag but a boolean's, plus each retired flag that took a value
@@ -2030,6 +2011,11 @@ export function shellTokens(script: string): string[] {
    return tokens;
 }
 
+/**
+ * The value of the last `--host <value>` or `--host=<value>` in a command
+ * line, if it carries one: the two spellings the server's flag reader in
+ * `packages/server/src/settings/settings.ts` accepts for a value flag.
+ */
 function hostFlagOf(script: string): string | undefined {
    // A positional walk rather than a scan, because that is what the server
    // does. Every value-taking flag consumes the NEXT token, so a flag whose own
@@ -2051,6 +2037,12 @@ function hostFlagOf(script: string): string | undefined {
    for (let i = spec + 1; i < tokens.length; i++) {
       const token = tokens[i];
       const next = tokens[i + 1];
+      const joined = joinedValueFlag(token);
+      if (joined) {
+         // Its value is in the token; an empty one is ignored, as the server does.
+         if (joined.flag === "--host" && joined.value) value = joined.value;
+         continue;
+      }
       // Mirrors the server's flag reader, which takes the next entry only when
       // it is not empty: a value flag followed by nothing, or by the one falsy
       // argv entry there is, consumes nothing.
@@ -2066,15 +2058,15 @@ function hostFlagOf(script: string): string | undefined {
    return value;
 }
 
-/** The value of the last `--host=<value>`, the form the server ignores. */
-function joinedHostFlagOf(script: string): string | undefined {
-   let value: string | undefined;
-   for (const match of script.matchAll(
-      /(?:^|\s)--host=("[^"]*"|'[^']*'|\S*)/g,
-   )) {
-      value = match[1].replace(/^["']|["']$/g, "");
-   }
-   return value;
+/** `--flag=value` for a flag in {@link SERVER_VALUE_FLAGS}, the joined form the server reads; its value is the text after the first `=`. */
+function joinedValueFlag(
+   token: string,
+): { flag: string; value: string } | undefined {
+   const eq = token.indexOf("=");
+   const flag = eq === -1 ? undefined : token.slice(0, eq);
+   return flag !== undefined && SERVER_VALUE_FLAGS.has(flag)
+      ? { flag, value: token.slice(eq + 1) }
+      : undefined;
 }
 
 function isLoopbackHost(host: string | undefined): boolean {
