@@ -264,9 +264,10 @@ KIND_LABEL = {"measure_quality": "Measure quality", "improve_quality": "Improve 
 # open. A candidate's status (history_model.py CANDIDATE_STATUS) is its latest
 # outcome, a release step past a kept outcome, or else its furthest life event.
 OUTCOMES = decide_rules.OUTCOMES
-RELEASE_EVENTS = ("pr_opened", "merged", "published")
-KEPT_STATES = ("kept", *RELEASE_EVENTS)  # a candidate whose edit the next one is built on
-EVENTS = ("open", "predicted", *OUTCOMES, *RELEASE_EVENTS, "reopened")
+# A change's events and where they leave it are Decide's (decide_rules.standing).
+RELEASE_EVENTS = decide_rules.RELEASE_EVENTS
+KEPT_STATES = decide_rules.KEPT_STATES  # a candidate whose edit the next one is built on
+EVENTS = decide_rules.CANDIDATE_EVENTS
 EVENT_CODE = {"open": "op", "predicted": "pd", "kept": "kp", "dropped": "dp", "undecided": "ud",
               "pr_opened": "pr", "merged": "mg", "published": "pb", "reopened": "ro"}
 STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "running": "running",
@@ -438,7 +439,7 @@ BOX_INSTRUMENTS = ("search", "answer", "simulation", "replay")
 # The base a latency confirm was compared with: the untouched package
 # replayed beside it (`beside`), a replay of the same workflow run
 # (`same_run`, the run's baseline), or a baseline of another run.
-BASE_KINDS = ("beside", "same_run", "baseline")
+BASE_KINDS = decide_rules.BASE_KINDS
 # What the keep rule decided (Decide's three results; the reason code beside
 # it in `reason`), and the part each question played: a target, unstable
 # (the base passed it only sometimes, so the score set it aside:
@@ -3565,12 +3566,8 @@ def rebuild_opened(st: State, R: dict[str, list[dict]]) -> dict[str, dict[str, d
         n = cand_n(r["candidate_id"])
         events.setdefault(r["candidate_id"], {})[r["event"]] = r
         c = st.cands().setdefault(str(n), {"id": r["candidate_id"], "last": "open", "kind": ""})
-        if r["event"] == "reopened":
-            c["last"] = "open"
-        elif r["event"] in OUTCOMES or (
-                r["event"] in EVENTS and EVENTS.index(r["event"]) >= EVENTS.index(c.get("last", "open"))):
-            # An outcome is read by time: the latest one is the candidate's.
-            c["last"] = r["event"]
+        # Where the candidate stands after this event (an outcome is read by time: the latest is its).
+        c["last"] = decide_rules.standing_after(c.get("last", "open"), r["event"])
     return events
 
 
@@ -8894,7 +8891,7 @@ def confirm_decision(a, st: State, run: pathlib.Path, sc, base: str | None, cid:
     band, floor = replay_bounds(a, json.loads((run / "run.json").read_text()))
     store = record_store(a, st)
     rows = store.rows("measurement", run_id=base)
-    kind = "beside" if beside else "same_run" if rows and rows[-1].get("workflow_run_id") == st.wf else "baseline"
+    kind = decide_rules.base_kind(beside, bool(rows) and rows[-1].get("workflow_run_id") == st.wf)
     c, d, lists, error = chain.confirm_replay(
         store, run, base, sc, aimed, cid, band, floor, noise=noise, at=now(),
         bookkeeping={"candidate_id": cid, "base_run_id": base, "candidate_run_id": run.name, "base_kind": kind})
@@ -10563,7 +10560,8 @@ def base_pair(st: State) -> tuple[list[str], str]:
     confirm replay ran after the base, so the base was not replayed beside
     the candidate."""
     runs = [r for r in (st.get("base_replays") or [st.get("baseline_replay")]) if r]
-    if len(runs) < 2:
+    pair = decide_rules.noise_and_base(runs)
+    if pair is None:
         raise Refused(f"the base has one replay ({runs[-1] if runs else None}). One replay cannot measure its own "
                       f"noise, and a first replay on a fresh server is often slow from a cold start.",
                       "R measure once more on the unchanged model: each query's moves between the replays are its "
@@ -10572,7 +10570,7 @@ def base_pair(st: State) -> tuple[list[str], str]:
         print(f"# the base {runs[-1]} was replayed before the last confirm replay: replay the unchanged model "
               f"again (R measure) right before opening this candidate, so its base is beside it.",
               file=sys.stderr)
-    return runs[:-1], runs[-1]
+    return pair
 
 
 def latency_aims(a, st: State, named: list[str]) -> tuple[list[str], str | None]:
@@ -10627,9 +10625,8 @@ def repaired_since(a, c: dict, at: datetime.datetime) -> list[str]:
     """The questions candidate c's decision read whose golden was repaired after it."""
     read = {q.get("qid") for q in decision_questions(a) if q.get("candidate_id") == c["id"]}
     read |= set(c.get("targets") or [])
-    return sorted({g["qid"] for g in stored_rows(a, "golden")
-                   if g.get("status") == "repaired" and g.get("qid") in read
-                   and (parse_at(g.get("at")) or at) > at} | set(c.get("repaired_after_decision") or []))
+    return sorted(decide_rules.repaired_after(read, stored_rows(a, "golden"), at, parse_at)
+                  | set(c.get("repaired_after_decision") or []))
 
 
 def answer_checks(st: State, coming: bool = False) -> int:
@@ -11989,8 +11986,8 @@ def decision_questions(a) -> list[dict]:
                                                        "candidate_passes"))
             out.append({**q, "candidate_id": d.get("candidate_id"), "round": d.get("round"),
                         "target": d.get("target"), "split": i.get("split") or "",
-                        "base_attempts": bt, "base_failed": None if bt is None else bt - (bp or 0),
-                        "candidate_attempts": ct, "candidate_failed": None if ct is None else ct - (cp or 0),
+                        "base_attempts": bt, "base_failed": decide_rules.not_passed(bt, bp),
+                        "candidate_attempts": ct, "candidate_failed": decide_rules.not_passed(ct, cp),
                         "base_fails": num(i.get("base_fails")), "candidate_fails": num(i.get("candidate_fails"))})
     return out
 

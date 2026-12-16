@@ -889,3 +889,71 @@ def app_rules(cfg: Any = None) -> dict[str, Any]:
 def app_rules_text(cfg: Any = None) -> str:
     import json
     return json.dumps(app_rules(cfg), indent=1, sort_keys=True) + "\n"
+
+
+# ---- Where a change stands ----
+# A change's events, in the order they happened, say where it stands: `open`, `predicted`, one of Decide's
+# three results, or a release step after a keep. The app, a resume and the next candidate's base all read
+# this one answer.
+RELEASE_EVENTS = ("pr_opened", "merged", "published")
+KEPT_STATES = ("kept", *RELEASE_EVENTS)  # a candidate whose edit the next one is built on
+CANDIDATE_EVENTS = ("open", "predicted", *OUTCOMES, *RELEASE_EVENTS, "reopened")
+CANDIDATE_STANDING_VERSION = 1
+
+
+def standing_after(standing: str, event: str) -> str:
+    """Where a change stands once `event` follows the standing it had. A reopening makes it open again. An
+    outcome (kept, dropped, undecided) is read by time, so the latest one is the change's. Any other event
+    moves it only forward: a `predicted` stored after a keep does not undo the keep."""
+    if event == "reopened":
+        return "open"
+    if event in OUTCOMES or (
+            event in CANDIDATE_EVENTS and CANDIDATE_EVENTS.index(event) >= CANDIDATE_EVENTS.index(standing)):
+        return event
+    return standing
+
+
+def standing(events: Iterable[str]) -> str:
+    """Where a change stands after its events, oldest first; `open` with none."""
+    now = "open"
+    for e in events:
+        now = standing_after(now, e)
+    return now
+
+
+# ---- A latency change's confirm: which base it was compared with ----
+# A confirm replay is compared with the package replayed beside it, with a replay of the same workflow
+# run, or with a baseline of another run. The newest replay of the unchanged model is the base, and the
+# ones before it measure its noise: one replay cannot measure its own.
+BASE_KINDS = ("beside", "same_run", "baseline")
+CONFIRM_BASE_VERSION = 1
+
+
+def base_kind(beside: bool, same_run: bool) -> str:
+    """Which base a confirm replay was compared with (BASE_KINDS)."""
+    return "beside" if beside else "same_run" if same_run else "baseline"
+
+
+def noise_and_base(replays: list[str]) -> tuple[list[str], str] | None:
+    """(the replays that measure the base's noise, the base) from the replays of the unchanged model, oldest
+    first. None with fewer than two: a first replay is never a decision's base alone."""
+    return (list(replays[:-1]), replays[-1]) if len(replays) >= 2 else None
+
+
+# ---- What a stored decision read of each question ----
+EVIDENCE_VERSION = 1
+
+
+def not_passed(tries: int | None, passes: int | None) -> int | None:
+    """How many of one side's tries did not pass: a decision's `base_failed` and `candidate_failed`. None
+    when the tries are not known."""
+    return None if tries is None else tries - (passes or 0)
+
+
+def repaired_after(read: Iterable[str], goldens: Iterable[dict[str, Any]], decided_at: Any,
+                   when: Any) -> set[str]:
+    """The questions a decision read (`read`) whose golden an agent repaired after the decision was made
+    (`decided_at`). `when` reads a stored row's `at`; a row with none is taken as later."""
+    read = set(read)
+    return {g["qid"] for g in goldens if g.get("status") == "repaired" and g.get("qid") in read
+            and (when(g.get("at")) or decided_at) > decided_at}
