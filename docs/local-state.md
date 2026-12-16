@@ -153,7 +153,22 @@ its environment has no row either: deleting a package that failed to load keeps 
 no sign of a loss. It still boots
 and serves what the store holds; the strict readiness probe is not failed by it. To recover, restore
 `publisher.db` together with its `.wal` from a backup, or create the environment again and publish each
-package again; an entry clears once its package is registered again.
+package again; an entry clears once its package is registered again, and does not come back when the
+package or its environment is later deleted.
+
+Before publishing a reported package again, copy its whole `publisher_data/<env>/<pkg>/` folder to a
+place outside `publisher_data/`, and publish from that copy. A publish of a package with no version
+rows takes over the package's folder: it moves the folder aside and removes it once the publish
+commits, so every other kept version in it goes with it.
+
+What the boot does not catch, or does not keep:
+
+- One package folder holding one version, after an open that replayed a log (`previous_close` `unclean`),
+  in an environment the store still has. A first publish that crashed before its commit leaves the
+  same trace, so it is not reported, and the crash cleanup removes the folder as before.
+- A package whose first versioned publish replaced a tree in the layout before versions, committed,
+  and stopped before it dropped the old tree it held in `.legacy/`. The crash cleanup puts that old
+  tree back in place of the version folders, which are removed, kept or not.
 
 ## Run leases and stops
 
