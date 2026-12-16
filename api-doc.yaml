@@ -4945,8 +4945,10 @@ paths:
         "409":
           description: >-
             `reason: MATERIALIZATION_CONFLICT`. Clears on its own, so retry
-            later: the package already has an active materialization, or a
-            table the run would write is being written by another run. Does
+            later: the package already has an active materialization, a
+            table the run would write is being written by another run, or
+            (from 0.26.0) it is being dropped by the reclaim of an archived or
+            deleted version of the package. Does
             not clear until something changes: a table the run would write is
             one the package's versions share, which only an auto-run of its
             latest version rebuilds (name tables of your own in
@@ -5168,8 +5170,10 @@ paths:
           * 404, with no `reason`: the package does not reach a connection by
             that name (or the environment, package or `materializationId`
             does not exist).
-          * 409 `MATERIALIZATION_CONFLICT`: a run of the package is active.
-            Retry once it settles.
+          * 409 `MATERIALIZATION_CONFLICT`: a run of the package is active,
+            or (from 0.26.0) a `name=` build of a table with this name, of
+            any package, is running; the drop is refused at once rather than
+            waiting for that build. Retry once it settles.
           * 409 `TABLE_IN_USE`: a committed run of the package, of any
             version, other than the one `materializationId` names, names a
             table with this name in any place; the run `materializationId`
@@ -5262,8 +5266,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            The table was not dropped: a run is active
-            (`MATERIALIZATION_CONFLICT`), the table is in use (`TABLE_IN_USE`),
+            The table was not dropped: a run, or a build of a table with this
+            name, is active (`MATERIALIZATION_CONFLICT`), the table is in use (`TABLE_IN_USE`),
             it is another's (`TABLE_OWNED_ELSEWHERE`), or it cannot be proven
             this package's (`TABLE_OWNERSHIP_UNVERIFIED`).
             `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
@@ -5300,8 +5304,10 @@ paths:
           * 404 `TABLE_NOT_FOUND`: no run record of this package records the
             table in this destination, so nothing proves it is this
             package's.
-          * 409 `MATERIALIZATION_CONFLICT`: a run of the package is active.
-            Retry once it settles.
+          * 409 `MATERIALIZATION_CONFLICT`: a run of the package is active,
+            or (from 0.26.0) a `name=` build of a table with this name, of
+            any package, is running; the drop is refused at once rather than
+            waiting for that build. Retry once it settles.
           * 409 `TABLE_IN_USE`: a committed run of a loaded (not archived or deleted) version of the package, other than the one `materializationId` names, names the table, so the runs of archived versions in an incremental chain do not block the drop; the run `materializationId` names is the one a version or the package serves; or a loaded copy on this server of any package in the environment is bound to it, through its storage binding or
             through a bound manifest that names an extract generation on it
             (any generation on that table counts: an incremental generation
@@ -5364,8 +5370,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            The table was not dropped: a run is active
-            (`MATERIALIZATION_CONFLICT`) or the table is in use
+            The table was not dropped: a run, or a build of a table with this
+            name, is active (`MATERIALIZATION_CONFLICT`) or the table is in use
             (`TABLE_IN_USE`).
             `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
           content:
@@ -17899,7 +17905,10 @@ components:
         bound to a loaded version names the generation, and no serving
         replica reports it), then drops it through the admin API's catalog
         route (`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`),
-        which checks nothing.
+        which checks nothing. From 0.26.0 that admin route refuses a table in
+        a destination's build schema (`409 SCHEMA_IS_DESTINATION`) while an
+        environment on that server holds the destination, so a 0.26.0 host
+        uses `drop-storage-materialized-table`.
       required: [target, address, snapshot]
       properties:
         target:

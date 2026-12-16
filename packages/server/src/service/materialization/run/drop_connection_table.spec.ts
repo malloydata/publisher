@@ -30,7 +30,8 @@ import type { DialectName } from "../domain/dialect";
 import type { ManifestEntry } from "../domain/types";
 import { backupSuffix, stagingSuffix } from "./build_table_names";
 import { Reclaimer } from "./reclaimer";
-import { ownedTableComment } from "./table_ownership";
+import { KeyedLock } from "./keyed_lock";
+import { ownedTableComment, withOwnedNameLock } from "./table_ownership";
 
 const ENV = "e1";
 const ENV_ID = "env-1";
@@ -108,6 +109,8 @@ function harness(
       unboundHost?: boolean;
       /** What the warehouse throws for the table's DROP. */
       dropError?: unknown | ((sql: string) => unknown);
+      /** The package's lock, as a real one, which a load also takes. */
+      packageLock?: KeyedLock;
    } = {},
 ): Harness {
    const statements: string[] = [];
@@ -179,7 +182,9 @@ function harness(
       dropManifestEntries: async () => [],
       withRunLock: async (_e, _i, pkg, versionId, fn) => {
          locks.push(`run:${pkg}:${versionId ?? "-"}`);
-         return fn();
+         return options.packageLock
+            ? options.packageLock.withLock(pkg, fn)
+            : fn();
       },
       withTableLock: async (_i, pkg, fn) => {
          locks.push(`table:${pkg}`);
@@ -577,6 +582,61 @@ describe("what the warehouse refuses", () => {
       expect(err).not.toBeInstanceOf(MaterializedTableDropRefusedError);
       expect(err.message).not.toContain("secret-bucket");
       expect(await failures()).toBe(1);
+   });
+});
+
+/** Whether `promise` has settled by the time pending callbacks have run. */
+async function settled(promise: Promise<unknown>): Promise<boolean> {
+   let done = false;
+   void promise.then(
+      () => (done = true),
+      () => (done = true),
+   );
+   await new Promise((resolve) => setTimeout(resolve, 0));
+   return done;
+}
+
+/** Hold the owned-name lock on `name`, as a `name=` build does, until the returned release is called. */
+async function holdOwnedName(name: string): Promise<() => void> {
+   let release!: () => void;
+   const done = new Promise<void>((resolve) => (release = resolve));
+   let entered!: () => void;
+   const held = new Promise<void>((resolve) => (entered = resolve));
+   void withOwnedNameLock(name, async () => {
+      entered();
+      await done;
+   });
+   await held;
+   return release;
+}
+
+describe("a build at the same table name (0.26.0)", () => {
+   it("refuses the drop at once with MATERIALIZATION_CONFLICT, and the package's locks are free while that build runs", async () => {
+      // Another package's build at the same table segment, in another schema.
+      const release = await holdOwnedName("other_schema.ORDERS_T");
+      try {
+         const packageLock = new KeyedLock();
+         const h = harness(table(OWN), { packageLock });
+         const drop = h.drop();
+         expect(await settled(drop)).toBe(true);
+         const err = await refusal(drop);
+         expect(err).toBeInstanceOf(MaterializationConflictError);
+         expect(err.message).toContain("orders_t");
+         expect(h.statements).toEqual([]);
+         // A load of the package takes its lock while the build still runs.
+         const load = packageLock.withLock(PKG, async () => "loaded");
+         expect(await settled(load)).toBe(true);
+         expect(await load).toBe("loaded");
+      } finally {
+         release();
+      }
+   });
+
+   it("drops once that build lets the name go", async () => {
+      const release = await holdOwnedName("other_schema.orders_t");
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(await harness(table(OWN)).drop()).toBe("dropped");
    });
 });
 

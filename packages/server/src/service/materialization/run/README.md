@@ -113,7 +113,9 @@ A run's locks are taken in one order, so no two callers wait on each other:
    `tableIdentity`: held only to check a `name=` table's ownership, build it
    and mark it, and nothing else is taken while it is held. A table the
    package cannot prove its own is retired (`tableNotOwned`, which takes the
-   locks above) once the lock is let go.
+   locks above) once the lock is let go. A caller drop takes it under 1 and 3
+   only when it is free (`withOwnedNameLockOrRefuse`), refusing at once while
+   a build holds it, so a long build never stalls the drop's package.
 
 A run's start takes 1 (unversioned) or 2 then 3 (a version) for its
 active-run check. The rename reclaim (`Reclaimer.reclaimRenamedTables`)

@@ -508,7 +508,7 @@ describe.skipIf(!SUPERUSER)(
          });
       });
 
-      it("refuses a table PUT and a load in the schema a storage destination builds into, and allows a DELETE there and every other schema", async () => {
+      it("refuses a table PUT, a load and a table DELETE in the schema a storage destination builds into (the DELETE from 0.26.0), and allows every other schema", async () => {
          // The same database as another role, as a destination's own credentials would be.
          const asOwner = catalogDatabase.replace(
             `user=${DB}_admin password=${PASSWORD}`,
@@ -609,9 +609,16 @@ describe.skipIf(!SUPERUSER)(
                ).created,
             ).toBe(true);
 
-            // Dropping a build's table is cleanup, so it is allowed.
-            await guarded.deleteTable("ds_owned", "materialized", "built");
-            expect(await names("materialized")).toEqual(["plain"]);
+            // Dropping a build's table goes through its package's drop route,
+            // which checks whether it is still served: refused here (0.26.0).
+            const drop = await refusal(
+               guarded.deleteTable("ds_owned", "materialized", "built"),
+            );
+            expect([drop.status, drop.reason]).toEqual([
+               409,
+               "SCHEMA_IS_DESTINATION",
+            ]);
+            expect(await names("materialized")).toEqual(["built", "plain"]);
          } finally {
             await admin.deleteTable("ds_owned", "materialized", "built");
             await admin.deleteTable("ds_owned", "materialized", "plain");
