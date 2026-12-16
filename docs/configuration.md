@@ -84,6 +84,18 @@ way); one without `/tree/<ref>` is cloned at the repository's default branch. A 
 a branch or a tag of the repository (a commit SHA, a deleted branch) is cloned at the default branch,
 with a warning in the log. Only local directories are eligible for `--watch-env`.
 
+A `location` in Azure Blob Storage is written
+`https://<account>.blob.core.windows.net/<container>/<path>` or, for an ADLS Gen2 account,
+`abfss://<container>@<account>.dfs.core.windows.net/<path>`. A `<path>` ending in `.zip` is one
+archive, extracted; any other `<path>` is a folder whose blobs are downloaded, matched by whole
+folder (`.../sales` does not take the blobs under `.../sales-old/`); no `<path>` is the whole
+container. Publisher reads it as its own Azure identity, through the Azure SDK's
+`DefaultAzureCredential`: workload identity on AKS, a managed identity, a service principal in
+`AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`, or an `az login` on a developer
+machine. That identity needs **Storage Blob Data Reader** on the container. A location with a query,
+such as a SAS token, is refused: the location is stored and returned as the package's `location`,
+so a token in it would reach every reader.
+
 To add a BigQuery-backed sample (`bigquery-hackernews`) alongside the bundled examples, copy
 [`packages/server/publisher.config.example.bigquery.json`](../packages/server/publisher.config.example.bigquery.json)
 over your `publisher.config.json` and set `GOOGLE_APPLICATION_CREDENTIALS`. For the database

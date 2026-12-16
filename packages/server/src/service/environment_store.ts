@@ -666,7 +666,7 @@ const VERSION_HOOKS = [
 ] as const;
 
 /**
- * Seams for tests: replace the metadata store, or the git, GCS or S3 client
+ * Seams for tests: replace the metadata store, or the git, GCS, S3 or Azure client
  * the package sources use.
  */
 export interface EnvironmentStoreDeps extends PackageSourceClients {
@@ -758,7 +758,7 @@ export class EnvironmentStore
    private started = false;
    private isInitialized: boolean = false;
    public storageManager: StorageManager;
-   /** Brings a package location (git, GCS, S3, local, zip) to disk. */
+   /** Brings a package location (git, GCS, S3, Azure, local, zip) to disk. */
    private packageSources: PackageSources;
    private memoryGovernor: PackageMemoryGovernor | null = null;
    private hooks: EnvironmentHooks = {
@@ -1039,7 +1039,7 @@ export class EnvironmentStore
     * Publish each configured package as the version its publisher.json
     * declares (see addConfiguredEnvironment). A local location (a directory
     * or a .zip) is published straight from where it is, so it is copied
-    * once. The remote ones (GitHub, gs://, s3://) are mounted first, by the
+    * once. The remote ones (GitHub, gs://, s3://, Azure) are mounted first, by the
     * loop an unversioned environment mounts its packages with
     * (loadEnvironmentIntoDisk), into a folder under the environment's
     * `.staging`: a location holding several packages is downloaded once, with
@@ -3806,7 +3806,7 @@ export class EnvironmentStore
          targetPath,
       );
       if (!selected) {
-         const errorMsg = `Invalid package path: "${location}". Must be an absolute mounted path or a GCS/S3/GitHub URI.`;
+         const errorMsg = `Invalid package path: "${location}". Must be an absolute mounted path or a GCS, S3, Azure Blob Storage or GitHub URI.`;
          logger.error(errorMsg, { environmentName, location });
          throw new PackageNotFoundError(errorMsg);
       }

@@ -8265,7 +8265,8 @@ components:
           type: string
           x-immutable: true
           description: Where the package's versions are fetched from, as a local path, a git or GitHub URL, a `gs://` or
-            `s3://` URI, or a `.zip`; for a live package, the local directory the server watches and reads in place.
+            `s3://` URI, an Azure Blob Storage URL (`https://<account>.blob.core.windows.net/<container>/<path>` or
+            `abfss://<container>@<account>.dfs.core.windows.net/<path>`), or a `.zip`; for a live package, the local directory the server watches and reads in place.
             Set on create; a `PATCH` that changes it answers 400 `INVALID_REQUEST`. A publish with a body `location` publishes from it and records it here, the one way
             to move it.
         latestVersionId:
