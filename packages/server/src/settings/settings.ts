@@ -642,13 +642,16 @@ class Loader {
 
    /**
     * The name of a retired setting that wins when several are set, by the
-    * registry's own precedence: a flag over a variable over the file.
+    * registry's own precedence: a flag over a variable over the file, and the
+    * last of those a source repeats.
     */
    private winningRetired(retired: RetiredSetting): Candidate | undefined {
       const rank = { flag: 0, env: 1, file: 2 } as const;
-      return this.retiredNames(retired).sort(
-         (a, b) => rank[a.kind] - rank[b.kind],
-      )[0];
+      return this.retiredNames(retired).reduce<Candidate | undefined>(
+         (winner, hit) =>
+            !winner || rank[hit.kind] <= rank[winner.kind] ? hit : winner,
+         undefined,
+      );
    }
 
    /**
@@ -685,6 +688,17 @@ class Loader {
          for (const hit of this.retiredNames(retired)) {
             const name = nameOf(hit);
             const value = becomes ? readsAsBoolean(hit.raw) : undefined;
+            // As a registered setting's is, a file's unresolved ${VAR} gives nothing once a flag or variable does.
+            if (
+               becomes &&
+               value === undefined &&
+               hit.kind === "file" &&
+               winner?.kind !== "file" &&
+               typeof hit.raw === "string" &&
+               new RegExp(VAR_REFERENCE.source).test(hit.raw)
+            ) {
+               continue;
+            }
             if (becomes && value === undefined) {
                this.refusals.push(
                   new Error(retiredSettingRefusal(name, retired)),

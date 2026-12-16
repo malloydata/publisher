@@ -717,6 +717,34 @@ describe("flags", () => {
          });
       });
 
+      it("reads the last of the switches the winning source repeats, as every switch is read", () => {
+         const on = "--serving-api-enabled";
+         const off = "--no-serving-api-enabled";
+         expect(load({ argv: [off, on] })).toMatchObject({
+            role: "serve",
+            errors: [],
+         });
+         expect(load({ argv: [on, off] })).toMatchObject({
+            role: "admin",
+            errors: [],
+         });
+      });
+
+      it("leaves a file's unresolved ${VAR} alone when a flag or variable gives the setting, and refuses it when none does", () => {
+         withConfig({ servingApiEnabled: "${UNSET_SERVE}" }, (dir) => {
+            expect(
+               load({
+                  cwd: dir,
+                  env: { PUBLISHER_SERVING_API_ENABLED: "false" },
+               }),
+            ).toMatchObject({ role: "admin", errors: [] });
+            expect(
+               load({ cwd: dir, argv: ["--no-serving-api-enabled"] }),
+            ).toMatchObject({ role: "admin", errors: [] });
+            expect(load({ cwd: dir }).errors).toHaveLength(1);
+         });
+      });
+
       it("says nothing when it is unset or blank", () => {
          expect(load({ env: { PUBLISHER_SERVING_API_ENABLED: "" } })).toEqual({
             role: "serve",
