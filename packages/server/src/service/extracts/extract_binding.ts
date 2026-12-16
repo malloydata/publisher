@@ -139,7 +139,10 @@ import {
    moveTableReferences,
    type TableMove,
 } from "../managed_catalog_scope";
-import { destinationTablePath } from "../materialization/domain/destination_table_path";
+import {
+   type DestinationMove,
+   destinationTablePath,
+} from "../materialization/domain/destination_table_path";
 import {
    entryGeneration,
    generationPrefix,
@@ -174,7 +177,7 @@ import {
    watermarkType,
 } from "../materialization/domain/watermark";
 import { capabilitiesOf } from "../materialization/domain/dialect";
-import { isSameCatalog } from "../materialization/domain/same_catalog_build";
+import { onSameCatalog } from "../materialization/domain/same_catalog_build";
 import { destinationSchemaOf } from "../materialization/domain/storage_table_path";
 import { managedTablesReadableOn } from "../same_catalog_tables";
 import {
@@ -702,24 +705,25 @@ interface ExtractDestination {
 
 /**
  * The destination over the same catalog as managed connection `name`
- * (`isSameCatalog`): one of that name first, else the first by name.
+ * (`onSameCatalog`): one of that name first, else the first by name.
  */
 function destinationFor(
    name: string,
    managed: ApiConnection | undefined,
    destinations: readonly ApiConnection[],
 ): ExtractDestination | undefined {
-   const same = destinations
-      .filter((d) => !!d.name && isSameCatalog(managed, d))
-      .sort((a, b) =>
-         a.name === name
-            ? -1
-            : b.name === name
-              ? 1
-              : (a.name ?? "") < (b.name ?? "")
-                ? -1
-                : 1,
-      );
+   const same = onSameCatalog(
+      managed,
+      destinations.filter((d) => !!d.name),
+   ).sort((a, b) =>
+      a.name === name
+         ? -1
+         : b.name === name
+           ? 1
+           : (a.name ?? "") < (b.name ?? "")
+             ? -1
+             : 1,
+   );
    const chosen = same[0];
    return chosen?.name
       ? {
@@ -1236,6 +1240,33 @@ export class ExtractBoundConnection implements Connection {
       return new Set([...this.args.targets.values()].map((t) => t.address));
    }
 
+   /**
+    * The paths this binding answers its targets' readers at
+    * (`<destination>.<schema>.<address>`, lower case): a schema it answers
+    * carries one as its `tablePath`.
+    */
+   get qualifiedAddresses(): ReadonlySet<string> {
+      return new Set(
+         [...this.args.targets.values()].map((t) => t.qualified.toLowerCase()),
+      );
+   }
+
+   /**
+    * How this binding moves an ordinary table to its storage destination
+    * ({@link destinationTablePath}), when it has one: the path a table it
+    * is asked for is read at.
+    */
+   get moves(): DestinationMove | undefined {
+      const destination = this.args.destination;
+      return destination
+         ? {
+              connection: this.args.name,
+              destination: destination.name,
+              schemas: this.readable(),
+           }
+         : undefined;
+   }
+
    /** The destination this binding's extracts are built in, when one is configured. */
    get destination(): ExtractDestination | undefined {
       return this.args.destination;
@@ -1642,8 +1673,12 @@ export class ExtractBoundConnection implements Connection {
             { connection: this.args.name, tables: [[catalog, schema, table]] },
          ).catch(() => false);
          if (!readable) {
-            errors[key] =
-               `${this.args.name}.table('${path}') is not a base table made only of files ${this.args.name} may read`;
+            // A table that is not there says so as DuckDB does, so the
+            // binding check reads it as missing (load-table-missing), never
+            // as a read that could not finish.
+            errors[key] = (await this.tableExists(destination, moved))
+               ? `${this.args.name}.table('${path}') is not a base table made only of files ${this.args.name} may read`
+               : `Catalog Error: Table with name ${table} does not exist!`;
             continue;
          }
          const fetched = await readTablesOn(
@@ -1664,6 +1699,29 @@ export class ExtractBoundConnection implements Connection {
          }
       }
       return { schemas, errors };
+   }
+
+   /**
+    * Whether the destination's catalog holds table `moved`
+    * (`<catalog>.<schema>.<table>`), a view included. True when the catalog
+    * cannot be read: only a table known to be gone is said to be.
+    */
+   private async tableExists(
+      destination: Connection,
+      moved: string,
+   ): Promise<boolean> {
+      const [catalog, schema, table] = moved.split(".");
+      try {
+         const [row] = (
+            await this.internalSQL(
+               destination,
+               `SELECT count(*) AS n FROM information_schema.tables WHERE lower(table_catalog) = ${literal(catalog.toLowerCase())} AND lower(table_schema) = ${literal(schema.toLowerCase())} AND lower(table_name) = ${literal(table.toLowerCase())}`,
+            )
+         ).rows as { n?: unknown }[];
+         return Number(row?.n) > 0;
+      } catch {
+         return true;
+      }
    }
 
    /**
@@ -2970,6 +3028,31 @@ function readsRecorded(
    });
 }
 
+/**
+ * How `connection` moves an ordinary table to its storage destination, when
+ * it is a package's extract-bound connection with one
+ * ({@link ExtractBoundConnection.moves}).
+ */
+export function destinationMoveOf(
+   connection: unknown,
+): DestinationMove | undefined {
+   return connection instanceof ExtractBoundConnection
+      ? connection.moves
+      : undefined;
+}
+
+/**
+ * The paths `connection` answers extract targets at, when it is a package's
+ * extract-bound connection ({@link ExtractBoundConnection.qualifiedAddresses}).
+ */
+export function extractAddressesOf(
+   connection: unknown,
+): ReadonlySet<string> | undefined {
+   return connection instanceof ExtractBoundConnection
+      ? connection.qualifiedAddresses
+      : undefined;
+}
+
 /** The extract binder of package config `config`, when its package has one. */
 export function extractBinderOf(
    config: MalloyConfig | object | undefined,
@@ -3836,17 +3919,34 @@ export class ExtractBinder {
          managedOver: (name) => {
             const destination = destinations.find((d) => d.name === name);
             if (!destination) return undefined;
-            const over = managed.filter((c) => isSameCatalog(c, destination));
+            const over = onSameCatalog(destination, managed);
             const named = over.find((c) => c.name === name);
             if (named) return named.name;
-            const shared = destinations.filter(
-               (d) => d.name && isSameCatalog(destination, d),
-            );
-            if (over.length === 1 && shared.length === 1) return over[0].name;
+            const namedDestinations = destinations.filter((d) => !!d.name);
+            const shared = onSameCatalog(destination, namedDestinations);
+            // The destination the plan builds the connection's extracts in
+            // (destinationFor) must be this one: an implicit match can pair
+            // it with another destination that names its schema alike.
+            const builtIn =
+               over.length === 1
+                  ? destinationFor(over[0].name, over[0], namedDestinations)
+                  : undefined;
+            if (
+               over.length === 1 &&
+               shared.length === 1 &&
+               builtIn?.name === name
+            ) {
+               return over[0].name;
+            }
             if (over.length === 0) return undefined;
             return {
                candidates: over.map((c) => c.name).sort(),
-               destinations: shared.map((d) => d.name!).sort(),
+               destinations: [
+                  ...new Set([
+                     ...shared.map((d) => d.name!),
+                     ...(builtIn ? [builtIn.name] : []),
+                  ]),
+               ].sort(),
             };
          },
          // Each file compiled as written, over the package's own connections.

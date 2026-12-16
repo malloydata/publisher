@@ -11,6 +11,8 @@
  */
 
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
+import { errorCodeOf } from "../../../error_code";
+import { logger } from "../../../logger";
 import type { ApiConnection } from "../../model";
 import {
    destinationSchemaOf,
@@ -203,7 +205,22 @@ export async function destinationTableExists(
             physicalTableName,
          );
       },
-   ).catch(() => undefined);
+   ).catch((error: unknown) => {
+      // Past the deadline the interrupted session's error is expected; the
+      // caller reports the timeout. Any other failure (the session could not
+      // be opened, the attach or the probe failed) is unknown, with its code.
+      if (!abort.signal.aborted) {
+         logger.warn(
+            "Could not probe a storage destination's table: whether it exists is unknown",
+            {
+               storageDestinationName: destinationName,
+               physicalTableName,
+               code: errorCodeOf(error),
+            },
+         );
+      }
+      return undefined;
+   });
    try {
       return await Promise.race([probed, timedOut]);
    } finally {

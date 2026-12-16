@@ -32,6 +32,7 @@ import { logger } from "../../../logger";
 import { redactSecrets } from "../../../redaction";
 import { isDuckDBRelationMissing } from "../../../relation_errors";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
+import { namesExtractAddress } from "../domain/extract_generation";
 import { isFailedRead } from "../domain/types";
 import {
    type UpstreamSchemaReading,
@@ -77,6 +78,54 @@ function readingsOf(connection: object): Map<string, ColumnsReading> {
       lastReadings.set(connection, readings);
    }
    return readings;
+}
+
+/**
+ * Each connection `args.tables` read on, opened once, with its digest
+ * (also into `args.digestsRead`), or why it did not open.
+ */
+async function openConnections(args: {
+   tables: readonly UpstreamTable[];
+   connection: (connectionName: string) => Promise<UpstreamReadConnection>;
+   digestsRead?: Map<string, string>;
+}): Promise<{
+   connections: Map<string, UpstreamReadConnection | undefined>;
+   connectionFailures: Map<string, UpstreamReadFailure>;
+   digests: Map<string, string>;
+}> {
+   const connections = new Map<string, UpstreamReadConnection | undefined>();
+   const connectionFailures = new Map<string, UpstreamReadFailure>();
+   const digests = new Map<string, string>();
+   for (const name of new Set(args.tables.map((t) => t.connectionName))) {
+      try {
+         const connection = await args.connection(name);
+         connections.set(name, connection);
+         digests.set(name, String((await connection.getDigest?.()) ?? ""));
+         args.digestsRead?.set(name, digests.get(name)!);
+      } catch (err) {
+         connections.set(name, undefined);
+         connectionFailures.set(name, {
+            transient: isTransientDatabaseError(err),
+            detail: redactSecrets(
+               err instanceof Error ? err.message : String(err),
+            ),
+         });
+      }
+   }
+   return { connections, connectionFailures, digests };
+}
+
+/** The connections `args.tables` read on that are a package's extract-bound view. */
+async function extractBoundConnections(args: {
+   tables: readonly UpstreamTable[];
+   extractBound?: (connectionName: string) => Promise<boolean>;
+}): Promise<Set<string>> {
+   const bound = new Set<string>();
+   if (!args.extractBound) return bound;
+   for (const name of new Set(args.tables.map((t) => t.connectionName))) {
+      if (await args.extractBound(name).catch(() => false)) bound.add(name);
+   }
+   return bound;
 }
 
 /**
@@ -130,31 +179,37 @@ export async function readUpstreamSchemas(args: {
    failures?: Map<string, UpstreamReadFailure>;
    /** See {@link UpstreamSchemaReader}'s; absent, the current load's. */
    deadline?: number;
+   /**
+    * Whether connection `connectionName` is a package's extract-bound view of
+    * a managed connection, whose extracts' readers compile to an address no
+    * build writes. Absent: none is.
+    */
+   extractBound?: (connectionName: string) => Promise<boolean>;
 }): Promise<Record<string, UpstreamSchemaReading>> {
    const keepLast = args.keepLastOnFailure ?? true;
    const out: Record<string, UpstreamSchemaReading> = {};
-   const connections = new Map<string, UpstreamReadConnection | undefined>();
-   const connectionFailures = new Map<string, UpstreamReadFailure>();
-   const digests = new Map<string, string>();
-   for (const name of new Set(args.tables.map((t) => t.connectionName))) {
-      try {
-         const connection = await args.connection(name);
-         connections.set(name, connection);
-         digests.set(name, String((await connection.getDigest?.()) ?? ""));
-         args.digestsRead?.set(name, digests.get(name)!);
-      } catch (err) {
-         connections.set(name, undefined);
-         connectionFailures.set(name, {
-            transient: isTransientDatabaseError(err),
-            detail: redactSecrets(
-               err instanceof Error ? err.message : String(err),
-            ),
-         });
-      }
-   }
+   const { connections, connectionFailures, digests } =
+      await openConnections(args);
+   const extractBound = await extractBoundConnections(args);
    const toRead: { key: string; table: UpstreamTable; cached: string }[] = [];
    for (const table of args.tables) {
       const key = upstreamTableKey(table);
+      // An extract's address on an extract-bound connection is never read:
+      // no build writes it (a reader reads the extract's bound generation),
+      // so whatever the catalog says of it, it has no columns to fold, and a
+      // source over it is refused (`upstream_unread`) and answered from the
+      // extract it reads. On any other connection a table so named is an
+      // ordinary table, and is read.
+      if (
+         extractBound.has(table.connectionName) &&
+         namesExtractAddress(table.table)
+      ) {
+         out[key] = {
+            unread: "not_read",
+            detail: "an extract's address, which no build writes",
+         };
+         continue;
+      }
       if (!connections.get(table.connectionName)) {
          const failure = connectionFailures.get(table.connectionName);
          out[key] = {

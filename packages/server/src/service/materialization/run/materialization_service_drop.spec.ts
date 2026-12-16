@@ -57,6 +57,8 @@ describe("deleteMaterialization", () => {
             getApiConnection: () => ({ name: "lake", type: "duckdb" }),
             getEnvironmentName: () => "env",
             getEnvironmentPath: () => "/test",
+            withPackageLock: async (_n: string, fn: () => Promise<unknown>) =>
+               fn(),
             // What the rebind read binds: database always, storage= when
             // the read returns it.
             rebindPackageFromStore: async (
