@@ -10,6 +10,7 @@ import {
    contractForms,
    contractsMalloyText,
    ContractTypeUncheckedError,
+   type DecodedContract,
    decodeContractInputs,
    inferredContractsOf,
    inputRowsOf,
@@ -5246,7 +5247,7 @@ export class Environment {
       },
    ): Promise<{
       origin: "host" | "captured";
-      contract: VersionContract;
+      contract: DecodedContract["contract"];
    } | null> {
       const { versionId } = version;
       const stored = await this.storedContractOf(packageName, versionId);
@@ -5258,12 +5259,18 @@ export class Environment {
       if (!stored || stored.contentHash !== version.contentHash) return null;
       if (stored.contractLocation) {
          try {
-            return {
-               origin: "host",
-               contract: await this.readContractLocationFor(
-                  stored.contractLocation,
-               ),
-            };
+            const read = await this.readContractLocationFor(
+               stored.contractLocation,
+            );
+            // A contract in a later format is none this release reads; one
+            // that left inputs out answers what it read.
+            if (read.contract !== undefined) {
+               return { origin: "host", contract: read.contract };
+            }
+            logger.warn(
+               "A version's recorded contract location holds a contract this release cannot read",
+               { packageName, versionId },
+            );
          } catch (error) {
             // Nothing there, not a contract, or a location no longer
             // allowed (a BadRequestError, CONTRACT_UNREADABLE included) is
@@ -5288,7 +5295,8 @@ export class Environment {
       try {
          return {
             origin: "captured",
-            contract: decodeContract(JSON.parse(stored.contract)),
+            contract: decodeContractInputs(JSON.parse(stored.contract))
+               .contract,
          };
       } catch {
          return null;

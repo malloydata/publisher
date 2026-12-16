@@ -1683,6 +1683,28 @@ describe("a contract this release cannot fully decode", () => {
       }
    });
 
+   it("answers GET …/contract with the inputs a stored contract holds that this release reads", async () => {
+      await publish(await newEnvironment(), twoTables("1.0.0"));
+      const row = await store.getVersionContract(ENV_ID, PKG, "1.0.0");
+      const stored = JSON.parse(row!.contract!) as Record<string, unknown>;
+      inputOf(stored, "data/a.csv").kind = "a-kind-from-a-later-release";
+      await db.run(
+         `UPDATE version_contracts SET contract = ?
+          WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
+         [JSON.stringify(stored), ENV_ID, PKG, "1.0.0"],
+      );
+      const env = await newEnvironment();
+      const answer = await new VersionController({
+         getEnvironment: async () => env,
+      } as unknown as ConstructorParameters<
+         typeof VersionController
+      >[0]).getContract("testEnv", PKG, "1.0.0");
+      expect(answer.origin).toBe("captured");
+      expect(
+         (answer.schema.inputs as { handle: string }[]).map((i) => i.handle),
+      ).toEqual(["'data/b.csv'"]);
+   });
+
    it("keeps the inputs of a stored contract it can read", async () => {
       await publish(await newEnvironment(), twoTables("1.0.0"));
       const row = await store.getVersionContract(ENV_ID, PKG, "1.0.0");
