@@ -35,6 +35,7 @@ import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import type { HeaderSetter } from "../filter_deprecation";
 import {
    InputsRefusedError,
+   ManifestBindFailedError,
    BadRequestError,
    internalErrorToHttpError,
    DryRunCapacityError,
@@ -1236,24 +1237,38 @@ export class PackageController {
       // a generated client serializes a field it was never given as null,
       // which would otherwise turn latest back to serving live. Clearing a
       // binding is PUT .../versions/{version}/manifest's.
-      // A manifest bound from a signed link is stored without its credential,
-      // so a client that echoes the package back sends the bare location, and
-      // nothing rebinds. An ordinary https manifest rebinds, as on PUT.
-      const echoed =
+      // A client that echoes the package back sends the location it was
+      // given. One bound from a signed link is stored without its credential,
+      // so nothing rebinds; an ordinary https manifest rebinds, as on PUT.
+      const echoes =
          !preread &&
          manifestLocation === version.manifestPath &&
+         manifestLocation !== null;
+      const signedEcho =
+         echoes &&
          environment.boundManifestEntries(served)?.credentialed === true;
-      const loaded =
-         manifestLocation && !echoed
-            ? await versions.setManifest(
-                 packageName,
-                 latest,
-                 manifestLocation,
-                 undefined,
-                 undefined,
-                 preread,
-              )
-            : served;
+      let loaded = served;
+      if (manifestLocation && !signedEcho) {
+         try {
+            loaded = await versions.setManifest(
+               packageName,
+               latest,
+               manifestLocation,
+               undefined,
+               undefined,
+               preread,
+            );
+         } catch (error) {
+            // Nothing in memory says the echo was signed (a restart, an archive
+            // or an eviction forgot it), and the host refuses the bare URL: the
+            // refused bind put the binding back, so the echo changes nothing.
+            const refused =
+               error instanceof ManifestBindFailedError &&
+               (error.fetchFailure === "refused" ||
+                  error.problem === "not_found");
+            if (!echoes || !refused) throw error;
+         }
+      }
       return environment.describePackage(loaded);
    }
 

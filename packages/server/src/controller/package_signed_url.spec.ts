@@ -338,6 +338,11 @@ describe("a package published from a signed https .zip", () => {
          false,
          VersionRef.parse("1.0.0"),
       );
+      const digestOf = async () =>
+         env.boundManifestEntries(
+            (await env.getVersionService()!.getLoaded(PKG, "1.0.0"))!.loaded,
+         )?.digest;
+      const bound = await digestOf();
       server.requested.length = 0;
 
       await controller.updatePackage(ENV_NAME, PKG, {
@@ -346,6 +351,62 @@ describe("a package published from a signed https .zip", () => {
       } as never);
 
       expect(server.requested).toEqual(["/plain-manifest.json"]);
+      // Rewritten in place at that URL: the echo bound the new bytes.
+      expect(await digestOf()).not.toBe(bound);
+   });
+
+   it("answers a whole-object echo of a signed version unchanged after a restart, though the host refuses its bare URL", async () => {
+      await publish(SIGNED, SIGNED_MANIFEST);
+      const before = await controller.getPackage(
+         ENV_NAME,
+         PKG,
+         false,
+         VersionRef.parse("1.0.0"),
+      );
+      await env.closeAllConnections();
+      // Nothing is in memory: the version loads from its row and its bare URL, which the host refuses.
+      const restarted = await Environment.create(ENV_NAME, envPath, []);
+      restarted.bindVersions(repo, ENV_ID, {
+         downloaderFor: () => async () => {
+            throw new Error("a restart does not fetch the package again");
+         },
+      });
+      try {
+         const admin = fakeOf<PackageAdmin>({
+            publisherConfigIsFrozen: false,
+            getEnvironment: async () => restarted,
+         });
+         const again = new PackageController(admin, testRetrieval(admin));
+         const patched = await again.updatePackage(ENV_NAME, PKG, {
+            ...before,
+            description: "Sales, renamed",
+         } as never);
+         expect(patched.manifestLocation).toBe(NAMED_MANIFEST);
+         expect(patched.description).toBe("Sales, renamed");
+         const rows = await repo.listVersions(ENV_ID, PKG);
+         expect(rows.map((row) => row.manifestPath)).toEqual([NAMED_MANIFEST]);
+      } finally {
+         await restarted.closeAllConnections();
+      }
+   });
+
+   it("still refuses a versioned PATCH that names another manifest the host refuses, with 400 MANIFEST_UNAVAILABLE", async () => {
+      await publish(SIGNED, SIGNED_MANIFEST);
+      const before = await controller.getPackage(
+         ENV_NAME,
+         PKG,
+         false,
+         VersionRef.parse("1.0.0"),
+      );
+      const refused = await controller
+         .updatePackage(ENV_NAME, PKG, {
+            ...before,
+            manifestLocation: `${SIGNED_ORIGIN}/denied.zip?sig=${SIGNATURE}`,
+         } as never)
+         .catch((err: unknown) => err as Error);
+      const answer = internalErrorToHttpError(refused as Error, { log: false });
+      expect(answer.status).toBe(400);
+      expect(answer.json).toMatchObject({ reason: "MANIFEST_UNAVAILABLE" });
    });
 
    it("keeps a signed manifest sent to an unversioned PATCH out of the file, the answer, the logs and its refusal", async () => {

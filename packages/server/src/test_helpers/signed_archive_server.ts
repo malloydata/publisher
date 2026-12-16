@@ -24,7 +24,7 @@ export interface SignedArchiveServer {
  * A local HTTP server standing in for a storage service that hands out signed
  * https URLs of one archive. `/sales.zip` serves `zipPath` only with
  * `?sig=SIGNATURE`, as `/manifest.json` serves an empty build manifest (and
- * `/plain-manifest.json` one with no signature); the
+ * `/plain-manifest.json` one with no signature, that differs on every read); the
  * other paths answer a 403, a 429, a 204, a body that is no zip, and redirects to an
  * https URL, a plain-http URL and itself.
  */
@@ -54,7 +54,8 @@ export function startSignedArchiveServer(zipPath: string): SignedArchiveServer {
             case "/no-content.zip":
                return new Response(null, { status: 204 });
             case "/plain-manifest.json":
-               return Response.json({ entries: {} });
+               // Rewritten in place on every read: each answer has its own digest.
+               return Response.json({ entries: {}, read: requested.length });
             case "/drip.zip": {
                // A body that never ends: a chunk every 20 ms until the client lets go.
                let timer: ReturnType<typeof setInterval>;
