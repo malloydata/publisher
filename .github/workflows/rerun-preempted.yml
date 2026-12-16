@@ -19,7 +19,8 @@
 #
 # The release gates (release-gates.yml) run on GitHub's macOS runners, whose capacity is scarce: a macOS
 # job that waits too long is cancelled, "The job was not acquired by Runner of type hosted", with no test
-# run, and its roll-up then fails the run. That cancelled job counts as a lost runner too. A gate run is
+# run, and its roll-up then fails the run. That cancelled job counts as a lost runner too; any other
+# cancelled job (a person, `concurrency`) stops the rerun, as a failure does. A gate run is
 # rerun only while no other gate run on its branch is queued or running: that one tests a newer commit,
 # and a rerun would wait in the same concurrency group and could push it out. Capacity can stay short for
 # half an hour, so a gate run gets a second rerun; every other workflow gets one.
@@ -75,16 +76,23 @@ jobs:
           WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
         run: |
           set -euo pipefail
-          # Failed jobs, and cancelled ones: a job GitHub found no runner for concludes `cancelled`.
+          # Every job that did not pass. A job GitHub found no runner for concludes `cancelled`.
           failed=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
-            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | "\(.id)\t\(.conclusion)\t\(.name)"')
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.id)\t\(.conclusion)\t\(.name)"')
           lost="" other=""
           while IFS=$'\t' read -r job conclusion name; do
             [ -n "$job" ] || continue
             msgs=$(gh api "repos/$REPO/check-runs/$job/annotations?per_page=100" --jq '.[].message') || msgs=""
             if [ "$conclusion" = "cancelled" ]; then
-              # Only one that never got a runner; any other cancellation is left as it was.
-              if grep -q 'was not acquired by Runner' <<<"$msgs"; then lost="$lost $name"; fi
+              # One that never got a runner. Any other cancellation (a person, `concurrency`) stops the
+              # rerun, like a failure.
+              if grep -q 'was not acquired by Runner' <<<"$msgs"; then
+                lost="$lost $name"
+              else
+                other="$other $name"
+              fi
+            elif [ "$conclusion" != "failure" ]; then
+              other="$other $name"
             elif grep -q 'exceeded the maximum execution time' <<<"$msgs"; then
               other="$other $name"
             elif grep -qE 'The operation was canceled\.|A task was canceled\.|exit code 130\.' <<<"$msgs"; then
