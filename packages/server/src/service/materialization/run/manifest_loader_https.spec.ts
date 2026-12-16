@@ -169,6 +169,20 @@ describe("fetchManifestEntries over https", () => {
       );
    });
 
+   it("reads a success with no content as not a manifest, a terminal answer rather than an unreachable host", async () => {
+      const error = await failure(
+         fetchManifestEntries(
+            `${SIGNED_ORIGIN}/no-content.zip?sig=${SIGNATURE}`,
+         ),
+      );
+      expect(error).toBeInstanceOf(ManifestUnusableError);
+      expect((error as ManifestUnusableError).problem).toBe("invalid");
+      expect(error.message).toContain(`${SIGNED_ORIGIN}/no-content.zip`);
+      expect(JSON.stringify([error.message, error.cause])).not.toContain(
+         SIGNATURE,
+      );
+   });
+
    it("names a body that is not a manifest without the credential", async () => {
       const error = await failure(
          fetchManifestEntries(`${SIGNED_ORIGIN}/page.zip?sig=${SIGNATURE}`),

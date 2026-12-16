@@ -64,10 +64,11 @@ export class HttpsArchivePackageSource implements PackageSource {
                this.fetchImpl,
                signal,
             ).catch(unanswered);
+            if (!body) throw notAZip(named);
             await writeBody(
                {
                   transformToWebStream: () =>
-                     capped(body!, named, this.maxBytes),
+                     capped(body, named, this.maxBytes),
                },
                archivePath,
             ).catch(unanswered);
@@ -104,15 +105,19 @@ function capped(
    );
 }
 
+function notAZip(named: string): PackageArchiveInvalidError {
+   return new PackageArchiveInvalidError(
+      `${named} did not answer with a zip archive`,
+   );
+}
+
 async function assertZip(named: string, archivePath: string): Promise<void> {
    const file = await fs.promises.open(archivePath, "r");
    try {
       const head = Buffer.alloc(4);
       await file.read(head, 0, 4, 0);
       if (!ZIP_MAGIC.some((magic) => magic.equals(head))) {
-         throw new PackageArchiveInvalidError(
-            `${named} did not answer with a zip archive`,
-         );
+         throw notAZip(named);
       }
    } finally {
       await file.close();

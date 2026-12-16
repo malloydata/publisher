@@ -600,6 +600,18 @@ describe("an https .zip location", () => {
       });
    });
 
+   it("answers a success with no content as 400 PACKAGE_ARCHIVE_INVALID, not a retryable 502", async () => {
+      const { error, status, reason } = await answered(
+         publishFrom(sources(), `${ORIGIN}/no-content.zip?sig=${SECRET}`, "nc"),
+      );
+      expect(error).toBeInstanceOf(PackageArchiveInvalidError);
+      expect({ status, reason }).toEqual({
+         status: 400,
+         reason: "PACKAGE_ARCHIVE_INVALID",
+      });
+      expect(error.message).not.toContain(SECRET);
+   });
+
    it("leaves this disk's own failure as it is: a full disk is no package not found", async () => {
       const full = Object.assign(
          new Error(`ENOSPC: no space left on device, write '${root}/x.zip'`),

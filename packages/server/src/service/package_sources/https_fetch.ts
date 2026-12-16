@@ -382,8 +382,9 @@ function httpsRedirectTarget(
 /**
  * GET `location`, following at most five redirects and only to https URLs,
  * each hop through `fetchImpl`. One attempt. Resolves a 2xx response with its
- * body unread; any other outcome throws an error naming `what` and the
- * location redacted, with a status or code and never a response body.
+ * body unread (null for a 204, which the caller reads as no content); any
+ * other outcome throws an error naming `what` and the location redacted, with
+ * a status or code and never a response body.
  */
 export async function httpsGet(
    location: string,
@@ -423,7 +424,7 @@ export async function httpsGet(
          target = redirected;
          continue;
       }
-      if (!response.ok || !response.body) {
+      if (!response.ok) {
          await response.body?.cancel();
          throw failed(`HTTP ${response.status}`, response.status);
       }

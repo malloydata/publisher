@@ -25,7 +25,7 @@ export interface SignedArchiveServer {
  * https URLs of one archive. `/sales.zip` serves `zipPath` only with
  * `?sig=SIGNATURE`, as `/manifest.json` serves an empty build manifest (and
  * `/plain-manifest.json` one with no signature); the
- * other paths answer a 403, a 429, a body that is no zip, and redirects to an
+ * other paths answer a 403, a 429, a 204, a body that is no zip, and redirects to an
  * https URL, a plain-http URL and itself.
  */
 export function startSignedArchiveServer(zipPath: string): SignedArchiveServer {
@@ -51,6 +51,8 @@ export function startSignedArchiveServer(zipPath: string): SignedArchiveServer {
                return url.searchParams.get("sig") === SIGNATURE
                   ? Response.json({ entries: {} })
                   : new Response("denied", { status: 403 });
+            case "/no-content.zip":
+               return new Response(null, { status: 204 });
             case "/plain-manifest.json":
                return Response.json({ entries: {} });
             case "/drip.zip": {

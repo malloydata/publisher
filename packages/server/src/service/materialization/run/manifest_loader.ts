@@ -261,6 +261,12 @@ export async function readManifestBytes(
             httpStatus: status,
          });
       });
+      if (!response.body) {
+         throw new ManifestUnusableError(
+            "invalid",
+            `The build manifest at ${redactLocation(uri)} answered with no content`,
+         );
+      }
       return readBodyBounded(response, uri, MANIFEST_HTTPS_FOR_TESTS.maxBytes);
    }
    if (uri.startsWith("file://")) {
