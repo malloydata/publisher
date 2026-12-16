@@ -2691,6 +2691,53 @@ paths:
                 $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/InternalServerError"
+  /environments/{environmentName}/packages/{packageName}/versions/{versionId}/contract:
+    get:
+      tags:
+        - versions
+      operationId: get-package-version-contract
+      summary: The input contract this server holds for a published version
+      description: |
+        The version's input contract as this server holds it (docs/inputs.md, §2), in both
+        forms, as a capture load returns it, with its `origin`:
+
+          * `host`: read from the `contractLocation` a host recorded for this content (on a
+            placement, a manifest bind or a reload). It is read now, so a changed location
+            answers the contract at the new one.
+          * `captured`: the version's own capture, which this server stored when a load of
+            it captured one. Only for a version no host owns: a host's version (host-owned,
+            or bound to a build manifest) answers `host` or 404, never a stored capture.
+
+        A recorded location that holds no contract (nothing there, not a contract) or is no
+        longer allowed is no contract, as for the capture load: a version no host owns
+        answers its stored capture of this content if there is one. That `captured` answer,
+        while a location is recorded, means the copy served compiles live, unchecked, until
+        the location reads again or a new one is named. A read of the location that fails
+        otherwise (a timeout, the network, credentials) answers 500. A location or capture
+        stored for other content (a version deleted and published again under its id), or
+        a stored contract that does not decode, is none.
+
+        Loads nothing, compiles nothing and writes nothing: a version that is not loaded
+        stays unloaded, and an archived version answers too. To capture a contract, run the
+        capture load (`?reload=true&strict=true` on the package). 404 with no `reason` when
+        the version has none; an unknown version answers 404 `VERSION_NOT_FOUND`.
+      parameters:
+        - $ref: "#/components/parameters/environmentName"
+        - $ref: "#/components/parameters/packageName"
+        - $ref: "#/components/parameters/versionPath"
+      responses:
+        "200":
+          description: The contract this server holds for the version.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoredVersionContract"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
   /environments/{environmentName}/packages/{packageName}/versions/{versionId}/checks:
     post:
       tags:
@@ -5400,9 +5447,11 @@ components:
             past its freshness bound and it has no live answer
             (`load-table-expired`: an extract, a `freshness.fallback` of
             `refuse`, or a refused upstream), its `refuse` table has never
-            been built (`load-table-unbuilt`), or it was taken out for drift
-            or an incompatibility (`load-table-withdrawn`). `finding` says
-            which, and why.
+            been built (`load-table-unbuilt`), it was taken out for drift
+            or an incompatibility (`load-table-withdrawn`), or two manifest
+            entries claim the compiler key of the table a query reads
+            (`load-table-key-conflict`: the host must send one). `finding`
+            says which, and why.
             Checked after the gates and before anything runs. It answers
             again, with no reload, once the check passes or a build lands;
             the rest of the version serves meanwhile. An extract's reader the
@@ -6999,6 +7048,22 @@ components:
             connection, handle, kind, origin, columns (Malloy type, number kind,
             native type) and the serialized schema Malloy compiled against when
             it was captured. Opaque to a host, which stores it as returned.
+    StoredVersionContract:
+      description: >-
+        The input contract this server holds for a published version, in both
+        forms, with where it came from (`GET …/versions/{versionId}/contract`).
+      allOf:
+        - $ref: "#/components/schemas/ContractForms"
+        - type: object
+          required: [origin]
+          properties:
+            origin:
+              type: string
+              enum: [host, captured]
+              description: >-
+                `host`: read from the `contractLocation` a host recorded for
+                this content. `captured`: the version's own capture, stored by
+                this server, for a version no host owns.
     VersionInputs:
       type: object
       description: >-
@@ -7121,7 +7186,9 @@ components:
             `load-table-expired` (a stored table or extract generation is
             past its freshness bound, and its source has no live answer),
             `load-table-withdrawn` (a `refuse` stored table was taken out of
-            serving for drift or an incompatibility), `load-table-unbuilt` (a stored table
+            serving for drift or an incompatibility), `load-table-key-conflict`
+            (two manifest entries claim one compiler key of two stored sources
+            with the same SQL; the host must send one), `load-table-unbuilt` (a stored table
             whose `freshness.fallback` is `refuse` has never been built here:
             its source, and a rollup, persisted view or named query that
             covers the query, is refused rather than answered live),
@@ -9777,8 +9844,10 @@ components:
             `live`, the default, answers live on the warehouse provided its
             upstream input is bound; `refuse` answers 409 `SOURCE_REFUSED`
             with `load-table-expired`, `load-table-unbuilt` before its
-            first build, or `load-table-withdrawn` once its table is taken
-            out for drift or an incompatibility. Within the bound the table serves
+            first build, `load-table-withdrawn` once its table is taken
+            out for drift or an incompatibility, or `load-table-key-conflict`
+            when two manifest entries claim the compiler key it shares with
+            a stored source of the same SQL (the host must send one). Within the bound the table serves
             either way, marked stale past its window. `stale_ok` is retired
             in 0.25.0: it is read as `refuse`, with the load warning
             `freshness-stale-ok-retired`. `fail` is retired: a package that
