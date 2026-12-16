@@ -200,7 +200,13 @@ export async function readManifestBytes(
    return fs.readFile(uri, signal ? { signal } : {});
 }
 
-/** How long a manifest fetch may take before it is given up and aborted. */
+/**
+ * How long a manifest fetch may take before it is given up and aborted. An
+ * object-store read is cancelled; a local-file read blocked on a hung mount
+ * cannot be (the runtime does not interrupt a read in progress), so it is
+ * abandoned: its caller moves on, and one I/O thread stays held until the
+ * operating system returns (docs/host-integration.md).
+ */
 export const MANIFEST_FETCH_TIMEOUT_MS = 15_000;
 
 /** A manifest fetch that passed its deadline; its download was aborted. */
