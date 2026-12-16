@@ -925,6 +925,40 @@ describe("ReportBuilder: keyboard", () => {
       expect(itemStyleOf("by_cat")).toContain("grid-column: span 7");
    });
 
+   it("reorders a tile on a report that flows with Option and the arrows (#1458)", async () => {
+      await mount();
+      const order = () =>
+         screen
+            .getAllByLabelText(/^Tile /)
+            .map((each) => each.getAttribute("aria-label"));
+      expect(order()).toEqual(["Tile by_cat", "Tile by_brand"]);
+      selectTile("by_cat");
+      const step = (key: string) => {
+         const event = new KeyboardEvent("keydown", {
+            key,
+            altKey: true,
+            cancelable: true,
+         });
+         act(() => {
+            window.dispatchEvent(event);
+         });
+         return event;
+      };
+      expect(step("ArrowRight").defaultPrevented).toBe(true);
+      expect(order()).toEqual(["Tile by_brand", "Tile by_cat"]);
+      // Still selected where it landed, and its width went with it.
+      expect(tile("by_cat").getAttribute("aria-current")).toBe("true");
+      expect(itemStyleOf("by_cat")).toContain("grid-column: span 6");
+      // At the end the key is still the builder's, not the browser's Forward.
+      expect(step("ArrowDown").defaultPrevented).toBe(true);
+      expect(order()).toEqual(["Tile by_brand", "Tile by_cat"]);
+      step("ArrowUp");
+      expect(order()).toEqual(["Tile by_cat", "Tile by_brand"]);
+      // One undo step per move.
+      fireEvent.click(button("Undo"));
+      expect(order()).toEqual(["Tile by_brand", "Tile by_cat"]);
+   });
+
    it("leaves a tile's width alone while the arrow keys move it", async () => {
       await mount();
       selectTile("by_cat");

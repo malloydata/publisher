@@ -26,7 +26,12 @@ import {
 } from "./builderControls";
 import { OpenDraftContext } from "./openDraft";
 import type { PackageCatalog } from "./catalog";
-import { tileKey, type DashboardDocument, type QueryTile } from "./document";
+import {
+   tileKey,
+   type DashboardDocument,
+   type DashboardTile,
+   type QueryTile,
+} from "./document";
 import { FilterStrip, type FixedFilter } from "./FilterStrip";
 import { clockTime, type SaveStatusProps } from "./SaveStatus";
 import { SELECTION_RING_PX } from "./TileFrame";
@@ -51,6 +56,7 @@ import {
    widestFrom,
 } from "./placement";
 import { useEdgeResize, withShape } from "./useEdgeResize";
+import { keepRowStructure } from "./layout";
 import { layoutRules, withSpan } from "../Report/layoutRules";
 import { ReportPage } from "../Report/ReportPage";
 
@@ -435,8 +441,21 @@ export function ReportBuilder({
             if (dragging || selected === undefined || !rules.widths || !arrange)
                return false;
             const tile = editor.document.tiles[selected];
-            if (!tile || tile.row === undefined || tile.col === undefined)
-               return false;
+            if (!tile) return false;
+            // A report whose tiles flow has no cells to step through: the
+            // keys move the tile one place in reading order, as the grip's
+            // drag reorders it, so the tiles can be reordered without a
+            // pointer (#1458).
+            if (tile.row === undefined || tile.col === undefined) {
+               const tiles = editor.document.tiles;
+               const to = selected + ((cols || rows) as 1 | -1);
+               if (to < 0 || to >= tiles.length) return true;
+               editor.update((draft) => {
+                  draft.tiles = stepInFlow(draft.tiles, selected, to);
+               });
+               selectTile(to);
+               return true;
+            }
             const next = stepPlaced(
                editor.document.tiles,
                selected,
@@ -796,5 +815,23 @@ export function ReportBuilder({
             </ReportPage>
          </Stack>
       </OpenDraftContext.Provider>
+   );
+}
+
+/**
+ * `tiles` with the tile at `from` moved to `to`, the rows keeping their
+ * shape as a drag's reorder keeps them (keepRowStructure).
+ */
+function stepInFlow(
+   tiles: DashboardTile[],
+   from: number,
+   to: number,
+): DashboardTile[] {
+   const reordered = [...tiles];
+   const [moved] = reordered.splice(from, 1);
+   reordered.splice(to, 0, moved);
+   return keepRowStructure(
+      reordered,
+      tiles.map((tile) => tile.break ?? false),
    );
 }
