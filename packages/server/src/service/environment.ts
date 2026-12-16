@@ -686,6 +686,35 @@ function versionKey(packageName: string, versionId: string): string {
    return `${packageName}@${versionId}`;
 }
 
+/** What {@link Environment.deletePackage} is told about the package it deletes. */
+export interface DeletePackageOptions {
+   /**
+    * The package had published versions, and the caller has already
+    * removed their rows.
+    */
+   versioned?: boolean;
+   /**
+    * Remove the package's rows, holding the package's lock, so a first
+    * versioned publish cannot commit between the delete's decision and
+    * the rows going. For a package with versions, before anything else
+    * goes: once the rows are gone no request can resolve a version, so
+    * none can fetch a version's files again while they are removed. For
+    * one without, after it is unloaded, as before. Returns the ids of
+    * the versions it removed, whose reclaim then runs; without them,
+    * the versions read before it are reclaimed.
+    */
+   removeRecords?: () => Promise<string[] | void>;
+}
+
+/** What an environment request changed: an absent field was not carried. */
+export interface EnvironmentUpdate {
+   readme?: string;
+   /** The connection list's new state, credentials merged in. */
+   connections?: ApiConnection[];
+   /** The storage destination list's new state. */
+   storageDestinations?: ApiConnection[];
+}
+
 export class Environment {
    private packages: Map<string, Package> = new Map();
    /**
@@ -953,6 +982,9 @@ export class Environment {
    // Called with each package the moment it enters `this.packages`. Set by
    // EnvironmentStore (see setPackageLoadedHook); null means nobody listens.
    private packageLoadedHook: ((pkg: Package) => void) | null = null;
+   /** Writes a package's row after a request added or changed it (EnvironmentStore). */
+   private packageRowHook: ((packageName: string) => Promise<void>) | null =
+      null;
 
    /** Absolute path on disk where this environment's package files live. */
    public getEnvironmentPath(): string {
@@ -990,6 +1022,44 @@ export class Environment {
       void this.reloadEnvironmentMetadata();
    }
 
+   /**
+    * Write README.md, then `persist` the request's change: a README that
+    * cannot be written writes nothing to the store, and a store write that
+    * fails puts the README back as it was (removed, if there was none), so a
+    * failed request changes neither.
+    */
+   private async writeReadmeThenPersist(
+      readme: string | undefined,
+      persist: () => Promise<void>,
+   ): Promise<void> {
+      const readmePath = path.join(this.environmentPath, "README.md");
+      const previous =
+         readme === undefined
+            ? undefined
+            : await fs.promises.readFile(readmePath, "utf-8").catch(() => null);
+      await this.writeEnvironmentReadme(readme);
+      try {
+         await persist();
+      } catch (error) {
+         if (readme !== undefined) {
+            await (
+               previous === null
+                  ? fs.promises.rm(readmePath, { force: true })
+                  : fs.promises.writeFile(readmePath, previous ?? "", "utf-8")
+            ).catch((restoreError: unknown) =>
+               logger.error(
+                  "Could not put README.md back after the environment's change did not save",
+                  {
+                     environmentName: this.environmentName,
+                     error: restoreError,
+                  },
+               ),
+            );
+         }
+         throw error;
+      }
+   }
+
    private async writeEnvironmentReadme(readme?: string): Promise<void> {
       if (readme === undefined) return;
 
@@ -1008,7 +1078,18 @@ export class Environment {
       }
    }
 
-   public async update(payload: ApiEnvironment) {
+   /**
+    * Apply a create-or-PATCH body. `persist`, when given, writes what the
+    * body changed (the readme, and each list it carries as the list's new
+    * state), under the connection lock and after every check that can
+    * refuse. The README file is written first and put back if that write
+    * fails; memory changes last, so a write that fails leaves the
+    * environment as it was.
+    */
+   public async update(
+      payload: ApiEnvironment,
+      options: { persist?: (change: EnvironmentUpdate) => Promise<void> } = {},
+   ) {
       const payloadConnections = payload.connections;
       if (payloadConnections || payload.storageDestinations !== undefined) {
          await this.runConnectionUpdateExclusive(async () => {
@@ -1077,8 +1158,22 @@ export class Environment {
                   nextMalloyConfig?.apiConnections ?? this.apiConnections,
                   nextDestinations ?? this.destinations,
                );
+               await this.writeReadmeThenPersist(payload.readme, () =>
+                  options.persist
+                     ? options.persist({
+                          ...(payload.readme !== undefined
+                             ? { readme: payload.readme }
+                             : {}),
+                          ...(nextMalloyConfig
+                             ? { connections: nextMalloyConfig.apiConnections }
+                             : {}),
+                          ...(nextDestinations
+                             ? { storageDestinations: nextDestinations }
+                             : {}),
+                       })
+                     : Promise.resolve(),
+               );
                if (payload.readme !== undefined) {
-                  await this.writeEnvironmentReadme(payload.readme);
                   this.metadata.readme = payload.readme;
                }
             } catch (error) {
@@ -1111,8 +1206,15 @@ export class Environment {
             }
          });
       } else if (payload.readme !== undefined) {
-         await this.writeEnvironmentReadme(payload.readme);
-         this.metadata.readme = payload.readme;
+         const readme = payload.readme;
+         // Under the same lock as a PATCH that carries lists, so two PATCHes
+         // cannot leave the file, the store and memory with different readmes.
+         await this.runConnectionUpdateExclusive(async () => {
+            await this.writeReadmeThenPersist(readme, async () => {
+               await options.persist?.({ readme });
+            });
+            this.metadata.readme = readme;
+         });
       }
 
       return this;
@@ -2826,6 +2928,17 @@ export class Environment {
    private static loadsRunning = 0;
 
    /**
+    * Attach (or detach with `null`) the write of a package's row, awaited
+    * after a request adds or changes that package; boot, install and reload
+    * never run it.
+    */
+   public setPackageRowHook(
+      hook: ((packageName: string) => Promise<void>) | null,
+   ): void {
+      this.packageRowHook = hook;
+   }
+
+   /**
     * Attach (or detach with `null`) a callback run each time a package enters
     * the package map (boot, add, install, reload). It must only schedule work.
     */
@@ -3973,6 +4086,15 @@ export class Environment {
    public statusSnapshotMissesForTesting(): number {
       assertTestSeam("statusSnapshotMissesForTesting");
       return this.statusSnapshot.missesForTesting();
+   }
+
+   /**
+    * The id of this environment's catalog row, once it is bound (every
+    * served environment is): what a write of one of its resources keys its
+    * row by, without reading the environment's row.
+    */
+   public catalogId(): string | null {
+      return this.boundEnvironmentId;
    }
 
    /**
@@ -7415,12 +7537,40 @@ export class Environment {
    private async prepareServeBindings(
       pkg: Package,
       replaces: Package | undefined,
+      /**
+       * A reload's kept `manifestLocation`, which the copy holds in memory
+       * only until the install records it: the bind's recompile re-reads
+       * the downloaded publisher.json, which may not name it, so it is put
+       * back before the rebind below judges whether a manifest binds the
+       * package (rebindFromReplaced would otherwise restore the replaced
+       * copy's tables over the manifest's).
+       */
+      keptManifestLocation?: string | null,
    ): Promise<void> {
       await this.bindManifestIfConfigured(pkg);
+      if (
+         keptManifestLocation !== undefined &&
+         (pkg.getManifestLocation() ?? null) !== keptManifestLocation
+      ) {
+         pkg.updateStoredMetadata({ manifestLocation: keptManifestLocation });
+      }
       await this.rebindServeBindingsFromLocalStore(pkg, replaces);
    }
 
+   /**
+    * Add the package and write its row: the store change rides the method
+    * that changes memory, not its caller.
+    */
    public async addPackage(
+      packageName: string,
+      options: Parameters<Environment["addPackageToMemory"]>[1] = {},
+   ) {
+      const added = await this.addPackageToMemory(packageName, options);
+      await this.packageRowHook?.(packageName);
+      return added;
+   }
+
+   private async addPackageToMemory(
       packageName: string,
       /**
        * `refreshSchemas`: a publish refetches the schemas the package reads.
@@ -7895,13 +8045,17 @@ export class Environment {
       }
 
       // A reload keeps the manifest the served copy binds now, read under
-      // this lock: a PATCH that landed after the reload began is kept.
-      const keptManifestLocation = options.reload
-         ? oldPackage?.getManifestLocation()
-         : undefined;
-      const update = keptManifestLocation
-         ? { ...options.update, manifestLocation: keptManifestLocation }
-         : options.update;
+      // this lock: a PATCH that landed after the reload began is kept, a
+      // PATCH that cleared it included (null: none). The downloaded
+      // publisher.json's `manifestLocation` is never bound.
+      const keptManifestLocation: string | null | undefined =
+         options.reload && oldPackage
+            ? oldPackage.getManifestLocation() || null
+            : undefined;
+      const update =
+         keptManifestLocation !== undefined
+            ? { ...options.update, manifestLocation: keptManifestLocation }
+            : options.update;
 
       let newPackage: Package;
       try {
@@ -7915,6 +8069,13 @@ export class Environment {
             undefined,
             { dryRun: false },
          );
+         // Set before the bind below, so the bind the load's deadline and
+         // cancel judge is the kept manifest's, not the downloaded file's.
+         if (keptManifestLocation !== undefined) {
+            newPackage.updateStoredMetadata({
+               manifestLocation: keptManifestLocation,
+            });
+         }
          // The body's listing decides what the gates judge, so a refusal
          // here rolls the swap back rather than 400ing a tree already live.
          const gateMsg = update
@@ -7929,15 +8090,17 @@ export class Environment {
          // back and the old copy serves on. An ordinary bind failure is not
          // thrown (the copy serves live), so it still installs.
          const prepared = newPackage;
-         await this.prepareServeBindings(prepared, oldPackage).catch(
-            async (error: unknown) => {
-               await Environment.releasePackageConnections(
-                  prepared,
-                  `cancelled install of ${packageName}`,
-               );
-               throw error;
-            },
-         );
+         await this.prepareServeBindings(
+            prepared,
+            oldPackage,
+            keptManifestLocation,
+         ).catch(async (error: unknown) => {
+            await Environment.releasePackageConnections(
+               prepared,
+               `cancelled install of ${packageName}`,
+            );
+            throw error;
+         });
          await this.commitOrRelease(newPackage, packageName);
          logger.debug("install.phase2.committed", {
             environmentName: this.environmentName,
@@ -7979,6 +8142,9 @@ export class Environment {
             await this._updatePackageLocked(packageName, update, {
                recordLocation: true,
                regated: true,
+               // A reload bound its kept manifest before it committed: the
+               // update records it, and binds nothing again.
+               manifestBound: keptManifestLocation !== undefined,
             });
          } catch (error) {
             logger.error(
@@ -9378,7 +9544,22 @@ export class Environment {
       }
    }
 
+   /** Update the package and write its row, as {@link addPackage} does. */
    public async updatePackage(
+      packageName: string,
+      body: ApiPackage,
+      options: Parameters<Environment["updatePackageInMemory"]>[2] = {},
+   ) {
+      const updated = await this.updatePackageInMemory(
+         packageName,
+         body,
+         options,
+      );
+      await this.packageRowHook?.(packageName);
+      return updated;
+   }
+
+   private async updatePackageInMemory(
       packageName: string,
       body: ApiPackage,
       options: {
@@ -9460,6 +9641,11 @@ export class Environment {
          recordLocation: boolean;
          /** The install already ran the gates under this body's listing, inside its swap. */
          regated?: boolean;
+         /**
+          * The install already bound the body's `manifestLocation` (or, null,
+          * none) before it committed: it is recorded, not bound again.
+          */
+         manifestBound?: boolean;
       },
    ) {
       const _package = this.packages.get(packageName);
@@ -9586,7 +9772,10 @@ export class Environment {
       // what this server's own store holds, else reverts to live.
       const clears =
          body.manifestLocation !== undefined && !body.manifestLocation;
-      if (body.manifestLocation && refusesFailedBind) {
+      if (options.manifestBound) {
+         // The surface may have changed with no file changing.
+         await _package.relintReports();
+      } else if (body.manifestLocation && refusesFailedBind) {
          // May recompile, so reported as loading; and refused, it is undone
          // within the same load, reporting the binding from before it.
          await this.refusableBind(_package, async () => {
@@ -10234,26 +10423,43 @@ export class Environment {
       this.lifecycle.apply(packageName, callerVisibleEvent(event));
    }
 
+   /**
+    * Names whose delete is under way, with how many deletes of each are
+    * running. See {@link isDeletingPackage}.
+    */
+   private readonly packagesBeingDeleted = new Map<string, number>();
+
+   /**
+    * A delete of this package name is under way. Retrieval reads it when an
+    * index build that a reload or a new version replaced finishes: a delete
+    * purges the name's rows before it unloads the package, so a build that
+    * writes in between must delete its own rows rather than keep them for a
+    * package that is about to go.
+    */
+   public isDeletingPackage(packageName: string): boolean {
+      return (this.packagesBeingDeleted.get(packageName) ?? 0) > 0;
+   }
+
    public async deletePackage(
       packageName: string,
-      options: {
-         /**
-          * The package had published versions, and the caller has already
-          * removed their rows.
-          */
-         versioned?: boolean;
-         /**
-          * Remove the package's rows, holding the package's lock, so a first
-          * versioned publish cannot commit between the delete's decision and
-          * the rows going. For a package with versions, before anything else
-          * goes: once the rows are gone no request can resolve a version, so
-          * none can fetch a version's files again while they are removed. For
-          * one without, after it is unloaded, as before. Returns the ids of
-          * the versions it removed, whose reclaim then runs; without them,
-          * the versions read before it are reclaimed.
-          */
-         removeRecords?: () => Promise<string[] | void>;
-      } = {},
+      options: DeletePackageOptions = {},
+   ): Promise<void> {
+      this.packagesBeingDeleted.set(
+         packageName,
+         (this.packagesBeingDeleted.get(packageName) ?? 0) + 1,
+      );
+      try {
+         await this.deletePackageMarked(packageName, options);
+      } finally {
+         const left = (this.packagesBeingDeleted.get(packageName) ?? 1) - 1;
+         if (left > 0) this.packagesBeingDeleted.set(packageName, left);
+         else this.packagesBeingDeleted.delete(packageName);
+      }
+   }
+
+   private async deletePackageMarked(
+      packageName: string,
+      options: DeletePackageOptions = {},
    ): Promise<void> {
       assertSafePackageName(packageName);
       // Under simulation, refused while it holds what only a reclaim or a

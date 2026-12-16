@@ -76,7 +76,8 @@ class Rows(unittest.TestCase):
         self.assertEqual([h["matched"] for h in self.out["search_hit"]], [True] * 4 + [False] * 2)
 
     def test_a_missed_need_is_never_asked_or_undecided(self):
-        got = {n["need"]: (n["found"], n["delivery"], n["miss_reason"]) for n in self.out["retrieval_need"]}
+        needs = search_rows.needs(CASE, EVENTS, ("q1", None, "baseline"))
+        got = {n["need"]: (n["found"], n["delivery"], n["miss_reason"]) for n in needs}
         self.assertEqual(got, {
             "measure:orders:revenue": (True, "exact", ""),
             # A dimension target was sent and region did not come back.
@@ -90,7 +91,8 @@ class Rows(unittest.TestCase):
         out = search_rows.rows([spilled, attempt("q1")], {"q1": CASE})
         self.assertEqual((out["tool_call"][0]["unmeasured"], out["tool_call"][0]["entities_returned"]), (True, None))
         self.assertEqual(out["search_hit"], [])
-        self.assertEqual({(n["found"], n["miss_reason"], n["unmeasured"]) for n in out["retrieval_need"]},
+        needs = search_rows.needs(CASE, [spilled], ("q1", None, "baseline"))
+        self.assertEqual({(n["found"], n["miss_reason"], n["unmeasured"]) for n in needs},
                          {(None, "", True)})
 
     def test_an_older_event_with_only_target_strings_is_read(self):

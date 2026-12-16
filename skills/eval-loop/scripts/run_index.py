@@ -32,7 +32,7 @@ to; a run that recorded no version at all appears as `working copy`.
 
 Each version row also carries its most recent query replay: the median and
 total query time, and against the previous version's replay, how many queries
-got faster or slower and how many changed rows (`query_replay.compare`).
+got faster or slower and how many changed rows (`boxes/chain.rows_lists`).
 """
 from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # a host may mount this package read-only
@@ -51,6 +51,7 @@ import config  # noqa: E402
 from flip_table import incomparable, verdicts  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 from publisher_rest import package_versions  # noqa: E402
+from boxes.decide_rules import LATENCY_BAND  # noqa: E402
 
 WORKING_COPY = "working copy"
 PERF_PHASE = "query-replay"
@@ -304,11 +305,13 @@ def versions(rows: list[dict[str, Any]],
 
 
 def speed(a: pathlib.Path, b: pathlib.Path) -> dict[str, Any]:
-    """Query-by-query comparison of two query replays, as `query_replay.compare` makes it."""
-    from query_replay import compare, load_rows
-    band = json.loads((b / "run.json").read_text()).get("latencyBand") or 0.2
-    c = compare(load_rows(a, read_jsonl(a / "results.jsonl")),
-                load_rows(b, read_jsonl(b / "results.jsonl")), band)
+    """Query-by-query comparison of two query replays, through Compare (boxes/chain.rows_lists)."""
+    from boxes.chain import rows_lists
+    from boxes.decide_rules import MIN_DELTA_MS
+    from query_replay import load_rows
+    band = json.loads((b / "run.json").read_text()).get("latencyBand") or LATENCY_BAND
+    c = rows_lists(load_rows(a, read_jsonl(a / "results.jsonl")),
+                   load_rows(b, read_jsonl(b / "results.jsonl")), band, MIN_DELTA_MS)
     return {"faster": len(c["faster"]), "slower": len(c["slower"]),
             "rows_changed": len(c["rows_changed"]) + len(c["broke"]),
             "compared": c["compared"], "total_ratio": c["total_ratio"]}

@@ -37,6 +37,7 @@ function run(
       version: null,
       createdAt: new Date(),
       updatedAt: new Date(),
+      revision: 1,
       ...rest,
    };
 }

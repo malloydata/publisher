@@ -1,0 +1,22 @@
+{
+ "qid": "storefront-tour-top-label-items",
+ "truthQuery": "run: t_order_items extend { join_one: p is t_products on product_id = p.product_id } -> { group_by: label is p.brand; aggregate: items is count(); order_by: items desc; limit: 1 }",
+ "verifyQuery": "run: t_order_items extend { join_one: p is t_products on product_id = p.product_id } -> { where: p.brand = 'Drift'; aggregate: items is count() }",
+ "truthRows": [
+  {
+   "label": "Drift",
+   "items": 3082
+  }
+ ],
+ "verifyRows": [
+  {
+   "items": 3082
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on items"
+ },
+ "derivedAt": "2026-12-12",
+ "truthPackage": "storefront-tour-truth"
+}
