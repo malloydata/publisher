@@ -3039,4 +3039,137 @@ describe("GET …/versions/{v}/contract: the contract this server holds", () => 
       }
       expect(versions.cache.peek(PKG, "1.0.0")).toBeUndefined();
    });
+
+   it("never answers a location a manifest bind recorded and then put back when the bind failed", async () => {
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      const env = await newEnvironment();
+      const hosted = path.join(envPath, "candidate.json");
+      fs.writeFileSync(hosted, JSON.stringify(first.inputsAnswer().contract));
+      // The bind's record of the location is held open, after its write,
+      // until the GET has had its chance to read.
+      let recorded!: () => void;
+      const wasRecorded = new Promise<void>((r) => (recorded = r));
+      let release!: () => void;
+      const released = new Promise<void>((r) => (release = r));
+      const real = store.setVersionContractLocation.bind(store);
+      let calls = 0;
+      const locate = spyOn(store, "setVersionContractLocation");
+      locate.mockImplementation(async (...args) => {
+         await real(...args);
+         if (calls++ === 0) {
+            recorded();
+            await released;
+         }
+      });
+      try {
+         // Bound to a manifest that is not there: refused after the record.
+         const bind = env
+            .getVersionService()!
+            .setManifest(
+               PKG,
+               "1.0.0",
+               path.join(envPath, "absent-manifest.json"),
+               hosted,
+            )
+            .then(
+               () => "bound",
+               () => "refused",
+            );
+         await wasRecorded;
+         expect(
+            (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))
+               ?.contractLocation,
+         ).toBe(hosted);
+         // The GET's attempt at the version lock the bind holds, and its
+         // read of the stored contract.
+         const versions = env.getVersionService()!;
+         let attempted!: () => void;
+         const getAttemptedLock = new Promise<void>((r) => (attempted = r));
+         const realLock = versions.withVersionLock.bind(versions);
+         const lock = spyOn(versions, "withVersionLock").mockImplementation(((
+            ...args: Parameters<typeof realLock>
+         ) => {
+            attempted();
+            return realLock(...args);
+         }) as typeof realLock);
+         let readStored = false;
+         const realStored = env.storedVersionContract.bind(env);
+         const stored = spyOn(env, "storedVersionContract").mockImplementation(
+            ((...args: Parameters<typeof realStored>) => {
+               readStored = true;
+               return realStored(...args);
+            }) as typeof realStored,
+         );
+         const get = controllerOf(env).getContract("testEnv", PKG, "1.0.0");
+         try {
+            await Promise.race([
+               getAttemptedLock,
+               get.then(
+                  () => {
+                     throw new Error(
+                        "the GET answered without the version lock",
+                     );
+                  },
+                  () => {
+                     throw new Error("the GET failed without the version lock");
+                  },
+               ),
+            ]);
+            await new Promise((r) => setTimeout(r, 20));
+            expect(readStored).toBe(false);
+         } finally {
+            release();
+            lock.mockRestore();
+            stored.mockRestore();
+         }
+         expect(await bind).toBe("refused");
+         const answer = await get;
+         expect(answer.origin).toBe("captured");
+      } finally {
+         release();
+         locate.mockRestore();
+      }
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))
+            ?.contractLocation,
+      ).toBeNull();
+   });
+
+   it("judges the stored capture by the row it reads with it: never answers one for a version published again, under its id, bound to a host's manifest", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      const env = await newEnvironment();
+      const versions = env.getVersionService()!;
+      const real = versions.getVersion.bind(versions);
+      let calls = 0;
+      const read = spyOn(versions, "getVersion");
+      read.mockImplementation(async (...args) => {
+         const row = await real(...args);
+         // Once the GET has read the standalone row: the version is
+         // deleted and published again with the same content, bound to a
+         // manifest, and a capture of that content is stored.
+         if (calls++ === 0) {
+            await repo.setVersionManifestPath(
+               ENV_ID,
+               PKG,
+               "1.0.0",
+               path.join(envPath, "host-manifest.json"),
+            );
+         }
+         return row;
+      });
+      try {
+         expect(
+            (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))?.contract,
+         ).not.toBeNull();
+         const answer = answered(
+            await controllerOf(env)
+               .getContract("testEnv", PKG, "1.0.0")
+               .catch((e) => e),
+         );
+         expect(answer.status).toBe(404);
+         expect(answer.json.reason).toBeUndefined();
+      } finally {
+         read.mockRestore();
+      }
+   });
 });

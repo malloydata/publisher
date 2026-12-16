@@ -4,11 +4,88 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import * as os from "os";
 
-import { backgroundWorkInFlight, trackBackgroundWork } from "./background_work";
+import * as fs from "fs";
+import * as path from "path";
+import {
+   backgroundWorkInFlight,
+   trackBackgroundWork,
+   trackBackgroundWorkAfter,
+} from "./background_work";
 import { Environment } from "./environment";
 import { EnvironmentStore } from "./environment_store";
 import { PackageLoadTracker } from "./package_lifecycle";
 import { Package } from "./package";
+import { logger } from "../logger";
+
+describe("trackBackgroundWorkAfter", () => {
+   it("counts the work once it starts after its gate, until it settles, and runs nothing when the gate fails", async () => {
+      const before = backgroundWorkInFlight();
+      let open!: () => void;
+      const gate = new Promise<void>((resolve) => (open = resolve));
+      let finish!: () => void;
+      let started = false;
+      trackBackgroundWorkAfter(gate, () => {
+         started = true;
+         return new Promise<void>((resolve) => (finish = resolve));
+      });
+      await Promise.resolve();
+      expect(started).toBe(false);
+      expect(backgroundWorkInFlight()).toBe(before);
+      open();
+      await gate;
+      await Promise.resolve();
+      expect(started).toBe(true);
+      expect(backgroundWorkInFlight()).toBe(before + 1);
+      finish();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(backgroundWorkInFlight()).toBe(before);
+
+      let ran = false;
+      trackBackgroundWorkAfter(Promise.reject(new Error("init failed")), () => {
+         ran = true;
+         return Promise.resolve();
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(ran).toBe(false);
+   });
+
+   it("logs a failure of the work by its code, not its message or stack", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const secret = "postgres://user:hunter2@db/x";
+         trackBackgroundWorkAfter(Promise.resolve(), () =>
+            Promise.reject(
+               Object.assign(new Error(`could not open ${secret}`), {
+                  code: "ECONNREFUSED",
+               }),
+            ),
+         );
+         await new Promise((r) => setTimeout(r, 0));
+         const call = (warn.mock.calls as unknown as unknown[][]).find(
+            ([message]) => message === "Background work failed",
+         );
+         expect(call?.[1]).toEqual({ code: "ECONNREFUSED" });
+         expect(JSON.stringify(warn.mock.calls)).not.toContain("hunter2");
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
+   it("is how main_server.ts spawns every reclaim that waits for initialization", () => {
+      const source = fs.readFileSync(
+         path.join(import.meta.dir, "..", "main_server.ts"),
+         "utf-8",
+      );
+      // A bare spawn after initialization is not counted for the memory
+      // governor; every reclaim goes through the tracked spawn instead.
+      expect(source).not.toMatch(
+         /void\s+environmentStore\.finishedInitialization\.then\(/,
+      );
+      expect(source).toContain(
+         "trackBackgroundWorkAfter(environmentStore.finishedInitialization",
+      );
+   });
+});
 
 describe("trackBackgroundWork", () => {
    it("counts work from its start until it settles, resolved or rejected", async () => {

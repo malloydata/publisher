@@ -118,6 +118,7 @@ import {
    assertSafeEnvironmentPath,
    assertSafePackageName,
    assertSafeRelativeModelPath,
+   lockKeyOf,
    safeJoinUnderRoot,
 } from "../path_safety";
 import {
@@ -220,6 +221,7 @@ import {
 } from "./configured_publish_retry";
 import { VersionRegistry, VersionService } from "./versions/version_service";
 import type { UnloadCause } from "./versions/version_cache";
+import { versionSpellingKey } from "./versions/semver";
 import { isVersionFault } from "./versions/load_fault";
 import { StatusSnapshot } from "./status_snapshot";
 import { recordedInliningLimit } from "./dialects/ducklake_inlining";
@@ -251,14 +253,17 @@ import { assertTestSeam } from "../test_seam";
  *  - `.staging/<pkg>-<uuid>/` — a download in progress, renamed to the
  *    canonical path under the lock once complete.
  *  - `.retired/<pkg>-<uuid>/` — the previous canonical tree, renamed aside
- *    during a swap or delete and removed after the lock is released.
- *  - `.restoring/<uuid>/` — a previous tree an install's rollback is
- *    putting back: its `package` file names the package, and the tree is
- *    renamed to its `tree/` before anything else moves, so a crash before it
- *    lands at the canonical path is finished at the next boot
- *    ({@link Environment.sweepStaleInstallDirs}). A namespace of its own, so
- *    no ordinary retirement reads as a restore, and a name that does not
- *    grow with the package's.
+ *    during a delete, or once a swap commits, and removed after the lock is
+ *    released.
+ *  - `.restoring/<uuid>/` — a previous tree an install has not committed
+ *    past: its `package` file names the package, and the tree is renamed to
+ *    its `tree/` before the candidate moves in, and stays there through the
+ *    candidate's load, gates and bind and any rollback, so a crash before
+ *    the install commits, or before a rollback's tree lands at the canonical
+ *    path, is finished at the next boot
+ *    ({@link Environment.sweepStaleInstallDirs}), which puts it back. A
+ *    namespace of its own, so no ordinary retirement reads as a restore, and
+ *    a name that does not grow with the package's.
  *
  * Dot-prefixed so anything that walks an environment for packages never finds
  * a half-downloaded or superseded copy.
@@ -270,7 +275,102 @@ export const STAGING_DIR_NAME = ".staging";
  * fetch fallback (fetchVersionManifest); the least recently bound go first.
  */
 const MAX_LAST_BOUND_MANIFESTS = 256;
+/**
+ * How many connection edits' changed names an environment keeps, so a load
+ * that edits overtook re-derives its plan for every one of them
+ * (Environment.connectionsChangedSince). A load overtaken by more edits than
+ * this re-derives whatever its plan builds on.
+ */
+const CONNECTION_CHANGES_KEPT = 64;
 const RETIRED_DIR_NAME = ".retired";
+/**
+ * In a `.retired/<name>.duckdb-<uuid>/` entry: the deleted DuckDB files not
+ * yet moved into it, written before the move and removed once it is done,
+ * so a restart finishes a move the process did not (resumePendingDuckDBMoves).
+ */
+const PENDING_DUCKDB_MOVE = "pending-move.json";
+
+/**
+ * Move a deleted DuckDB connection's files (by name, directly under the
+ * environment) into `retiredDir`, recording the move there first and
+ * clearing the record once it is done. Both files or the move fails, and is
+ * retried: a WAL left in place would replay into a new database.
+ */
+async function moveDeletedDuckDBFiles(
+   environmentPath: string,
+   retiredDir: string,
+   files: readonly string[],
+): Promise<void> {
+   await fs.promises.mkdir(retiredDir, { recursive: true });
+   // The entry itself, so the record renamed into it survives a power loss.
+   await syncDirectory(path.dirname(retiredDir));
+   const marker = safeJoinUnderRoot(retiredDir, PENDING_DUCKDB_MOVE);
+   // Written aside, flushed, and renamed over the record, so a stop
+   // mid-write (a retry's included) or a power loss never leaves a record
+   // the next start cannot read.
+   const written = safeJoinUnderRoot(
+      retiredDir,
+      `${PENDING_DUCKDB_MOVE}.${crypto.randomUUID()}.tmp`,
+   );
+   try {
+      const handle = await fs.promises.open(written, "w");
+      try {
+         await handle.writeFile(JSON.stringify({ files }), "utf-8");
+         await handle.sync();
+      } finally {
+         await handle.close();
+      }
+      await fs.promises.rename(written, marker);
+      await syncDirectory(retiredDir);
+   } catch (error) {
+      await fs.promises.rm(written, { force: true }).catch(() => {});
+      throw error;
+   }
+   for (const name of files) {
+      try {
+         await fs.promises.rename(
+            safeJoinUnderRoot(environmentPath, name),
+            safeJoinUnderRoot(retiredDir, name),
+         );
+      } catch (error) {
+         if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+            throw error;
+         }
+      }
+   }
+   await fs.promises.rm(marker, { force: true });
+}
+
+/**
+ * Flush a directory's entries (a rename into it) to disk. Best-effort: a
+ * platform that cannot open a directory (Windows) skips it.
+ */
+async function syncDirectory(dir: string): Promise<void> {
+   let handle: fs.promises.FileHandle | undefined;
+   try {
+      handle = await fs.promises.open(dir, "r");
+      await handle.sync();
+   } catch {
+      // Not supported here; the rename itself is still atomic.
+   } finally {
+      await handle?.close().catch(() => {});
+   }
+}
+
+/** The file names a pending-move record lists: plain names, never a path. */
+function parsePendingDuckDBMove(text: string): string[] {
+   const parsed = JSON.parse(text) as { files?: unknown };
+   const files = Array.isArray(parsed.files) ? parsed.files : [];
+   const names = files.filter(
+      (name): name is string =>
+         typeof name === "string" &&
+         name.endsWith(".duckdb") !== name.endsWith(".duckdb.wal") &&
+         path.basename(name) === name &&
+         !name.startsWith("."),
+   );
+   if (names.length === 0) throw new Error("no file names");
+   return names;
+}
 /**
  * What a published version's load that the deadline refused leaves behind
  * when it stored the contract it captured (keepVersionContract).
@@ -285,6 +385,12 @@ const RESTORING_DIR_NAME = ".restoring";
 const RESTORING_PACKAGE_FILE = "package";
 /** In a `.restoring/<uuid>/` entry: the tree being brought back. */
 const RESTORING_TREE_DIR = "tree";
+/**
+ * In a `.restoring/<uuid>/` entry: written once the install committed past
+ * the tree, so a boot removes the entry rather than put the tree back when
+ * the install could not move it on or remove it.
+ */
+const RESTORING_COMMITTED_FILE = "committed";
 
 // A version's rebind that answers 503 (its compile workers are busy) is tried
 // this many times, waiting this long times the attempt between tries.
@@ -807,9 +913,13 @@ export class Environment {
     * service's cache, keyed by (package, version).
     */
    private versionService: VersionService<Package> | null = null;
-   // Lock ordering: connectionMutex (environment) MUST be acquired before any
-   // packageMutex, since connection updates can force package reloads. Never
-   // acquire connectionMutex while holding a packageMutex (AB/BA deadlock).
+   // Lock order, outermost first: the environment store's environment
+   // mutex, this environment's connectionMutex, a packageMutex, then a
+   // version's locks (VersionService.withVersionLock, in version order when
+   // several are held). Never take one while holding a later one (AB/BA
+   // deadlock). No connection edit takes a packageMutex today (the plan
+   // refresh an edit starts runs under neither); the order is what any path
+   // that holds both must follow.
    private packageMutexes = new Map<string, Mutex>();
    /**
     * Each package's phase and the problems it carries (load and mount
@@ -826,10 +936,18 @@ export class Environment {
    private readonly statusSnapshot: StatusSnapshot;
    /** Bumped by every connection edit that can move content addresses. */
    private connectionGeneration = 0;
-   /** The connections the latest edit changed, for the refresh's log lines. */
-   private lastChangedConnections: string[] = [];
-   /** Packages waiting to re-derive their build plan (see schedulePlanRefresh). */
-   private readonly planRefreshQueue = new Set<Package>();
+   /**
+    * The connections each recent edit changed, by the generation it made
+    * (see {@link connectionsChangedSince}); the newest
+    * CONNECTION_CHANGES_KEPT only.
+    */
+   private connectionChanges: { generation: number; names: string[] }[] = [];
+   /**
+    * Packages waiting to re-derive their build plan (see
+    * schedulePlanRefresh), each with every connection the edits that queued
+    * it changed, for the refresh's log lines.
+    */
+   private readonly planRefreshQueue = new Map<Package, Set<string>>();
    /** Re-derivations running now, bounded by planRefreshConcurrency(). */
    private planRefreshesRunning = 0;
    /** Queued packages whose plan a failed re-derivation left unavailable. */
@@ -1233,6 +1351,10 @@ export class Environment {
          );
       }
 
+      // Before any connection is built: a deleted connection's database a
+      // previous run could not move aside must not be opened by one
+      // recreated under its name.
+      await Environment.resumePendingDuckDBMoves(environmentPath);
       logger.info(`Creating environment with connection configuration`);
       const malloyConfig = buildEnvironmentMalloyConfig(
          connections,
@@ -1596,22 +1718,50 @@ export class Environment {
    private refreshBuildPlans(changed: ReadonlySet<string>): void {
       if (changed.size === 0) return;
       this.connectionGeneration++;
-      this.lastChangedConnections = [...changed].sort();
+      this.connectionChanges.push({
+         generation: this.connectionGeneration,
+         names: [...changed].sort(),
+      });
+      if (this.connectionChanges.length > CONNECTION_CHANGES_KEPT) {
+         this.connectionChanges.shift();
+      }
       const loaded = [
          ...this.packages.values(),
          ...(this.versionService?.cache.entries() ?? []).map(([, , v]) => v),
       ];
       for (const _package of loaded) {
          if (Environment.planUsesAny(_package, changed)) {
-            this.schedulePlanRefresh(_package);
+            this.schedulePlanRefresh(_package, changed);
          }
       }
    }
 
+   /**
+    * Every connection the edits after `generation` changed, together: a load
+    * that two quick edits overtook derived its plan before both, so the
+    * latest edit's connections alone would miss the first one's. Undefined
+    * when an edit since is older than the changes kept: then any connection
+    * may have changed.
+    */
+   private connectionsChangedSince(
+      generation: number,
+   ): Set<string> | undefined {
+      if (generation >= this.connectionGeneration) return new Set();
+      const since = this.connectionChanges.filter(
+         (c) => c.generation > generation,
+      );
+      if (since.length < this.connectionGeneration - generation) {
+         return undefined;
+      }
+      return new Set(since.flatMap((c) => c.names));
+   }
+
+   /** Whether `_package`'s plan builds on a connection in `changed` (undefined: any). */
    private static planUsesAny(
       _package: Package,
-      changed: ReadonlySet<string>,
+      changed: ReadonlySet<string> | undefined,
    ): boolean {
+      if (changed === undefined) return true;
       const names = _package.materialization().planConnectionNames();
       if (names === null) return true;
       for (const name of names) if (changed.has(name)) return true;
@@ -1627,16 +1777,22 @@ export class Environment {
     */
    private schedulePlanRefresh(
       _package: Package,
-      changedConnections: Iterable<string> = this.lastChangedConnections,
+      changedConnections: Iterable<string>,
    ): void {
       if (this.planRefreshesClosed) return;
-      _package.markBuildPlanStale(changedConnections);
+      const changed = [...changedConnections];
+      _package.markBuildPlanStale(changed);
       // This edit's refresh supersedes a pending retry.
       const backoff = this.planRefreshBackoff.get(_package);
       if (backoff?.timer) clearTimeout(backoff.timer);
       if (backoff) backoff.timer = undefined;
-      if (this.planRefreshQueue.has(_package)) return;
-      this.planRefreshQueue.add(_package);
+      const queued = this.planRefreshQueue.get(_package);
+      if (queued) {
+         // Queued by an earlier edit: it runs once, for both.
+         for (const name of changed) queued.add(name);
+         return;
+      }
+      this.planRefreshQueue.set(_package, new Set(changed));
       this.pumpPlanRefreshes();
    }
 
@@ -1662,7 +1818,7 @@ export class Environment {
          if (!_package.isBuildPlanUnavailable()) return;
          if (this.planRefreshQueue.has(_package)) return;
          this.planRefreshRetrying.add(_package);
-         this.planRefreshQueue.add(_package);
+         this.planRefreshQueue.set(_package, new Set());
          this.pumpPlanRefreshes();
       }, backoffAfter(backoff.failures));
       backoff.timer.unref?.();
@@ -1684,11 +1840,13 @@ export class Environment {
          this.planRefreshesRunning < planRefreshConcurrency() &&
          this.planRefreshQueue.size > 0
       ) {
-         const [next] = this.planRefreshQueue;
+         const [[next, changed]] = this.planRefreshQueue;
          this.planRefreshQueue.delete(next);
          const retryFailed = this.planRefreshRetrying.delete(next);
          this.planRefreshesRunning++;
-         const connections = this.lastChangedConnections;
+         // What the edits that queued this refresh changed, not only the
+         // latest edit's: an earlier edit's queued refresh is for its own.
+         const connections = [...changed].sort();
          // Counted for the memory governor: a re-derivation compiles in the
          // load pool outside any package load.
          trackBackgroundWork(() =>
@@ -2342,7 +2500,7 @@ export class Environment {
       const tracking = this.loadsInFlight.track(packageName, tracked, scope);
       return tracking.then((result) => {
          if (this.connectionGeneration !== generation) {
-            const changed = new Set(this.lastChangedConnections);
+            const changed = this.connectionsChangedSince(generation);
             const loaded = [
                ...(result instanceof Package ? [result] : []),
                ...[this.packages.get(packageName)],
@@ -2352,7 +2510,12 @@ export class Environment {
             ];
             for (const _package of new Set(loaded)) {
                if (_package && Environment.planUsesAny(_package, changed)) {
-                  this.schedulePlanRefresh(_package);
+                  this.schedulePlanRefresh(
+                     _package,
+                     changed ??
+                        _package.materialization().planConnectionNames() ??
+                        [],
+                  );
                }
             }
          }
@@ -2361,17 +2524,21 @@ export class Environment {
    }
 
    /**
-    * One mutex per package name, never replaced: replacing would let two
+    * One mutex per package name (folded, see lockKeyOf), never replaced: replacing would let two
     * loads race on the canonical directory. `deletePackage` keeps the entry
     * so a re-install serializes against straggling readers, so the map grows
     * with distinct names ever served; there is no sweep for unbounded
     * create/delete of unique names.
     */
    private getOrCreatePackageMutex(packageName: string): Mutex {
-      let packageMutex = this.packageMutexes.get(packageName);
+      // Keyed by the folded name: `Sales` and `sales` are one folder on a
+      // case-insensitive file system, so an install of one and a delete of
+      // the other must not run side by side.
+      const key = lockKeyOf(packageName);
+      let packageMutex = this.packageMutexes.get(key);
       if (packageMutex === undefined) {
          packageMutex = new Mutex();
-         this.packageMutexes.set(packageName, packageMutex);
+         this.packageMutexes.set(key, packageMutex);
       }
       return packageMutex;
    }
@@ -2767,11 +2934,116 @@ export class Environment {
          if (dir.indexOf("..") !== -1) continue;
          if (path.basename(dir) !== dirName) continue;
          try {
-            await fs.promises.rm(dir, { recursive: true, force: true });
+            // A deleted DuckDB file's move that could not be finished keeps
+            // its entry, the only record that the file at its path is the
+            // deleted database (resumePendingDuckDBMoves).
+            const kept =
+               dirName === RETIRED_DIR_NAME
+                  ? await Environment.pendingDuckDBMoveEntries(dir)
+                  : [];
+            if (kept.length === 0) {
+               await fs.promises.rm(dir, { recursive: true, force: true });
+               continue;
+            }
+            for (const entry of await fs.promises.readdir(dir)) {
+               if (kept.includes(entry)) continue;
+               await fs.promises.rm(safeJoinUnderRoot(dir, entry), {
+                  recursive: true,
+                  force: true,
+               });
+            }
          } catch (err) {
             logger.warn(`Failed to sweep stale ${dirName} dir at ${dir}`, {
                error: err,
             });
+         }
+      }
+   }
+
+   /** The `.retired/` entries that still record a deleted DuckDB file's move. */
+   private static async pendingDuckDBMoveEntries(
+      retiredRoot: string,
+   ): Promise<string[]> {
+      const entries = await fs.promises
+         .readdir(retiredRoot)
+         .catch(() => [] as string[]);
+      const pending: string[] = [];
+      for (const entry of entries) {
+         const marker = safeJoinUnderRoot(
+            retiredRoot,
+            entry,
+            PENDING_DUCKDB_MOVE,
+         );
+         if (
+            await fs.promises
+               .access(marker)
+               .then(() => true)
+               .catch(() => false)
+         ) {
+            pending.push(entry);
+         }
+      }
+      return pending;
+   }
+
+   /**
+    * Finish each deleted DuckDB file's move a previous run recorded and did
+    * not finish (an open file cannot be renamed on Windows, and the process
+    * stopped before the path was opened again): the files move into their
+    * `.retired/` entry, which the sweep then removes. A move that fails here
+    * too is registered with the instance sharing, so an open of the path
+    * runs it first, or is refused, and never opens the deleted database.
+    */
+   private static async resumePendingDuckDBMoves(
+      environmentPath: string,
+   ): Promise<void> {
+      const retiredRoot = safeJoinUnderRoot(environmentPath, RETIRED_DIR_NAME);
+      for (const entry of await Environment.pendingDuckDBMoveEntries(
+         retiredRoot,
+      )) {
+         const entryPath = safeJoinUnderRoot(retiredRoot, entry);
+         let files: string[];
+         try {
+            files = parsePendingDuckDBMove(
+               await fs.promises.readFile(
+                  safeJoinUnderRoot(entryPath, PENDING_DUCKDB_MOVE),
+                  "utf-8",
+               ),
+            );
+         } catch (error) {
+            logger.warn("Could not read a pending DuckDB file move", {
+               entry,
+               error,
+            });
+            continue;
+         }
+         const move = () =>
+            moveDeletedDuckDBFiles(environmentPath, entryPath, files);
+         try {
+            await move();
+         } catch (error) {
+            logger.warn(
+               "Could not finish moving a deleted connection's DuckDB file aside; it moves before its path is next opened",
+               { entry, error },
+            );
+            // One move at a time, and none after one succeeds: a second,
+            // racing the open the first let through (two connection
+            // generations opening the path), would move the new database
+            // aside. As retireDuckDBConnectionFile does.
+            let moving: Promise<void> | undefined;
+            await retireDuckDBFile(
+               safeJoinUnderRoot(environmentPath, files[0]!),
+               () =>
+                  (moving ??= (async () => {
+                     await move();
+                     await fs.promises
+                        .rm(entryPath, { recursive: true, force: true })
+                        .catch(() => {});
+                  })().catch((error: unknown) => {
+                     moving = undefined;
+                     throw error;
+                  })),
+            );
          }
       }
    }
@@ -2810,7 +3082,13 @@ export class Environment {
                   throw error;
                },
             );
-            if (!hasTree) {
+            const committed = await fs.promises
+               .stat(safeJoinUnderRoot(entryPath, RESTORING_COMMITTED_FILE))
+               .then(
+                  () => true,
+                  () => false,
+               );
+            if (!hasTree || committed) {
                await fs.promises.rm(entryPath, {
                   recursive: true,
                   force: true,
@@ -3097,6 +3375,63 @@ export class Environment {
 
    // Waiting on a version's builds to settle (see versionBuildsSettled).
    private readonly versionBuildWaiters = new Map<string, Array<() => void>>();
+
+   /**
+    * Record that a materialization of an unversioned package is running,
+    * until the returned release is called: a copy a reload or reinstall
+    * replaces meanwhile is the one the build runs through, so its
+    * connections are released once the build settles, not on the drain
+    * timer while it still builds (see retireReplacedUnversionedCopy).
+    */
+   public registerUnversionedBuild(packageName: string): () => void {
+      this.unversionedBuilds.set(
+         packageName,
+         (this.unversionedBuilds.get(packageName) ?? 0) + 1,
+      );
+      let released = false;
+      return () => {
+         if (released) return;
+         released = true;
+         const left = (this.unversionedBuilds.get(packageName) ?? 1) - 1;
+         if (left > 0) {
+            this.unversionedBuilds.set(packageName, left);
+            return;
+         }
+         this.unversionedBuilds.delete(packageName);
+         const held = this.pendingUnversionedReleases.get(packageName) ?? [];
+         this.pendingUnversionedReleases.delete(packageName);
+         for (const copy of held) {
+            this.retireConnectionGeneration(`package ${packageName}`, () =>
+               copy.releaseConnections(),
+            );
+         }
+      };
+   }
+
+   /** Unversioned packages with a materialization running, and how many. */
+   private readonly unversionedBuilds = new Map<string, number>();
+   /** Replaced unversioned copies held for a build still running (registerUnversionedBuild). */
+   private readonly pendingUnversionedReleases = new Map<string, Package[]>();
+
+   /**
+    * Release `copy`, an unversioned package's copy a reload or reinstall
+    * replaced: drained now, unless a build of the package is running, which
+    * may build through it; then once the build settles.
+    */
+   private retireReplacedUnversionedCopy(
+      packageName: string,
+      copy: Package,
+   ): void {
+      if (!this.unversionedBuilds.has(packageName)) {
+         this.retireConnectionGeneration(`package ${packageName}`, () =>
+            copy.releaseConnections(),
+         );
+         return;
+      }
+      const held = this.pendingUnversionedReleases.get(packageName) ?? [];
+      held.push(copy);
+      this.pendingUnversionedReleases.set(packageName, held);
+   }
 
    /**
     * Record that a materialization of a version is running, until the
@@ -4197,10 +4532,11 @@ export class Environment {
             // binds it again rather than answering for a bind that failed.
             // A copy serving the last-bound fallback is not bound to its
             // location either: the manifest there may have been rewritten.
+            // Undefined, not null, so a clear still clears what it names.
             boundManifestOf: (loaded) =>
                loaded.materialization().bindingState().manifestBindingStatus ===
                   "bind_failed" || this.boundFromLastBound.has(loaded)
-                  ? null
+                  ? undefined
                   : (loaded.getManifestLocation() ?? null),
             shareManifestFetches: (fn) => this.shareManifestFetches(fn),
             hostMarked: (loaded) => loaded.materialization().isHostOwned(),
@@ -4507,7 +4843,16 @@ export class Environment {
       // One re-check of a version at a time: a second joins it.
       const key = versionInputsKey(packageName, versionId);
       const running = this.rechecks.get(key);
-      if (running) return running;
+      if (running) {
+         if (scheduledFor !== undefined) return running;
+         // A timed re-check it joined may find its copy gone and check
+         // nothing: that is no answer to this caller, which then runs its
+         // own (or joins the one started since).
+         return running.catch((error: unknown) => {
+            if (!(error instanceof StaleRecheckError)) throw error;
+            return this.recheckVersion(packageName, versionId, trigger);
+         });
+      }
       const started = this.recheckVersionOnce(
          packageName,
          versionId,
@@ -7509,9 +7854,7 @@ export class Environment {
       // rollback window instead, so this is then a no-op.
       await this.commitOrRelease(pkg, packageName);
       if (replaces) {
-         this.retireConnectionGeneration(`package ${packageName}`, () =>
-            replaces.releaseConnections(),
-         );
+         this.retireReplacedUnversionedCopy(packageName, replaces);
          if (options.reportSurfaceChange) {
             pkg.noteSurfaceChangeFrom(replaces.getPackageMetadata().explores);
          }
@@ -7704,6 +8047,14 @@ export class Environment {
           * kept, so a PATCH of it that landed meanwhile is not undone.
           */
          reload?: boolean;
+         /**
+          * A reload's {@link packageDeletionCount} when it read the package.
+          * A delete since then refuses the reinstall with 404, as for a
+          * package still deleted, even when the name was registered again:
+          * the reload read the deleted package, and its tree and manifest
+          * must not combine with the new one's.
+          */
+         deletionsWhenRead?: number;
       } = {},
    ): Promise<Package> {
       assertSafePackageName(packageName);
@@ -7959,7 +8310,11 @@ export class Environment {
    private async _installPackageTracked(
       packageName: string,
       downloader: (stagingPath: string) => Promise<void>,
-      options: { update?: ApiPackage; reload?: boolean },
+      options: {
+         update?: ApiPackage;
+         reload?: boolean;
+         deletionsWhenRead?: number;
+      },
    ): Promise<Package> {
       const stagingPath = await this.stageDownload(packageName, downloader);
       // Set once the lock is held, from where the callback owns the staging
@@ -8003,20 +8358,53 @@ export class Environment {
    private async _installStagedLocked(
       packageName: string,
       stagingPath: string,
-      options: { update?: ApiPackage; reload?: boolean },
+      options: {
+         update?: ApiPackage;
+         reload?: boolean;
+         deletionsWhenRead?: number;
+      },
    ): Promise<Package> {
       try {
          await this.assertNotVersionedLocked(
             packageName,
             this.packages.get(packageName),
          );
-         if (options.reload && !this.packages.has(packageName)) {
-            // Deleted since the reload read it: a reload never recreates it.
+         if (
+            options.reload &&
+            (!this.packages.has(packageName) ||
+               (options.deletionsWhenRead !== undefined &&
+                  this.packageDeletionCount(packageName) !==
+                     options.deletionsWhenRead))
+         ) {
+            // Deleted since the reload read it: a reload never recreates it,
+            // nor installs what it fetched over a package registered since.
             throw new PackageNotFoundError(`Package ${packageName} not found`);
          }
       } catch (err) {
          await this.removeStagedTree(packageName, stagingPath);
          throw err;
+      }
+      // A reload fetched the location it read with no lock. Read again
+      // here: a package installed from another location since then serves
+      // the newer tree, which the reload's fetch of the old one must not
+      // replace, nor its recorded location be written back over.
+      const served = this.packages.get(packageName);
+      const servedLocation = served?.getPackageMetadata().location;
+      if (
+         options.reload &&
+         served !== undefined &&
+         options.update?.location !== undefined &&
+         servedLocation !== options.update.location
+      ) {
+         logger.info(
+            "A reload's package was installed from another location meanwhile; serving that install",
+            {
+               environmentName: this.environmentName,
+               packageName,
+            },
+         );
+         await this.removeStagedTree(packageName, stagingPath);
+         return served;
       }
       logger.debug("install.phase2.swap.started", {
          environmentName: this.environmentName,
@@ -8035,11 +8423,15 @@ export class Environment {
          .catch(() => false);
 
       if (oldExistsOnDisk) {
-         retiredPath = this.allocateRetiredPath(packageName);
-         await fs.promises.mkdir(path.dirname(retiredPath), {
-            recursive: true,
-         });
-         await fs.promises.rename(canonicalPath, retiredPath);
+         // The previous tree waits in a `.restoring/` entry until the
+         // install commits, not in `.retired/`: a crash during the
+         // candidate's load, gates or bind is then finished at the next boot,
+         // which puts the previous tree back, rather than sweeping it and
+         // serving the candidate that never committed.
+         retiredPath = await this.setPreviousTreeAside(
+            packageName,
+            canonicalPath,
+         );
          logger.debug("install.phase2.retired_old", {
             environmentName: this.environmentName,
             packageName,
@@ -8128,8 +8520,14 @@ export class Environment {
          replaces: oldPackage,
       });
 
-      // A restore an earlier boot could not finish must not replay over the
-      // tree this install committed.
+      // The previous tree is retired now the install has committed; and a
+      // restore an earlier boot could not finish must not replay over the
+      // tree this install committed. Marked committed first, so a boot never
+      // puts it back should the retirement and its cleanup both fail.
+      if (retiredPath) {
+         await this.markRestoreCommitted(packageName, retiredPath);
+         retiredPath = await this.retirePreviousTree(packageName, retiredPath);
+      }
       await this.discardPendingRestores(packageName);
       if (retiredPath) {
          this.scheduleRetiredTreeCleanup(packageName, retiredPath);
@@ -8166,6 +8564,98 @@ export class Environment {
    }
 
    /**
+    * Move a package's canonical tree into a new `.restoring/<uuid>/` entry
+    * naming it, and return where the tree now is. Until
+    * {@link retirePreviousTree} moves it on, the next boot puts it back.
+    */
+   private async setPreviousTreeAside(
+      packageName: string,
+      canonicalPath: string,
+   ): Promise<string> {
+      const restoreEntry = safeJoinUnderRoot(
+         this.environmentPath,
+         RESTORING_DIR_NAME,
+         crypto.randomUUID(),
+      );
+      await fs.promises.mkdir(restoreEntry, { recursive: true });
+      const tree = safeJoinUnderRoot(restoreEntry, RESTORING_TREE_DIR);
+      try {
+         await fs.promises.writeFile(
+            safeJoinUnderRoot(restoreEntry, RESTORING_PACKAGE_FILE),
+            packageName,
+         );
+         await fs.promises.rename(canonicalPath, tree);
+      } catch (error) {
+         await fs.promises
+            .rm(restoreEntry, { recursive: true, force: true })
+            .catch(() => {});
+         throw error;
+      }
+      return tree;
+   }
+
+   /**
+    * Mark the `.restoring/` entry holding `tree` as one its install
+    * committed past: a boot then removes it instead of putting it back.
+    * Best-effort: a mark that fails is logged, and the retirement that
+    * follows removes the entry anyway.
+    */
+   private async markRestoreCommitted(
+      packageName: string,
+      tree: string,
+   ): Promise<void> {
+      try {
+         await fs.promises.writeFile(
+            safeJoinUnderRoot(path.dirname(tree), RESTORING_COMMITTED_FILE),
+            "",
+         );
+      } catch (error) {
+         logger.warn(
+            "Could not mark a replaced package tree as committed past",
+            {
+               environmentName: this.environmentName,
+               packageName,
+               error: errMessage(error),
+            },
+         );
+      }
+   }
+
+   /**
+    * Once an install has committed, move the previous tree out of its
+    * `.restoring/` entry into `.retired/`, for the cleanup after the lock,
+    * and remove the entry. Returns the retired path, or undefined when the
+    * move failed: the entry then holds the tree, and
+    * {@link discardPendingRestores}, which runs next, removes it.
+    */
+   private async retirePreviousTree(
+      packageName: string,
+      tree: string,
+   ): Promise<string | undefined> {
+      const retiredPath = this.allocateRetiredPath(packageName);
+      try {
+         await fs.promises.mkdir(path.dirname(retiredPath), {
+            recursive: true,
+         });
+         await fs.promises.rename(tree, retiredPath);
+      } catch (error) {
+         logger.warn(
+            "Could not move a replaced package tree to .retired/; it is removed in place",
+            {
+               environmentName: this.environmentName,
+               packageName,
+               error: errMessage(error),
+            },
+         );
+         return undefined;
+      }
+      await fs.promises
+         .rm(path.dirname(tree), { recursive: true, force: true })
+         .catch(() => {});
+      return retiredPath;
+   }
+
+   /**
     * Undo a failed Phase 2 swap: wipe the canonical path, put the retired tree
     * back if one was moved aside, and leave the package maps agreeing with
     * what is now on disk. The caller rethrows `err`.
@@ -8185,31 +8675,16 @@ export class Environment {
          oldPackage: Package | undefined;
       },
    ): Promise<void> {
-      // The previous tree moves into a `.restoring/` entry first, so a crash from here
-      // on is finished at the next boot (finishInterruptedRestores); the
-      // rolled-back tree is then moved aside rather than removed in place,
-      // and the previous tree renamed back. No step leaves the package with
-      // no tree at all.
+      // The previous tree already waits in its `.restoring/` entry
+      // (setPreviousTreeAside), so a crash from here on is finished at the
+      // next boot (finishInterruptedRestores); the rolled-back tree is moved
+      // aside rather than removed in place, and the previous tree renamed
+      // back. No step leaves the package with no tree at all.
       let restored = false;
       let aside: string | undefined;
       if (retiredPath) {
-         let restoreEntry: string | undefined;
+         const restoreEntry = path.dirname(retiredPath);
          try {
-            restoreEntry = safeJoinUnderRoot(
-               this.environmentPath,
-               RESTORING_DIR_NAME,
-               crypto.randomUUID(),
-            );
-            await fs.promises.mkdir(restoreEntry, { recursive: true });
-            await fs.promises.writeFile(
-               safeJoinUnderRoot(restoreEntry, RESTORING_PACKAGE_FILE),
-               packageName,
-            );
-            const restoring = safeJoinUnderRoot(
-               restoreEntry,
-               RESTORING_TREE_DIR,
-            );
-            await fs.promises.rename(retiredPath, restoring);
             aside = safeJoinUnderRoot(
                this.environmentPath,
                STAGING_DIR_NAME,
@@ -8220,7 +8695,7 @@ export class Environment {
                if (errorCodeOf(error) !== "ENOENT") throw error;
                aside = undefined;
             });
-            await fs.promises.rename(restoring, canonicalPath);
+            await fs.promises.rename(retiredPath, canonicalPath);
             restored = true;
             await fs.promises
                .rm(restoreEntry, { recursive: true, force: true })
@@ -10434,6 +10909,18 @@ export class Environment {
       return (this.packagesBeingDeleted.get(packageName) ?? 0) > 0;
    }
 
+   /** Per name, how many deletes have removed a served copy. */
+   private readonly packageDeletions = new Map<string, number>();
+
+   /**
+    * How many deletes have removed a served copy of this package name. A
+    * reload reads it before it reads the package, so its install can tell
+    * the package it read from one deleted and registered again meanwhile.
+    */
+   public packageDeletionCount(packageName: string): number {
+      return this.packageDeletions.get(packageName) ?? 0;
+   }
+
    public async deletePackage(
       packageName: string,
       options: DeletePackageOptions = {},
@@ -10486,111 +10973,125 @@ export class Environment {
       // Its builds stop before anything of it goes, so none writes into a
       // package being removed.
       await this.abortPackageRuns(packageName, true);
-      await this.withPackageLock(packageName, async () => {
-         void this.abortPackageRuns(packageName, false);
-         // Before the early return: a failed package is never in `packages`,
-         // and a stale entry would report a loadError for an unconfigured one.
-         this.clearPackageLoadFailure(packageName);
-         // Nor may a restore an earlier boot could not finish bring it back.
-         await this.discardPendingRestores(packageName);
+      // Every version's lock too, taken under the package's and sorted by
+      // version, so two holders never take them in opposite orders: what
+      // holds only a version's lock (a re-check's load beside the served
+      // copy, a contract capture, a manifest bind) finishes first, and none
+      // starts on a version this delete is removing.
+      await this.withPackageLock(packageName, () =>
+         this.withEveryVersionLock(packageName, async () => {
+            void this.abortPackageRuns(packageName, false);
+            // Before the early return: a failed package is never in `packages`,
+            // and a stale entry would report a loadError for an unconfigured one.
+            this.clearPackageLoadFailure(packageName);
+            // Nor may a restore an earlier boot could not finish bring it back.
+            await this.discardPendingRestores(packageName);
 
-         const _package = this.packages.get(packageName);
-         if (!_package) {
-            // A versioned package: every version goes, loaded or loading, with
-            // the folder that holds them all. Only one: the folder of a
-            // package that merely failed to load is kept, as before.
-            const versions = this.versionService;
-            const versioned =
-               versions !== null &&
-               (options.versioned === true ||
-                  versions.cache.loadedVersionsOf(packageName).length > 0 ||
-                  (await versions.isVersioned(packageName)));
-            if (versioned && !options.versioned) {
-               deletedVersions = (
-                  await versions!.listVersions(packageName)
-               ).versions.map((version) => version.versionId);
-               // What the delete's transaction removed, when it says: a
-               // further version publishes without this lock, so one can
-               // commit after the read above, and its reclaim must run too.
-               const removed = await options.removeRecords?.();
-               if (Array.isArray(removed)) deletedVersions = removed;
-            }
-            if (versioned && this.versionService) {
-               this.versionService.forgetPackage(packageName);
-               // A version published again under one of these ids starts with
-               // no binding record applied, as after a version's own delete.
-               this.forgetPackageBindingRecords(packageName);
-               // As a version delete does: its versions' retained verdicts,
-               // query re-check cooldowns, carried re-check backoff and host
-               // marks go too, so a version published again under one of
-               // these ids binds this server's run store and starts its
-               // backoff afresh.
-               this.forgetInputState(packageName);
-               this.forgetPackageHostMarks(packageName);
-               // Its rows went with removeRecords (or before this was called).
-               // Until this read lands, /status still lists the versions, as
-               // not loaded: the window between a row's write and its read
-               // that every version write has.
-               await this.refreshStatusVersions(packageName);
-               await new VersionStore(this.environmentPath).removePackage(
-                  packageName,
-               );
-               this.transition(packageName, { type: "unregister" });
-            } else {
-               // Registered but never loaded (configured at boot, not yet
-               // used): it goes as a loaded one does, registration and
-               // folder, or the next request or loadRegisteredPackages loads
-               // and serves it again. One
-               // whose load failed is already unregistered, and keeps its
-               // folder as before.
-               let retiredPath: string | null = null;
-               if (this.lifecycle.phaseOf(packageName) === "configured") {
-                  retiredPath = await this.retirePackageDirectory(packageName);
-                  this.transition(packageName, { type: "unregister" });
-                  await fs.promises
-                     .rm(this.installRecordPath(packageName), { force: true })
-                     .catch(() => {});
+            const _package = this.packages.get(packageName);
+            if (!_package) {
+               // A versioned package: every version goes, loaded or loading, with
+               // the folder that holds them all. Only one: the folder of a
+               // package that merely failed to load is kept, as before.
+               const versions = this.versionService;
+               const versioned =
+                  versions !== null &&
+                  (options.versioned === true ||
+                     versions.cache.loadedVersionsOf(packageName).length > 0 ||
+                     (await versions.isVersioned(packageName)));
+               if (versioned && !options.versioned) {
+                  deletedVersions = (
+                     await versions!.listVersions(packageName)
+                  ).versions.map((version) => version.versionId);
+                  // What the delete's transaction removed, when it says: a
+                  // further version publishes without this lock, so one can
+                  // commit after the read above, and its reclaim must run too.
+                  const removed = await options.removeRecords?.();
+                  if (Array.isArray(removed)) deletedVersions = removed;
                }
-               // Not loaded, and no versions: its rows go under the lock too,
-               // so a first versioned publish cannot land between.
-               await options.removeRecords?.();
-               if (retiredPath) this.removeRetiredInBackground(retiredPath);
+               if (versioned && this.versionService) {
+                  this.versionService.forgetPackage(packageName);
+                  // A version published again under one of these ids starts with
+                  // no binding record applied, as after a version's own delete.
+                  this.forgetPackageBindingRecords(packageName);
+                  // As a version delete does: its versions' retained verdicts,
+                  // query re-check cooldowns, carried re-check backoff and host
+                  // marks go too, so a version published again under one of
+                  // these ids binds this server's run store and starts its
+                  // backoff afresh.
+                  this.forgetInputState(packageName);
+                  this.forgetPackageHostMarks(packageName);
+                  // Its rows went with removeRecords (or before this was called).
+                  // Until this read lands, /status still lists the versions, as
+                  // not loaded: the window between a row's write and its read
+                  // that every version write has.
+                  await this.refreshStatusVersions(packageName);
+                  await new VersionStore(this.environmentPath).removePackage(
+                     packageName,
+                  );
+                  this.transition(packageName, { type: "unregister" });
+               } else {
+                  // Registered but never loaded (configured at boot, not yet
+                  // used): it goes as a loaded one does, registration and
+                  // folder, or the next request or loadRegisteredPackages loads
+                  // and serves it again. One
+                  // whose load failed is already unregistered, and keeps its
+                  // folder as before.
+                  let retiredPath: string | null = null;
+                  if (this.lifecycle.phaseOf(packageName) === "configured") {
+                     retiredPath =
+                        await this.retirePackageDirectory(packageName);
+                     this.transition(packageName, { type: "unregister" });
+                     await fs.promises
+                        .rm(this.installRecordPath(packageName), {
+                           force: true,
+                        })
+                        .catch(() => {});
+                  }
+                  // Not loaded, and no versions: its rows go under the lock too,
+                  // so a first versioned publish cannot land between.
+                  await options.removeRecords?.();
+                  if (retiredPath) this.removeRetiredInBackground(retiredPath);
+               }
+               return;
             }
-            return;
-         }
-         // A guard for anything that bypasses the package lock.
-         if (this.lifecycle.phaseOf(packageName) === "loading") {
-            logger.error("Package loading. Can't unload.", {
-               environmentName: this.environmentName,
-               packageName,
-            });
-            throw new Error(
-               "Package loading. Can't unload. " +
-                  this.environmentName +
-                  " " +
+            // A guard for anything that bypasses the package lock.
+            if (this.lifecycle.phaseOf(packageName) === "loading") {
+               logger.error("Package loading. Can't unload.", {
+                  environmentName: this.environmentName,
                   packageName,
+               });
+               throw new Error(
+                  "Package loading. Can't unload. " +
+                     this.environmentName +
+                     " " +
+                     packageName,
+               );
+            }
+            this.transition(packageName, { type: "beginUnload" });
+
+            // Drained so in-flight queries finish before the handle is released.
+            this.retireConnectionGeneration(`package ${packageName}`, () =>
+               _package.releaseConnections(),
             );
-         }
-         this.transition(packageName, { type: "beginUnload" });
 
-         // Drained so in-flight queries finish before the handle is released.
-         this.retireConnectionGeneration(`package ${packageName}`, () =>
-            _package.releaseConnections(),
-         );
+            const retiredPath = await this.retirePackageDirectory(packageName);
 
-         const retiredPath = await this.retirePackageDirectory(packageName);
+            this.packages.delete(packageName);
+            this.packageDeletions.set(
+               packageName,
+               this.packageDeletionCount(packageName) + 1,
+            );
+            this.transition(packageName, { type: "unregister" });
+            await fs.promises
+               .rm(this.installRecordPath(packageName), { force: true })
+               .catch(() => {});
+            // Its rows, still under the lock: a first versioned publish that
+            // waited for it must find the package gone, rows and all.
+            await options.removeRecords?.();
 
-         this.packages.delete(packageName);
-         this.transition(packageName, { type: "unregister" });
-         await fs.promises
-            .rm(this.installRecordPath(packageName), { force: true })
-            .catch(() => {});
-         // Its rows, still under the lock: a first versioned publish that
-         // waited for it must find the package gone, rows and all.
-         await options.removeRecords?.();
-
-         if (retiredPath) this.removeRetiredInBackground(retiredPath);
-      });
+            if (retiredPath) this.removeRetiredInBackground(retiredPath);
+         }),
+      );
       // The delete is committed; cleaning up must not turn it into a failure.
       for (const versionId of deletedVersions) {
          try {
@@ -10604,6 +11105,37 @@ export class Environment {
             });
          }
       }
+   }
+
+   /**
+    * Run `fn` holding the lock of every version of the package that is
+    * recorded or loaded, taken in version order. Call it holding the
+    * package's lock, which a version's lock nests under.
+    */
+   private async withEveryVersionLock<T>(
+      packageName: string,
+      fn: () => Promise<T>,
+   ): Promise<T> {
+      const versions = this.versionService;
+      if (!versions) return fn();
+      const ids = new Map<string, string>();
+      for (const version of (await versions.versionRecords(packageName))
+         .versions) {
+         ids.set(versionSpellingKey(version.versionId), version.versionId);
+      }
+      for (const versionId of versions.cache.loadedVersionsOf(packageName)) {
+         ids.set(versionSpellingKey(versionId), versionId);
+      }
+      const ordered = [...ids.entries()]
+         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+         .map(([, versionId]) => versionId);
+      const take = (i: number): Promise<T> =>
+         i === ordered.length
+            ? fn()
+            : versions.withVersionLock(packageName, ordered[i]!, () =>
+                 take(i + 1),
+              );
+      return take(0);
    }
 
    /**
@@ -10781,8 +11313,17 @@ export class Environment {
       this.statusVersionsRetry = undefined;
       // Package configs (each with its own sandbox `duckdb`) first, or hard
       // unload leaks their handles.
+      // A replaced unversioned copy held for a build still running goes now
+      // too: nothing serves from a closed environment, and the build's
+      // settling then finds nothing to release.
+      const heldForBuilds = [
+         ...this.pendingUnversionedReleases.values(),
+      ].flat();
+      this.pendingUnversionedReleases.clear();
       const packageReleases = await Promise.allSettled(
-         Array.from(this.packages.values(), (pkg) => pkg.releaseConnections()),
+         [...this.packages.values(), ...heldForBuilds].map((pkg) =>
+            pkg.releaseConnections(),
+         ),
       );
       for (const result of packageReleases) {
          if (result.status === "rejected") {
@@ -10881,23 +11422,11 @@ export class Environment {
             moving = undefined;
             throw error;
          }));
-      const move = async (): Promise<void> => {
-         await fs.promises.mkdir(retiredDir, { recursive: true });
-         // Both, or the move fails and is retried: a WAL left in place would
-         // replay into the new database.
-         for (const file of [duckdbPath, `${duckdbPath}.wal`]) {
-            try {
-               await fs.promises.rename(
-                  file,
-                  path.join(retiredDir, path.basename(file)),
-               );
-            } catch (error) {
-               if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-                  throw error;
-               }
-            }
-         }
-      };
+      const move = (): Promise<void> =>
+         moveDeletedDuckDBFiles(this.environmentPath, retiredDir, [
+            path.basename(duckdbPath),
+            `${path.basename(duckdbPath)}.wal`,
+         ]);
       const removeMoved = async (): Promise<void> => {
          try {
             await fs.promises.rm(retiredDir, { recursive: true, force: true });
@@ -10911,11 +11440,23 @@ export class Environment {
       // Run by the reopen once the deleted generation's instance has closed,
       // so the moved files can go at once.
       let movedAside = false;
-      const retired = await retireDuckDBFile(duckdbPath, async () => {
-         await moveAside();
-         movedAside = true;
-         await removeMoved();
-      });
+      const retired = await retireDuckDBFile(
+         duckdbPath,
+         async () => {
+            await moveAside();
+            movedAside = true;
+            await removeMoved();
+         },
+         { root: this.environmentPath, connection: connectionName },
+      );
+      if (retired.ownedByAnother) {
+         // Another connection's path reaches this file and holds it open:
+         // the file is that connection's, so it stays where it is.
+         logger.warn(
+            `The DuckDB file of deleted connection ${connectionName} in environment ${this.environmentName} is open for another connection, so it is left in place`,
+         );
+         return async () => {};
+      }
       const tryMove = async (when: string): Promise<boolean> => {
          if (movedAside) return true;
          // Run by a reopen, or superseded by a later delete of a connection
@@ -10940,9 +11481,12 @@ export class Environment {
          // Under the connection lock, so a later delete of a connection
          // recreated under the name cannot supersede this one between the
          // check and the rename, which would move the recreated database.
-         await this.runConnectionUpdateExclusive(() =>
+         const moved = await this.runConnectionUpdateExclusive(() =>
             tryMove("at its release"),
          );
+         // A move still pending keeps its entry, whose record is what a
+         // restart finishes it from (resumePendingDuckDBMoves).
+         if (!moved && retired.isCurrent()) return;
          await removeMoved();
       };
    }

@@ -177,7 +177,7 @@ import {
    watermarkType,
 } from "../materialization/domain/watermark";
 import { capabilitiesOf } from "../materialization/domain/dialect";
-import { isSameCatalog } from "../materialization/domain/same_catalog_build";
+import { onSameCatalog } from "../materialization/domain/same_catalog_build";
 import { destinationSchemaOf } from "../materialization/domain/storage_table_path";
 import { managedTablesReadableOn } from "../same_catalog_tables";
 import {
@@ -705,24 +705,25 @@ interface ExtractDestination {
 
 /**
  * The destination over the same catalog as managed connection `name`
- * (`isSameCatalog`): one of that name first, else the first by name.
+ * (`onSameCatalog`): one of that name first, else the first by name.
  */
 function destinationFor(
    name: string,
    managed: ApiConnection | undefined,
    destinations: readonly ApiConnection[],
 ): ExtractDestination | undefined {
-   const same = destinations
-      .filter((d) => !!d.name && isSameCatalog(managed, d))
-      .sort((a, b) =>
-         a.name === name
-            ? -1
-            : b.name === name
-              ? 1
-              : (a.name ?? "") < (b.name ?? "")
-                ? -1
-                : 1,
-      );
+   const same = onSameCatalog(
+      managed,
+      destinations.filter((d) => !!d.name),
+   ).sort((a, b) =>
+      a.name === name
+         ? -1
+         : b.name === name
+           ? 1
+           : (a.name ?? "") < (b.name ?? "")
+             ? -1
+             : 1,
+   );
    const chosen = same[0];
    return chosen?.name
       ? {
@@ -3918,17 +3919,34 @@ export class ExtractBinder {
          managedOver: (name) => {
             const destination = destinations.find((d) => d.name === name);
             if (!destination) return undefined;
-            const over = managed.filter((c) => isSameCatalog(c, destination));
+            const over = onSameCatalog(destination, managed);
             const named = over.find((c) => c.name === name);
             if (named) return named.name;
-            const shared = destinations.filter(
-               (d) => d.name && isSameCatalog(destination, d),
-            );
-            if (over.length === 1 && shared.length === 1) return over[0].name;
+            const namedDestinations = destinations.filter((d) => !!d.name);
+            const shared = onSameCatalog(destination, namedDestinations);
+            // The destination the plan builds the connection's extracts in
+            // (destinationFor) must be this one: an implicit match can pair
+            // it with another destination that names its schema alike.
+            const builtIn =
+               over.length === 1
+                  ? destinationFor(over[0].name, over[0], namedDestinations)
+                  : undefined;
+            if (
+               over.length === 1 &&
+               shared.length === 1 &&
+               builtIn?.name === name
+            ) {
+               return over[0].name;
+            }
             if (over.length === 0) return undefined;
             return {
                candidates: over.map((c) => c.name).sort(),
-               destinations: shared.map((d) => d.name!).sort(),
+               destinations: [
+                  ...new Set([
+                     ...shared.map((d) => d.name!),
+                     ...(builtIn ? [builtIn.name] : []),
+                  ]),
+               ].sort(),
             };
          },
          // Each file compiled as written, over the package's own connections.

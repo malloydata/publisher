@@ -430,6 +430,8 @@ export interface LoadPackageJob {
    computeBuildPlan?: boolean;
    /** See {@link LoadPackageRequest.refuseInvalidAnnotations}. */
    refuseInvalidAnnotations?: boolean;
+   /** See {@link LoadPackageRequest.withIndexFreshness}. */
+   withIndexFreshness?: boolean;
    /** See {@link LoadPackageRequest.publishedVersion}. */
    publishedVersion?: boolean;
    /** See {@link LoadPackageRequest.withEntities}. */
@@ -1025,6 +1027,7 @@ export class PackageLoadPool {
          ...(qj.request.refuseInvalidAnnotations
             ? { refuseInvalidAnnotations: true }
             : {}),
+         ...(qj.request.withIndexFreshness ? { withIndexFreshness: true } : {}),
          ...(qj.request.publishedVersion ? { publishedVersion: true } : {}),
          // Decided here, for every load that plans, so no caller can miss it.
          ...(qj.request.computeBuildPlan &&
