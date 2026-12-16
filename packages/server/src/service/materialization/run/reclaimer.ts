@@ -1173,6 +1173,53 @@ export class Reclaimer {
       return this.deps.repository();
    }
 
+   /**
+    * `fn` under the run lock (`deps.withRunLock`), or bare with none (a
+    * spec's).
+    */
+   private underRunLock<T>(
+      environment: MaterializationEnvironment,
+      environmentId: string,
+      packageName: string,
+      versionId: string | undefined,
+      fn: () => Promise<T>,
+   ): Promise<T> {
+      const lock = this.deps.withRunLock;
+      return lock
+         ? lock(environment, environmentId, packageName, versionId, fn)
+         : fn();
+   }
+
+   /**
+    * `fn` under the package's run lock, then its table lock
+    * (`deps.withTableLock`): no run of any version starts meanwhile. Either
+    * lock absent (a spec's) is skipped.
+    */
+   private underPackageLocks<T>(
+      environment: MaterializationEnvironment,
+      environmentId: string,
+      packageName: string,
+      fn: () => Promise<T>,
+   ): Promise<T> {
+      return this.underRunLock(
+         environment,
+         environmentId,
+         packageName,
+         undefined,
+         () => this.underTableLock(environmentId, packageName, fn),
+      );
+   }
+
+   /** `fn` under the package's table lock (`deps.withTableLock`), or bare with none (a spec's). */
+   private underTableLock<T>(
+      environmentId: string,
+      packageName: string,
+      fn: () => Promise<T>,
+   ): Promise<T> {
+      const lock = this.deps.withTableLock;
+      return lock ? lock(environmentId, packageName, fn) : fn();
+   }
+
    private resolveEnvironmentId(environmentName: string): Promise<string> {
       return resolveEnvironmentId(this.repository, environmentName);
    }
@@ -1379,27 +1426,18 @@ export class Reclaimer {
                      ),
                   );
                }
-               const withRunLock =
-                  this.deps.withRunLock ??
-                  ((_e, _i, _p, _v, fn: () => Promise<void>) => fn());
-               const withTableLock =
-                  this.deps.withTableLock ??
-                  ((_i, _p, fn: () => Promise<void>) => fn());
-               await withRunLock(
+               await this.underPackageLocks(
                   environment,
                   environmentId,
                   packageName,
-                  undefined,
                   () =>
-                     withTableLock(environmentId, packageName, () =>
-                        this.dropSweptRunTables(
-                           environment,
-                           environmentName,
-                           environmentId,
-                           packageName,
-                           resolvers,
-                           request,
-                        ),
+                     this.dropSweptRunTables(
+                        environment,
+                        environmentName,
+                        environmentId,
+                        packageName,
+                        resolvers,
+                        request,
                      ),
                );
             } catch (err) {
@@ -1786,56 +1824,41 @@ export class Reclaimer {
       // Read over the network, so before the locks: checked under them
       // against the registry as it then stands.
       const manifests = await this.readRegisteredManifests(environment, site);
-      const withRunLock =
-         this.deps.withRunLock ??
-         (<T>(
-            _e: MaterializationEnvironment,
-            _i: string,
-            _p: string,
-            _v: string | undefined,
-            fn: () => Promise<T>,
-         ) => fn());
-      const withTableLock =
-         this.deps.withTableLock ??
-         (<T>(_i: string, _p: string, fn: () => Promise<T>) => fn());
-      return withRunLock(
+      return this.underPackageLocks(
          environment,
          environmentId,
          packageName,
-         undefined,
          () =>
-            withTableLock(environmentId, packageName, () =>
-               // Refused, never waited for, while a build holds the name:
-               // a wait here would hold the package's locks for that build.
-               withOwnedNameLockOrRefuse(
-                  physicalTableName,
-                  () =>
-                     new MaterializationConflictError(
-                        `A build of a table named ${leafKey(physicalTableName)} is running; drop the table once it settles.`,
-                     ),
-                  async () => {
-                     const runs =
-                        (await readRunHistory(
-                           this.repository,
-                           environmentId,
-                           packageName,
-                        )) ?? [];
-                     const evidence = await this.assertDroppable(
-                        request,
-                        site,
-                        runs,
-                     );
-                     // A loaded copy's binding: read after the records, under the
-                     // lock no run's start or commit passes.
-                     await this.assertNotBound(request, site);
-                     await this.assertNoRegisteredManifest(
-                        request,
-                        site,
-                        manifests,
-                     );
-                     return site.drop(evidence);
-                  },
-               ),
+            // Refused, never waited for, while a build holds the name:
+            // a wait here would hold the package's locks for that build.
+            withOwnedNameLockOrRefuse(
+               physicalTableName,
+               () =>
+                  new MaterializationConflictError(
+                     `A build of a table named ${leafKey(physicalTableName)} is running; drop the table once it settles.`,
+                  ),
+               async () => {
+                  const runs =
+                     (await readRunHistory(
+                        this.repository,
+                        environmentId,
+                        packageName,
+                     )) ?? [];
+                  const evidence = await this.assertDroppable(
+                     request,
+                     site,
+                     runs,
+                  );
+                  // A loaded copy's binding: read after the records, under the
+                  // lock no run's start or commit passes.
+                  await this.assertNotBound(request, site);
+                  await this.assertNoRegisteredManifest(
+                     request,
+                     site,
+                     manifests,
+                  );
+                  return site.drop(evidence);
+               },
             ),
       );
    }
@@ -2841,16 +2864,7 @@ export class Reclaimer {
                      connectionFor,
                   ).siteContext,
                );
-               const withRunLock =
-                  this.deps.withRunLock ??
-                  ((
-                     _e,
-                     _i,
-                     _p,
-                     _v,
-                     fn: () => Promise<KeptTable[] | undefined>,
-                  ) => fn());
-               return await withRunLock(
+               return await this.underRunLock(
                   environment,
                   environmentId,
                   packageName,
@@ -2983,10 +2997,7 @@ export class Reclaimer {
             );
             return;
          }
-         const withRunLock =
-            this.deps.withRunLock ??
-            ((_e, _i, _p, _v, fn: () => Promise<void>) => fn());
-         await withRunLock(
+         await this.underRunLock(
             environment,
             environmentId,
             packageName,
@@ -3653,7 +3664,7 @@ export class Reclaimer {
    /**
     * Reclaim what an archived or deleted version alone owns: the tables its
     * auto-runs built under `scope: version` (named for it, see
-    * versionTableSuffix). Started by the archive or the delete, off the
+    * readableTableName). Started by the archive or the delete, off the
     * request path, after it committed; best-effort throughout, and tried
     * once.
     *
@@ -3746,16 +3757,7 @@ export class Reclaimer {
                // The package's lock, then the version's, in the run lock
                // order (run/README.md); the reclaim takes the table lock to
                // decide only, never across its DROPs (reclaimOwnedRuns).
-               const withRunLock =
-                  this.deps.withRunLock ??
-                  (<T>(
-                     _e: MaterializationEnvironment,
-                     _i: string,
-                     _p: string,
-                     _v: string | undefined,
-                     fn: () => Promise<T>,
-                  ) => fn());
-               await withRunLock(
+               await this.underRunLock(
                   environment,
                   environmentId,
                   packageName,
@@ -3966,10 +3968,7 @@ export class Reclaimer {
             );
          }
          if (gone.size === 0) return;
-         const withTableLock =
-            this.deps.withTableLock ??
-            (<T>(_i: string, _p: string, fn: () => Promise<T>) => fn());
-         await withTableLock(environmentId, packageName, async () => {
+         await this.underTableLock(environmentId, packageName, async () => {
             for (const m of await kept()) {
                const marked = tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY);
                const missing = Object.values(m.manifest?.entries ?? {})

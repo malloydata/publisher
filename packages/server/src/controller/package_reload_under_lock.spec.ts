@@ -278,7 +278,9 @@ describe("a reload binds the kept manifest, not the downloaded file's", () => {
       expect(reloaded.metadata.manifestLocation ?? null).toBeNull();
       const served = env.peekPackage("pkg");
       expect(served?.getManifestLocation() ?? null).toBeNull();
-      expect(served?.materialization().hasBoundTableNameManifest()).toBe(false);
+      expect(
+         served?.materialization().binding.hasBoundTableNameManifest(),
+      ).toBe(false);
       expect(fetched).not.toContain(manifestA);
       // Recorded too, so the next load binds none either.
       const onDisk = JSON.parse(

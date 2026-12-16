@@ -12,6 +12,7 @@
  */
 
 import { BuildPlanRefreshingError } from "../../errors";
+import { within } from "../deadline";
 import type { PlannedExtract } from "./domain/extract_generation";
 
 /** How long a load waits on planning its extracts, as a status read waits (extract_status_cache.ts). */
@@ -70,16 +71,9 @@ export class ExtractPlanState {
                this.failed(error);
             },
          );
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const bound = new Promise<"timeout">((resolve) => {
-         timer = setTimeout(() => resolve("timeout"), this.timeoutMs);
-         timer.unref?.();
+      const outcome = await within(planned, this.timeoutMs, () => "timeout", {
+         unref: true,
       });
-      try {
-         const outcome = await Promise.race([planned, bound]);
-         if (outcome === "timeout" && !settled && latest()) this.pending = true;
-      } finally {
-         clearTimeout(timer);
-      }
+      if (outcome === "timeout" && !settled && latest()) this.pending = true;
    }
 }

@@ -27,7 +27,7 @@ import { rowsOf, siteOf, tableHead } from "./extract_catalog";
 import { withDestinationSession } from "./materialization_build_session";
 
 /** What a standalone run's orders read of its environment and request. */
-export interface AutoOrdersContext {
+interface AutoOrdersContext {
    environment: Pick<
       BuildEnvironment,
       "getStorageDestination" | "getEnvironmentPath"

@@ -89,6 +89,7 @@
 
 import { compileFacts } from "../../compile_facts";
 import { surfaceOf } from "../../surface_view";
+import { activeName, fieldNameOf } from "../../governance/ir/fields";
 import { mkSourceID, parseSourceID } from "../../source_identity";
 import type { RollupQuery } from "./rollup_gates";
 import type {
@@ -953,8 +954,8 @@ export class RollupVariantServe {
       }
       // Another join_one the query reads, known not to keep its key unique:
       // live's rows repeat through it, and re-pointing this join changes how
-      // Malloy aggregates over those repeats, so the answers part (known
-      // limitation 29). Unknown is served.
+      // Malloy aggregates over those repeats, so the answers part. Unknown is
+      // served.
       const repeating = this.nonUniqueJoinOneRead(
          q.struct,
          name,
@@ -968,7 +969,7 @@ export class RollupVariantServe {
          );
       }
       const childFields = new Map(
-         (childDef?.fields ?? []).map((f) => [String(f.as ?? f.name), f]),
+         (childDef?.fields ?? []).map((f) => [activeName(f), f]),
       );
       const isBareColumn = (
          f: { e?: unknown; join?: unknown } | undefined,
@@ -1007,9 +1008,7 @@ export class RollupVariantServe {
             return (
                inner !== undefined &&
                isBareColumn(
-                  innerFields.find(
-                     (f) => String(f.as ?? f.name) === operand[1],
-                  ),
+                  innerFields.find((f) => activeName(f) === operand[1]),
                )
             );
          },
@@ -2176,7 +2175,7 @@ function turtleNamed(
    const fields = (struct as { fields?: unknown[] } | undefined)?.fields;
    if (!Array.isArray(fields)) return undefined;
    return (fields as { type?: unknown; name?: unknown; as?: unknown }[]).find(
-      (f) => f.type === "turtle" && (f.as ?? f.name) === name,
+      (f) => f.type === "turtle" && activeName(f) === name,
    ) as { pipeline?: unknown } | undefined;
 }
 
@@ -2564,8 +2563,8 @@ async function variantAdditions(
    }[];
    const turtles = new Map<string, (typeof fields)[number]>();
    for (const f of fields) {
-      const name = f.as ?? f.name;
-      if (f.type === "turtle" && typeof name === "string") turtles.set(name, f);
+      const name = fieldNameOf(f);
+      if (f.type === "turtle" && name !== undefined) turtles.set(name, f);
    }
    const declared: string[] = [];
    const done = new Set<string>();
@@ -2716,7 +2715,7 @@ function storedRollupReads(
    modelDef: unknown,
    /**
     * The columns the rollup's build source declares, by name: the type each
-    * stored column must serve as (`boundTableTypeFindings` reads the same).
+    * stored column must serve as (`storedColumnReadPlan` reads the same).
     */
    declared: ReadonlyMap<string, string>,
 ): StoredRollupReads {
@@ -2726,9 +2725,7 @@ function storedRollupReads(
            fields?: { name?: unknown; as?: unknown; type?: unknown }[];
         }
       | undefined;
-   const fields = new Map(
-      (base?.fields ?? []).map((f) => [String(f.as ?? f.name), f]),
-   );
+   const fields = new Map((base?.fields ?? []).map((f) => [activeName(f), f]));
    // Matched as the served copy matches, by a unique case fold too: a
    // warehouse that folded the build's quoted aliases.
    const grain = grainColumns(plan, modelDef);

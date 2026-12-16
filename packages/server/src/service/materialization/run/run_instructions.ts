@@ -1122,7 +1122,7 @@ export function deriveSelfInstructions(
       if (superseded) renamed.push(superseded);
       // A delta appends to the table it holds, so the run keeps its rows.
       // A forced run too: only `reseed` rebuilds an incremental source.
-      if (inPlace !== undefined && !mustRebuild && !incremental?.forceRefresh) {
+      if (inPlace !== undefined && !mustRebuild && !incremental?.reseed) {
          advanced[sourceEntityId] = inPlace;
       }
       if (awaitsVerifyingRebuild(prior ?? inPlace, materialize)) {

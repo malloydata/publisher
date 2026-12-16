@@ -176,8 +176,8 @@ describe("a package compiles once per thing a compile reads", () => {
       // Each keeps its registry row's manifest: none, and the manifest.
       expect(before.getManifestLocation()).toBeNull();
       expect(once.getManifestLocation()).toBe(file);
-      expect(once.materialization().getBuildManifestEntries()).toEqual(
-         before.materialization().getBuildManifestEntries(),
+      expect(once.materialization().binding.getBuildManifestEntries()).toEqual(
+         before.materialization().binding.getBuildManifestEntries(),
       );
       await once.getModel("m.malloy")!.prepareServedCopy();
       await before.getModel("m.malloy")!.prepareServedCopy();
@@ -215,7 +215,9 @@ describe("a package compiles once per thing a compile reads", () => {
       expect(pkg.getOperationalFields().manifestBindingStatus).toBe(
          "bind_failed",
       );
-      expect(pkg.materialization().getBuildManifestEntries()).toBeUndefined();
+      expect(
+         pkg.materialization().binding.getBuildManifestEntries(),
+      ).toBeUndefined();
       expect(await total(pkg)).toBe(1);
    });
 
@@ -292,7 +294,9 @@ describe("a package compiles once per thing a compile reads", () => {
          (pkg.getPackageMetadata().warnings ?? []).find(
             (w) => w.code === "database-table-unreadable",
          );
-      expect(pkg.materialization().hasUnreadDatabaseTables()).toBe(true);
+      expect(pkg.materialization().binding.hasUnreadDatabaseTables()).toBe(
+         true,
+      );
       expect(unread()?.message).toContain("A retry is pending.");
       await pkg.releaseConnections();
       expect(unread()?.message).not.toContain("A retry is pending.");

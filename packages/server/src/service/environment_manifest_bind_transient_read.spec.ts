@@ -337,9 +337,10 @@ describe("a manifest bind whose read of its tables fails", () => {
       it("stays bound when the manifest bound now, named again, cannot be read again", async () => {
          // Something moved, so the rebind reads its tables again.
          const mz = pkg.materialization();
-         const moved = spyOn(mz, "hasUnreadDatabaseTables").mockReturnValue(
-            true,
-         );
+         const moved = spyOn(
+            mz.binding,
+            "hasUnreadDatabaseTables",
+         ).mockReturnValue(true);
          const unchanged = spyOn(
             pkg,
             "manifestRebindUnchanged",
@@ -425,7 +426,7 @@ describe("a manifest bind whose read of its tables fails", () => {
       });
 
       it("binds a refused bind's restore even when its read fails transiently", async () => {
-         const before = pkg.materialization().bindingState();
+         const before = pkg.materialization().binding.bindingState();
          fault.tables = ["summary_a"];
          fault.error = tooManyClients;
          await (

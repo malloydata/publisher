@@ -202,7 +202,7 @@ describe("planSourceRefresh: a boundary measured under a partition= address", ()
          environmentId: "env",
          packageName: "pkg",
          materializationId: "run",
-         forceRefresh: false,
+         reseed: false,
          now: new Date("2026-03-01T00:00:00Z"),
          declarations: {},
          ledger: {
@@ -292,7 +292,7 @@ describe("planSourceRefresh: whether a bound merge-key finding is of the build a
          environmentId: "env",
          packageName: "pkg",
          materializationId: "run",
-         forceRefresh: false,
+         reseed: false,
          now: new Date("2026-03-01T00:00:00Z"),
          declarations: {},
          ledger: {
@@ -424,11 +424,11 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
       const bound = { value: "2024-07-01", malloyType: "date" };
       function refresh(
          ledger: Record<string, unknown>[] | undefined,
-         forceRefresh = false,
+         reseed = false,
       ) {
          return {
             context: {
-               forceRefresh,
+               reseed,
                ...(ledger
                   ? { callerLedger: indexCallerLedger(ledger as never) }
                   : {}),
@@ -440,7 +440,7 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
       describe("the history since the last full rebuild (seededBy, advances)", () => {
          const withStep = (step: Record<string, unknown> | undefined) => ({
             context: {
-               forceRefresh: false,
+               reseed: false,
                materializationId: "run-now",
                parentSteps: new Map(step ? [["addr", step]] : []),
             } as unknown as IncrementalRunContext,
@@ -624,7 +624,7 @@ describe("indexCallerLedger and ledgerFields: the entry is opaque to hosts", () 
          });
       });
 
-      it("carries nothing for a reseed, a forced run, the local store, or another table", () => {
+      it("carries nothing for a source's reseed, a run's reseed, the local store, or another table", () => {
          const echoed = [{ ...ENTRY, future: "g1" }];
          expect(
             ledgerExtensionKeys(refresh(echoed), true, undefined, undefined),

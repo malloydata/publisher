@@ -29,6 +29,8 @@
  * on real compiled queries.
  */
 
+import { verdictReasonFacts } from "./serve_verdict";
+import { fieldAt } from "../../governance/ir/fields";
 import { parseSourceID } from "../../source_identity";
 import { recordedTimezoneOf } from "../../governance/ir/compiled_model";
 import type { components } from "../../../api";
@@ -949,34 +951,12 @@ function ownVerdictExplains(
    );
 }
 
-/**
- * A caller-safe sentence for a verdict reason. Never the package warning's own
- * text, which can carry a refusal's detail; that stays on the package's
- * warnings and its status.
- */
+/** A caller-safe sentence for a verdict reason ({@link verdictReasonFacts}). */
 function verdictWarningMessage(reason: string): string {
-   switch (reason) {
-      case "unreachable":
-         return "No source the package publishes reaches this table, so no query is answered from it.";
-      case "row_level_gate":
-         return "Every published entry point over this table carries a row-level gate it cannot keep yet, so its queries are answered live.";
-      case "refused":
-         return "The package refuses to serve this table, so its queries are answered live; the package's warnings say why.";
-      case "served_copy":
-         return "Only the served copy reads this table, and it does not answer from it here, so its queries are answered live.";
-      case "materialization_off":
-         return "Only the served copy reads this table, and no model file of the package has a served copy, so its queries are answered live.";
-      case "stale":
-         return "This table is past its freshness bound, so its queries are answered per its freshness fallback until a build refreshes it.";
-      case "connection_cannot_hold_table":
-         return "This table's connection cannot hold a table, so its queries are answered live.";
-      case "incompatible":
-         return "This table no longer matches the column contract its build recorded, so its queries are answered live until a build rebuilds it.";
-      case "contract_missing":
-         return "This table carries no column contract, so its queries are answered live until a build rebuilds it in full.";
-      default:
-         return "This table carries a publish warning and serves live; the package's warnings say why.";
-   }
+   return (
+      verdictReasonFacts(reason)?.callerMessage ??
+      "This table carries a publish warning and serves live; the package's warnings say why."
+   );
 }
 
 /**
@@ -1333,7 +1313,7 @@ export function queryShapeOf(
       const at = (path: readonly string[]) => [...prefix, ...path].join(".");
       for (const f of s?.queryFields ?? []) {
          if (f.type === "fieldref" && f.path) {
-            const def = resolvePath(root, f.path);
+            const def = fieldAt<IrField>(root, f.path);
             if (def?.type === "turtle") {
                // A nested named view (`nest: by_category`): its own groups,
                // filters and measures are part of what the query reads. (Malloy
@@ -1384,22 +1364,7 @@ function resolveStruct(
    root: { fields?: readonly IrField[] } | undefined,
    path: readonly string[],
 ): { fields?: readonly IrField[] } | undefined {
-   return path.length === 0 ? root : resolvePath(root, path);
-}
-
-/** The field a dotted path names, through the joins on the way. */
-function resolvePath(
-   source: { fields?: readonly IrField[] } | undefined,
-   path: readonly string[],
-): IrField | undefined {
-   let fields = source?.fields;
-   let found: IrField | undefined;
-   for (const name of path) {
-      found = fields?.find((f) => (f.as ?? f.name) === name);
-      if (!found) return undefined;
-      fields = found.fields;
-   }
-   return found;
+   return path.length === 0 ? root : fieldAt<IrField>(root, path);
 }
 
 /**

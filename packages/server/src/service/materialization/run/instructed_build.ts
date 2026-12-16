@@ -131,10 +131,12 @@ import {
    HostSuppliedWrongTierError,
    manifestExcludingStorage,
    manifestForCompiler,
-   upstreamEntryIsCurrent,
    refuseUnprovenUpstreams,
-   wrongTierDetail,
 } from "./build_upstreams";
+import {
+   resolveUpstream,
+   unusableEntryDetail,
+} from "../domain/build_resolution";
 import { selfAssignTableName } from "./build_table_names";
 import { statementRunOptions } from "./build_query_tag";
 import { packageOwner } from "./table_mark_sql";
@@ -2175,8 +2177,8 @@ function baseFreshEnough(
 /**
  * Why a rollup the plan built over its base's table cannot read the table
  * the run holds for it, or undefined when it can: none is built in this run
- * or carried into it, it is not a current warehouse table
- * ({@link upstreamEntryIsCurrent}), or, with a declared window, it is of
+ * or carried into it, it is not a warehouse table the build may read
+ * (`resolveUpstream`), or, with a declared window, it is of
  * unknown age or past it ({@link baseFreshEnough}). A host's reference that
  * is not current is refused as the host's (HostSuppliedWrongTierError).
  */
@@ -2201,10 +2203,9 @@ function rollupBaseUnusable(
          addressBySourceId: { [baseAddress]: baseAddress },
       },
    );
-   if (
-      entryDestination(baseEntry) ||
-      !upstreamEntryIsCurrent(baseAddress, baseEntry, run.planFacts)
-   ) {
+   // The base's entry, resolved once for this build.
+   const resolution = resolveUpstream(baseAddress, baseEntry, run.planFacts);
+   if (resolution.state === "refused") {
       // A host's reference the build cannot use: the host must change it.
       if (
          run.planFacts.hostInstructed &&
@@ -2213,10 +2214,11 @@ function rollupBaseUnusable(
          throw new HostSuppliedWrongTierError(sourceName, [
             {
                name: baseName,
-               detail: wrongTierDetail(
+               detail: unusableEntryDetail(
                   baseName,
                   baseAddress,
                   baseEntry,
+                  resolution,
                   run.planFacts,
                ),
             },
