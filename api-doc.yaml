@@ -16181,9 +16181,12 @@ components:
             every existing caller. Present (even empty), it IS the ledger for
             this run: boundaries are read from here, the local store is neither
             read nor written, and an incremental source with no entry here
-            seeds. An entry that does not validate against this run is a 400,
-            while one whose own shape is malformed is dropped and its source
-            seeds (see `LedgerEntry`); an entry for a source being `reseed`-ed
+            seeds. Two entries for one table, or an entry naming a
+            `storageDestinationName` (retired: a stored table builds only in
+            its source's own connection), are a 400. Any other entry that does
+            not fit this run is dropped with a logged warning: one whose own
+            shape is malformed, or a stale one, and its source seeds where it
+            must (see `LedgerEntry`); an entry for a source being `reseed`-ed
             is ignored.
 
             For an orchestrator that dispatches one package's refreshes across
