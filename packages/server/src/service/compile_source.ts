@@ -73,11 +73,6 @@ import {
    authoredNotes,
 } from "./annotation_near_miss";
 import { findingSeverity, routeOfNote } from "./annotation_reader";
-import {
-   indexFreshnessFactsOf,
-   modelAnnotationFactsOf,
-} from "./annotation_facts";
-import type * as Malloy from "@malloydata/malloy-interfaces";
 import { readColumnNote } from "./column_note";
 import { assertAnnotationsWithinLimits } from "./annotation_size";
 import {
@@ -1090,24 +1085,9 @@ function loadVerdictProblems(
          // The manifest the worker read and planned with, which a package
          // compile may hold edited since the served package loaded.
          materialization: outcome.packageMetadata.materialization ?? null,
-         // The `#(index)` dimensions of the models the worker compiled, as
-         // the load reads them off its models.
-         indexes: indexFreshnessFactsOf(
-            outcome.models.map((m) => [
-               m.modelPath,
-               {
-                  annotationFacts: () =>
-                     modelAnnotationFactsOf(
-                        (m.sourceInfos ?? []) as Malloy.SourceInfo[],
-                        m.modelDef as
-                           | { contents?: Record<string, unknown> }
-                           | undefined,
-                     ),
-               },
-            ]),
-            plan.plan,
-            plan.freshnessFacts,
-         ),
+         // The `#(index)` dimensions of the models the worker compiled,
+         // which it walked as the load walks its models.
+         indexes: outcome.indexFreshness ?? [],
       },
    );
    return [

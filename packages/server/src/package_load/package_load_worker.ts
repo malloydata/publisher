@@ -226,6 +226,10 @@ import {
    planStoresNothing,
 } from "../service/materialization/plan/index_upstreams";
 import type { WorkerIndexReach } from "../service/materialization/domain/index_upstreams";
+import {
+   indexFreshnessFactsOf,
+   modelAnnotationFactsOf,
+} from "../service/annotation_facts";
 
 if (!parentPort) {
    throw new Error(
@@ -2187,6 +2191,26 @@ async function loadPackage(
       // A file the load bound an extract in: the package declares one.
       (job.extractBound?.length ?? 0) > 0,
    );
+   // The package's `#(index)` dimensions for the freshness checks a
+   // compile runs on this plan: walked here, off the main thread.
+   const indexFreshness = buildPlan?.ok
+      ? indexFreshnessFactsOf(
+           models.map((m) => [
+              m.modelPath,
+              {
+                 annotationFacts: () =>
+                    modelAnnotationFactsOf(
+                       (m.sourceInfos ?? []) as Malloy.SourceInfo[],
+                       m.modelDef as
+                          | { contents?: Record<string, unknown> }
+                          | undefined,
+                    ),
+              },
+           ]),
+           buildPlan.packagePlan.plan,
+           buildPlan.packagePlan.freshnessFacts,
+        )
+      : undefined;
    const loadEnd = performance.now();
    const fileDigests = fileTextDigests(files);
    return {
@@ -2214,6 +2238,7 @@ async function loadPackage(
       timings,
       buildPlan,
       ...(indexReach ? { indexReach } : {}),
+      ...(indexFreshness ? { indexFreshness } : {}),
       ...(inputs ? { inputs } : {}),
    };
 }
