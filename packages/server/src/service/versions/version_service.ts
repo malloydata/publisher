@@ -785,9 +785,8 @@ export class VersionService<P = unknown> {
     * publishingVersions); undefined when none is.
     */
    publishingSince(packageName: string, versionId: string): number | undefined {
-      return this.versionsPublishing.get(
-         publishingKeyOf(packageName, versionId),
-      )?.since;
+      return this.versionsPublishing.get(versionKeyOf(packageName, versionId))
+         ?.since;
    }
 
    /** Publish a staged version; the stage is consumed. */
@@ -805,7 +804,7 @@ export class VersionService<P = unknown> {
          packageName,
          (this.publishesInFlight.get(packageName) ?? 0) + 1,
       );
-      const publishingKey = publishingKeyOf(packageName, staged.versionId);
+      const publishingKey = versionKeyOf(packageName, staged.versionId);
       const publishing = this.versionsPublishing.get(publishingKey);
       this.versionsPublishing.set(publishingKey, {
          packageName,
@@ -1904,7 +1903,7 @@ export class VersionService<P = unknown> {
             // Registered before the row is written and kept until the bind
             // settles (and, on failure, the row is put back), so a reclaim
             // in between always sees the previous manifest (pendingRebinds).
-            const key = `${packageName}@${versionId}`;
+            const key = versionKeyOf(packageName, versionId);
             this.pendingRebinds.set(
                key,
                await this.getVersion(packageName, versionId),
@@ -2677,7 +2676,7 @@ function loadTimeoutOf(error: unknown): PackageLoadTimeoutError | undefined {
    return undefined;
 }
 
-/** A publish in flight's key in {@link VersionService} (`package@version`). */
-function publishingKeyOf(packageName: string, versionId: string): string {
+/** A version's key in {@link VersionService}'s in-flight maps (`package@version`). */
+function versionKeyOf(packageName: string, versionId: string): string {
    return `${packageName}@${versionId}`;
 }
