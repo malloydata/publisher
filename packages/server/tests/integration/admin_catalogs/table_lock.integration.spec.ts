@@ -72,6 +72,93 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
       });
    });
 
+   describe("a schema DELETE (0.26.0)", () => {
+      /** `admin` with its schema drop held at its attach until `release`, as a drop in the middle of its CASCADE. */
+      const pausedDrop = () => {
+         let release!: () => void;
+         const gate = new Promise<void>((resolve) => (release = resolve));
+         let entered!: () => void;
+         const inside = new Promise<void>((resolve) => (entered = resolve));
+         const attach = spyOn(
+            admin as unknown as { withAttached: () => Promise<unknown> },
+            "withAttached",
+         ).mockImplementation(async () => {
+            entered();
+            await gate;
+         });
+         const drop = admin.deleteSchema("c", "s");
+         return { drop, inside, release, restore: () => attach.mockRestore() };
+      };
+
+      it("is refused while a write of one of the schema's tables runs, in any case, and nothing is dropped", async () => {
+         const attach = spyOn(
+            admin as unknown as { withAttached: () => Promise<unknown> },
+            "withAttached",
+         );
+         try {
+            await admin.withTableLock("c", "s", "t", async () => {
+               for (const schema of ["s", "S"]) {
+                  const error = await refusal(admin.deleteSchema("c", schema));
+                  expect([error.status, error.reason, error.detail]).toEqual([
+                     503,
+                     "LOAD_BUSY",
+                     { cause: "lock" },
+                  ]);
+               }
+            });
+            expect(attach).not.toHaveBeenCalled();
+         } finally {
+            attach.mockRestore();
+         }
+      });
+
+      it("refuses a write that would create a table in the schema while it drops, and lets other schemas' through", async () => {
+         const paused = pausedDrop();
+         try {
+            await paused.inside;
+            for (const schema of ["s", "S"]) {
+               const error = await refusal(
+                  admin.withTableLock(
+                     "c",
+                     schema,
+                     "created_after",
+                     async () => "written",
+                  ),
+               );
+               expect([error.status, error.reason, error.detail]).toEqual([
+                  503,
+                  "LOAD_BUSY",
+                  { cause: "lock" },
+               ]);
+               expect(error.message).toContain("is being deleted");
+            }
+            expect(
+               await admin.withTableLock("c", "other", "t", async () => "ran"),
+            ).toBe("ran");
+         } finally {
+            paused.release();
+            await paused.drop;
+            paused.restore();
+         }
+         // Once the drop is done the schema's tables are written again.
+         expect(
+            await admin.withTableLock(
+               "c",
+               "s",
+               "created_after",
+               async () => "written",
+            ),
+         ).toBe("written");
+      });
+
+      it("lets two writes of one schema's tables run at once: the schema's lock is shared among them", async () => {
+         const result = await admin.withTableLock("c", "s", "a", () =>
+            admin.withTableLock("c", "s", "b", async () => "both"),
+         );
+         expect(result).toBe("both");
+      });
+   });
+
    it("does not block a different table", async () => {
       const result = await admin.withTableLock("c", "s", "t", () =>
          admin.withTableLock("c", "s", "other", async () => "ran"),
@@ -132,7 +219,8 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
          );
       const error = await refusal(
          slow.withTableLock("c", "s", "t", async ({ pg }) => {
-            expect(await advisoryLocks()).toBe(1);
+            // The table's lock and its schema's, shared.
+            expect(await advisoryLocks()).toBe(2);
             await pg("SELECT pg_sleep(5)");
          }),
       );
@@ -205,7 +293,8 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
          "s",
          "keyed",
          async () => {
-            expect(await locks()).toBe(2);
+            // The key's, the table's and its schema's (shared).
+            expect(await locks()).toBe(3);
             expect(await lockBackends()).toBe(1);
          },
          { keyDigest: "k", find: async () => ({ scanned: 0 }) },

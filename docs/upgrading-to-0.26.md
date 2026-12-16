@@ -119,6 +119,8 @@ which costs more warehouse compute.
 | A request to a server whose drain window after SIGTERM has passed (anything but `/health*` and `/metrics`, which still answer; a request over the rate limit gets its 429 first) | `503 {"message", "details"}`, no `reason` | `503` with `code: 503` and `reason: SERVER_DRAINING` beside the same fields | Retry on another replica; branch on the reason, not the message | #2557 |
 | A request over the opt-in per-client rate limit (`rateLimit`) | `429 {"code", "message"}` | Also `reason: RATE_LIMITED`. `/api/v0/status` is no longer limited, as `/health*` and `/metrics` never were | Nothing | #2557 |
 | A request refused `503 ADMISSION_REFUSED` (memory back-pressure, the query or dry-run slots, live-reload connections) | `Retry-After: 5` | `Retry-After` a whole number of seconds from 5 to 10, so the callers one episode refused do not all come back at once | Honour the header rather than a fixed 5 s | #2557 |
+| Admin API `DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}` of a table in the schema a storage destination of a loaded environment builds into (its `destinationSchema`, or `main` when it sets none) | `204`; the build's table dropped | **Breaking:** `409 SCHEMA_IS_DESTINATION`, as a schema `DELETE` of that schema already answered; nothing dropped | Drop a build's table through its package's drop route on the serving API (`DELETE …/materializedTables/{tableName}`), which checks whether the package still serves it | #TBD |
+| Admin API `DELETE /catalogs/{catalog}/schemas/{schema}` while a table write of that schema (a `PUT`, a load or a compaction) runs, or a table write of the schema while that `DELETE` runs | Both went ahead: the `CASCADE` could drop a table the write was creating | **Breaking:** the one that comes second answers `503 LOAD_BUSY` (`detail.cause` `lock`), nothing written or dropped | Retry it, as for any `LOAD_BUSY` | #TBD |
 
 ### Manifest binds (#2557, #2600)
 
@@ -298,3 +300,7 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
     behind a gateway, an indexer reading `…/entities`), and set
     `PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true` on every server they reach before taking
     0.26.0, or they answer `400`.
+11. **Find callers of the admin API's table `DELETE` that drop a storage destination's build tables**
+    (a cleanup job, a pipeline's reset step), and send them to the package's drop route on the
+    serving API (`DELETE …/materializedTables/{tableName}`) instead, or they answer
+    `409 SCHEMA_IS_DESTINATION` ([section 2](#http-statuses-and-request-shapes)).

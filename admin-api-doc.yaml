@@ -260,7 +260,12 @@ paths:
         answers 204 as well, so a retried drop is free. A reserved name is `400
         SCHEMA_RESERVED`. The schema a storage destination builds into is `409
         SCHEMA_IS_DESTINATION`, since dropping it would remove every table the
-        build wrote (a `DELETE` of one of its tables is allowed). Data files
+        build wrote (as is a `DELETE` of one of its tables, from 0.26.0). The
+        drop holds the schema's lock, which every table write (a PUT, a load,
+        a compaction) holds shared: while a write of one of its tables runs,
+        the drop answers `503 LOAD_BUSY` (`detail.cause` `lock`), and a write
+        that starts during the drop answers the same, so the drop never removes
+        a table a write is creating. Nothing was dropped; retry. Data files
         stay until a snapshot delete reclaims them, as for a dropped table.
       responses:
         "204":
@@ -278,7 +283,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "503":
-          $ref: "#/components/responses/NotConfigured"
+          description: "No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or the drop was refused as busy (`LOAD_BUSY`, with a `LoadBusyDetail`, from 0.26.0): a write of one of the schema's tables is running, or the schema's lock could not be taken. Nothing was dropped, so retry"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/InternalServerError"
 
@@ -548,11 +557,14 @@ paths:
       operationId: delete-table
       summary: Drop a table
       description: |
-        Drops the table, in a schema a storage destination builds into as in
-        any other, which is how a build's table is dropped. A table that does not exist answers 204 as well, so a
-        retried drop is free. Its data files stay until a snapshot delete
-        reclaims them, which is also the window in which the table can still be
-        read at an earlier snapshot.
+        Drops the table. A table that does not exist answers 204 as well, so a
+        retried drop is free. A table in the schema a storage destination
+        builds into is `409 SCHEMA_IS_DESTINATION` (from 0.26.0; earlier
+        releases dropped it): Publisher built it and may be serving it, so
+        drop a build's table through its package's drop route on the serving
+        API, which checks whether the package still serves it. Its data files
+        stay until a snapshot delete reclaims them, which is also the window
+        in which the table can still be read at an earlier snapshot.
       responses:
         "204":
           description: The table is dropped, or did not exist
@@ -1839,12 +1851,12 @@ components:
             target of a load, because every managed connection reads `main` and
             a storage destination with no `destinationSchema` builds there (a
             table PUT or DELETE may write `main`).
-            `SCHEMA_IS_DESTINATION` (409): a table PUT, a load or a schema
-            DELETE targets the schema (`destinationSchema`, or `main` when it
+            `SCHEMA_IS_DESTINATION` (409): a table PUT, a load, a table or
+            schema DELETE targets the schema (`destinationSchema`, or `main` when it
             sets none) that a storage destination of an environment on this
             server builds into in this catalog, which Publisher builds; the
             message names the environment and the destination, and tables you
-            write belong in another schema. A table DELETE there is allowed. A connection's
+            write belong in another schema. A table DELETE there is refused too (0.26.0). A connection's
             `destinationSchema` is not a destination's. The check reads the
             environments the server has loaded, so an admin-only listener, with
             no environments, a server still loading its environments, and an

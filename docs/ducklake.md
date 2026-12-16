@@ -595,7 +595,9 @@ would make that pair answers 400, naming both (0.25.1 warned `destination-builds
 Publisher builds the schema a storage destination builds into (`destinationSchema`, or `main` when it
 sets none), so the admin API refuses a table PUT or a load there with `409 SCHEMA_IS_DESTINATION`, naming
 the destination: a table a person wrote there would feed the rebuild of an incompatible table and could
-be served as the build's. A table DELETE there is still allowed, which is how a build table is dropped.
+be served as the build's. A table DELETE there is refused the same way (from 0.26.0; earlier releases
+allowed it): drop a build's table through its package's drop route on the serving API, which checks whether
+the package still serves it.
 A destination that builds into `main` therefore makes
 `main` read-only to a table PUT, so give a destination that shares a catalog with people's tables a
 `destinationSchema`. Only the storage destinations of the environments this server serves count, so an
@@ -606,7 +608,10 @@ same host, port and database as `PUBLISHER_ADMIN_CATALOG_DATABASE`, whatever rol
 write that arrives before the environments finish loading is not checked, and the check sees only the
 destinations an environment holds, so it misses those of an environment that failed to load or whose stored
 destinations could not be read (its list is not yet authoritative, `hasAuthoritativeStorageDestinations()`).
-A schema DELETE is refused there too, since it would drop every build table. A load also refuses `main`
+A schema DELETE is refused there too, since it would drop every build table. In any other schema, a schema
+DELETE holds the schema's lock, which every table write holds shared, so while a write of one of its tables
+runs the DELETE answers `503 LOAD_BUSY`, and a write that starts during the DELETE answers the same (0.26.0):
+the CASCADE never drops a table a write is creating. A load also refuses `main`
 itself, with `400 SCHEMA_RESERVED`: every managed connection reads `main`, and a destination with no
 `destinationSchema` builds there.
 
