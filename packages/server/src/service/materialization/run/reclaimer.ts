@@ -99,7 +99,7 @@ import {
    markedFor,
    tableExistsAt,
    type TableHolder,
-   withOwnedNameLock,
+   withOwnedNameLockOrRefuse,
 } from "./table_ownership";
 import { ownedTableProbeSql } from "./warehouse_sql";
 import { dependedOn } from "./database_build_strategy";
@@ -1666,6 +1666,9 @@ export class Reclaimer {
     * and the table dropped under the package's run lock and its table lock
     * (so no run of any version starts) and then the name's owned-name lock
     * (so no `name=` build claims it), in the run lock order (run/README.md),
+    * the last taken only when free: while a build (of any package) holds it,
+    * the drop is refused at once (`MaterializationConflictError`), so it
+    * never holds the package's locks for the length of that build,
     * from a fresh read of the package's runs. It refuses rather than skips,
     * and says why: unlike a reclaim, nothing in Publisher's records asked
     * for this drop.
@@ -1732,28 +1735,37 @@ export class Reclaimer {
          undefined,
          () =>
             withTableLock(environmentId, packageName, () =>
-               withOwnedNameLock(physicalTableName, async () => {
-                  const runs =
-                     (await readRunHistory(
-                        this.repository,
-                        environmentId,
-                        packageName,
-                     )) ?? [];
-                  const evidence = await this.assertDroppable(
-                     request,
-                     site,
-                     runs,
-                  );
-                  // A loaded copy's binding: read after the records, under the
-                  // lock no run's start or commit passes.
-                  await this.assertNotBound(request, site);
-                  await this.assertNoRegisteredManifest(
-                     request,
-                     site,
-                     manifests,
-                  );
-                  return site.drop(evidence);
-               }),
+               // Refused, never waited for, while a build holds the name:
+               // a wait here would hold the package's locks for that build.
+               withOwnedNameLockOrRefuse(
+                  physicalTableName,
+                  () =>
+                     new MaterializationConflictError(
+                        `A build of a table named ${leafKey(physicalTableName)} is running; drop the table once it settles.`,
+                     ),
+                  async () => {
+                     const runs =
+                        (await readRunHistory(
+                           this.repository,
+                           environmentId,
+                           packageName,
+                        )) ?? [];
+                     const evidence = await this.assertDroppable(
+                        request,
+                        site,
+                        runs,
+                     );
+                     // A loaded copy's binding: read after the records, under the
+                     // lock no run's start or commit passes.
+                     await this.assertNotBound(request, site);
+                     await this.assertNoRegisteredManifest(
+                        request,
+                        site,
+                        manifests,
+                     );
+                     return site.drop(evidence);
+                  },
+               ),
             ),
       );
    }
