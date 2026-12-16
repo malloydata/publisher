@@ -20,7 +20,8 @@ import json
 import pathlib
 from typing import Any
 
-from boxes import instruments, keep_answer, measure_replay, measure_search, propose_rules, score_rules, search_loop, values
+from boxes import (instruments, keep_answer, measure_replay, measure_rules, measure_search, propose_rules, score_rules,
+                   search_loop, values)
 from boxes.compare import POOLED_FIELDS
 
 import record  # noqa: E402
@@ -331,16 +332,22 @@ class Store:
     # The tables that hold a run's Measurement under the run's label: the rows the run made again writes over.
     REPLACED_RUN_TABLES = ("measurement", "measurement_item", "query_run")
 
-    def keep_replaced(self, label: str, measurement_id: str) -> str | None:
+    def keep_replaced(self, label: str, measurement_id: str, started_at: str | None) -> str | None:
         """Before a run's label is recorded with the Measurement
-        `measurement_id`: when the label already holds a different Measurement,
-        store that one again under `<label>-<k>`, and return the name. R
-        measures a label twice when the first run did not finish: it moves the
-        run's folder to set-aside/<label>-<k> and makes the run again, or it
-        recovers the run and records it again. Writing the label's row over
-        left the first Measurement's Scorecard, verdicts and search rows naming
-        a Measurement with no row (paid run 10), and a reader that joined them
-        to the label took them for the new run's.
+        `measurement_id`, which started at `started_at`: when the label
+        already holds a Measurement of another run (it started at another
+        time), store that one again under `<label>-<k>`, and return the name.
+        R measures a label twice when the first run did not finish: it moves
+        the run's folder to set-aside/<label>-<k> and makes the run again.
+        Writing the label's row over left the first Measurement's Scorecard,
+        verdicts and search rows naming a Measurement with no row (paid run
+        10), and a reader that joined them to the label took them for the new
+        run's.
+
+        The same run recorded again (after a recovery, or by a resume) is not
+        another run: it started when the stored one did, and its row is
+        written over as before. A Measurement's id cannot tell the two apart,
+        because it holds the time the run was recorded.
 
         The row keeps what was measured and how it ended. It drops the check
         and the try it was for: those are the label's. A Measurement already
@@ -348,6 +355,9 @@ class Store:
         stored = self.rows("measurement")
         mine = [r for r in stored if r["run_id"] == label and r.get("measurement_id")]
         if not mine or mine[-1]["measurement_id"] in (measurement_id, label):
+            return None
+        was = str(mine[-1].get("started_at") or "")
+        if not was or not started_at or measure_rules.instant(was) == measure_rules.instant(str(started_at)):
             return None
         if any(r["run_id"] != label and r.get("measurement_id") == mine[-1]["measurement_id"] for r in stored):
             return None
@@ -375,7 +385,7 @@ class Store:
         is R's batch name for the row, which `R begin --resume` reads."""
         rid = run_id or m.id
         if run_id:
-            self.keep_replaced(rid, m.id)
+            self.keep_replaced(rid, m.id, m.started_at)
         own = {"run_id": rid, "measurement_id": m.id, "target": self.target,
                "kind": instruments.get(m.instrument).loop, "content_hash": s.content_hash,
                "set_sha": w.version, "retrieval_mode": m.search_mode, "started_at": m.started_at,

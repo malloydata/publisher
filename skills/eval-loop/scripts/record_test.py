@@ -7463,6 +7463,7 @@ class AbandonTest(Base):
                 m = json.loads((d / "run.json").read_text())
                 (d / "run.json").write_text(json.dumps({**m, "status": "incomplete"}))
         self.fake.after_run = incomplete
+        self.fake.run_meta[label] = {"started": "2030-01-01T00:00:00+00:00"}
         self.assertEqual(self.R("measure")[0], 1)
         (first,) = record.read_rows(self.out, "measurement", run_id=label)
         cards = {r["scorecard_id"] for r in record.read_rows(self.out, "scorecard", measurement_id=first["measurement_id"])}
@@ -7495,9 +7496,13 @@ class AbandonTest(Base):
         self.assertEqual([r["label"] for r in self.state()["pending"]["a"]], [label])
         # Recording the label again with the Measurement it holds, or with one already kept under another
         # name, stores nothing more.
-        self.assertIsNone(st.keep_replaced(label, rows[label]["measurement_id"]))
+        later = "2031-01-01T00:00:00+00:00"
+        self.assertIsNone(st.keep_replaced(label, rows[label]["measurement_id"], later))
         st.put("measurement", label, [{c: first.get(c) or None for c in record.columns("measurement")[1:]}])
-        self.assertIsNone(st.keep_replaced(label, rows[label]["measurement_id"]))
+        self.assertIsNone(st.keep_replaced(label, rows[label]["measurement_id"], later))
+        # The same run recorded again is not another run: it started when the stored one did.
+        st.put("measurement", label, [{c: rows[label].get(c) or None for c in record.columns("measurement")[1:]}])
+        self.assertIsNone(st.keep_replaced(label, "ms-recorded-again", later))
         self.assertEqual({r["run_id"] for r in record.read_rows(self.out, "measurement", workflow_run_id=wf)},
                          {label, f"{label}-1"})
 
@@ -7598,10 +7603,8 @@ class RecoverTest(Base):
         self.assertIn(f"{b}: q3 (out of turns)", self.err)
         st = self.state()
         self.assertEqual((st["baseline_check"], st["checks"]["2"]["b"]), (2, [b]))
-        # The same run, recorded again: its label's rows now belong to check 2. The Measurement it held before
-        # the recovery, which check 1 scored, keeps a row under <label>-1, and is no try of a check.
-        self.assertEqual({r["run_id"]: r["check_n"] for r in self.rows("opt_measurement__")},
-                         {f"q-{wf}-1a": "2", b: "2", f"{b}-1": ""})
+        # The same measurement, written again: its rows now belong to check 2.
+        self.assertEqual({r["check_n"] for r in self.rows("opt_measurement__")}, {"2"})
         self.R("candidate", "--targets", "q1", "--title", "t")  # a VALID baseline
 
     def test_still_voided_after_its_second_attempt_stays_invalid(self):
