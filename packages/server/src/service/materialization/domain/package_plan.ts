@@ -20,6 +20,7 @@ import type { MaterializePlan, TablePlan, TableOrigin } from "./table_plans";
 import type { BuildPlan } from "./types";
 import type { TargetContainer } from "./target_containers";
 import type { UpstreamSchemaReadings } from "./upstream_schemas";
+import type { FreshnessFacts } from "./freshness_facts";
 
 type RefusedReason = components["schemas"]["RefusedSource"]["reason"];
 
@@ -226,6 +227,11 @@ export interface PackagePlan<Finding = unknown> {
    accessReads?: readonly string[];
    /** See `CompiledBuildPlan.missingContainers`. */
    missingContainers?: Readonly<Record<string, TargetContainer>>;
+   /**
+    * What the freshness checks read beside the plan (plan/freshness_facts.ts).
+    * Absent from a plan derived before they were recorded: no check.
+    */
+   freshnessFacts?: FreshnessFacts;
    /**
     * The declarations this derivation refused for eligibility, counted by
     * reason, for the caller to record: deriving a plan counts nothing.

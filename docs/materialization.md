@@ -1342,11 +1342,10 @@ and the recorded failures stand.
 
 ## Freshness: a window and a fallback
 
-> **Planned (freshness design v1).** This section describes 0.25.0. The approved design changes
-> several of these rules: the model file's `##` layer goes, a table takes only its own declaration
-> or the package default, sources sharing a table must agree rather than fold, a reader with a
-> shorter window than the stored table it reads fails the load, and a rollup over a stored table
-> follows that table. None of it is built. See
+> **Freshness design v1.** 0.26.0 builds its declaration half: the model file's `##` layer goes,
+> a table takes only its own declaration or the package default, sources sharing a table no
+> longer fold, a rollup over a stored table follows that table, and the new rules warn (from
+> 0.27.0 they fail the load). This section describes that, and notes what 0.25.0 did. See
 > [freshness §3](freshness.md#3-planned-freshness-design-v1) for the design and
 > [§4](freshness.md#4-0250-as-built-vs-v1) for each difference.
 
@@ -1369,10 +1368,12 @@ answer, so past its bound its readers are refused.
   (the start of the run that built it), not from when the build finished. Age equal to the window is
   still fresh.
 - **`freshness.max`** is the table's bound: past it the table loses its binding. The declaration
-  owns it, for every kind, read from the source's own declaration only (never inherited from the
-  model file or the package); a table several sources share takes the narrowest bound, counting
-  twice the window of a source that declares no max. With no `freshness.max`, the bound is twice
-  the declared window. No manifest entry changes it. One shorter than the window fails the load.
+  owns it, for every kind, read from the table's own declaration only (never from the package),
+  except that a rollup over a stored base that writes no `freshness.max` takes that base table's
+  bound. Otherwise, with no `freshness.max`, the bound is twice the window. No manifest entry
+  changes it. One shorter than a window the same declaration writes fails the load; one shorter
+  than a window the table takes from the package default or a stored base, or a rollup's own window
+  longer than the bound it takes from its base, warns `freshness-max-below-window`.
 - **Within the bound** the table serves, whatever its fallback: past its window it is marked
   `stale: true` on the path report's `servedBy` and in the access record. A table with no window
   and no `freshness.max` never expires.
@@ -1413,35 +1414,25 @@ that table within its bound: a rebuild over the changed upstream fails, and the 
 serving ([inputs §5](inputs.md#5-serving-and-refusal)). Before 0.25.0 such a table was withdrawn
 and its source answered live (`upstream_altered`, `upstream_unread`).
 
-Each key but `freshness.max` resolves on its own, most specific first: the source's own declaration, then the model
-file's (`## freshness.window="…"`, or inside `## materialization { … }`), then `materialization.freshness`
-in `publisher.json`. A rollup's own declaration comes first, then its base's own, so a rollup and
-its base go stale together unless the rollup says otherwise (see
+A table's freshness is its own declaration, else `materialization.freshness` in
+`publisher.json`, per key; `freshness.max` is the declaration's alone. Nothing else is consulted
+(since 0.26.0, [freshness v1](freshness.md#22-where-a-window-comes-from)): a model file's
+`## freshness` (or `## materialization.freshness`) is no longer read, and warns
+`freshness-key-unknown`. A rollup over a stored base follows that base's table for every key it
+does not write; one over a live source takes its own keys, else the package default (see
 [preaggregation.md](preaggregation.md#freshness)).
 
-**One table, the narrowest window of every source it serves.** Several sources can read one table:
-two that build the same SQL into it (two rollups of bases with the same SQL among them), or an extension (or a parameter application) that only inherits
-its base's `#(materialize)` (or `#@ persist`), which has no table of its own and is served through its base's. The table
-takes the narrowest window and the narrowest bound among them (each source's own `freshness.max`,
-or twice its own window when it declares none), and the strictest
-fallback: `refuse` when any one of them refuses live (`refuse`, or the retired `stale_ok`, which
-is stamped `refuse`), and `live` otherwise (since 0.25.0, decided 2026-12-12; before, `refuse`
-held only when every source said so). So no source is served past its own window or bound, and
-one source's `refuse` refuses for every source the table serves when no stored table of it
-serves. An extension's own `#@ freshness.window="1h"` over a base declaring `24h` makes the base's
-table a 1h table, and its `freshness.fallback` applies to that table too where it is the stricter one. The base's entry in the
-build plan carries that folded declaration, as does every planned source's entry at one address, so a control plane stamping its manifest from the plan,
-a standalone run stamping its own, and the serve path reading what was stamped all agree. An
-extension that opts out (`#@ -persist`) is not served through the table and folds nothing.
-
-The same holds for an extension served through a `#(materialize)` table (one that owns no table of
-its own): its freshness folds into the table's by the same rule, resolved by the same layers, with
-its base's `#(materialize)` declaration standing where a `#@` chain would carry its base's: its own
-(and inherited) `#@ freshness`, then its base's `#(materialize) freshness.*`, then its model file's
-`##` layer, then the package's. An invalid `#@ freshness` value on it fails the publish and the
-load (`persist-invalid`). So over a base declaring `refuse`, an extension that writes no
-freshness of its own keeps `refuse`, and its own `#@ freshness.fallback="live"` makes the expired
-table answer live.
+**One table, one freshness.** Several sources can read one table: two that build the same SQL
+into it, or an extension (or a parameter application) that only inherits its base's
+`#(materialize)` (or `#@ persist`), which has no table of its own and is served through its
+base's. An extension with no table of its own follows its base's table and that table's
+freshness. In 0.26.0 freshness keys it writes of its own still fold into that table, as before
+(the narrowest window and bound, and the strictest fallback, each completed by the package
+default), and warn `freshness-key-on-follower`; from 0.27.0 they fail the load. Sources that build
+the same SQL into one table must declare the same freshness, compared after resolution (`24h`
+equals `1d`); since 0.26.0 nothing folds them together. When they disagree, the package warns
+`freshness-shared-table-mismatch`, each keeps its own declaration in the build plan, and the table
+is held to the declaration of the source whose `sourceID` sorts first.
 
 **The declaration alone decides a table's freshness.** A run, standalone or a control plane's,
 stamps each entry of the manifest it commits with `dataAsOf` and nothing else about its
@@ -1478,13 +1469,14 @@ builds by.
 
 **One grammar, checked at load.** On every mechanism (`#(materialize)` on a source, a view or a
 named query, `#(rollup)`, and the v1 source annotations), a window that is not a whole
-number and a unit, a `freshness.max` that is not one or is shorter than the window, or a fallback
+number and a unit, a `freshness.max` that is not one or is shorter than the window the same
+declaration writes (one shorter than a window taken from the package default or a stored base
+warns `freshness-max-below-window` instead), or a fallback
 other than `live` or `refuse` (the retired `fail` included; the retired `stale_ok` loads with its
 warning), fails the load with the
 route's `-invalid` code (`materialize-invalid`, `rollup-invalid`, `persist-view-invalid`, `persist-query-invalid`, `persist-invalid`), and a key
 in the group other than `window`, `fallback` and `max` with its unknown-key code. The same rule holds
-everywhere else a window or a fallback is written: a model file's own `## freshness` or
-`## materialization.freshness` group fails with `materialize-invalid`; a source served through its
+everywhere else a window or a fallback is written: a source served through its
 base's table that writes its own `#@ freshness` group fails with `persist-invalid`; a `storage=`
 declaration's fallback fails on its route (`persist-invalid`, `materialize-invalid`) before it is
 rewritten into an extract; `materialization.freshness` in `publisher.json` fails the package's load,
@@ -1531,7 +1523,10 @@ not read and not reported.
 > load, not only the publish. Any key under `materialization` other than `scope`, `schedule`,
 > `freshness` (with `window` and `fallback`) and the deprecated `queryMetadata` fails the load,
 > `freshness.max` with its own message pointing to the table's annotation. Under a schedule, a table built only from the package's stored tables is skipped when
-> none has new data. None of it is built; see [freshness §3](freshness.md#3-planned-freshness-design-v1).
+> none has new data. In 0.26.0 the schedule and key rules warn (`freshness-schedule-with-window`,
+> `materialization-key-unknown`, `freshness-key-unknown`), and a fallback beside a schedule is
+> allowed; the rest is not built; see [freshness §2](freshness.md#2-as-built) and
+> [§3](freshness.md#3-planned-freshness-design-v1).
 
 ## Build a materialization
 
@@ -1844,7 +1839,7 @@ The `schedule` commands share the server's publish-gate validation: an invalid c
 | 400                              | The name cannot be quoted in the connection's dialect, or it is the staging or backup copy a build makes of a table a run of the package records, in any container or case: that copy is dropped only with its table.                                                                                                                                                                                                                                                                                                            |
 | 404                              | The package reaches no connection by that name (a storage destination is not one), or the environment, package or `materializationId` does not exist.                                                                                                                                                                                                                                                                                                                                                                            |
 | 409 `MATERIALIZATION_CONFLICT`   | A run of the package is active. Retry once it settles.                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| 409 `TABLE_IN_USE`               | A committed run of the package, of any version, other than the one `materializationId` names, names a table with that last segment in any place; or the run `materializationId` names is the newest one the package or one of its versions serves from; or a loaded copy of any package in the environment is bound to a table by that name; or the warehouse refused the drop because other objects depend on the table (Postgres `2BP01`: a view, a foreign key). Delete or replace that run, or the dependent objects, first. |
+| 409 `TABLE_IN_USE`               | A committed run of the package, of any version, other than the one `materializationId` names, names a table with that last segment in any place; or the run `materializationId` names is the newest one the package or one of its versions serves from; or a loaded copy of any package in the environment is bound to a table by that name; or a registered version on this server, loaded or not (an archived one included), or an unversioned package's `manifestLocation`, binds a build manifest that names it, as its bytes read at the drop (bytes rewritten at the same location during the drop are judged as read before its locks), or one that cannot be read, or changed while the drop was checked; or the warehouse refused the drop because other objects depend on the table (Postgres `2BP01`: a view, a foreign key). Delete or replace that run, delete or rebind that version (archiving does not release a connection's table: an archived version's manifest still holds it), or remove the dependent objects, first. A manifest that could not be read (a timeout or a server error) is retried on the same server. The body's `heldBy` names the holder when one is named (from 0.26.0); without it, the message says what to do. |
 | 409 `TABLE_OWNED_ELSEWHERE`      | The table carries another package's ownership mark, or the name is held by another package's view or a view Publisher did not create; or the warehouse refused the drop because the connection may not drop it (`42501`) or the name holds something other than a table (`42809`). The answer does not say who holds it; the server's log does.                                                                                                                                                                                  |
 | 409 `TABLE_OWNERSHIP_UNVERIFIED` | The table carries no mark this route accepts (see below) and the run `materializationId` names (terminal, this package's) does not record it on this connection; or who holds the name could not be read.                                                                                                                                                                                                                                                                                                                        |
 | 404 `TABLE_NOT_FOUND`            | No table holds the name, and no run record of this package names it on this connection.                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -1852,7 +1847,7 @@ The `schedule` commands share the server's publish-gate validation: an invalid c
 
 **What proves a table is the package's.** From 0.16.0 every database table a build writes carries the package's ownership mark ([Whose table it is](#whose-table-it-is)), whoever named it: `malloy-publisher:table owner=<environment>/<package> table=<location>`. The `location` is where the table actually is, fully qualified as the warehouse's own catalog spells it when the mark is written (`<database>.<schema>.<table>`; `<schema>.<table>` on MySQL; each part URI-encoded, dots included, so a name holding a dot cannot spell another place), read by one probe after the build, so it does not depend on how the build's name was written or which schema a search path or default schema resolved it to. A comment travels with its table: a rename, a move to another schema, a Snowflake `CLONE`, a BigQuery copy, or a copy that keeps comments all carry the mark of the table they came from. So the route asks the warehouse's catalog where the name it was asked to drop resolves to now, and accepts the mark only when its `location` is exactly that place. A table whose mark names another place (renamed, moved, copied, or another schema's table that a search path now finds first under the same name), a mark an earlier release wrote (it has no `table`), and a mark written where the location could not be read are treated as unmarked, which needs the run record below. The comparison is exact on the catalog's own spelling, so it does not depend on a dialect's or a collation's case rules. **A mark is only as good as who may write it:** it proves ownership only if everyone who can edit a table's comment or description in the warehouse could also drop that table. That is not so everywhere: on BigQuery `bigquery.tables.update` changes a description without `bigquery.tables.delete`, and on Databricks `MODIFY` allows `COMMENT ON` but not `DROP`. Grant comment and description edits on the schemas Publisher builds into only to principals that may also drop their tables; otherwise someone who can only comment could plant a mark and have the route drop a table they could not drop themselves. With a mark that names its table, the record and the drop can go in either order: delete the run, then drop its tables, or the other way round. A table built by an earlier release, or one whose mark could not be written, carries no accepted mark: drop it first, passing `?materializationId=<the run that built it>`, and delete that run's record after. Passing the id also stops that run counting as a user of the table, unless it is the run the package serves from. The answer for a table already gone depends on the record: 204 while a run record still names it there, 404 `TABLE_NOT_FOUND` once none does, since then nothing proves the table was ever the package's. Each drop the warehouse is asked to make counts on `publisher_materialization_drop_tables_total` with `occasion="caller"` ([configuration](configuration.md)), `failure` when the warehouse refuses it (the `2BP01`, `42501` and `42809` answers above included); a drop the route refuses before it reaches the warehouse is not counted.
 
-**What the in-use check does not see.** `TABLE_IN_USE` reads this server's run records and its loaded packages, by table name. It does not see a version or package that is not loaded and whose runs do not name the table (one bound only through a host's manifest or a package's `manifestLocation`), another package or tool that reads the table by name outside Malloy, another environment or another server pointed at the same schema, or a connection re-pointed at another database since its runs were recorded. The host that owns the lifecycle must rule those out before it asks for a drop.
+**What the in-use check does not see.** `TABLE_IN_USE` reads this server's run records, its loaded packages, and (from 0.26.0) the current bytes of the build manifest every registered version and unversioned package here binds, loaded or not, by table name. A version or package that is not loaded but whose manifest names the table is therefore refused: delete or rebind it before the drop (archiving it is enough only for a storage destination's table). The manifests are read before the drop takes its locks and their locations checked again under them; bytes rewritten at the same location in between are judged as they were read, so a host does not rewrite a manifest in place while it drops. It does not see another server's (another replica's) registry or loaded copies, a manifest a host has stored but not yet placed, a placement or bind on its way to any server (a bind that lands here after the check included), another package or tool that reads the table by name outside Malloy, another environment pointed at the same schema, or a connection re-pointed at another database since its runs were recorded. The host that owns the lifecycle must rule those out before it asks for a drop: check every serving replica's `/status`, and serialize its own placements and drops for a package.
 
 Publisher does not authenticate the caller: the gateway in front of it decides who may call the route ([security posture](security-posture.md)). The route's own checks are what keep a caller it admits from dropping a table that is not the package's, or one in use.
 
@@ -2274,7 +2269,7 @@ The same package definition behaves differently depending on who drives material
 - **Per-version tables.** Both build them. Standalone, an auto-run of a `scope: "version"` package builds each version into tables of its own, named with the version (`<package>__<file>__<source>__v1_2_0__p<8 hex>`, or a `name=` prefix in its place), reuses only that version's earlier runs, and reclaims them when the version is archived ([package versions](package-versions.md#materializations), [readable table names](#readable-table-names)). Hosted, the control plane assigns each version's build targets in its instructions.
 - **Incremental refresh.** Available to both, with the same declarations and the same delta. Standalone, the scheduler drives it; hosted, the control plane does, subject to the three host responsibilities in [Driving it from a control plane](#driving-it-from-a-control-plane) — a stable physical name per incremental source, `reseed` rather than `forceRefresh` to ask for a rebuild, and the boundary read back from each manifest entry.
 - **Who owns the boundary.** Standalone it is the publisher's own store, always. A hosted deployment that spreads one package's refreshes over several workers can instead hold the boundary itself and echo it back on the instructions ([Supplying the ledger yourself](#supplying-the-ledger-yourself)), because that store is per-process and a refresh landing on a worker that has never seen the table would otherwise re-seed. The publisher still derives every boundary and still validates every one it is handed.
-- **Physical-table GC.** Deleting a materialization, an environment or a package removes the materialization **records only** — physical tables are intentionally left in place (physical-table GC is the caller's responsibility), so clean up tables you no longer want explicitly. One exception: an auto-run that a package's delete or unload aborts drops the tables its builds wrote before it settles, Publisher-named ones only, so a retire leaves no table that no record names. It keeps a table at an author's `name=` (it may have stood before the run), one any other committed run of the package, of any version, names, and one another package has marked since.
+- **Physical-table GC.** Deleting a materialization, an environment or a package removes the materialization **records only** — physical tables are intentionally left in place (physical-table GC is the caller's responsibility), so clean up tables you no longer want explicitly. The drop routes check this server's runs, loaded copies and registered manifests (a version that is not loaded included); the host still checks the other replicas, and deletes or rebinds a version (or, for a storage destination's table, archives it) before it drops the tables that version's manifest names. One exception: an auto-run that a package's delete or unload aborts drops the tables its builds wrote before it settles, Publisher-named ones only, so a retire leaves no table that no record names. It keeps a table at an author's `name=` (it may have stood before the run), one any other committed run of the package, of any version, names, and one another package has marked since.
 
 ## What each dialect is known to do
 

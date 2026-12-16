@@ -150,11 +150,10 @@ import {
 import type { RunManifestLoad } from "./materialization/domain/types";
 import type { KeptTable } from "./materialization/domain/types";
 import { UPSTREAM_CHECK_INCOMPLETE } from "./materialization/domain/omitted_sources";
+import type { RegisteredManifest } from "./materialization";
 import { ApiConnection } from "./model";
 import {
-   DESTINATION_BUILDS_INTO_MAIN,
    destinationOverlaps,
-   destinationsInManagedMain,
    extractSchemasCurrent,
    refuseListedDestinationSchema,
 } from "./destination_overlap";
@@ -1325,21 +1324,6 @@ export class Environment {
     * them by name. A warning only: the operator's configuration decides.
     */
    private warnOnDestinationOverlap(): void {
-      // 0.25.1 warns; from 0.26.0 this configuration fails the load.
-      for (const { connection, destination } of destinationsInManagedMain(
-         this.apiConnections ?? [],
-         this.destinations ?? [],
-      )) {
-         logger.warn(
-            `${DESTINATION_BUILDS_INTO_MAIN}: storage destination "${destination}" builds into main, the schema managed connection "${connection}" reads as the database's own. Its tables in main (extracts and stored tables) are not protected from other packages' model text until it sets ducklakeConnection.destinationSchema to a schema of its own (create it with PUT /catalogs/{catalog}/schemas/{schema}). From 0.26.0 this configuration fails the environment's load.`,
-            {
-               environmentName: this.environmentName,
-               code: DESTINATION_BUILDS_INTO_MAIN,
-               connection,
-               destinationName: destination,
-            },
-         );
-      }
       for (const overlap of destinationOverlaps(
          this.apiConnections ?? [],
          this.destinations ?? [],
@@ -6461,6 +6445,80 @@ export class Environment {
             mz.markServingLive();
          });
       await this.trackPackageLoad(packageName, markOwned, { versionId });
+   }
+
+   /**
+    * Every build manifest a registered copy of a package here binds when it
+    * loads, loaded now or not: each registered version's `manifestPath`
+    * (archived ones flagged), and each unversioned package's
+    * `manifestLocation`, read from its publisher.json (what its next load
+    * binds) and from its loaded copy (what it binds now). A publisher.json
+    * that cannot be read is reported `unreadable`; one that does not parse
+    * binds nothing on a load, so only its loaded copy's counts. A caller's
+    * drop refuses a table any of these names (Reclaimer.dropRecordedTable).
+    */
+   public async registeredManifests(): Promise<RegisteredManifest[]> {
+      const out: RegisteredManifest[] = [];
+      const versions = (await this.versionService?.registeredVersions()) ?? [];
+      const versioned = new Set(versions.map((v) => v.packageName));
+      for (const v of versions) {
+         if (!v.manifestPath) continue;
+         out.push({
+            packageName: v.packageName,
+            versionId: v.versionId,
+            manifestLocation: v.manifestPath,
+            archived: v.archived,
+            loaded: this.peekVersion(v.packageName, v.versionId) !== undefined,
+         });
+      }
+      const names = new Set([
+         ...this.lifecycle.registeredNames(),
+         ...this.packages.keys(),
+      ]);
+      for (const packageName of names) {
+         if (versioned.has(packageName)) continue;
+         const resident = this.packages.get(packageName);
+         const locations = new Set<string>();
+         const bound = resident?.getManifestLocation();
+         if (bound) locations.add(bound);
+         let unreadable: string | undefined;
+         try {
+            const read = await readPackageManifest(
+               safeJoinUnderRoot(this.environmentPath, packageName),
+            );
+            const location =
+               "manifest" in read ? read.manifest.manifestLocation : undefined;
+            if (typeof location === "string" && location !== "") {
+               locations.add(location);
+            }
+         } catch (error) {
+            // A package with no folder (an unload under way) binds nothing.
+            if ((error as { code?: unknown } | null)?.code !== "ENOENT") {
+               unreadable = `its publisher.json could not be read (${
+                  error instanceof Error ? error.message : String(error)
+               })`;
+            }
+         }
+         const slot = {
+            packageName,
+            archived: false,
+            loaded: resident !== undefined,
+         };
+         for (const manifestLocation of locations) {
+            out.push({ ...slot, manifestLocation });
+         }
+         if (unreadable) {
+            out.push({ ...slot, manifestLocation: "", unreadable });
+         }
+      }
+      return out;
+   }
+
+   /** A registered manifest's entries, as its bytes read now (see registeredManifests). */
+   public readRegisteredManifest(
+      manifestLocation: string,
+   ): Promise<FetchedManifest> {
+      return this.fetchManifestOnce(manifestLocation);
    }
 
    /**

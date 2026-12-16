@@ -136,9 +136,14 @@ describe("one -key policy on every route", () => {
                .replace("#(materialize) -bogus", "")}`,
          );
          expect(
-            (loads.getPackageMetadata().warnings ?? []).map(
-               (w) => `${w.severity} ${w.code} ${w.message.split(":")[0]}`,
-            ),
+            (loads.getPackageMetadata().warnings ?? [])
+               // The fixture's sources build one SQL with different
+               // windows on purpose; that table's freshness check is not
+               // about deletions.
+               .filter((w) => w.code !== "freshness-shared-table-mismatch")
+               .map(
+                  (w) => `${w.severity} ${w.code} ${w.message.split(":")[0]}`,
+               ),
          ).toEqual(["warn annotation-deleted-key-reset line 18"]);
       },
       { timeout: 60000 },
