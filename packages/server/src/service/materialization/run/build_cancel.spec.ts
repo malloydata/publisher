@@ -22,7 +22,11 @@ import { logger } from "../../../logger";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { DatabaseTier } from "./database_build_strategy";
 import type { DatabaseBuildRequest } from "./tier";
-import { applyDeltaScript } from "./incremental_apply";
+import { applyDeltaScript, warehouseDeltaTarget } from "./incremental_apply";
+import {
+   applyIncrementalStep,
+   type IncrementalRunContext,
+} from "./incremental_build";
 import {
    createIsolatedBuildSession,
    interruptOnAbort,
@@ -242,6 +246,91 @@ describe("P5-10: a cancelled run stops its read", () => {
                )
             ).rows,
          ).toEqual([{ table_name: "by_station" }]);
+      } finally {
+         await duckdb.close();
+      }
+   });
+   it("stops before an incremental delta commits when the run is aborted while the delta is probed, leaving the table and its boundary alone", async () => {
+      const duckdb = new DuckDBConnection({
+         name: "duckdb",
+         databasePath: ":memory:",
+      });
+      try {
+         await duckdb.runSQL("CREATE TABLE by_day AS SELECT 'old' AS v");
+         const statements: string[] = [];
+         const run = new AbortController();
+         const upserted: unknown[] = [];
+         const lineage = {
+            physicalTableName: "by_day",
+            connectionName: "duckdb",
+            sourceEntityId: "sid",
+            watermarkName: "d",
+            watermarkType: "date",
+            mergeKeys: ["v"],
+            scopeColumns: [],
+            strategy: "merge" as const,
+         };
+         // No `abortSignal`, as on Snowflake, whose script does not take
+         // the signal: only the check before the commit can stop it.
+         const target = warehouseDeltaTarget({
+            dialect: "duckdb",
+            runner: async (sql) => {
+               statements.push(sql);
+               // The delta's last read before its script: the run is
+               // stopped while it reads.
+               if (sql.includes("null_key")) {
+                  run.abort();
+                  return { rows: [] };
+               }
+               return duckdb.runSQL(sql);
+            },
+            quotedTablePath: "by_day",
+            lineage,
+            sourceSQL: "SELECT 'new' AS v",
+            runSignal: run.signal,
+         });
+         const context = {
+            environmentId: "env",
+            packageName: "pkg",
+            materializationId: "run",
+            reseed: false,
+            now: new Date("2024-07-01T00:00:00Z"),
+            declarations: {},
+            ledger: {
+               upsertIncrementalLedgerEntry: async (e: unknown) => {
+                  upserted.push(e);
+                  return e;
+               },
+            },
+         } as unknown as IncrementalRunContext;
+         await expect(
+            applyIncrementalStep({
+               context,
+               lineage,
+               step: {
+                  mode: "delta",
+                  start: { malloyType: "date", value: "2024-06-01" },
+                  end: { malloyType: "date", value: "2024-07-01" },
+                  coveredThrough: { malloyType: "date", value: "2024-06-30" },
+                  statements: [
+                     "BEGIN TRANSACTION",
+                     "DELETE FROM by_day",
+                     "INSERT INTO by_day SELECT 'new' AS v",
+                     "COMMIT",
+                  ],
+                  nullKeyProbe: "SELECT 1 AS null_key WHERE false",
+               } as never,
+               target,
+               sourceName: "by_day",
+            }),
+         ).rejects.toBeInstanceOf(BuildCancelledError);
+         // The probe ran and the script never did; the table and its
+         // boundary are as they were.
+         expect(statements).toEqual(["SELECT 1 AS null_key WHERE false"]);
+         expect((await duckdb.runSQL("SELECT v FROM by_day")).rows).toEqual([
+            { v: "old" },
+         ]);
+         expect(upserted).toEqual([]);
       } finally {
          await duckdb.close();
       }
