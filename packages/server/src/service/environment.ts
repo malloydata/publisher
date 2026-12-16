@@ -7413,8 +7413,23 @@ export class Environment {
    private async prepareServeBindings(
       pkg: Package,
       replaces: Package | undefined,
+      /**
+       * A reload's kept `manifestLocation`, which the copy holds in memory
+       * only until the install records it: the bind's recompile re-reads
+       * the downloaded publisher.json, which may not name it, so it is put
+       * back before the rebind below judges whether a manifest binds the
+       * package (rebindFromReplaced would otherwise restore the replaced
+       * copy's tables over the manifest's).
+       */
+      keptManifestLocation?: string | null,
    ): Promise<void> {
       await this.bindManifestIfConfigured(pkg);
+      if (
+         keptManifestLocation !== undefined &&
+         (pkg.getManifestLocation() ?? null) !== keptManifestLocation
+      ) {
+         pkg.updateStoredMetadata({ manifestLocation: keptManifestLocation });
+      }
       await this.rebindServeBindingsFromLocalStore(pkg, replaces);
    }
 
@@ -7938,15 +7953,17 @@ export class Environment {
          // back and the old copy serves on. An ordinary bind failure is not
          // thrown (the copy serves live), so it still installs.
          const prepared = newPackage;
-         await this.prepareServeBindings(prepared, oldPackage).catch(
-            async (error: unknown) => {
-               await Environment.releasePackageConnections(
-                  prepared,
-                  `cancelled install of ${packageName}`,
-               );
-               throw error;
-            },
-         );
+         await this.prepareServeBindings(
+            prepared,
+            oldPackage,
+            keptManifestLocation,
+         ).catch(async (error: unknown) => {
+            await Environment.releasePackageConnections(
+               prepared,
+               `cancelled install of ${packageName}`,
+            );
+            throw error;
+         });
          await this.commitOrRelease(newPackage, packageName);
          logger.debug("install.phase2.committed", {
             environmentName: this.environmentName,
