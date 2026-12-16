@@ -10251,7 +10251,12 @@ export class Environment {
       await tryMove("at the delete");
       return async () => {
          // The moved files go; one that never moved here is left at the path.
-         await tryMove("at its release");
+         // Under the connection lock, so a later delete of a connection
+         // recreated under the name cannot supersede this one between the
+         // check and the rename, which would move the recreated database.
+         await this.runConnectionUpdateExclusive(() =>
+            tryMove("at its release"),
+         );
          await removeMoved();
       };
    }

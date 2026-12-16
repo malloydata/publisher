@@ -250,4 +250,94 @@ describe("deleting a DuckDB connection, then recreating it", () => {
          spy.mockRestore();
       }
    });
+
+   it("never lets a release paused mid-move take a database deleted and recreated meanwhile", async () => {
+      store = startedStore(new EnvironmentStore(path.join(root, "server")));
+      await store.finishedInitialization;
+      await store.addEnvironment({
+         name: ENV,
+         connections: [duck("x")],
+      } as never);
+      const env = await store.getEnvironment(parseEnvironmentName(ENV));
+      const dir = (env as unknown as { environmentPath: string })
+         .environmentPath;
+      const file = path.join(dir, "x.duckdb");
+      const seed = await DuckDBInstance.create(file);
+      const seeding = await seed.connect();
+      await seeding.run("CREATE TABLE deleted_data AS SELECT 42 AS v");
+      seeding.disconnectSync();
+      seed.closeSync();
+
+      // The first delete cannot move the file (as on Windows), so its
+      // release retries the move; that retry pauses in its mkdir.
+      const rename = fs.promises.rename.bind(fs.promises);
+      let refused = 0;
+      const renameSpy = spyOn(fs.promises, "rename").mockImplementation(
+         async (from, to) => {
+            if (from === file && refused === 0) {
+               refused++;
+               throw Object.assign(new Error("EBUSY: resource busy"), {
+                  code: "EBUSY",
+               });
+            }
+            return rename(from, to);
+         },
+      );
+      const mkdir = fs.promises.mkdir.bind(fs.promises);
+      let firstRetiredDir: string | undefined;
+      let resume!: () => void;
+      const resumed = new Promise<void>((resolve) => (resume = resolve));
+      let paused!: () => void;
+      const pausedAtRelease = new Promise<void>(
+         (resolve) => (paused = resolve),
+      );
+      const mkdirSpy = spyOn(fs.promises, "mkdir").mockImplementation((async (
+         target: fs.PathLike,
+         options?: fs.MakeDirectoryOptions,
+      ) => {
+         const dirPath = String(target);
+         if (dirPath.includes(".retired")) {
+            if (firstRetiredDir === undefined) firstRetiredDir = dirPath;
+            else if (dirPath === firstRetiredDir) {
+               paused();
+               await resumed;
+            }
+         }
+         return mkdir(target, options);
+      }) as typeof fs.promises.mkdir);
+      try {
+         const service = new ConnectionService(store);
+         await service.deleteConnection(ENV, "x");
+         expect(refused).toBe(1);
+         await service.addConnection(ENV, "x", duck("x"));
+
+         const releasing = fireDrainTimer(env);
+         await pausedAtRelease;
+         // Delete and recreate the name while the release is paused.
+         const recreating = (async () => {
+            await service.deleteConnection(ENV, "x");
+            await service.addConnection(ENV, "x", duck("x"));
+            const live = await env.getMalloyConnection("x");
+            await live.runSQL("CREATE TABLE kept AS SELECT 7 AS v");
+            await live.runSQL("CHECKPOINT");
+         })();
+         // The release holds the connection lock, so the delete waits for
+         // it; resume once the recreate is done or plainly waiting.
+         await Promise.race([
+            recreating,
+            new Promise((resolve) => setTimeout(resolve, 1500)),
+         ]);
+         resume();
+         await releasing;
+         await recreating;
+
+         expect(fs.existsSync(file)).toBe(true);
+         expect(await tableCount(env, "x", "kept")).toBe(1);
+         expect(await tableCount(env, "x", "deleted_data")).toBe(0);
+      } finally {
+         resume();
+         mkdirSpy.mockRestore();
+         renameSpy.mockRestore();
+      }
+   });
 });
