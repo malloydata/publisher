@@ -1,0 +1,12 @@
+---
+"@malloy-publisher/server": patch
+---
+
+A build that reads a stored source through its parent's join reads that source's table again
+
+**Who is affected:** package authors with a `#@ persist` source whose own `extend` joins another stored source, such as `#@ persist` `source: daily is orders -> { … } extend { join_one: c is counts on … }` with `counts` stored too, and a `#@ persist` source over it that reads through the join (`rollup is daily -> { aggregate: orders is c.order_count.sum() }`); and hosts that build such a source in an orchestrated (strict) run.
+
+- **[fix] The build reads the joined source's table (#2637).** From 0.25.0, `rollup`'s build read `daily`'s table but recomputed `counts` from the warehouse, because `daily`'s build source carried its join to `counts` as written. Answers were correct, but each build cost a recompute of `counts`, and its rows could differ from `counts`'s snapshot when the warehouse had changed since `counts` was built. It now builds over both tables, as 0.24.x did, whether `rollup` is declared in `daily`'s file or in one that imports it, and whether `counts` is filtered or not. No table's address moves, so nothing rebuilds on upgrade. `rollup` now lists `counts` among its upstreams in the build plan; `daily`'s own build reads none of its joins and gains no upstream. **What to do:** nothing.
+- **[fix] A build with no table for the joined source is refused again (#2637).** Every build renders strictly, so when `counts` has no table that `rollup`'s build can read, the build is refused with the existing message, and no new refusal code: `its persisted upstream 'counts' (…) has no table this build can read`. That happens when an orchestrated build of `rollup` supplies `daily` by reference and neither builds nor references `counts`, or in an auto run where `counts`'s own build fails. 0.24.x refused these builds the same way, and [materialization.md](../docs/materialization.md#every-build-is-strict) promises it ("Every build is strict"). From 0.25.0 through 0.26.1 such a build was not refused: it recomputed `counts` from the warehouse without saying so. **What to do:** build the joined source first, in the same run or an earlier one whose table you supply in `referenceManifest`, and fix a joined source whose build fails.
+
+A joined source declared in a file other than the parent's is still read from the warehouse, as a join to it from any stored source's build is.

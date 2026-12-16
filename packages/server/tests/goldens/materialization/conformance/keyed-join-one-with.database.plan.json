@@ -105,6 +105,26 @@
             "dimension": "amount"
           }
         ],
+        "joinedStored": [
+          {
+            "carried": true,
+            "declaration": {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 8
+                },
+                "start": {
+                  "character": 8,
+                  "line": 4
+                }
+              },
+              "url": "<pkg>/m.malloy"
+            },
+            "sourceID": "cust@<pkg>/m.malloy",
+            "sourceName": "cust"
+          }
+        ],
         "persist": {
           "name": "order_facts"
         },

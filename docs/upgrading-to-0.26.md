@@ -516,9 +516,13 @@ table-served queries live.
 
 ## 6. 0.26.2
 
-0.26.2 is a patch. One change can refuse a build that 0.26.1 ran: a stored source that reads its
-stored parent through an intermediate now reads the parent's table, so it gets every refusal the
-direct form gets ([below](#api-clients-and-hosts-in-0262)). Check that such a parent is built, or
+0.26.2 is a patch. Two changes can refuse a build that 0.26.1 ran, each restoring a strict refusal
+0.24.x made and [materialization.md](materialization.md#every-build-is-strict) promises: a stored
+source that reads its stored parent through an intermediate now reads the parent's table (#2635),
+and a build that reads a stored source's table through that source's own join to another stored
+source declared in its file now reads the joined source's table too (#2637). Each such build gets
+the refusal the direct form gets when the table it reads is missing
+([below](#api-clients-and-hosts-in-0262)). Check that such a parent or joined source is built, or
 supplied, before its downstream builds. Nothing else needs a change before upgrading; each row says
 what an author or host may now see.
 
@@ -527,9 +531,11 @@ what an author or host may now see.
 | Situation | 0.26.1 | 0.26.2 | What to do |
 | --- | --- | --- | --- |
 | A `#@ persist` source whose query reads a stored `#@ persist` source through sources that are not stored (`daily_wide is daily -> { select: * }`, then `rollup is daily_wide -> { … }`), declared in its file or in the parent's | Built by recomputing `daily` from the warehouse, since 0.25.0, though `rollup is daily -> { … }` read `daily`'s table | Built over `daily`'s table, as the direct form is and as 0.24.x did. The table's address does not move, so nothing rebuilds. A source between them that refines a stored source inline (`(daily extend { … }) -> { … }`) still recomputes it ([upgrading-to-0.25.md](upgrading-to-0.25.md)) | Nothing (#2635) |
+| A `#@ persist` source whose own `extend` joins another stored source in its file (`daily is orders -> { … } extend { join_one: c is counts … }`), and a `#@ persist` source over it that reads through the join (`rollup is daily -> { aggregate: orders is c.order_count.sum() }`), in `daily`'s file or one that imports it | `rollup` built over `daily`'s table, but recomputed `counts` from the warehouse, since 0.25.0 | Built over `daily`'s table and `counts`'s, as 0.24.x did. No table's address moves, so nothing rebuilds; `rollup` now orders after `counts`, and `daily`'s own build, which reads no join, does not | Nothing (#2637) |
 
 ### API clients and hosts in 0.26.2
 
 | Situation | 0.26.1 | 0.26.2 | What to do |
 | --- | --- | --- | --- |
 | A build of a `#@ persist` source that reads its stored parent through an intermediate (`rollup is daily_wide -> { … }`, `daily_wide is daily -> { select: * }`), when the parent has no table that build can read: an orchestrated build of `rollup` alone with `daily` neither built nor referenced, or an auto run in which `daily`'s own build fails | Built: recomputed `daily` from the warehouse without saying so, since 0.25.0 | **Refused again**, with the existing message `its persisted upstream 'daily' (…) has no table this build can read` (or, when `daily` failed in the run, `… failed to build in this run: <why>`), as 0.24.x refused it and as [materialization.md](materialization.md) promises ("Every build is strict"). Every build renders strictly, so the intermediate form now gets every refusal the direct form (`rollup is daily -> { … }`) gets | Build the parent first, in the same run or an earlier one whose table you supply in `referenceManifest`, and fix a parent whose build fails; or use the direct form. The answer is unchanged: `rollup` serves live until it is built (#2635) |
+| A build of a `#@ persist` source that reads a stored parent's join to another stored source (`rollup` above), when the joined source has no table that build can read: an orchestrated build of `rollup` with `daily` supplied by reference and `counts` neither built nor referenced, or an auto run in which `counts`'s own build fails | Built: recomputed `counts` from the warehouse without saying so, since 0.25.0 | **Refused again**, with the existing message `its persisted upstream 'counts' (…) has no table this build can read`, as 0.24.x refused it and as [materialization.md](materialization.md#every-build-is-strict) promises ("Every build is strict"). The build plan lists `counts` among `rollup`'s upstreams | Build the joined source first, in the same run or an earlier one whose table you supply in `referenceManifest`, and fix a joined source whose build fails. The answer is unchanged: `rollup` serves live until it is built (#2637) |

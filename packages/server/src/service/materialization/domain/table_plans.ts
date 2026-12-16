@@ -520,6 +520,13 @@ export interface JoinedStoredSide {
    sourceName: string;
    /** Its declaration's range, which the build copy replaces. */
    declaration: TermUse;
+   /**
+    * Re-rooted only for the builds that read this source's table: a source
+    * whose build source is the source itself carries its reference joins
+    * to every build that reads it, though its own build reads none of them.
+    * No input of this source's own build, so no edge of it.
+    */
+   carried?: true;
 }
 
 /**

@@ -851,7 +851,13 @@ async function collectGeneratedMaterialize(
          generated.generatedURLs.has(parseSourceID(id)?.url ?? ""));
    parts.builds.push(
       ...sourceBuildsOf(targets).map((b) =>
-         renameBuildSourceIDs(withoutSourceIDs(b, unplannedGenerated), rename),
+         withoutCarriedEdges(
+            renameBuildSourceIDs(
+               withoutSourceIDs(b, unplannedGenerated),
+               rename,
+            ),
+            generated.plans,
+         ),
       ),
    );
    // The gate is the author's, on the author's source, reading the author's
@@ -4294,4 +4300,34 @@ export function collectIncrementalDeclarations(
       }
    }
    return declarations;
+}
+
+/**
+ * `build` less each edge from a plan to a joined side it only carries
+ * (`carried`): its build copy re-roots the side for the builds that read
+ * its table, so Malloy's target names it, but its own build reads none of
+ * it, so it is no input of that build.
+ */
+function withoutCarriedEdges(
+   build: SourceBuild,
+   plans: readonly MaterializePlan[],
+): SourceBuild {
+   const carried = new Map(
+      plans.flatMap((p) => {
+         const ids = (p.joinedStored ?? []).flatMap((j) =>
+            j.carried ? [j.sourceID] : [],
+         );
+         return ids.length > 0 ? [[p.sourceID, new Set(ids)] as const] : [];
+      }),
+   );
+   if (carried.size === 0) return build;
+   return {
+      ...build,
+      dependsOn: Object.fromEntries(
+         Object.entries(build.dependsOn).map(([id, reads]) => {
+            const drop = carried.get(id);
+            return [id, drop ? reads.filter((r) => !drop.has(r)) : reads];
+         }),
+      ),
+   };
 }

@@ -2934,59 +2934,91 @@ const MAX_JOIN_DEPTH = 16;
  * covers), and joined without arguments. A cross-file extension's copy
  * re-roots only its parent, so it records none. Every other join is read
  * from its origin.
+ *
+ * A source whose build source is the source itself ({@link storesOwnOutput},
+ * `daily__mat is daily`) also carries its reference joins: its own build
+ * never reads them, but every build that reads its table reads them through
+ * that build source, which is compiled from its copy. So their stored sides
+ * are re-rooted in its copy too, marked `carried`: no input of its
+ * own build, so no edge of it (build_plan.ts). Each is declared before the
+ * source, as Malloy requires, so carrying one closes no cycle.
  */
 function recordJoinedStored(plans: MaterializePlan[], map: SourceMap): void {
    const byID = new Map(plans.map((p) => [p.sourceID, p]));
    for (const plan of plans) {
       delete plan.joinedStored;
-      if (plan.buildsOver?.crossFile) continue;
-      const own = declarationOf(map.node(plan.sourceID)?.def as SourceDefLike);
-      if (!own) continue;
-      const sides = new Map<string, JoinedStoredSide>();
-      // A side any join reads with arguments stays on its origin for every
-      // join of it: the copy re-roots its whole declaration, so a join with
-      // arguments would read the table built with the defaults.
-      const withArguments = new Set<string>();
-      const seen = new Set<SourceJoin>();
-      const visit = (joins: readonly SourceJoin[], depth: number) => {
-         if (depth > MAX_JOIN_DEPTH) return;
-         for (const join of joins) {
-            if (seen.has(join)) continue;
-            seen.add(join);
-            visit(map.joinedReadsOf(join).joins, depth + 1);
-            const side =
-               join.sourceID === undefined
-                  ? undefined
-                  : byID.get(join.sourceID);
-            if (side && Object.keys(join.arguments).length > 0) {
-               withArguments.add(side.sourceID);
-            }
-            if (
-               !side ||
-               side.sourceID === plan.sourceID ||
-               side.sourceID === plan.buildsOver?.sourceID ||
-               side.pair !== undefined ||
-               side.pairBlocks !== undefined ||
-               Object.keys(join.arguments).length > 0 ||
-               sides.has(side.sourceID)
-            ) {
-               continue;
-            }
-            const declaration = declarationOf(
-               map.node(side.sourceID)?.def as SourceDefLike,
-            );
-            if (!declaration || declaration.url !== own.url) continue;
-            sides.set(side.sourceID, {
-               sourceID: side.sourceID,
-               sourceName: side.sourceName,
-               declaration,
-            });
-         }
-      };
-      visit(joinsTheBuildReads(plan, map), 0);
-      for (const id of withArguments) sides.delete(id);
-      if (sides.size > 0) plan.joinedStored = [...sides.values()];
+      const reads = joinsTheBuildReads(plan, map);
+      let sides = joinedStoredSides(plan, reads, map, byID);
+      if (storesOwnOutput(plan)) {
+         // Both sets at once, so a side either set joins with arguments
+         // stays on its origin for both.
+         const read = new Set(sides.map((j) => j.sourceID));
+         sides = joinedStoredSides(
+            plan,
+            [...reads, ...map.joinsOf(plan.sourceID)],
+            map,
+            byID,
+         ).map((j) => (read.has(j.sourceID) ? j : { ...j, carried: true }));
+      }
+      if (sides.length > 0) plan.joinedStored = sides;
    }
+}
+
+/**
+ * The planned sides `plan`'s build copy re-roots for `joins`, at any depth
+ * ({@link recordJoinedStored}).
+ */
+function joinedStoredSides(
+   plan: MaterializePlan,
+   joins: readonly SourceJoin[],
+   map: SourceMap,
+   byID: ReadonlyMap<string, MaterializePlan>,
+): JoinedStoredSide[] {
+   if (plan.buildsOver?.crossFile) return [];
+   const own = declarationOf(map.node(plan.sourceID)?.def as SourceDefLike);
+   if (!own) return [];
+   const sides = new Map<string, JoinedStoredSide>();
+   // A side any join reads with arguments stays on its origin for every
+   // join of it: the copy re-roots its whole declaration, so a join with
+   // arguments would read the table built with the defaults.
+   const withArguments = new Set<string>();
+   const seen = new Set<SourceJoin>();
+   const visit = (joins: readonly SourceJoin[], depth: number) => {
+      if (depth > MAX_JOIN_DEPTH) return;
+      for (const join of joins) {
+         if (seen.has(join)) continue;
+         seen.add(join);
+         visit(map.joinedReadsOf(join).joins, depth + 1);
+         const side =
+            join.sourceID === undefined ? undefined : byID.get(join.sourceID);
+         if (side && Object.keys(join.arguments).length > 0) {
+            withArguments.add(side.sourceID);
+         }
+         if (
+            !side ||
+            side.sourceID === plan.sourceID ||
+            side.sourceID === plan.buildsOver?.sourceID ||
+            side.pair !== undefined ||
+            side.pairBlocks !== undefined ||
+            Object.keys(join.arguments).length > 0 ||
+            sides.has(side.sourceID)
+         ) {
+            continue;
+         }
+         const declaration = declarationOf(
+            map.node(side.sourceID)?.def as SourceDefLike,
+         );
+         if (!declaration || declaration.url !== own.url) continue;
+         sides.set(side.sourceID, {
+            sourceID: side.sourceID,
+            sourceName: side.sourceName,
+            declaration,
+         });
+      }
+   };
+   visit(joins, 0);
+   for (const id of withArguments) sides.delete(id);
+   return [...sides.values()];
 }
 
 /**
