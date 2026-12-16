@@ -1085,6 +1085,9 @@ function loadVerdictProblems(
          // The manifest the worker read and planned with, which a package
          // compile may hold edited since the served package loaded.
          materialization: outcome.packageMetadata.materialization ?? null,
+         // The `#(index)` dimensions of the models the worker compiled,
+         // which it walked as the load walks its models.
+         indexes: outcome.indexFreshness ?? [],
       },
    );
    return [

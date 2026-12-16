@@ -272,13 +272,29 @@ const SYNONYMS: Readonly<Record<string, DialectSynonyms>> = {
  * A word, with the parameter list written after it, or a quoted span; a word
  * in a quoted span (an enum label, a quoted member name) is never folded.
  */
-const TOKEN =
-   /'(?:[^']|'')*'|"[A-Z_][A-Z0-9_]*"|[A-Z_][A-Z0-9_]*(\([0-9,]*\))?/g;
+const TOKEN = /'(?:[^']|'')*'|"(?:[^"]|"")*"|[A-Z_][A-Z0-9_]*(\([0-9,]*\))?/g;
+
+/** A double-quoted name that is one plain word, whose quotes fold away. */
+const PLAIN_QUOTED = /^"[A-Z_][A-Z0-9_]*"$/;
 
 /** `text` with `change` applied to each part outside a single-quoted span. */
 function outsideQuotes(text: string, change: (part: string) => string): string {
    return text
       .split(/('(?:[^']|'')*')/g)
+      .map((part, i) => (i % 2 === 1 ? part : change(part)))
+      .join("");
+}
+
+/**
+ * `text` with `change` applied to each part outside a single- or
+ * double-quoted span.
+ */
+function outsideAnyQuotes(
+   text: string,
+   change: (part: string) => string,
+): string {
+   return text
+      .split(/('(?:[^']|'')*'|"(?:[^"]|"")*")/g)
       .map((part, i) => (i % 2 === 1 ? part : change(part)))
       .join("");
 }
@@ -306,12 +322,18 @@ export function releaseSpelling(
    ).trim();
    const synonyms = dialect !== undefined ? SYNONYMS[dialect] : undefined;
    if (!synonyms) return text.replace(/"([A-Z_][A-Z0-9_]*)"/g, "$1");
+   // Never inside a double-quoted span either: a quoted member's name
+   // (`STRUCT("DOUBLE PRECISION" INTEGER)`) is a name, not a type.
    for (const [phrase, word] of synonyms.phrases ?? []) {
-      text = outsideQuotes(text, (part) => part.replace(phrase, word));
+      text = outsideAnyQuotes(text, (part) => part.replace(phrase, word));
    }
    return text.replace(TOKEN, (token, params: string | undefined, at) => {
       if (token.startsWith("'")) return token;
-      if (token.startsWith('"')) return token.slice(1, -1);
+      // A quoted plain word folds with the unquoted one; any other quoted
+      // span (`"a INT"`) is a name, kept whole and never folded.
+      if (token.startsWith('"')) {
+         return PLAIN_QUOTED.test(token) ? token.slice(1, -1) : token;
+      }
       // A member's name is followed by its type (`STRUCT(id INT)`) or a
       // colon (`struct<id:int>`); a type, by punctuation or the end.
       const next = text.slice(at + token.length);

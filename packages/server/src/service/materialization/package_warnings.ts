@@ -58,6 +58,7 @@ import type {
    UnreadReason,
 } from "./domain/types";
 import { entryDestination } from "./domain/types";
+import type { IndexFreshnessFact } from "./domain/freshness_facts";
 import {
    SERVED_COPY_WARNING_CODE,
    type ServedCopyProblem,
@@ -123,6 +124,8 @@ export function loadVerdictOfPlan(
       versionScoped: boolean;
       /** The package's `materialization`, which the freshness checks read. */
       materialization?: CheckedMaterialization | null;
+      /** The package's `#(index)` dimensions, which checks 1, 3, 6 and 8 read. */
+      indexes?: readonly IndexFreshnessFact[];
    },
 ): { refusals: string[]; warnings: ApiPackageWarning[] } {
    const refusals = loadGateText(outcome, judgement)
@@ -139,7 +142,7 @@ export function loadVerdictOfPlan(
             freshnessGateFindings(
                outcome,
                judgement.materialization,
-               [],
+               judgement.indexes ?? [],
                scheduleGapSeconds,
             ),
          ),

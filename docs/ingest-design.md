@@ -149,7 +149,7 @@ for it ([the binding record](inputs.md#the-binding-record)).
 **The sync names its owning package** (proposed, D17). A required `syncs[].package`, in config standalone or pushed
 with the environment behind a host, is the one fact every replica's load, the plan, the build runner and the builder
 read. A declaration by any other package is refused alone at load, `pipeline-owned-elsewhere`: the package loads, and
-its queries answer `409 SOURCE_REFUSED` with no `detail.legacyReason`, since a pipeline has no live origin. Moving a
+its queries answer `409 SOURCE_REFUSED` (its `finding.code` names why), since a pipeline has no live origin. Moving a
 sync is an edit to `syncs[].package`, which main's plan refresh re-judges in every loaded package; the take-over,
 another environment's mark and the in-flight run are in Appendix D. A plain `lake.table('<sync>.<stream>')::T` with no
 note reads the table by path: in the owning package it shares the declaration's handle, refused flag ([inputs

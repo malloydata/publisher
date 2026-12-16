@@ -645,3 +645,93 @@ describe("a recorded bigquery:NULL collation", () => {
       ).toEqual({ ok: true });
    });
 });
+
+describe("compatible: a type spelled another way by another release", () => {
+   // The synonyms an input's check folds (native_synonyms.ts releaseSpelling,
+   // C2): a stored table whose reader spells one of them another way still
+   // holds every value it was built with, so it is not retyped.
+   const cases: [string, string, string][] = [
+      ["duckdb", "TIMESTAMPTZ", "TIMESTAMP WITH TIME ZONE"],
+      ["duckdb", "BOOL", "BOOLEAN"],
+      ["postgres", "timestamptz", "timestamp with time zone"],
+      ["postgres", "bool", "boolean"],
+   ];
+   for (const [dialect, recorded, now] of cases) {
+      it(`${dialect}: ${recorded} read as ${now}, and back, is the same type`, () => {
+         for (const [a, b] of [
+            [recorded, now],
+            [now, recorded],
+         ]) {
+            const contract = parseContract({
+               v: 1,
+               dialect,
+               columns: [
+                  {
+                     name: "c",
+                     nativeType: a,
+                     collation: null,
+                     compare: "exact",
+                  },
+               ],
+            })!;
+            expect(
+               compatible(contract, {
+                  columns: [{ name: "c", nativeType: b }],
+               }),
+            ).toEqual({ ok: true });
+         }
+      });
+   }
+
+   it("reads a quoted member's name as a name: a renamed member is retyped, a quoted plain name is not", () => {
+      const holds = (recorded: string, now: string) =>
+         compatible(
+            parseContract({
+               v: 1,
+               dialect: "duckdb",
+               columns: [
+                  {
+                     name: "c",
+                     nativeType: recorded,
+                     collation: null,
+                     compare: "exact",
+                  },
+               ],
+            })!,
+            { columns: [{ name: "c", nativeType: now }] },
+         );
+      expect(
+         holds(
+            'STRUCT("DOUBLE PRECISION" INTEGER)',
+            'STRUCT("DOUBLE" INTEGER)',
+         ),
+      ).toEqual({ ok: false, code: "column_retyped", columns: ["c"] });
+      expect(
+         holds('STRUCT("DOUBLE" INTEGER)', "STRUCT(DOUBLE INTEGER)"),
+      ).toEqual({ ok: true });
+      // A word inside a multi-word quoted name is never folded either.
+      expect(
+         holds('STRUCT("a INT" INTEGER)', 'STRUCT("a INTEGER" INTEGER)'),
+      ).toEqual({ ok: false, code: "column_retyped", columns: ["c"] });
+   });
+
+   it("still reports a change of type family as retyped", () => {
+      const contract = parseContract({
+         v: 1,
+         dialect: "duckdb",
+         columns: [
+            {
+               name: "c",
+               nativeType: "BOOL",
+               collation: null,
+               compare: "exact",
+            },
+         ],
+      })!;
+      expect(
+         compatible(contract, {
+            columns: [{ name: "c", nativeType: "TIMESTAMPTZ" }],
+         }),
+      ).toEqual({ ok: false, code: "column_retyped", columns: ["c"] });
+   });
+});

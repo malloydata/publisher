@@ -90,9 +90,10 @@ carry none. `MANIFEST_UNAVAILABLE` alone appears on 400, 422, 500 and 503. The r
 1. **Decide by the HTTP status first.** An unknown or missing `reason` gets the generic handling for
    its status.
 2. **Retry on another replica only** for a 503 whose `reason` names a condition of that replica
-   alone: `ADMISSION_REFUSED`, `CONNECTION_REPLACING`, `CONNECTION_UNRECOVERABLE`,
-   `STORE_UNRECOVERABLE`, `DUCKDB_STREAM_STALLED`, or `QUERY_RESOURCES_EXHAUSTED` with
-   `cause: memory`. Honour `Retry-After` when it is sent, rather than a fixed wait. `Retry-After`
+   alone: `ADMISSION_REFUSED`, `UNAVAILABLE` (a part of that server not ready or failed, such as
+   its package-load worker pool), `SERVER_DRAINING`, `CONNECTION_REPLACING`,
+   `CONNECTION_UNRECOVERABLE`, `STORE_UNRECOVERABLE`, `DUCKDB_STREAM_STALLED`, or
+   `QUERY_RESOURCES_EXHAUSTED` with `cause: memory`. Honour `Retry-After` when it is sent, rather than a fixed wait. `Retry-After`
    alone is not a cue to move: it says when to try again, not where.
 3. **Do not retry on another replica:**
    - a 503 whose `reason` you do not know or that is absent, with or without `Retry-After`: back off

@@ -978,6 +978,8 @@ export class PackageMaterialization {
          // A published version arms a package-scoped schedule only while it
          // is its package's newest active version; a version-scoped one,
          // always (schedule_eligibility.ts, as the scheduler reads it).
+         // Until the version rows are read, which version is newest is not
+         // known, so no package-scoped due time is claimed.
          const versionId = this.owner.versionId();
          if (versionId !== undefined) {
             const scope = scopeOf(metadata.scope, metadata.materialization);
@@ -986,10 +988,10 @@ export class PackageMaterialization {
             const versions = this.deploymentFacts?.versionsOf?.(packageName);
             if (
                scope !== "version" &&
-               versions !== undefined &&
-               newestVersions(versions.filter((v) => !v.archived)).get(
-                  packageName,
-               )?.versionId !== versionId
+               (versions === undefined ||
+                  newestVersions(versions.filter((v) => !v.archived)).get(
+                     packageName,
+                  )?.versionId !== versionId)
             ) {
                return undefined;
             }

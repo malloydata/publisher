@@ -514,6 +514,8 @@ export interface LoadPackageOutcome {
    buildPlan?: LoadPackageResult["buildPlan"];
    /** See {@link LoadPackageResult.indexReach}. */
    indexReach?: LoadPackageResult["indexReach"];
+   /** See {@link LoadPackageResult.indexFreshness}. */
+   indexFreshness?: LoadPackageResult["indexFreshness"];
    /** See {@link LoadPackageResult.fileDigests}. */
    fileDigests?: Readonly<Record<string, string>>;
    /** See {@link LoadPackageResult.notebookDigests}. */
@@ -2569,6 +2571,9 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
       timings: result.timings,
       buildPlan: result.buildPlan,
       ...(result.indexReach ? { indexReach: result.indexReach } : {}),
+      ...(result.indexFreshness
+         ? { indexFreshness: result.indexFreshness }
+         : {}),
       ...(result.fileDigests ? { fileDigests: result.fileDigests } : {}),
       ...(result.notebookDigests
          ? { notebookDigests: result.notebookDigests }

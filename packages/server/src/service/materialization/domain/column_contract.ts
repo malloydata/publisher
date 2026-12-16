@@ -35,6 +35,7 @@ import {
 } from "./collation";
 import { capabilitiesOf, STORAGE_DIALECT } from "./dialect";
 import { integerReadAsFloat, losslessWidening } from "./lossless_widening";
+import { releaseSpelling } from "./native_synonyms";
 
 /** The contract shape this release writes and reads. */
 const CONTRACT_VERSION = 1;
@@ -691,14 +692,29 @@ function holdsAsRecorded(
    now: string,
    dialect: string | undefined,
 ): boolean {
-   if (spelledType(now, dialect) === spelledType(recorded, dialect)) {
-      return true;
-   }
+   if (sameType(recorded, now, dialect)) return true;
    const from = committedNativeType(recorded, dialect);
    const to = committedNativeType(now, dialect);
    // An integer read now as a float holds each value, but not a sum past
    // 2^53: a served aggregate could differ from live's, so it is retyped.
    return losslessWidening(from, to) && !integerReadAsFloat(from, to);
+}
+
+/**
+ * Whether `recorded` and `now` are one type spelled two ways: as written
+ * (case, spacing), or as another release spells it (`releaseSpelling`, the
+ * synonyms an input's check folds: `TIMESTAMPTZ` and `TIMESTAMP WITH TIME
+ * ZONE`, `BOOL` and `BOOLEAN`).
+ */
+function sameType(
+   recorded: string,
+   now: string,
+   dialect: string | undefined,
+): boolean {
+   return (
+      spelledType(now, dialect) === spelledType(recorded, dialect) ||
+      releaseSpelling(now, dialect) === releaseSpelling(recorded, dialect)
+   );
 }
 
 /**
@@ -710,9 +726,7 @@ function widens(
    now: string,
    dialect: string | undefined,
 ): boolean {
-   if (spelledType(now, dialect) === spelledType(recorded, dialect)) {
-      return false;
-   }
+   if (sameType(recorded, now, dialect)) return false;
    const from = committedNativeType(recorded, dialect);
    const to = committedNativeType(now, dialect);
    return losslessWidening(from, to) && !losslessWidening(to, from);

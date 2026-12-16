@@ -100,12 +100,16 @@ function nextDueOf(
       const built = Date.parse(
          input.bound?.builtAt ?? input.bound?.dataAsOf ?? "",
       );
+      // A bound table with no time it was built or read is aged from the
+      // epoch, as serving ages it (freshnessOf): due now.
+      if (input.bound && Number.isNaN(built)) return input.now.getTime();
       const from = Number.isNaN(built) ? input.now : new Date(built);
       return cron.nextAfter(input.schedule, from).getTime();
    }
    const seconds = window ? freshnessWindowSeconds(window) : undefined;
-   const anchor = input.bound?.dataAsOf;
-   if (seconds === undefined || anchor === undefined) return undefined;
-   const at = Date.parse(anchor);
-   return Number.isNaN(at) ? undefined : at + seconds * 1000;
+   if (seconds === undefined || !input.bound) return undefined;
+   // No `dataAsOf`, or one that does not parse: aged from the epoch, as
+   // serving ages it (freshnessOf, which reads it expired), so due now.
+   const at = Date.parse(input.bound.dataAsOf ?? "");
+   return Number.isNaN(at) ? input.now.getTime() : at + seconds * 1000;
 }

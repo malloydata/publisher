@@ -670,8 +670,8 @@ export function recordScheduledFire(
 
 /**
  * Why a query an extract would answer was refused at serve time: its
- * extract's state (`awaiting_build`, `refused`, the 409s; `expired` is
- * retired: an extract past its bound answers `SOURCE_REFUSED`), what
+ * extract's state (`awaiting_build`, `refused`, `expired`, the 409s: an
+ * extract past its bound answers `SOURCE_REFUSED`), what
  * the query asked of the copy (`refinement`, `timezone`, the 400s), or a
  * destination catalog that could not be read (`catalog_unreadable`, a 503).
  */

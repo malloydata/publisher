@@ -1195,7 +1195,7 @@ export class Reclaimer {
                );
                if ("unknownCopy" in kept) {
                   logger.warn(
-                     "Not dropping a retired run's tables: a loaded copy cannot say which tables it is bound to",
+                     "Not dropping a retired run's tables: a loaded copy or a registered build manifest cannot say which tables it holds",
                      { runId, packageName, copy: kept.unknownCopy },
                   );
                   return;
@@ -1386,7 +1386,7 @@ export class Reclaimer {
       });
       if ("unknownCopy" in kept) {
          logger.warn(
-            "Keeping the tables of swept runs: a loaded copy cannot say which tables it is bound to",
+            "Keeping the tables of swept runs: a loaded copy or a registered build manifest cannot say which tables it holds",
             { packageName, copy: kept.unknownCopy },
          );
          return;
@@ -1982,6 +1982,8 @@ export class Reclaimer {
    private async readRegisteredManifests(
       environment: MaterializationEnvironment,
       site: DropSite,
+      /** The registry as already listed: not listed again. */
+      listed?: readonly RegisteredManifest[],
    ): Promise<RegisteredManifestsRead> {
       const port = environment as Partial<MaterializationEnvironment>;
       if (
@@ -1994,7 +1996,7 @@ export class Reclaimer {
       let holders: RegisteredManifest[];
       try {
          holders = holdingManifests(
-            await port.registeredManifests.call(environment),
+            listed ?? (await port.registeredManifests.call(environment)),
             site,
          );
       } catch {
@@ -2216,8 +2218,68 @@ export class Reclaimer {
             if (!keep.has(key)) boundOnly.add(key);
          }
       }
+      // A table a registered version's build manifest names, loaded or
+      // not: what its next load or rebind binds (a caller drop's guard 4,
+      // here for every reclaim). One that cannot be listed or read drops
+      // nothing.
+      const registered = await this.registeredManifestTables(environment);
+      if ("unreadable" in registered) {
+         return { unknownCopy: registered.unreadable };
+      }
+      for (const name of registered.names) {
+         const key = leafReferenceKey(name);
+         if (!keep.has(key)) boundOnly.add(key);
+      }
       for (const key of boundOnly) keep.add(key);
       return { keep, boundOnly };
+   }
+
+   /**
+    * Every table a registered build manifest of the environment names, of
+    * every package and version, loaded or not, archived too (an archived
+    * version's manifest still holds a connection's table): read as guard 4
+    * of a caller drop reads them ({@link readRegisteredManifests}). An
+    * environment with no registered-manifest port names none; one that
+    * cannot list them, or a manifest that cannot be read, is `unreadable`.
+    */
+   private async registeredManifestTables(
+      environment: MaterializationEnvironment,
+   ): Promise<{ names: string[] } | { unreadable: string }> {
+      const port = environment as Partial<MaterializationEnvironment>;
+      if (typeof port.registeredManifests !== "function") return { names: [] };
+      let listed: RegisteredManifest[];
+      try {
+         listed = await port.registeredManifests.call(environment);
+      } catch (error) {
+         return {
+            unreadable: `the registered build manifests could not be listed (${errMessage(error)})`,
+         };
+      }
+      // Read from this one listing: a second one that failed would read
+      // as none listed, and drop what they name.
+      const read = await this.readRegisteredManifests(
+         environment,
+         { archivedRunsHold: true } as DropSite,
+         listed,
+      );
+      if (read.unknown) {
+         // Listed, but with no way to read them: what they name is unknown.
+         return listed.length === 0
+            ? { names: [] }
+            : { unreadable: "the registered build manifests cannot be read" };
+      }
+      const names: string[] = [];
+      for (const { holder, entries, error, permanent } of read.read) {
+         // A location that holds no usable manifest binds nothing.
+         if (permanent) continue;
+         if (error !== undefined) {
+            return {
+               unreadable: `the build manifest of ${manifestLabel(holder)} could not be read (${error})`,
+            };
+         }
+         for (const e of entries ?? []) names.push(e.physicalTableName);
+      }
+      return { names };
    }
 
    /**
@@ -3166,7 +3228,7 @@ export class Reclaimer {
             : { keep: new Set<string>() };
       if ("unknownCopy" in keeping) {
          logger.warn(
-            "Keeping the tables readable names replaced: a loaded copy cannot say which tables it is bound to",
+            "Keeping the tables readable names replaced: a loaded copy or a registered build manifest cannot say which tables it holds",
             { packageName, copy: keeping.unknownCopy },
          );
          for (const entry of toDrop) retried.add(entryRenamedKey(entry));
@@ -3925,7 +3987,7 @@ export class Reclaimer {
       if ("unknownCopy" in kept) {
          // Which tables it serves cannot be told: nothing is reclaimed.
          logger.warn(
-            "A retired version's tables are kept: a loaded copy cannot say which tables it is bound to",
+            "A retired version's tables are kept: a loaded copy or a registered build manifest cannot say which tables it holds",
             { environmentId, packageName, copy: kept.unknownCopy },
          );
          return;

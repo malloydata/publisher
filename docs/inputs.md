@@ -257,8 +257,9 @@ answers the new contract), `captured` when it is the version's own capture, stor
 version no host owns. A host's version (host-owned, or bound to a build manifest) answers `host` or
 404, never a stored capture: its contract is the host's. As for the capture load, a recorded
 location that holds no contract is none, so a version no host owns answers its stored capture of
-this content in its place; that answer, while a location is recorded, means the copy served
-compiles live, unchecked. A read of the location that fails otherwise (a timeout, the network)
+this content in its place. That answer describes what is stored, not a copy already loaded: a
+load that meets the same location compiles live, unchecked, while a copy loaded before keeps the
+contract it loaded. A read of the location that fails otherwise (a timeout, the network)
 answers 500. A location or capture stored for other content is none. With none, it answers 404
 with no `reason`. It loads nothing, compiles nothing and writes nothing, so it never
 captures: the capture load stays the one explicit way to capture a version's contract.

@@ -602,6 +602,25 @@ source: persisted is ${ROWS} -> { select: * } extend {
       expect(warnings(pkg, KEY_ON_FOLLOWER)).toHaveLength(1);
    });
 
+   it("reports a stored base's max once: a rollup that follows it and declares nothing is not warned again", async () => {
+      const pkg = await load(
+         `${HEAD}
+#(materialize) freshness.max="2h"
+source: persisted is ${ROWS} -> { select: * } extend {
+  #(rollup) grain=["category"]
+  measure: total is amount.sum()
+}
+`,
+         { freshness: { window: "24h" } },
+      );
+      // The rollup is held to the same 24h window and 2h bound, which it
+      // takes from its base and does not declare.
+      expect(rollupOf(pkg, "persisted")?.freshnessMaxSeconds).toBe(2 * 3600);
+      const found = warnings(pkg, MAX_BELOW_WINDOW);
+      expect(found).toHaveLength(1);
+      expect(found[0]?.subject).toBe("persisted");
+   });
+
    it("does not warn a max at or above the default", async () => {
       const pkg = await load(
          `${HEAD}
@@ -700,6 +719,23 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
       expect(warnings(pkg, MAX_BELOW_GAP)).toEqual([]);
    });
 
+   it("reports a stored base's max once: a rollup that follows it and declares nothing is not warned again", async () => {
+      const pkg = await load(
+         `${HEAD}
+#(materialize) freshness.max="1d"
+source: persisted is ${ROWS} -> { select: * } extend {
+  #(rollup) grain=["category"]
+  measure: total is amount.sum()
+}
+`,
+         { scope: "version", schedule: "0 0 * * 0" },
+      );
+      expect(rollupOf(pkg, "persisted")?.freshnessMaxSeconds).toBe(86_400);
+      const found = warnings(pkg, MAX_BELOW_GAP);
+      expect(found).toHaveLength(1);
+      expect(found[0]?.subject).toBe("persisted");
+   });
+
    it("warns a max shorter than the gap of a schedule that fires more than once a day", async () => {
       const pkg = await load(MODEL("30m"), {
          scope: "version",
@@ -741,6 +777,41 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
       await fs.writeFile(manifest, JSON.stringify(json));
       // Hourly in the file: no gap over 2h, so the compile says nothing.
       expect(await gapFindings()).toEqual([]);
+   });
+});
+
+describe("a package-scope compile runs the #(index) checks the load runs", () => {
+   it("reports an index's fallback and refresh, as the load does", async () => {
+      const pkg = await load(`${HEAD}
+#(materialize)
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+source: plain is ${ROWS} extend {
+  #(index) freshness.fallback="live" refresh="full"
+  dimension: cat is category
+}
+`);
+      expect(warnings(pkg, FALLBACK_NOT_ALLOWED)).toHaveLength(1);
+      const { env, name } = loaded!;
+      const problems = (
+         await env.compileSource(
+            name,
+            "model.malloy",
+            undefined,
+            false,
+            undefined,
+            "package",
+         )
+      ).problems;
+      expect(
+         problems.filter((p) => p.code === FALLBACK_NOT_ALLOWED),
+      ).toHaveLength(1);
+      expect(
+         problems.filter(
+            (p) =>
+               p.code === FRESHNESS_KEY_UNKNOWN &&
+               p.message.includes('refresh="full"'),
+         ),
+      ).toHaveLength(1);
    });
 });
 

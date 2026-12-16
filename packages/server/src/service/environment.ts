@@ -4216,12 +4216,6 @@ export class Environment {
             },
             packageRemoved: (packageName, purgeAttempted) => {
                this.forgetPackageHostMarks(packageName);
-               const prefix = `${packageName}@`;
-               for (const key of this.lastBoundVersionManifests.keys()) {
-                  if (key.startsWith(prefix)) {
-                     this.lastBoundVersionManifests.delete(key);
-                  }
-               }
                this.clearPackageLoadFailure(packageName);
                this.transition(packageName, { type: "unregister" });
                hooks.packageRemoved?.(packageName, purgeAttempted);
@@ -6699,16 +6693,22 @@ export class Environment {
 
    /**
     * Forget that a host owns any version of `packageName`: the package went,
-    * so a version published again under one of its ids starts unmarked.
+    * so a version published again under one of its ids starts unmarked, and,
+    * as {@link forgetHostMark} does for one version, with no manifest to
+    * fall back to.
     */
    private forgetPackageHostMarks(packageName: string): void {
+      const prefix = `${packageName}@`;
       for (const keys of [
          this.hostOwnedVersionKeys,
          this.hostOwnedUnrecorded,
       ]) {
          for (const key of keys) {
-            if (key.startsWith(`${packageName}@`)) keys.delete(key);
+            if (key.startsWith(prefix)) keys.delete(key);
          }
+      }
+      for (const key of this.lastBoundVersionManifests.keys()) {
+         if (key.startsWith(prefix)) this.lastBoundVersionManifests.delete(key);
       }
    }
 
