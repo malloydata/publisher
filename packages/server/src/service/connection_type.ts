@@ -249,6 +249,45 @@ export function connectionConfigOf(
    return connection ? configs.get(connection) : undefined;
 }
 
+/** Each config's connection configurations, by name ({@link connectionConfigNamed}). */
+const configsByName = new WeakMap<
+   object,
+   (connectionName: string) => object | undefined
+>();
+
+/** Record the configuration of each of `malloyConfig`'s connections, by name. */
+export function recordConnectionConfigs(
+   malloyConfig: object,
+   configOf: (connectionName: string) => object | undefined,
+): void {
+   configsByName.set(malloyConfig, configOf);
+}
+
+/** `child` (a package's config) answers as `parent` (its environment's). */
+export function inheritConnectionConfigs(
+   child: object,
+   parent: () => object,
+): void {
+   configsByName.set(child, (name) => connectionConfigNamed(parent(), name));
+}
+
+/**
+ * The configuration connection `connectionName` of `malloyConfig` is
+ * resolved from, when one was recorded: what an error that named no
+ * connection object is redacted against (a connection that did not open).
+ */
+export function connectionConfigNamed(
+   malloyConfig: object | undefined,
+   connectionName: string,
+): object | undefined {
+   if (!malloyConfig) return undefined;
+   try {
+      return configsByName.get(malloyConfig)?.(connectionName);
+   } catch {
+      return undefined;
+   }
+}
+
 /**
  * The schemas of `connection`, a managed connection, that storage
  * destinations over its catalog write into (`HeldConnection.extractSchemas`),

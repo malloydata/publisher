@@ -78,6 +78,7 @@ import { INCREMENTAL_NO_MERGE_KEY_CODE } from "./materialization/plan/incrementa
 import { PACKAGE_SANDBOX_CONNECTION } from "./connection_config";
 import {
    catalogConnection,
+   inheritConnectionConfigs,
    isExtractBound,
    managedSchemas,
    managedSchemasOf,
@@ -6971,6 +6972,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
       // Its environment's connections: those that may share a digest.
       inheritDigestConnections(malloyConfig, getEnvironmentMalloyConfig);
+      inheritConnectionConfigs(malloyConfig, getEnvironmentMalloyConfig);
       // And the environment's session-cap findings (sessions-cap-too-small).
       inheritSessionCapConnections(malloyConfig, getEnvironmentMalloyConfig);
       malloyConfig.wrapConnections(() => {

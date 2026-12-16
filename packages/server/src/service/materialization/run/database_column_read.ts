@@ -69,6 +69,8 @@ export async function observedDatabaseColumns(args: {
    /** The connection each entry's table lives on, by sourceEntityId. */
    connectionNameOf: (sourceEntityId: string) => string | undefined;
    connection: (connectionName: string) => Promise<ReadConnection>;
+   /** See {@link readTableColumns}'s. */
+   connectionConfig?: (connectionName: string) => object | undefined;
    /** Overrides {@link BIND_READ_TIMEOUT_MS} (a test's). */
    timeoutMs?: number;
 }): Promise<Map<string, ObservedColumns>> {
@@ -83,6 +85,9 @@ export async function observedDatabaseColumns(args: {
    const columns = await readTableColumns({
       tables,
       connection: args.connection,
+      ...(args.connectionConfig
+         ? { connectionConfig: args.connectionConfig }
+         : {}),
       ...timeout,
    });
    const refused = new Set<string>();
@@ -190,6 +195,11 @@ export async function readTableColumns(args: {
    }[];
    connection: (connectionName: string) => Promise<ReadConnection>;
    /**
+    * The configuration of connection `connectionName`, when known: a
+    * connection that does not open is redacted against it.
+    */
+   connectionConfig?: (connectionName: string) => object | undefined;
+   /**
     * The names are a model's (`connection.table('...')`), which the
     * warehouse resolves as SQL: each unquoted part is folded as the dialect
     * folds it ({@link TablePath.foldedParts}; Postgres lower-cases, Snowflake
@@ -243,7 +253,11 @@ export async function readTableColumns(args: {
       try {
          connection = await args.connection(name);
       } catch (err) {
-         const detail = redactConnectionSecrets(errMessage(err));
+         // No connection opened: redacted against its configuration.
+         const detail = redactConnectionSecrets(
+            errMessage(err),
+            args.connectionConfig?.(name),
+         );
          const transient = isTransientDatabaseError(err)
             ? { transient: true as const }
             : {};

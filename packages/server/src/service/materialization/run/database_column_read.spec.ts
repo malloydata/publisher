@@ -291,6 +291,29 @@ describe("observedDatabaseColumns: batched, bounded, timed out", () => {
       expect(r.maxInFlight()).toBe(4);
    });
 
+   it("redacts the configuration's secret from a connection that does not open", async () => {
+      const observed = await observedDatabaseColumns({
+         entries: { t: { tableName: "sch.t" } },
+         connectionNameOf: () => "pg",
+         connection: async () => {
+            throw new Error(
+               "could not attach the catalog: key zq7-Ourkey-55 refused",
+            );
+         },
+         connectionConfig: () => ({
+            name: "pg",
+            postgresConnection: { password: "zq7-Ourkey-55" },
+         }),
+      });
+      const read = observed.get("t") as unknown as {
+         unread: string;
+         detail?: string;
+      };
+      expect(read.unread).toBe("connection_failed");
+      expect(read.detail).not.toContain("zq7-Ourkey-55");
+      expect(read.detail).toContain("could not attach the catalog");
+   });
+
    it("redacts a connection's secret from the detail the log reads", async () => {
       const failing = {
          dialectName: "postgres",

@@ -208,6 +208,8 @@ export interface ObservedColumnsSource {
 interface WarehouseColumnsDeps {
    plan: PlanLifecycle;
    connection(connectionName: string): Promise<Connection>;
+   /** A connection's configuration, which a failure to open it is redacted against. */
+   connectionConfig?(connectionName: string): object | undefined;
 }
 
 /** The tables as their warehouse holds them now, each read counted. */
@@ -258,6 +260,9 @@ async function readDatabaseTables(
       entries,
       connectionNameOf,
       connection: (name) => catalogConnection(deps.connection(name)),
+      ...(deps.connectionConfig
+         ? { connectionConfig: (name) => deps.connectionConfig!(name) }
+         : {}),
    });
    return servedThroughBoundViews(observed, entries, connectionNameOf, deps);
 }
