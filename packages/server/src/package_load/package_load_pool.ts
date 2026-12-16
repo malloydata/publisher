@@ -112,7 +112,10 @@ import {
    checkCompileServedCopyResult,
    checkLoadPackageResult,
 } from "./protocol_decode";
-import { extractBinderOf } from "../service/extracts/extract_binding";
+import {
+   extractAddressesOf,
+   extractBinderOf,
+} from "../service/extracts/extract_binding";
 import { unlessAborted } from "../service/package_sources/types";
 import {
    boundExtractFiles,
@@ -1689,6 +1692,7 @@ export class PackageLoadPool {
          );
          const schemas = managedSchemasOf(conn);
          const remoteType = remoteConnectionTypeOf(conn);
+         const extractAddresses = extractAddressesOf(conn);
          reply({
             type: "connection-metadata-response",
             requestId: msg.requestId,
@@ -1699,6 +1703,9 @@ export class PackageLoadPool {
                connectionType: connectionTypeOf(conn),
                ...(remoteType ? { remoteConnectionType: remoteType } : {}),
                ...(schemas ? { managedSchemas: [...schemas] } : {}),
+               ...(extractAddresses
+                  ? { extractAddresses: [...extractAddresses] }
+                  : {}),
                digest:
                   typeof conn.getDigest === "function"
                      ? conn.getDigest()

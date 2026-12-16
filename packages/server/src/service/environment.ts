@@ -4487,8 +4487,13 @@ export class Environment {
       recordInputCheckDuration("recheck", (performance.now() - started) / 1000);
       // A re-check that could not read all it checks backs the query trigger
       // off, so a query failing for the whole of an incident does not reload
-      // the version every minute; one that completes resets it.
+      // the version every minute, as does a query-started re-check that
+      // refuses nothing: the warehouse's rejection was not an input's drift
+      // (a typo, a table no input holds), and the next such query would
+      // reload the version for nothing again. One that completes and
+      // refuses, or any other trigger's that completes, resets it.
       if (
+         (trigger === "query" && loaded.refusedInputCount() === 0) ||
          loaded
             .getInputFindings()
             .some((f) => f.code === "load-check-incomplete")

@@ -1236,6 +1236,17 @@ export class ExtractBoundConnection implements Connection {
       return new Set([...this.args.targets.values()].map((t) => t.address));
    }
 
+   /**
+    * The paths this binding answers its targets' readers at
+    * (`<destination>.<schema>.<address>`, lower case): a schema it answers
+    * carries one as its `tablePath`.
+    */
+   get qualifiedAddresses(): ReadonlySet<string> {
+      return new Set(
+         [...this.args.targets.values()].map((t) => t.qualified.toLowerCase()),
+      );
+   }
+
    /** The destination this binding's extracts are built in, when one is configured. */
    get destination(): ExtractDestination | undefined {
       return this.args.destination;
@@ -2968,6 +2979,18 @@ function readsRecorded(
          return (value as (...a: unknown[]) => unknown).bind(target);
       },
    });
+}
+
+/**
+ * The paths `connection` answers extract targets at, when it is a package's
+ * extract-bound connection ({@link ExtractBoundConnection.qualifiedAddresses}).
+ */
+export function extractAddressesOf(
+   connection: unknown,
+): ReadonlySet<string> | undefined {
+   return connection instanceof ExtractBoundConnection
+      ? connection.qualifiedAddresses
+      : undefined;
 }
 
 /** The extract binder of package config `config`, when its package has one. */

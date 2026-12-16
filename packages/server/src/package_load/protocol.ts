@@ -134,8 +134,10 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  * (docs/inputs.md).
  *
  * 20: `LoadPackageResult.indexFreshness`.
+ *
+ * 21: `ConnectionMetadata.extractAddresses`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 20;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 21;
 
 /**
  * What a load does about a published version's input contracts
@@ -212,6 +214,16 @@ export interface ConnectionMetadata {
    remoteConnectionType?: string;
    /** The schemas SQL on the connection may name; present only when it is configured `managed`. */
    managedSchemas?: string[];
+   /**
+    * The qualified addresses (`<destination>.<schema>.<address>`, lower
+    * case) the connection answers its package's extract targets at: present
+    * only on a connection bound to the package's extracts. A table answered
+    * at one of these is the extract binder's, which the binding check does
+    * not read; any other table answered at another path than the one asked
+    * (a DuckLake table read under its catalog, a table a managed connection
+    * moves) is an input like any other.
+    */
+   extractAddresses?: string[];
    digest: string;
    /**
     * Identifies the main thread's connection instance, so the worker's schema
