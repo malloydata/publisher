@@ -95,6 +95,26 @@ compares those strings as the base does.
 | The same join, whose stages compare no string | Served from the stored table | Unchanged | Nothing | #2606 |
 | An `#(extract)` whose query reads such a join over a stored table, and whose stages group, order or compare a string the stored table does not compare as its source does | Built from the stored table | Its build fails, as one no leg answers ([extracts.md](extracts.md)); an extract never reads its origin instead. Under a host's run, the generation already bound keeps serving until it expires. Under a standalone run, its manifest has no entry for the extract, so once the run commits the extract awaits a build: its readers get 409 `SOURCE_REFUSED` (`load-table-unbuilt`) until a build succeeds | Materialize the joined source (or its base) too, or keep strings out of its stages | #2606 |
 
+### Some queries answered live where a table answered them wrongly (0.26.x)
+
+A 0.26.x patch. It is stricter only: nothing is refused, no load fails, and answers do not change.
+Some queries that a stored table answered, wrongly, are now answered live, which costs more
+warehouse compute.
+
+A query answered from a stored table compares its strings under the stored columns' collation, so
+Publisher checks that the stored columns compare as the source's do. A query's conditions (its
+`where:` and `having:` terms, and a join's `on`) are now judged by the fail-closed rule the check
+of its filters already used: a condition that compares a string by anything but equality needs a
+binary collation on the stored column. Separately, [simulated
+materialization](materialization.md#simulated-materialization) now decides each table with the
+function the run that follows it uses, so it no longer predicts a table built that the run refuses.
+
+| Written | 0.26.0 | 0.26.x | What to do |
+| --- | --- | --- | --- |
+| A condition that compares a string through a function, a pattern or a range, or beside a range on another field: `length(c) > 3`, `lower(c) = 'x'`, `upper(c) = 'B'`, `concat(c, 'y') = 'y'`, `starts_with(c, 'b')`, `c ~ 'b%'`, `amt > 1 and c = 'x'`, or `lc = 'x'` where `lc is lower(c)` | Its strings read as compared for equality (or, through `length`, as not compared): served from a stored column under a deterministic collation | Its strings read as ordered: served from a stored table only when the stored column's collation is binary (`C`, `POSIX`), and otherwise answered live, with the same answer | Nothing. To serve such a query from the table, build it in a database or column whose collation is binary |
+| A condition that compares strings only by equality (`c = 'x'`, `c != 'x'`, `c = 'x' or c = 'y'`, `amt = 2 and c = 'x'`), or compares no string | Served under a deterministic collation | Unchanged | Nothing |
+| A `#(materialize)` source whose inlined `join_one` matches a row more than once, its key types or collations unproved, under simulated materialization | Predicted built and served, though a run refuses it; a persisted view or named query over it predicted built too | Left out (`inline_join`), answered live, as a run leaves it; a view or query over its table left out too (`upstream_not_built`) | Nothing; fix the join's key to build it |
+
 ## 2. API clients and hosts
 
 ### HTTP statuses and request shapes
