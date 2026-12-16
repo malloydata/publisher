@@ -207,6 +207,30 @@ class JudgeCostAcrossARebuild(unittest.TestCase):
         self.assertLess(src.index("prior_judge = prior_judge_cost(a.out)"),
                         src.index("pin_rules.write_pins(a.out"))
 
+    def test_every_pin_the_runner_writes_is_a_field_run_json_knows(self):
+        # run_baseline builds run.json through pin_rules.write_pins, and
+        # ledger.run_config refuses a field it does not know. A pin added to the
+        # runner and not to the ledger stops every run, so the two lists are
+        # compared here: the keyword names, and the keys of any dict spread
+        # into the call.
+        import ast
+        import ledger
+        tree = ast.parse(pathlib.Path(rb.__file__).read_text())
+        written = set()
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "write_pins" and len(node.args) == 2
+                    and isinstance(node.args[1], ast.Call)):
+                for kw in node.args[1].keywords:
+                    if kw.arg:
+                        written.add(kw.arg)
+                    else:
+                        written |= {k.value for d in ast.walk(kw.value) if isinstance(d, ast.Dict)
+                                    for k in d.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+        self.assertIn("runId", written)
+        self.assertIn("searchIndex", written)
+        self.assertEqual(sorted(written - ledger.RUN_REQUIRED - ledger.RUN_OPTIONAL), [])
+
     def test_a_missing_or_unreadable_run_json_is_none(self):
         tmp = pathlib.Path(tempfile.mkdtemp())
         try:
