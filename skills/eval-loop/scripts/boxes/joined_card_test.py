@@ -116,6 +116,49 @@ class FromTheResponseToTheStoredRows(unittest.TestCase):
         self.assertEqual(score_rules.joins_of(self.st.fields_of_version(other.id)), {"observations": {"species": "species"}})
         self.assertIsNone(self.st.fields_of_version("sb-none"))
 
+    def test_fields_stored_when_the_joins_could_not_be_read_are_not_scored_as_known(self):
+        """Pin read the model's fields and not its joins (the entities route timed out). Score says the joins
+        were not known, so Compare refuses that Scorecard beside one scored with them. The next pin of the
+        same model that does read them replaces the stored fields."""
+        s = fixtures.SUBJECT
+        self.st.write_subject(s)
+        unread = [{**f, "joined_source": "", "joins_read": False} for f in FIELDS]
+        self.st.keep_subject_fields(s.id, unread)
+        self.assertIsNone(score_rules.joins_of(self.st.fields_of_version(s.id)))
+        m = self.measured()
+        before = score_search.score(m, self.k, self.w, routes=routes(self.w),
+                                    joins=score_rules.joins_of(self.st.fields_of_version(s.id)))
+        self.assertEqual(before.totals["settings"], {"joins": "not_known"})
+        # Read whole on a later pin: kept over the rows that said nothing of the joins, and never the other way.
+        read = [{**f, "joins_read": True} for f in FIELDS]
+        self.st.keep_subject_fields(s.id, read)
+        self.assertEqual(score_rules.joins_of(self.st.fields_of_version(s.id)), {"observations": {"species": "species"}})
+        self.st.keep_subject_fields(s.id, unread)
+        self.assertEqual(score_rules.joins_of(self.st.fields_of_version(s.id)), {"observations": {"species": "species"}})
+        after = score_search.score(m, self.k, self.w, routes=routes(self.w),
+                                   joins=score_rules.joins_of(self.st.fields_of_version(s.id)))
+        with self.assertRaises(compare.CompareRefused) as e:
+            compare.compare(before, after)
+        self.assertIn("joins (base 'not_known', candidate 'known'", str(e.exception))
+
+    def test_a_scorecard_from_before_the_rule_is_read_as_scored_without_the_joins(self):
+        """A search Scorecard stored before Score counted a joined source's own card says nothing of the joins,
+        and it was scored without them. Beside one scored with them it is refused like any other such pair;
+        beside one scored without them, or another as old, it compares."""
+        import dataclasses
+        m = self.measured()
+        without = score_search.score(m, self.k, self.w, routes=routes(self.w))
+        known = score_search.score(m, self.k, self.w, routes=routes(self.w), joins=score_rules.joins_of(FIELDS))
+        old = dataclasses.replace(without, totals={k: v for k, v in without.totals.items() if k != "settings"})
+        for base, cand, said in ((old, known, "joins (base 'not_known', candidate 'known'"),
+                                 (known, old, "joins (base 'known', candidate 'not_known'")):
+            with self.assertRaises(compare.CompareRefused) as e:
+                compare.compare(base, cand)
+            self.assertIn(said, str(e.exception))
+            self.assertIn("Fix: score both sides the same way (box.py redo", str(e.exception))
+        self.assertEqual(compare.moves(compare.compare(old, without), "gained"), [])
+        self.assertEqual(compare.moves(compare.compare(old, old), "gained"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

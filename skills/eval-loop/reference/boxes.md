@@ -128,8 +128,11 @@ one source holds every field of one route. A field read through a join is also h
 card of the source the join reads and the route's source's card lists the join (`score_rules.found_on`).
 Which source a join reads is the served model's word: Pin stores it with the model's fields
 (`subject_field.joined_source`, from the server's entities route), each stored call keeps the join names
-of each card (`rankedSummary.cards`), and Score is handed both (`score_rules.joins_of`). A Scorecard says
-whether Score had the model's joins (`settings.joins`), and Compare refuses a pair that differs.
+of each card (`rankedSummary.cards`), and Score is handed both (`score_rules.joins_of`). Each stored field
+says whether Pin could read that route (`subject_field.joins_read`): fields stored without it say nothing
+of the joins, and the next pin that reads them replaces those rows. A Scorecard says whether Score had the
+model's joins (`settings.joins`), and Compare refuses a pair that differs. A Scorecard stored before the
+rule says neither, and is read as scored without them.
 
 Measure sends each stored try's calls again, each as it was sent: a search under its own scope, a listing
 as a listing (`chain.searched_workload`, `boxes/measure_search.py`). Nothing is merged. It refuses an item

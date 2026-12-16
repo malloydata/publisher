@@ -1360,7 +1360,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # route names it (check_findable.join_sources). Empty for a field of the source itself, and for a
         # join that reads no named source. Score reads it to say a field on that source's own card was
         # within reach (score_rules.joins_of).
-        ("joined_source", "varchar", V)]),
+        ("joined_source", "varchar", V),
+        # Whether Pin could read that route when it stored this row. False, or empty on a row stored
+        # before this column, says nothing was read: an empty `joined_source` is then not "reads no named
+        # source", and Score says the model's joins were not known.
+        ("joins_read", "boolean", V)]),
     # Each query an answer ran (ME1; boxes/measure_rules.query_record), keyed by its Measurement's run
     # and the question: what it entered and read, as the served model reports it (`known` False when the
     # server sent no report), whether it failed and its error, and whether it is the final query, whose
@@ -8284,8 +8288,7 @@ def keep_edit_routes(a, st: State, store, base, s, fields: list | None, cand: di
     try:
         if not store.rows("subject", subject_id=s.id):
             store.write_subject(s)
-        if fields and store.subject_fields(s.id) is None:
-            store.write_subject_fields(s.id, fields)
+        store.keep_subject_fields(s.id, fields)
         keep_routes(a, store, s)
     except (pin.PinRefused, OSError, ValueError) as exc:
         print(f"# the edit's routes were not kept in the record: {str(exc).splitlines()[0]}", file=sys.stderr)

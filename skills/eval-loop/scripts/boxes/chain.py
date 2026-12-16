@@ -398,8 +398,7 @@ def search_check(st: box_store.Store, w: values.Workload, k: values.Golden, s: v
         st.write_workload(w)
     if not st.rows("subject", subject_id=s.id):
         st.write_subject(s)
-    if fields and st.subject_fields(s.id) is None:
-        st.write_subject_fields(s.id, fields)
+    st.keep_subject_fields(s.id, fields)
     # `index`: the state of the search index the check ran on (pin_rules.index_record), kept as a setting.
     settings = {**({"timeout": timeout} if timeout else {}), **({"index": index} if index else {})}
     m = measure_search.measure(w.items, s, w.id, send, settings=settings or None)

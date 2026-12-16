@@ -227,15 +227,23 @@ SETTING_RULES: dict[str, dict[str, tuple[str, str]]] = {
 SCORER_SETTINGS = ("tally", "veto", "joins")
 # A setting whose recorded value may be None ("no cut-off"): recorded is then "the key is there".
 NONE_IS_A_VALUE = ("as_of",)
+# What a side that never recorded a setting is read as, where that is known. A search Scorecard stored
+# before Score counted a field on a joined source's own card was scored without the model's joins.
+UNRECORDED = {("search", "joins"): "not_known"}
 
 
 def setting_differences(instrument: str, base: dict | None, cand: dict | None) -> list[tuple[str, object, object, str]]:
     """Each setting SETTING_RULES refuses that both sides recorded with another value: (name, the base's,
-    the candidate's, why it matters)."""
-    base, cand, out = base or {}, cand or {}, []
+    the candidate's, why it matters). A side that never recorded a setting says nothing of it, except
+    where what it ran with is known (UNRECORDED)."""
+    base, cand, out = dict(base or {}), dict(cand or {}), []
 
     def recorded(side: dict, k: str) -> bool:
         return k in side and (side[k] is not None or k in NONE_IS_A_VALUE)
+    for (of, name), value in UNRECORDED.items():
+        for side in (base, cand):
+            if of == instrument and not recorded(side, name):
+                side[name] = value
     for name, (way, why) in (SETTING_RULES.get(instrument) or {}).items():
         if way == "refuse" and recorded(base, name) and recorded(cand, name) and base[name] != cand[name]:
             out.append((name, base[name], cand[name], why))

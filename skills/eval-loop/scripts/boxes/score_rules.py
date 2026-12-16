@@ -797,9 +797,12 @@ def joins_of(fields: Iterable[dict[str, Any]] | None) -> dict[str, dict[str, str
     """What the served model says each join reads, from the fields Pin stored for a model version
     (check_findable.field_facts): {source: {join name: the source it reads}}. A field reached through a
     join carries the source its first join reads (`joined_source`); a join that reads no named source (a
-    table, a source declared inside the join) says none and is left out. None when no fields are stored:
-    nothing is then known of the model's joins, which is not the same as "it has none"."""
-    if fields is None:
+    table, a source declared inside the join) says none and is left out. None when nothing is known of the
+    model's joins, which is not the same as "it has none": no fields are stored, or no stored field says
+    the joins were read (`joins_read`; Pin could not read the entities route, or the rows were stored
+    before a row said) and none names a joined source."""
+    fields = list(fields or [])
+    if not any(f.get("joins_read") or f.get("joined_source") for f in fields):
         return None
     out: dict[str, dict[str, str]] = {}
     for f in fields:
