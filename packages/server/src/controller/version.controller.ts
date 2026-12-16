@@ -235,6 +235,14 @@ export class VersionController {
     * location a host recorded) or `captured` (the version's own capture,
     * stored here). 404 when it holds none. Loads, compiles and writes
     * nothing: a version that is not loaded stays unloaded.
+    *
+    * Read holding the version's lock: a placement, a manifest bind and a
+    * reload record a location they name under it before their remaining
+    * checks, and put the previous one back under it when those fail, so a
+    * location they have not committed is never answered. The row is read
+    * again under it, so whether a host owns the version and the contract
+    * stored for it come from one version: one deleted and published again
+    * under its id while this waited is judged by its own row.
     */
    async getContract(
       environmentName: string,
@@ -242,8 +250,18 @@ export class VersionController {
       version: unknown,
    ): Promise<ApiVersionContract> {
       const { versions, environment } = await this.service(environmentName);
-      const row = await versions.getVersion(packageName, version);
-      const held = await environment.storedVersionContract(packageName, row);
+      const { versionId } = await versions.getVersion(packageName, version);
+      const { row, held } = await versions.withVersionLock(
+         packageName,
+         versionId,
+         async () => {
+            const row = await versions.getVersion(packageName, versionId);
+            return {
+               row,
+               held: await environment.storedVersionContract(packageName, row),
+            };
+         },
+      );
       if (!held) {
          throw new PackageNotFoundError(
             `Version ${row.versionId} of package ${packageName} has no stored contract: no contractLocation that reads is recorded for its content, and this server stored no capture of it. The capture load (reload=true&strict=true) captures one.`,

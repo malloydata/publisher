@@ -51,15 +51,56 @@ function flaky(failing: { on: boolean }): Connection {
    });
 }
 
-const read = (tables: string[], connection: Connection, refresh: boolean) =>
+const read = (
+   tables: string[],
+   connection: Connection,
+   refresh: boolean,
+   extractBound?: boolean,
+) =>
    readUpstreamSchemas({
       tables: tables.map((table) => ({ connectionName: "duckdb", table })),
       connection: async () => connection,
       refresh,
       timeoutMs: 5_000,
+      ...(extractBound !== undefined
+         ? { extractBound: async () => extractBound }
+         : {}),
    });
 
 describe("R-13: reading the upstream tables' column types", () => {
+   it("never reads an extract's address on an extract-bound connection, which no build writes, whatever the catalog holds", async () => {
+      // A table of that name exists here: it is still not read, so a source
+      // over it is refused upstream_unread rather than folded as read.
+      await duckdb.runSQL(
+         "CREATE TABLE IF NOT EXISTS orders__x0123456789abcdef AS SELECT 1 AS n",
+      );
+      expect(
+         (await read(["orders__x0123456789abcdef"], duckdb, true, true))[
+            key("orders__x0123456789abcdef")
+         ],
+      ).toEqual({
+         unread: "not_read",
+         detail: "an extract's address, which no build writes",
+      });
+   });
+
+   it("reads an ordinary table whose name looks like an extract's address, on a connection with no extracts", async () => {
+      await duckdb.runSQL(
+         "CREATE TABLE IF NOT EXISTS orders__x0123456789abcdef AS SELECT 1 AS n",
+      );
+      for (const extractBound of [false, undefined]) {
+         const reading = (
+            await read(
+               ["orders__x0123456789abcdef"],
+               duckdb,
+               true,
+               extractBound,
+            )
+         )[key("orders__x0123456789abcdef")];
+         expect(reading).not.toHaveProperty("unread");
+      }
+   });
+
    it("reads each column's native type, precision and scale included", async () => {
       const readings = await read(["t_dec"], duckdb, true);
       expect(readings[key("t_dec")]).toEqual({

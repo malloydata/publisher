@@ -132,6 +132,10 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   instance could not be closed safely, so this server does not reopen that connection until it restarts or is
   redeployed (or, for a refusal held only while a dead instance drains, until the drain ends). Its other connections are unaffected. A router reruns the query on another replica; retrying here
   fails the same way. `/status` lists the connection under `unrecoverable`, and `/health/liveness?strict=true` answers `503` while it is listed; plain `/health/liveness` does not.
+  One case is the exception: a `duckdb` connection whose file still holds the database of a deleted connection of the same
+  name, which could not be moved aside after three tries (an open file on Windows, say), answers this 503 with a message
+  saying to remove the file and its `.wal` by hand or restart the server, which moves it at startup. That refusal is not
+  listed under `unrecoverable`, and `/health/liveness?strict=true` does not fail on it.
 - **424 with `reason: CONNECTION_SETUP_CRASHED`:** the connection's own setup (an attached database, its setup SQL,
   a DuckLake attach, a package sandbox's session setup) crashes its DuckDB engine, so the request never ran. The
   message names the connection and the error class (`INTERNAL` or `FATAL`) but not DuckDB's text. It is the connection's
@@ -262,7 +266,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `TABLE_OWNERSHIP_UNVERIFIED`      | 409                | Who holds that table could not be read, so nothing proves it is this package's. |
 | `TABLE_IN_USE`                    | 409                | A table drop refused: a committed run, a loaded package's binding, or a registered version's build manifest (loaded or not) names the table; `heldBy` names the holder when one is named, and otherwise the message says what to do. |
 | `BUILD_INSTRUCTIONS_INVALID`      | 400                | A materialization create's body or build instructions are not a run this package can take. |
-| `MATERIALIZATION_CONFLICT`        | 409                | A materialization run conflicts with another run or the package's binding. |
+| `MATERIALIZATION_CONFLICT`        | 409                | A materialization run conflicts with another run or the package's binding. When a run of the package is already active, `activeMaterializationId` names it (and `activeVersion` its version, if any). |
 | `BUILD_PLAN_UNAVAILABLE`          | 409                | The package's build plan could not be derived at load. Reload the package. |
 | `BUILD_PLAN_REFRESHING`           | 503                | The build plan is being derived again after a connection change. `Retry-After: 5`. |
 | `MANIFEST_UNAVAILABLE`            | 400, 422, 503, 500 | A build manifest could not be fetched or bound, and nothing of it was applied: nothing at the location, or the location refused the read, an expired signed URL included (400), not a build manifest (422), the location could not be reached or a transient database error (503, `Retry-After: 5`), or another server-side failure (500). The message names the class and no upstream status. |

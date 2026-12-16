@@ -347,6 +347,12 @@ export class RunLifecycle {
          : "";
       return new MaterializationConflictError(
          `Package ${packageName} already has an active materialization${suffix}`,
+         activeId
+            ? {
+                 materializationId: activeId,
+                 ...(activeVersion ? { version: activeVersion } : {}),
+              }
+            : undefined,
       );
    }
 

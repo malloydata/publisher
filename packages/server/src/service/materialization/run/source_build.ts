@@ -39,6 +39,7 @@ import { isPersistedResultSourceID } from "../domain/table_plans";
 import type { ExtensionParent } from "./incremental_apply";
 import type { DatabaseBuildRequest } from "./tier";
 import { DatabaseTier } from "./database_build_strategy";
+import { extractScopeOf } from "../../connection_type";
 import { isManagedCatalog, withManagedBuildSession } from "./managed_build";
 import {
    sourceIncrementalRefresh,
@@ -856,6 +857,7 @@ export async function buildSource(
    // on a session of its own that holds the catalog read-write, with the
    // credentials of the storage destination over the catalog, if any.
    const apiConnection = managedConnectionOf(environment, persistSource);
+   const compiledAs = extractScopeOf(connection)?.catalog;
    const built = apiConnection
       ? await withManagedBuildSession(
            {
@@ -865,6 +867,9 @@ export async function buildSource(
               physicalTableName,
               buildSQL,
               destinations: environment.listStorageDestinations?.() ?? [],
+              // The view the SQL was compiled on names the catalog by its
+              // destination's name; the build session, by the connection's.
+              ...(compiledAs ? { compiledAs } : {}),
               ...(environment.managedStorageScope
                  ? {
                       managedScope: () =>
@@ -875,7 +880,12 @@ export async function buildSource(
                  : {}),
               ...(signal ? { signal } : {}),
            },
-           (session) => DATABASE.build({ ...request, connection: session }),
+           (session, sql) =>
+              DATABASE.build({
+                 ...request,
+                 buildSQL: sql,
+                 connection: session,
+              }),
         )
       : await DATABASE.build(request);
    // The stored upstream tables its SQL read, as provenance.

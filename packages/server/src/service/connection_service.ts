@@ -213,13 +213,16 @@ export class ConnectionService {
 
       const { environment, environmentId, repository } =
          await this.environmentRow(environmentName);
-      const dbConnection = await this.connectionRow(
-         repository,
-         environmentId,
-         environmentName,
-         connectionName,
-      );
       await runEnvironmentConnectionUpdate(environment, async () => {
+         // The stored row is read under the connection lock, so a
+         // concurrent update's change, stored since, is merged rather than
+         // overwritten with the row as it was before.
+         const dbConnection = await this.connectionRow(
+            repository,
+            environmentId,
+            environmentName,
+            connectionName,
+         );
          const existingConnections = environment.listApiConnections();
 
          // A caller cannot echo back a credential the response withheld, so an

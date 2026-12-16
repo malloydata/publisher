@@ -17,7 +17,7 @@
 const PLAIN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** One managed connection's tables, read through one destination. */
-interface DestinationMove {
+export interface DestinationMove {
    /** The connection the author's text names. */
    connection: string;
    /** The destination's configured name: the catalog's name on its session. */
@@ -32,20 +32,37 @@ interface DestinationMove {
  * `<connection>.t` and `<connection>.main.t` are `main`'s; `s.t` and
  * `<connection>.s.t` are schema `s`'s, for a schema `schemas` holds.
  * Undefined for any other path, or one a name of which is not plain.
- * Case-insensitive, as DuckDB resolves names.
+ * Case-insensitive, as DuckDB resolves names. For a dotted path an author
+ * wrote; a path already split into its parts goes to
+ * {@link destinationTableParts}.
  */
 export function destinationTablePath(
    path: string,
    move: DestinationMove,
 ): string | undefined {
-   const parts = path.split(".");
+   return destinationTableParts(path.split("."), move)?.join(".");
+}
+
+/**
+ * {@link destinationTablePath} over a path's parts as the catalog stores them,
+ * never joined and split again: a part that is not plain, one holding a `.`
+ * among them (`"main.secret"`, one table), has no place, so the result is
+ * undefined rather than a different table's name.
+ */
+export function destinationTableParts(
+   parts: readonly string[],
+   move: DestinationMove,
+): string[] | undefined {
    if (!PLAIN.test(move.destination) || !parts.every((p) => PLAIN.test(p))) {
       return undefined;
    }
    const self = move.connection.toLowerCase();
    const readable = (s: string) => move.schemas.has(s.toLowerCase());
-   const at = (schema: string, table: string) =>
-      `${move.destination}.${schema}.${table}`;
+   const at = (schema: string, table: string) => [
+      move.destination,
+      schema,
+      table,
+   ];
    if (parts.length === 1) return at("main", parts[0]);
    if (parts.length === 2) {
       const [first, table] = parts;

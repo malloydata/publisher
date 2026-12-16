@@ -299,7 +299,7 @@ export interface KeyUniqueness {
  * warehouse (DuckDB's spelling, as {@link FreshnessAwareManifestEntry.schema}),
  * or why they could not be read, in which case the table answers live.
  */
-export type ObservedColumns =
+export type ObservedColumns = (
    | {
         /**
          * Each column, `type` absent for one whose warehouse type Malloy
@@ -347,7 +347,17 @@ export type ObservedColumns =
          * verdict. Internal, never on the API.
          */
         brokerRefused?: true;
-     };
+     }
+) & {
+   /**
+    * The path the package's model SQL names the table at, rendered for its
+    * dialect, when that is not where it was built: a managed connection's
+    * table read through the package's extract-bound view, on the storage
+    * destination's session, at the destination's name for it
+    * (`destinationTablePath`). The served copy reads it there.
+    */
+   servedAt?: string;
+};
 
 /**
  * Why a table's columns could not be read, at plan time (an upstream table's

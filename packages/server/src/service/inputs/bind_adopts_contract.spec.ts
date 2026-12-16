@@ -384,6 +384,35 @@ describe("a manifest bind naming a contract location", () => {
       expect(reads).toBe(1);
    });
 
+   it("clears the manifest on the copy it loads, though the manifest it cleared failed to bind there", async () => {
+      const env = await newEnvironment();
+      const first = await publish(env, source());
+      const manifest = path.join(envPath, "host-manifest.json");
+      fs.writeFileSync(
+         manifest,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            entries: {},
+         }),
+      );
+      await env.getVersionService()!.setManifest(PKG, V, manifest);
+      // Gone: the copy the clear loads under it fails to bind it.
+      fs.rmSync(manifest);
+      const hosted = hostContract(first, "other-for-clear.json", otherInputs);
+      const bound = await env
+         .getVersionService()!
+         .setManifest(PKG, V, null, hosted);
+      expect(bound).not.toBe(first);
+      expect(bound.getManifestLocation()).toBeNull();
+      expect(bound.getOperationalFields()).toMatchObject({
+         boundManifestUri: null,
+      });
+      expect(
+         bound.materialization().bindingState().manifestBindingStatus,
+      ).not.toBe("bind_failed");
+   });
+
    it("loads a copy with no contract within the bind", async () => {
       const env = await newEnvironment();
       const first = await publish(env, source());

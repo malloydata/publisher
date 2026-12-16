@@ -635,3 +635,97 @@ describe("an orchestrated run's seed from the bound manifest", () => {
       expect(Object.keys(derived.carried)).toEqual(["up"]);
    });
 });
+
+describe("builtAddress over a reference that names another table or build", () => {
+   let dir: string;
+   beforeEach(async () => {
+      dir = await fsp.mkdtemp(path.join(os.tmpdir(), "built-address-merge-"));
+   });
+   afterEach(async () => {
+      await fsp.rm(dir, { recursive: true, force: true });
+   });
+
+   /** `carried` after seeding from a bound manifest whose `up` was built at `up`. */
+   async function seededOverBuilt(
+      carried: Record<string, ManifestEntry>,
+   ): Promise<Record<string, ManifestEntry>> {
+      const file = path.join(dir, "manifest.json");
+      await fsp.writeFile(
+         file,
+         JSON.stringify({
+            entries: {
+               up: {
+                  sourceEntityId: "up",
+                  physicalTableName: "up_t",
+                  connectionName: "warehouse",
+                  builtAt: "2026-11-19T00:00:00.000Z",
+                  builtAddress: "up",
+               },
+            },
+         }),
+         "utf8",
+      );
+      await new ManifestCommitter({} as never).seedFromBoundManifest(
+         carried,
+         { getPackageMetadata: () => ({ manifestLocation: file }) },
+         undefined,
+         [],
+      );
+      return carried;
+   }
+
+   it("is not taken from the bound manifest onto another table, or another build", async () => {
+      for (const ref of [
+         { physicalTableName: "up_t2", connectionName: "warehouse" },
+         { physicalTableName: "up_t", connectionName: "other" },
+         {
+            physicalTableName: "up_t",
+            connectionName: "warehouse",
+            builtAt: "2026-11-20T00:00:00.000Z",
+         },
+      ]) {
+         const carried = await seededOverBuilt(
+            referenceManifestToEntries([{ sourceEntityId: "up", ...ref }]),
+         );
+         expect(carried.up?.builtAddress).toBeUndefined();
+      }
+      // The same table and build: its address stands.
+      const same = await seededOverBuilt(
+         referenceManifestToEntries([
+            {
+               sourceEntityId: "up",
+               physicalTableName: "up_t",
+               connectionName: "warehouse",
+            },
+         ]),
+      );
+      expect(same.up?.builtAddress).toBe("up");
+   });
+
+   it("is not taken from this worker's newest run onto another table", async () => {
+      const committer = new ManifestCommitter({} as never);
+      committer.mostRecentEntries = async () => ({
+         up: {
+            sourceEntityId: "up",
+            physicalTableName: "up_t",
+            connectionName: "warehouse",
+            builtAddress: "up",
+         },
+      });
+      const carried = referenceManifestToEntries([
+         {
+            sourceEntityId: "up",
+            physicalTableName: "up_t2",
+            connectionName: "warehouse",
+         },
+      ]);
+      await committer.resolveReferencesFromStore(
+         carried,
+         "env-1",
+         "pkg",
+         "this-run",
+      );
+      expect(carried.up.physicalTableName).toBe("up_t2");
+      expect(carried.up.builtAddress).toBeUndefined();
+   });
+});

@@ -873,7 +873,7 @@ export function referenceManifestToEntries(
  * it is (incremental_upstream.ts). Its `mergeKeyNotUnique`, a finding of one
  * build of one table, goes whenever `ref` names a build not shown to be
  * `base`'s: another `builtAt`, a ledger entry another run (or no named run)
- * advanced, or another table or connection.
+ * advanced, or another table or connection; so does its `builtAddress`.
  */
 function withoutForeignBuild(
    base: ManifestEntry,
@@ -904,6 +904,12 @@ function withoutForeignBuild(
    if (otherTable) {
       delete out.schema;
       delete out.nativeSchema;
+   }
+   // The address `base`'s table was built at says nothing of another table
+   // or another build: left unknown, as the reference left it, rather than
+   // claimed for a table whose build never supplied it.
+   if (otherTable || otherBuiltAt || otherAdvance) {
+      delete out.builtAddress;
    }
    return out;
 }

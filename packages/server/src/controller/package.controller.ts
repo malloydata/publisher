@@ -621,6 +621,7 @@ export class PackageController {
       // With a location, reinstall so download-then-load is atomic;
       // otherwise reload the on-disk tree in place.
       let resident: ApiPackage | undefined;
+      let deletionsWhenRead: number | undefined;
       try {
          // A package not loaded yet is loaded first, as a load of its own
          // with its own deadline: it commits that load, never the reload's,
@@ -644,6 +645,12 @@ export class PackageController {
                () => undefined,
             ));
          resident = cached.getPackageMetadata();
+         // Read with the package, nothing awaited between: a delete from
+         // here on, a package registered again under the name included,
+         // refuses the reinstall.
+         if (resident.location) {
+            deletionsWhenRead = environment.packageDeletionCount(packageName);
+         }
       } catch {
          // A cancelled request stops here; otherwise the package was not
          // loaded before, so there is nothing to reinstall from.
@@ -673,7 +680,7 @@ export class PackageController {
             // The manifest is the served copy's when the swap takes the
             // lock, not the one read above with none, which a PATCH since
             // may have changed.
-            { update: { location }, reload: true },
+            { update: { location }, reload: true, deletionsWhenRead },
          );
          return {
             metadata: reinstalled.getPackageMetadata(),
@@ -1159,6 +1166,32 @@ export class PackageController {
       const { location: manifestLocation, preread } = versionManifestRequest(
          fields.manifestLocation,
       );
+      // `latest` is resolved, judged and bound under the package's lock,
+      // which a move of `latest` (setLatest) takes too, so such a move
+      // cannot land while the PATCH runs. A further version's publish that
+      // promotes itself to `latest` holds only its own version lock, so it
+      // is not ordered against the PATCH.
+      return environment.withPackageLock(packageName, () =>
+         this.updateLatestVersionLocked(
+            environment,
+            versions,
+            packageName,
+            fields,
+            manifestLocation,
+            preread,
+         ),
+      );
+   }
+
+   /** {@link updateVersionedPackage}, holding the package's lock. */
+   private async updateLatestVersionLocked(
+      environment: Environment,
+      versions: VersionService<Package>,
+      packageName: string,
+      fields: Record<string, unknown>,
+      manifestLocation: string | null | undefined,
+      preread: ManifestPreread | undefined,
+   ): Promise<ApiPackage> {
       const latest = await versions.latestOf(packageName);
       const refuse = (why: string) =>
          new PackageVersionError(
