@@ -465,6 +465,17 @@ describe("flags", () => {
       ]);
    });
 
+   it("warns when a flag takes `--flag=value` as its value, as it does a bare flag", () => {
+      const warnings = Settings.load({
+         argv: ["--root", "--role=admin"],
+         env: {},
+         cwd: "/nonexistent",
+      }).warnings.map((warning) => warning.message);
+      expect(warnings).toEqual([
+         "--root took '--role=admin' as its value, so --role=admin is not read as a flag. If --root was meant to have a value of its own, write it after --root.",
+      ]);
+   });
+
    it("warns about a flag it does not know, naming the nearest", () => {
       const warnings = Settings.load({
          argv: ["--mcp_prot", "5000", "--server-root", "/x", "--help"],

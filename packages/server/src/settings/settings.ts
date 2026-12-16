@@ -439,8 +439,11 @@ class Loader {
 
    /** Whether `arg` names a flag this server reads, or one it retired. */
    private isFlagName(arg: string): boolean {
+      // `--flag=value` names its flag by what precedes the first `=`.
+      const joined = arg.indexOf("=");
       return (
          this.byFlag.has(arg) ||
+         (joined !== -1 && this.byFlag.has(arg.slice(0, joined))) ||
          RETIRED_SETTINGS.some((r) => r.flags.some(namesFlag(arg)))
       );
    }

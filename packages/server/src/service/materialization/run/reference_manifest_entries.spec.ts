@@ -6,6 +6,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import type { ManifestEntry } from "../domain/types";
+import { MANIFEST_HTTPS_FOR_TESTS } from "./manifest_loader";
 import {
    ManifestCommitter,
    referenceManifestToEntries,
@@ -385,6 +386,28 @@ describe("seedFromBoundManifest", () => {
          [],
       );
       expect(carried).toEqual({});
+   });
+
+   it("reads an https manifest with no snapshot again, through the same fetch the bind uses", async () => {
+      const real = MANIFEST_HTTPS_FOR_TESTS.fetch;
+      MANIFEST_HTTPS_FOR_TESTS.fetch = async () =>
+         Response.json({
+            entries: {
+               up: { physicalTableName: "up_https", connectionName: "w" },
+            },
+         });
+      try {
+         const carried: Record<string, ManifestEntry> = {};
+         await new ManifestCommitter({} as never).seedFromBoundManifest(
+            carried,
+            signedHttps,
+            undefined,
+            [],
+         );
+         expect(carried.up?.physicalTableName).toBe("up_https");
+      } finally {
+         MANIFEST_HTTPS_FOR_TESTS.fetch = real;
+      }
    });
 
    it("seeds nothing when the package has no bound manifest", async () => {
