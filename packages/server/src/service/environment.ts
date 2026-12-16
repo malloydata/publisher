@@ -3161,6 +3161,63 @@ export class Environment {
    private readonly versionBuildWaiters = new Map<string, Array<() => void>>();
 
    /**
+    * Record that a materialization of an unversioned package is running,
+    * until the returned release is called: a copy a reload or reinstall
+    * replaces meanwhile is the one the build runs through, so its
+    * connections are released once the build settles, not on the drain
+    * timer while it still builds (see retireReplacedUnversionedCopy).
+    */
+   public registerUnversionedBuild(packageName: string): () => void {
+      this.unversionedBuilds.set(
+         packageName,
+         (this.unversionedBuilds.get(packageName) ?? 0) + 1,
+      );
+      let released = false;
+      return () => {
+         if (released) return;
+         released = true;
+         const left = (this.unversionedBuilds.get(packageName) ?? 1) - 1;
+         if (left > 0) {
+            this.unversionedBuilds.set(packageName, left);
+            return;
+         }
+         this.unversionedBuilds.delete(packageName);
+         const held = this.pendingUnversionedReleases.get(packageName) ?? [];
+         this.pendingUnversionedReleases.delete(packageName);
+         for (const copy of held) {
+            this.retireConnectionGeneration(`package ${packageName}`, () =>
+               copy.releaseConnections(),
+            );
+         }
+      };
+   }
+
+   /** Unversioned packages with a materialization running, and how many. */
+   private readonly unversionedBuilds = new Map<string, number>();
+   /** Replaced unversioned copies held for a build still running (registerUnversionedBuild). */
+   private readonly pendingUnversionedReleases = new Map<string, Package[]>();
+
+   /**
+    * Release `copy`, an unversioned package's copy a reload or reinstall
+    * replaced: drained now, unless a build of the package is running, which
+    * may build through it; then once the build settles.
+    */
+   private retireReplacedUnversionedCopy(
+      packageName: string,
+      copy: Package,
+   ): void {
+      if (!this.unversionedBuilds.has(packageName)) {
+         this.retireConnectionGeneration(`package ${packageName}`, () =>
+            copy.releaseConnections(),
+         );
+         return;
+      }
+      const held = this.pendingUnversionedReleases.get(packageName) ?? [];
+      held.push(copy);
+      this.pendingUnversionedReleases.set(packageName, held);
+   }
+
+   /**
     * Record that a materialization of a version is running, until the
     * returned release is called. Called holding the version's lock, so an
     * archive (which takes the same lock) either refuses because the build is
@@ -7566,9 +7623,7 @@ export class Environment {
       // rollback window instead, so this is then a no-op.
       await this.commitOrRelease(pkg, packageName);
       if (replaces) {
-         this.retireConnectionGeneration(`package ${packageName}`, () =>
-            replaces.releaseConnections(),
-         );
+         this.retireReplacedUnversionedCopy(packageName, replaces);
          if (options.reportSurfaceChange) {
             pkg.noteSurfaceChangeFrom(replaces.getPackageMetadata().explores);
          }

@@ -1516,7 +1516,7 @@ export class MaterializationService {
       const release =
          version !== null
             ? environment.registerVersionBuild(packageName, version)
-            : undefined;
+            : environment.registerUnversionedBuild?.(packageName);
       this.runInBackground(
          created.id,
          (signal) =>
