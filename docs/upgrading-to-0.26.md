@@ -180,9 +180,9 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | Situation | 0.25.x | 0.26.0 | What to do |
 | --- | --- | --- | --- |
 | A version whose recorded `contractLocation` the roots no longer admit (after a `contractLocationRoots` change) | Compiled live, `load-contract-unreadable` saying only that the location could not be read | The same, its detail saying the roots no longer admit it | Restore the root, or name a location under one |
-| A cold placement (a new version on this worker) that names a `manifestLocation` and no `contractLocation` | Captured a contract of its own on that worker, kept it in that worker's `publisher.db` and checked against it, so replicas could each hold a different baseline | Compiles live and unchecked, captures and keeps nothing, as a host-owned version with no contract always did, and every load of it reports the warning `load-contract-absent` (`no_location`) | Run the capture load once and send `contractLocation` on every placement |
-| A host-owned version (or one placed naming a `manifestLocation`) with a contract this server captured and stored, as 0.25.x did on a cold placement | Checked against that capture, each replica its own | Not read: compiles live, unchecked, with the warning `load-contract-absent` (`capture_set_aside`), until its host names a `contractLocation` | Run the capture load and send `contractLocation`; a version you relied on being checked is unchecked until then |
-| A placement or manifest bind with a `bindingRecord`, for a version with no contract | A placement used its own capture; a bind of a host-owned version with none answered 400 | Passed over, its generation not applied, with the warning `load-binding-record-passed-over` on `/status` `inputFindings`, reported again on each later load until a record applies; the placement or bind goes on | Send `contractLocation` beside the record |
+| A cold placement (a new version on this worker) that names a `manifestLocation` and no `contractLocation` | Captured a contract of its own on that worker, kept it in that worker's `publisher.db` and checked against it, so replicas could each hold a different baseline | **Breaking:** compiles live and unchecked, captures and keeps nothing, as a host-owned version with no contract always did, and every load of it reports the warning `load-contract-absent` (`no_location`) | Run the capture load once and send `contractLocation` on every placement |
+| A host-owned version (or one placed naming a `manifestLocation`) with a contract this server captured and stored, as 0.25.x did on a cold placement | Checked against that capture, each replica its own | **Breaking:** not read: compiles live, unchecked, with the warning `load-contract-absent` (`capture_set_aside`), until its host names a `contractLocation` | Run the capture load and send `contractLocation`; a version you relied on being checked is unchecked until then |
+| A placement or manifest bind with a `bindingRecord`, for a version with no contract | A placement used its own capture; a bind of a host-owned version with none answered 400 | Passed over, its generation not applied, with the warning `load-binding-record-passed-over` on `/status` `inputFindings`, reported again on each later load (a reload, an eviction; not a restart) until a record applies; the placement or bind goes on | Send `contractLocation` beside the record |
 | A stored table whose column reads now as a synonym of its recorded type (`INT8` for `BIGINT`) or a lossless widening of it (not an integer read as a float), or, off Postgres, its collation in another case | `incompatible` (`column_retyped` or `collation_changed`): withdrawn, answered live or refused `load-table-withdrawn`, and rebuilt | Holds as built and keeps serving; a widening is reported as the warning `load-type-field-widened` on `/status` | Nothing |
 
 ### Version reclaim and unarchive (#2546, #2551)
@@ -250,3 +250,15 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
     load. Create a schema of the destination's own, set it, and rebuild that destination's
     extracts on 0.25.x first: its extracts in `main` answer 409 until a build writes them into the
     new schema (#2610).
+13. **Send `contractLocation` on every placement of a host-owned version.** A placement naming a
+    `manifestLocation` and no `contractLocation` no longer captures a contract, and a contract
+    this server stored for a host's version is no longer read: the version compiles live,
+    unchecked, and `/status` reports `load-contract-absent` (`no_location` or
+    `capture_set_aside`). Run the capture load once and send its contract as `contractLocation`
+    ([section 2](#input-contracts-and-stored-tables-2609), #2609).
+14. Handle the new answers of #2609: `200` for a binding-record push already applied (a retry),
+    `409 COMPILE_SUPERSEDED`, and `400 CONTRACT_LOCATION_NOT_ALLOWED`
+    ([section 2](#http-statuses-and-request-shapes)).
+15. Update log queries that read `query` on "Query parsing error" or "Query execution error" to
+    `queryLength`, and `environmentName` on "Rejected client-supplied given" to `packageName`
+    ([section 3](#logs), #2598).
