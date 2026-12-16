@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 import { useServer } from "@malloy-publisher/sdk";
-import { useQuery } from "@tanstack/react-query";
 
 /**
  * Whether the server accepts `includeHiddenFilesAndSources=true` (its
@@ -11,19 +10,9 @@ import { useQuery } from "@tanstack/react-query";
  * a failed request) counts as refusing it, so the Console never asks for what
  * it would be refused.
  *
- * It shares `/status` with the server provider, under the same key.
+ * Read from the server provider's own `/status` query: a second query on the
+ * same key would refetch `/status` when it mounts.
  */
 export function useHiddenFilesAccepted(): boolean | undefined {
-   const { apiClients, server } = useServer();
-   const { data, isPending, isError } = useQuery({
-      queryKey: ["status", server],
-      retry: 3,
-      queryFn: async () => (await apiClients.publisher.getStatus()).data,
-   });
-   if (isError) return false;
-   if (isPending) return undefined;
-   return (
-      (data as { includeHiddenFilesAndSources?: boolean } | undefined)
-         ?.includeHiddenFilesAndSources === true
-   );
+   return useServer().hiddenFilesAccepted;
 }
