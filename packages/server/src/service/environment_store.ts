@@ -2856,7 +2856,11 @@ export class EnvironmentStore
          // Before the mutex: the boot's own adds, which initialization
          // waits for, take it too.
          if (!skipInitialization) await this.finishedInitialization;
-         return this.withEnvironmentLock(String(environment?.name ?? ""), () =>
+         // A name that is not a string is refused by the body as a 400; it
+         // is never coerced here, where a hostile one could throw.
+         const lockName =
+            typeof environment?.name === "string" ? environment.name : "";
+         return this.withEnvironmentLock(lockName, () =>
             this.addEnvironmentUncounted(...args),
          );
       });

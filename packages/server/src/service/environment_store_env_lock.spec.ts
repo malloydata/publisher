@@ -128,6 +128,15 @@ describe("an environment's writes are serialized", () => {
       ).rejects.toBeInstanceOf(BadRequestError);
    });
 
+   it("refuses a create whose name is not a string with a 400, not a coercion error", async () => {
+      await expect(
+         store!.addEnvironment({
+            name: { toString: null },
+            connections: [],
+         } as never),
+      ).rejects.toBeInstanceOf(BadRequestError);
+   });
+
    it("refuses one of two concurrent creates of `Sales` and `sales`, as it does them in turn", async () => {
       const outcomes = await Promise.allSettled([
          store!.addEnvironment({ name: "Sales", connections: [] } as never),
