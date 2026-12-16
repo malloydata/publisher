@@ -9,12 +9,17 @@
  */
 
 import { describe, expect, it } from "bun:test";
+import type * as sinon from "sinon";
 import type { Materialization } from "../../../storage/DatabaseInterface";
-import { createMocks } from "../../../test_helpers/materialization_service_harness";
+import {
+   createMocks,
+   UNVERSIONED_ENVIRONMENT,
+} from "../../../test_helpers/materialization_service_harness";
 import { makeMaterialization } from "../../../test_helpers/materialization_test_fixtures";
 import { SUPERSEDED_TABLES_KEY } from "../../versions/materialization_scope";
 import type { BuildInstruction } from "../domain/types";
 import { INLINE_UNIQUENESS_KEY, uniquenessPassesIn } from "./inline_uniqueness";
+import { KeyedLock } from "./keyed_lock";
 import type { TableClaims } from "./table_claims";
 
 /** A run store over a map, whose next listing can be held at a gate. */
@@ -124,5 +129,110 @@ describe("writers of another run's metadata", () => {
       expect(prev.metadata?.[SUPERSEDED_TABLES_KEY]).toEqual(["orders_t"]);
       expect(uniquenessPassesIn(prev.metadata)).toEqual({});
       expect(store.rows.has("gone")).toBe(false);
+   });
+});
+
+describe("a run record's delete", () => {
+   /** The environment the service resolves, with real package and version locks. */
+   function lockedEnvironment(
+      ctx: ReturnType<typeof createMocks>,
+      versioned: boolean,
+   ) {
+      const packageLock = new KeyedLock();
+      const versionLock = new KeyedLock();
+      const environment = {
+         ...UNVERSIONED_ENVIRONMENT,
+         getPackage: async () => ({ getVersionId: () => undefined }),
+         withPackageLock: (name: string, fn: () => Promise<unknown>) =>
+            packageLock.withLock(name, fn),
+         getVersionService: () =>
+            versioned
+               ? {
+                    withVersionLock: (
+                       name: string,
+                       version: string,
+                       fn: () => Promise<unknown>,
+                    ) => versionLock.withLock(`${name}@${version}`, fn),
+                 }
+               : null,
+      };
+      (ctx.environmentStore.getEnvironment as sinon.SinonStub).resolves(
+         environment,
+      );
+      return { packageLock, versionLock };
+   }
+
+   /** Whether the delete reached the store while `hold` was held, then after. */
+   async function deletedWhileHeld(
+      ctx: ReturnType<typeof createMocks>,
+      hold: (fn: () => Promise<void>) => Promise<void>,
+      deleteIt: () => Promise<void>,
+   ): Promise<[boolean, boolean]> {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      let held!: () => void;
+      const holding = new Promise<void>((r) => (held = r));
+      const holder = hold(async () => {
+         held();
+         await gate;
+      });
+      await holding;
+      const deletion = deleteIt();
+      for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+      const during = ctx.repository.deleteMaterialization.called;
+      release();
+      await Promise.all([holder, deletion]);
+      return [during, ctx.repository.deleteMaterialization.called];
+   }
+
+   it("of an unversioned run waits for the package lock a reclaim of its line holds", async () => {
+      const ctx = createMocks();
+      storeOver(ctx, [
+         makeMaterialization({ id: "gone", status: "MANIFEST_FILE_READY" }),
+      ]);
+      const { packageLock } = lockedEnvironment(ctx, false);
+      expect(
+         await deletedWhileHeld(
+            ctx,
+            (fn) => packageLock.withLock("pkg", fn),
+            () => ctx.service.deleteMaterialization("my-env", "pkg", "gone"),
+         ),
+      ).toEqual([false, true]);
+   });
+
+   it("of a version's run waits for that version's lock a reclaim of its line holds", async () => {
+      const ctx = createMocks();
+      storeOver(ctx, [
+         makeMaterialization({
+            id: "gone",
+            status: "MANIFEST_FILE_READY",
+            version: "1.0.0",
+         }),
+      ]);
+      const { versionLock } = lockedEnvironment(ctx, true);
+      // The service resolves the version the route names; this spec names
+      // none, so the record's own version decides the lock.
+      (
+         ctx.service as unknown as {
+            getMaterialization: (...args: unknown[]) => Promise<unknown>;
+         }
+      ).getMaterialization = async () =>
+         makeMaterialization({
+            id: "gone",
+            status: "MANIFEST_FILE_READY",
+            version: "1.0.0",
+         });
+      (
+         ctx.service as unknown as {
+            committer: { rebindLoadedVersions: () => Promise<boolean> };
+         }
+      ).committer.rebindLoadedVersions = async () => true;
+      expect(
+         await deletedWhileHeld(
+            ctx,
+            (fn) => versionLock.withLock("pkg@1.0.0", fn),
+            () => ctx.service.deleteMaterialization("my-env", "pkg", "gone"),
+         ),
+      ).toEqual([false, true]);
    });
 });
