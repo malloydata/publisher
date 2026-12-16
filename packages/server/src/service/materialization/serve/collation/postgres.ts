@@ -72,8 +72,8 @@ async function postgresDefaultCollation(io: CatalogIO): Promise<Collation> {
 
 /**
  * A Postgres column's collation, read from the source's own SQL
- * (`pg_collation_for`, looked up by its OID; `LIMIT 0` because the parse fixes
- * the collation, so a slow source must not run): binary under a libc `C` or
+ * (`pg_collation_for`, looked up by its OID; `LIMIT 0` is safe as it reads only
+ * the argument's collation, never its value): binary under a libc `C` or
  * `POSIX`, deterministic under any other deterministic collation, the
  * database default included.
  */
