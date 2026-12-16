@@ -1,0 +1,450 @@
+"""history_freeze.py: the yardstick a change to the history model is checked against.
+
+Without a server: the app's table of queries is read whole, the documents'
+queries are found, the proxy sends each query once and one at a time, two
+freezes are compared, and the model's text stays within its budgets
+(BUDGET). The budgets are what the model measures today. The rebuild lowers
+them step by step; nothing may raise one without saying why.
+
+With a built server (history_server.need_server) and a headless browser: a
+fixture record is frozen twice and the two freezes are equal, and the
+compiled definition stays within its budget.
+"""
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import http.server
+import io
+import json
+import pathlib
+import re
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from unittest import mock
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import history_freeze as hf  # noqa: E402
+
+# What the model measures at the start of the rebuild (2026-12-16, main df3a7e809). A count may go down, never
+# up: lower the number here in the change that lowers it.
+BUDGET = {
+    "stored_tables": 63,
+    "stored_columns": 1055,
+    "sources": 341,
+    "joins": 282,
+    "deepest_base_chain": 8,          # sources under latency_history, down its base chain
+    "deepest_chain_with_joins": 22,   # sources under quality_tries, counting joined sources
+    "app_queries": 110,
+    "app_sources": 59,
+}
+# The same for the compiled definition of history.malloy. Written out as JSON it is counted without the
+# package folder's own path, which every source location repeats: that part moves with where the test runs.
+# Measured: 1,088.6 MB as JSON, 5.10 MB of distinct objects in memory, 340 names.
+COMPILED_BUDGET = {"json_bytes_less_folder": 1_090_000_000, "memory_bytes_less_folder": 5_110_000, "entries": 340}
+
+
+class AppQueries(unittest.TestCase):
+    def test_every_entry_of_the_app_s_table_of_queries_is_read(self):
+        js = hf.APP_JS.read_text()
+        block = re.search(r"^const Q = \{\n(.*?)^\}\n", js, re.S | re.M).group(1)
+        entries = re.findall(r"^  (\w+):", block, re.M)
+        shapes = hf.app_queries(js)
+        self.assertEqual(sorted({s.key for s in shapes}), sorted(entries))
+        self.assertGreater(len(entries), 100)
+        # One run's page is six queries under one entry, each with a name of its own.
+        self.assertEqual([s.name for s in shapes if s.key == "run"],
+                         ["run", "run[1]", "run[2]", "run[3]", "run[4]", "run[5]"])
+        for s in shapes:
+            self.assertTrue(s.source, s)
+            self.assertNotIn("${", s.text, s)
+            self.assertEqual("@ID" in s.text, bool(s.field), s)
+
+    def test_a_query_s_text_names_its_entries_and_the_id_it_was_given(self):
+        shapes = hf.app_queries()
+        names = hf.shape_text(next(s for s in shapes if s.key == "names"), "t")
+        self.assertEqual(names, "run: names -> every + { where: target = 't' }")
+        self.assertEqual([(s.key, i) for s, i in hf.shapes_of(names, "t", shapes)], [("names", None)])
+        # Two entries may write one text; an id is read back as it was given, quotes and all.
+        text = "run: issues -> by_issue + { where: target = 't', run_id = 'r\\'1' }"
+        self.assertEqual(sorted((s.key, i) for s, i in hf.shapes_of(text, "t", shapes)),
+                         [("issues", "r'1"), ("runIssues", "r'1")])
+        # A query written out in full is matched whole, and one for another target is not.
+        meta = next(s for s in shapes if s.key == "setMeta")
+        self.assertEqual([s.key for s, _ in hf.shapes_of(hf.shape_text(meta, "t"), "t", shapes)], ["setMeta"])
+        self.assertEqual(hf.shapes_of(hf.shape_text(meta, "other"), "t", shapes), [])
+        self.assertEqual(hf.shapes_of("run: answers -> { aggregate: n is count() }", "t", shapes), [])
+
+    def test_an_entry_written_a_new_way_is_refused_by_name(self):
+        with self.assertRaisesRegex(ValueError, r"Cannot read Q\.odd"):
+            hf.app_queries("const Q = {\n  fine: all('a', 'b'),\n  odd: build('a'),\n}\n")
+        with self.assertRaisesRegex(ValueError, r"Cannot read Q\.odd"):
+            hf.app_queries("const Q = {\n  odd: `run: a -> b ${more()}`,\n}\n")
+
+
+class Documents(unittest.TestCase):
+    def test_every_example_of_the_querying_page_is_found_whole(self):
+        text = hf.QUERYING.read_text()
+        examples = hf.doc_examples(text)
+        self.assertEqual(len(examples), len(re.findall(r"^ {4,}run: ", text, re.M)))
+        self.assertGreater(len(examples), 10)
+        for e in examples:
+            self.assertEqual(e.count("{"), e.count("}"), e)
+        joined = next(e for e in examples if "join_one" in e)
+        self.assertTrue(joined.rstrip().endswith("}"))
+        self.assertIn("} -> {", joined)
+
+    def test_an_example_is_filled_from_the_record_or_says_what_is_missing(self):
+        text, why = hf.fill("run: a -> v + { where: check_run = '<run>' and s = 's-<run>-base1' and qid = '<qid>' }",
+                            {"run": "s-w1-base1", "workflow": "w1", "qid": "it's"})
+        self.assertEqual(text, "run: a -> v + { where: check_run = 's-w1-base1' and s = 's-w1-base1' and qid = 'it\\'s' }")
+        self.assertEqual(hf.fill("run: a -> v + { where: check_run = '<run>' }", {"run": None}),
+                         (None, "the record holds nothing to put in place of <run>"))
+
+    def test_the_views_documents_name_are_the_history_model_s(self):
+        views = hf.doc_views(hf.template_source_names())
+        named = {(s, v) for s, v, _ in views}
+        for expected in (("recently_asked", "by_check"), ("retrieval_points", "in_run"), ("targets", "next_quality"),
+                         ("targets", "next_latency"), ("workflows", "run_row")):
+            self.assertIn(expected, named)
+        # The optimization package has a model of its own: its document's views are not this model's.
+        self.assertFalse([d for _, _, d in views if d in hf.NOT_THIS_MODEL])
+        for odd in hf.DOC_WHOLE | hf.DOC_PER_RUN:
+            self.assertIn(odd, named, "a view this tool runs another way is no longer named in any document")
+
+
+class ModelTextReader(unittest.TestCase):
+    def setUp(self):
+        self.d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d, ignore_errors=True)
+        (self.d / "record.malloy").write_text(
+            "// one source a table\n"
+            "source: step is duckdb.table('rows/step.parquet') extend { primary_key: `key` }\n"
+            "source: set_meta is duckdb.table('rows/set_meta.parquet')\n"
+            'source: slots is duckdb.sql("""select 1 as slot union all select 2""")\n')
+        (self.d / "steps.malloy").write_text(
+            'import "record.malloy"\n'
+            "#(doc) A join_one: fake is step in a note is not a join.\n"
+            "source: step_rows is step extend { dimension: a is 1 }\n"
+            "source: steps is step_rows -> { group_by: a } extend {\n"
+            "  join_one: m is set_meta on m.a = a\n"
+            "  join_many: slots on slots.slot = a\n"
+            "}\n"
+            "source: set_meta_now is set_meta -> { select: * }\n")
+        (self.d / "history.malloy").write_text(
+            'import "steps.malloy"\n'
+            "import {\n  stored_step is step,\n  stored_set_meta is set_meta\n} from \"record.malloy\"\n"
+            "source: set_meta is set_meta_now\n"
+            'source: sql_one is duckdb.sql("""select * from read_parquet(\'rows/step.parquet\') -- source: no is x""")\n')
+        self.model = hf.ModelText(self.d)
+
+    def test_a_name_means_what_it_means_in_the_file_that_writes_it(self):
+        names = self.model.names()
+        # history.malloy's own set_meta, not the stored table of the same name; the table under its other name.
+        self.assertEqual(names["set_meta"], "history.malloy:set_meta")
+        self.assertEqual(names["stored_set_meta"], "record.malloy:set_meta")
+        self.assertEqual(names["stored_step"], "record.malloy:step")
+        self.assertNotIn("step", names)   # record.malloy is not imported whole by history.malloy
+        self.assertEqual(self.model.sources["steps.malloy:set_meta_now"].base, "record.malloy:set_meta")
+        self.assertNotIn("no", {s.name for s in self.model.sources.values()})
+
+    def test_kinds_joins_and_how_deep(self):
+        kinds = {s.name + "@" + s.file: s.kind for s in self.model.sources.values()}
+        self.assertEqual(kinds, {"step@record.malloy": "table", "set_meta@record.malloy": "table",
+                                 "slots@record.malloy": "constant", "step_rows@steps.malloy": "extend",
+                                 "steps@steps.malloy": "query", "set_meta_now@steps.malloy": "query",
+                                 "set_meta@history.malloy": "extend", "sql_one@history.malloy": "sql"})
+        steps = self.model.sources["steps.malloy:steps"]
+        self.assertEqual(steps.joins, ["record.malloy:set_meta", "record.malloy:slots"])
+        self.assertEqual(self.model.sources["record.malloy:step"].table, "step")
+        self.assertEqual((self.model.chain(steps.id, False), self.model.chain(steps.id, True)), (2, 2))
+        self.assertEqual(self.model.chain("history.malloy:set_meta", False), 2)
+        self.assertEqual(self.model.named("run: steps extend { join_one: x is stored_step on x.a = a } -> { select: * }"),
+                         {"steps.malloy:steps", "record.malloy:step"})
+        self.assertEqual(self.model.reaches(["history.malloy:set_meta"]),
+                         {"history.malloy:set_meta", "steps.malloy:set_meta_now", "record.malloy:set_meta"})
+
+
+class ModelSize(unittest.TestCase):
+    def test_the_model_s_text_stays_within_its_budgets(self):
+        with tempfile.TemporaryDirectory() as d:
+            size = hf.text_size(hf.model_files(pathlib.Path(d) / "history"))
+        over = {k: (size[k], limit) for k, limit in BUDGET.items() if size[k] > limit}
+        self.assertEqual(over, {}, "the history model grew past a budget (measured, budget). Fix: take the growth "
+                                   "out; a new fact for a page is a column on its owner, not a source")
+        # Every stored table has a source of its own, and every declared source was told apart by kind.
+        self.assertEqual(size["sources_by_kind"]["table"], size["stored_tables"])
+        self.assertEqual(sum(size["sources_by_kind"].values()), size["sources"])
+        self.assertEqual(sum(size["sources_by_reader"].values()), size["sources"])
+        self.assertEqual(size["sources_by_reader"]["nothing"], len(size["sources_nothing_reaches"]))
+        self.assertEqual(size["sources_outside_the_model"], [])
+
+
+class _Upstream:
+    """A stand-in for the Publisher: it counts the requests it gets and how many it held at once."""
+
+    def __init__(self):
+        up = self
+        self.posts: list[str] = []
+        self.inside = self.most = 0
+        self.lock = threading.Lock()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def send(self, status, body, ctype="application/json"):
+                self.send_response(status)
+                self.send_header("content-type", ctype)
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.send(200, b"<html>the app</html>", "text/html")
+
+            def do_POST(self):
+                asked = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                with up.lock:
+                    up.posts.append(asked["query"])
+                    up.inside += 1
+                    up.most = max(up.most, up.inside)
+                time.sleep(0.05)
+                with up.lock:
+                    up.inside -= 1
+                if "refuse" in asked["query"]:
+                    return self.send(400, json.dumps({"message": "no such source"}).encode())
+                self.send(200, json.dumps({"result": json.dumps([{"q": asked["query"], "n": 1}])}).encode())
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+
+class OneQueryAtATime(unittest.TestCase):
+    def setUp(self):
+        self.up = _Upstream()
+        self.answers = hf.Answers(self.up.url, "default", "history")
+        self.front = hf.proxy(self.answers)
+        for server in (self.front, self.up.server):
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{self.front.server_address[1]}"
+
+    def post(self, text):
+        req = urllib.request.Request(self.url + self.answers.path("history.malloy"),
+                                     data=json.dumps({"compactJson": True, "query": text}).encode(),
+                                     headers={"content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def test_each_query_reaches_the_server_once_and_never_two_at_once(self):
+        texts = [f"run: s{n % 5} -> v" for n in range(20)]
+        got: list = []
+        threads = [threading.Thread(target=lambda t=t: got.append(self.post(t))) for t in texts]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(sorted(self.up.posts), sorted(set(texts)))
+        self.assertEqual(self.up.most, 1)
+        self.assertEqual({s for s, _ in got}, {200})
+        # The tool's own query of the same text is the same request: it is not sent again.
+        self.assertEqual(self.answers.run("run: s1 -> v"), {"status": "ok", "rows": [{"q": "run: s1 -> v", "n": 1}]})
+        self.assertEqual(len(self.up.posts), 5)
+
+    def test_a_refusal_is_kept_with_its_reason_and_the_rest_is_passed_on(self):
+        self.assertEqual(self.post("run: refuse -> v"), (400, {"message": "no such source"}))
+        self.assertEqual(self.answers.run("run: refuse -> v"), {"status": "refused", "http": 400, "reason": "no such source"})
+        self.assertEqual(len(self.up.posts), 1)
+        with urllib.request.urlopen(self.url + "/environments/default/packages/history/index.html", timeout=30) as r:
+            self.assertEqual((r.status, r.read(), r.headers["content-type"]), (200, b"<html>the app</html>", "text/html"))
+        # The page runtime's live-reload stream is not held open through the proxy.
+        with urllib.request.urlopen(self.url + "/api/v0/environments/default/packages/history/events", timeout=30) as r:
+            self.assertEqual(r.status, 204)
+
+
+class _Kept(hf.Answers):
+    """Answers with no server: each query's rows are given."""
+
+    def __init__(self, rows: dict[str, list | None]):
+        super().__init__("http://unused", "default", "history")
+        for n, (text, r) in enumerate(rows.items()):
+            asked = {"query": text, "compactJson": True}
+            raw = (json.dumps({"result": json.dumps(r)}) if r is not None else json.dumps({"message": "refused here"})).encode()
+            self.kept[("history.malloy", json.dumps(asked, sort_keys=True))] = {
+                "model": "history.malloy", "asked": asked, "http": 200 if r is not None else 403,
+                "content_type": "application/json", "raw": raw, "seconds": 0.0, "n": n}
+
+
+class Compare(unittest.TestCase):
+    def setUp(self):
+        self.d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d, ignore_errors=True)
+
+    def frozen(self, name: str, rows: dict[str, list | None], pages: dict[str, str]) -> pathlib.Path:
+        out = self.d / name
+        f = hf.Freeze(_Kept(rows), "t", out, lambda s: None)
+        f.write({p: {"text": text, "errors": [], "ready": True, "queries": list(rows)} for p, text in pages.items()}, [], {})
+        return out
+
+    def test_two_freezes_of_the_same_answers_are_equal_file_for_file(self):
+        names = hf.shape_text(next(s for s in hf.app_queries() if s.key == "names"), "t")
+        rows = {names: [{"what": "run", "id": "w1"}], "run: gone -> v": None}
+        a = self.frozen("a", rows, {"overview": "Overview\n74 of 88", "run/w1": "A run"})
+        b = self.frozen("b", rows, {"overview": "Overview\n74 of 88", "run/w1": "A run"})
+        self.assertFalse(hf.differs(hf.compare(a, b), strict=True))
+        for f in sorted(p.relative_to(a) for p in a.rglob("*") if p.is_file()):
+            self.assertEqual((a / f).read_bytes(), (b / f).read_bytes(), f)
+        frozen = json.loads((a / "freeze.json").read_text())
+        by_text = {q["text"]: q for q in frozen["queries"]}
+        # The app's query is named by its entry; the refused one keeps the server's reason.
+        self.assertEqual((by_text[names]["q"], by_text[names]["readers"], by_text[names]["rows"]), ([{"q": "names"}], ["app"], 1))
+        self.assertEqual((by_text["run: gone -> v"]["status"], by_text["run: gone -> v"]["http"],
+                          by_text["run: gone -> v"]["reason"]), ("refused", 403, "refused here"))
+        self.assertEqual(frozen["app_not_in_q"], ["run: gone -> v"])
+        self.assertNotIn("names", frozen["app_never_sent"])
+        self.assertIn("candidates", frozen["app_never_sent"])
+        self.assertEqual(frozen["counts"], {"queries": 2, "refused": 1, "app_queries": 2, "pages": 2,
+                                            "pages_not_finished": 0, "pages_with_errors": 0, "not_run": 0})
+
+    def test_each_kind_of_difference_is_listed_apart(self):
+        a = self.frozen("a", {"run: one -> v": [{"k": 1, "n": 2}, {"k": 2, "n": 3}], "run: two -> v": [{"k": 1}, {"k": 2}],
+                              "run: three -> v": [{"k": 1}], "run: only_a -> v": []},
+                        {"overview": "Answers right\n74 of 88", "quality": "Quality", "runs": "Runs", "questions": "q1\nq2\nq3"})
+        b = self.frozen("b", {"run: one -> v": [{"k": 1, "n": 2}, {"k": 2, "n": 4}], "run: two -> v": [{"k": 2}, {"k": 1}],
+                              "run: three -> v": None, "run: only_b -> v": []},
+                        {"overview": "Answers right\n75 of 88", "quality": "Quality", "latency": "Latency", "questions": "q2\nq1\nq3"})
+        got = hf.compare(a, b)
+        diff = got["differs"]
+        self.assertEqual(diff["queries_only_in_a"], ["run: only_a -> v"])
+        self.assertEqual(diff["queries_only_in_b"], ["run: only_b -> v"])
+        self.assertEqual([(x["text"], x["rows"], x["columns_that_differ_row_by_row"]) for x in diff["rows_differ"]],
+                         [("run: one -> v", [2, 2], ["n"])])
+        self.assertEqual([(x["text"], x["a"], x["b"]) for x in diff["status_differs"]], [("run: three -> v", "ok", "refused")])
+        self.assertEqual((diff["pages_only_in_a"], diff["pages_only_in_b"]), (["runs"], ["latency"]))
+        self.assertEqual([(p["page"], p["lines"]) for p in diff["pages_differ"]], [("overview", ["-74 of 88", "+75 of 88"])])
+        # The same rows, or the same lines, in another order: listed apart.
+        self.assertEqual(got["order_only"], {"queries": ["run: two -> v"], "pages": ["questions"]})
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual((hf.main(["compare", str(a), str(b)]), hf.main(["compare", str(a), str(a)])), (1, 0))
+
+    def test_a_query_of_the_app_whose_text_changed_is_matched_by_its_entry_and_id(self):
+        # The page is the same; only what its queries are written as changed (a model whose views moved).
+        shapes = hf.app_queries()
+        names, answer = (next(s for s in shapes if s.key == k) for k in ("names", "answer"))
+        old = {hf.shape_text(names, "t"): [{"what": "run", "id": "w1"}],
+               hf.shape_text(answer, "t", "r|q1|0"): [{"key": "r|q1|0", "outcome": "pass", "old_only": 1}],
+               hf.shape_text(answer, "t", "r|q2|0"): [{"key": "r|q2|0", "outcome": "fail"}]}
+        moved = [dataclasses.replace(s, text=s.text.replace("names -> every", "name_list -> every")
+                                     .replace("answers -> one", "verdict -> page")) for s in shapes]
+        new_names, new_answer = (next(s for s in moved if s.key == k) for k in ("names", "answer"))
+        new = {hf.shape_text(new_names, "t"): [{"what": "run", "id": "w1"}],
+               hf.shape_text(new_answer, "t", "r|q1|0"): [{"key": "r|q1|0", "outcome": "pass"}],
+               hf.shape_text(new_answer, "t", "r|q2|0"): [{"key": "r|q2|0", "outcome": "pass"}]}
+        a = self.frozen("a", old, {"overview": "Overview"})
+        with mock.patch.object(hf, "app_queries", lambda js=None: moved):
+            b = self.frozen("b", new, {"overview": "Overview"})
+        diff = hf.compare(a, b)["differs"]
+        self.assertEqual((diff["queries_only_in_a"], diff["queries_only_in_b"]), ([], []))
+        self.assertEqual([(x["entry"], x["columns_only_in_a"], x["columns_that_differ_row_by_row"]) for x in diff["rows_differ"]],
+                         [("Q.answer(r|q1|0)", ["old_only"], []), ("Q.answer(r|q2|0)", [], ["outcome"])])
+
+    def test_a_query_only_this_tool_sends_is_saved_and_not_compared(self):
+        a = hf.Freeze(_Kept({"run: answers -> { select: `key` }": [{"key": "k1"}], "run: one -> v": []}), "t", self.d / "a", lambda s: None)
+        a.readers[("history.malloy", "run: answers -> { select: `key` }")] = {hf.OWN + "the pages to read"}
+        a.write({}, [], {})
+        b = self.frozen("b", {"run: one -> v": []}, {})
+        self.assertEqual(len(json.loads((self.d / "a" / "freeze.json").read_text())["queries"]), 2)
+        self.assertFalse(hf.differs(hf.compare(self.d / "a", b), strict=True))
+
+    def test_another_order_alone_fails_only_a_strict_comparison(self):
+        a = self.frozen("a", {"run: two -> v": [{"k": 1}, {"k": 2}]}, {"questions": "q1\nq2"})
+        b = self.frozen("b", {"run: two -> v": [{"k": 2}, {"k": 1}]}, {"questions": "q2\nq1"})
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual((hf.main(["compare", str(a), str(b)]), hf.main(["compare", "--strict", str(a), str(b)])), (0, 1))
+
+
+class Served(unittest.TestCase):
+    """A fixture record both guides can follow (history_malloy_test.guides: a quality run with a kept change,
+    and a latency run), served by a real Publisher and frozen twice."""
+
+    @classmethod
+    def setUpClass(cls):
+        import history_server
+        history_server.need_server(cls)
+        import history_malloy_test
+        cls.tmp = pathlib.Path(tempfile.mkdtemp())
+        rows = cls.tmp / "rows"
+        rows.mkdir()
+        with contextlib.redirect_stdout(io.StringIO()):
+            history_malloy_test.guides(rows)
+        cls.server, name = history_server.served(rows)
+        cls.server.use(name)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def answers(self) -> hf.Answers:
+        return hf.Answers(f"http://127.0.0.1:{self.server.port}", "default", "history")
+
+    def test_a_record_frozen_twice_gives_the_same_freeze(self):
+        import history_malloy_test
+        history_malloy_test.page_browser()   # skips with no browser to read pages with
+        quiet = lambda s: None
+        # The fixture's rows name their target and hold no row of the table that lists targets, so it is given.
+        a = hf.freeze(self.answers(), self.tmp / "a", target="t", say=quiet)
+        b = hf.freeze(self.answers(), self.tmp / "b", target="t", pages_from=self.tmp / "a", say=quiet)
+        self.assertEqual(a["target"], "t")
+        diff = hf.compare(self.tmp / "a", self.tmp / "b")
+        self.assertFalse(hf.differs(diff), json.dumps(diff, indent=1)[:3000])
+        self.assertEqual(a["pages_that_changed_between_two_reads"], [])
+        # Every page finished loading and drew: the fixed pages, and a page for each thing the app names.
+        c = a["counts"]
+        self.assertEqual((c["pages_not_finished"], c["pages_with_errors"]), (0, 0), [p for p in a["pages"] if not p["ready"] or p["errors"]])
+        pages = {p["page"]: p for p in a["pages"]}
+        # (The fixture names no run: its rows hold no row of the table a run's name is read from.)
+        for kind in ("measurement", "question", "candidate", "answer", "query"):
+            self.assertTrue([p for p in pages if p.startswith(kind + "/")], (kind, sorted(pages)))
+        self.assertGreater(c["pages"], 55)
+        # A page's queries are saved, each once, under the entry of the app's table that writes it.
+        by_file = {q["file"]: q for q in a["queries"]}
+        overview = [by_file[f] for f in pages["overview"]["queries"]]
+        self.assertIn("names", {k["q"] for q in overview for k in q["q"]})
+        self.assertIn("qualityHistory", {k["q"] for q in overview for k in q["q"]})
+        self.assertEqual(a["app_not_in_q"], [], "the app sent a query its table of queries does not hold")
+        self.assertEqual(len(a["queries"]), len({(q["model"], q["text"]) for q in a["queries"]}))
+        saved = json.loads((self.tmp / "a" / pages["overview"]["queries"][0]).read_text())
+        self.assertEqual(hf.rows_sha(saved["rows"])[0], saved["sha"])
+        # The scripts' and the documents' queries were run through the same model.
+        readers = {r for q in a["queries"] for r in q["readers"]}
+        for r in ("app", "pull_set.py", "R begin --resume --print-queries", "doc: eval-loop/workflows/build-history-app.md"):
+            self.assertIn(r, readers)
+        # What the server refused is a short list, kept with the reason, and the same both times.
+        refused = sorted(q["text"] for q in a["queries"] if q["status"] != "ok")
+        self.assertEqual(refused, sorted(q["text"] for q in b["queries"] if q["status"] != "ok"))
+        self.assertFalse([q for q in a["queries"] if "app" in q["readers"] and q["status"] != "ok"], "the server refused a query the app sends")
+
+    def test_the_compiled_definition_stays_within_its_budget(self):
+        if not shutil.which("node") or not (hf.REPO / "node_modules" / "@malloydata" / "malloy").is_dir():
+            self.skipTest("no node, or no node_modules: Malloy cannot compile the model here")
+        got = hf.compiled_size(hf.laid_down(self.tmp / "package"))
+        over = {k: (got[k], limit) for k, limit in COMPILED_BUDGET.items() if got[k] > limit}
+        self.assertEqual(over, {}, "the compiled history model grew past a budget (measured, budget)")
+        self.assertGreater(got["memory_bytes_less_folder"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
