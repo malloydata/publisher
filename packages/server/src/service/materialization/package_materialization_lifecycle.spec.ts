@@ -79,7 +79,8 @@ async function facade(
       dialectName: "duckdb",
       runSQL: async () => {
          count();
-         throw new Error("the read failed");
+         // A transient failure: only one takes every retry.
+         throw new Error("Connection terminated unexpectedly");
       },
    });
    const m = new PackageMaterialization({
@@ -211,7 +212,7 @@ describe("the unread retry", () => {
       await m.bindCompiled({
          database: database(),
          databaseAsGiven: true,
-         observed: readAs({ unread: "catalog_query_failed" }),
+         observed: readAs({ unread: "catalog_query_failed", transient: true }),
       });
       const at: number[] = [];
       let elapsed = 0;

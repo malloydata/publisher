@@ -58,7 +58,8 @@ const read = (): ReadonlyMap<string, ObservedColumns> =>
 
 /**
  * A facade over the one-source plan, whose connection's catalog read fails
- * until `readable` is set, or waits on `hold` when one is given.
+ * until `readable` is set, or waits on `hold` when one is given. It fails on
+ * a transient database error (a session lost), unless `permanent` is set.
  */
 async function facade() {
    const state = {
@@ -66,6 +67,8 @@ async function facade() {
       readable: false,
       /** Every read is turned away by the session broker. */
       busy: false,
+      /** The read fails for a reason of its own, which reading again repeats. */
+      permanent: false,
       hold: undefined as Promise<void> | undefined,
    };
    const connection = {
@@ -85,7 +88,13 @@ async function facade() {
                cause: "lane",
             });
          }
-         if (!state.readable) throw new Error("the catalog read failed");
+         if (!state.readable) {
+            throw new Error(
+               state.permanent
+                  ? "the catalog read failed"
+                  : "Connection terminated unexpectedly",
+            );
+         }
          return { rows: [{ key: ADDRESS, name: "id", type: "integer" }] };
       },
    };
@@ -156,6 +165,48 @@ describe("the unread-table retry", () => {
       // Out of attempts: still unread, and no retry pending; polls rebind it.
       expect(m.hasUnreadDatabaseTables()).toBe(true);
       expect(pending()).toBe(false);
+   });
+
+   it("reads a table whose read failed for a reason of its own once more, then gives up", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const { m, state, pending } = await facade();
+         state.permanent = true;
+         await m.bindCompiled({
+            database: entries(),
+            databaseAsGiven: true,
+            observed: unread(),
+         });
+         await advance(10 * 60_000);
+         expect(state.reads).toBe(1);
+         expect(m.hasUnreadDatabaseTables()).toBe(true);
+         expect(pending()).toBe(false);
+         expect(
+            (warn.mock.calls as unknown as unknown[][]).filter(
+               ([message]) =>
+                  message ===
+                  "Gave up reading bound tables again; they answer live until the next bind",
+            ),
+         ).toEqual([
+            [
+               "Gave up reading bound tables again; they answer live until the next bind",
+               {
+                  packageName: "pkg",
+                  tier: "database",
+                  attempts: 1,
+                  tableCount: 1,
+                  tables: [
+                     {
+                        sourceEntityId: ADDRESS,
+                        detail: "the catalog read failed",
+                     },
+                  ],
+               },
+            ],
+         ]);
+      } finally {
+         warn.mockRestore();
+      }
    });
 
    it("stops once the table reads", async () => {
@@ -240,7 +291,7 @@ describe("the unread-table retry", () => {
                   tables: [
                      {
                         sourceEntityId: ADDRESS,
-                        detail: "the catalog read failed",
+                        detail: "Connection terminated unexpectedly",
                      },
                   ],
                },

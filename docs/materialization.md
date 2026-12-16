@@ -832,7 +832,9 @@ first line of the read's own error, secrets redacted (the log carries it whole, 
 server's session broker turned the read away) and whether a retry is pending, and read
 again with backoff (after 1 second, doubling to at most a
 minute, ten times), and by any later poll of an unchanged manifest, until a read succeeds, when the
-warning clears. A change made after a bind is read at the next bind that reads (a changed
+warning clears. A read that failed for a reason of its own (the catalog query or the connection
+failed, not on a transient database error, a timeout or this server's session broker) is read again
+once, then left to the next poll or bind, since reading it again only repeats the failure. A change made after a bind is read at the next bind that reads (a changed
 manifest, a reload, a restart), or found when a query's read of the table fails.
 
 **A column the served copy cannot carry sends a `#(materialize)` source live as a whole.** A
