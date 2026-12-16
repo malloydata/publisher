@@ -24,7 +24,7 @@ import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../../../storage/DatabaseInterface";
 import { Environment } from "../../environment";
 import type { EnvironmentStore } from "../../environment_store";
-import { manifestFromBytes } from "./manifest_loader";
+import type { FetchedManifest } from "../domain/types";
 import { MaterializationScheduler } from "./materialization_scheduler";
 import {
    MaterializationService,
@@ -1532,9 +1532,12 @@ describe('scope "package": the versions share the package\'s tables', () => {
    });
 });
 
-/** What a read of `location` makes: parsed from bytes, which are what a version keeps. */
-const manifestRead = (location: string) =>
-   manifestFromBytes(Buffer.from(JSON.stringify({ entries: {} })), location);
+/** What a read of the bound manifest makes. */
+const manifestRead = (): FetchedManifest => ({
+   tableNameManifest: {},
+   extractEntries: {},
+   digest: "d1",
+});
 
 describe("memory pressure's unload of an idle version", () => {
    it("pins a version a registered build holds, extract-only and before its first write included", async () => {
@@ -1607,7 +1610,7 @@ describe("memory pressure's unload of an idle version", () => {
                location: manifestLocation,
                read: async () => {
                   reads++;
-                  return manifestRead(manifestLocation);
+                  return manifestRead();
                },
             },
          },
@@ -1645,7 +1648,7 @@ describe("memory pressure's unload of an idle version", () => {
                manifestLocation,
                manifestPreread: {
                   location: manifestLocation,
-                  read: async () => manifestRead(manifestLocation),
+                  read: async () => manifestRead(),
                },
                validate: () => {
                   throw new Error("refused");
@@ -1671,7 +1674,7 @@ describe("memory pressure's unload of an idle version", () => {
             manifestLocation,
             manifestPreread: {
                location: manifestLocation,
-               read: async () => manifestRead(manifestLocation),
+               read: async () => manifestRead(),
             },
          },
       );

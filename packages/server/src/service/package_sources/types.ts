@@ -11,11 +11,7 @@ import {
 } from "../../errors";
 import { logger } from "../../logger";
 import { redactLocation } from "../../redaction";
-import {
-   classifyFetchFailure,
-   HttpFetchError,
-   transportCode,
-} from "./https_fetch";
+import { classifyFetchFailure, HttpFetchError } from "./https_fetch";
 
 /** What a fetch needs to know beyond the location: who asked, for messages. */
 export interface PackageFetchOptions {
@@ -153,7 +149,7 @@ export function asFetchFailure(
       if (disk) {
          throw Object.assign(
             new Error(
-               `Could not use the disk for the package from ${named}: ${transportCode(error)}`,
+               `Could not use the disk for the package from ${named}: ${disk.code}`,
                { cause: error },
             ),
             { code: disk.code, syscall: disk.syscall },

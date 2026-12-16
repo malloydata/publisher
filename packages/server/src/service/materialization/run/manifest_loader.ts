@@ -496,17 +496,7 @@ export async function fetchManifestEntries(
       }
       throw err;
    }
-   return manifestFromBytes(bytes, uri);
-}
 
-/**
- * Parse a build manifest's `bytes` (read from `uri`, named in messages) and
- * split it by tier; its digest is the bytes'. What a fetch does after the read.
- */
-export function manifestFromBytes(
-   bytes: Uint8Array,
-   uri: string,
-): FetchedManifest {
    // Decoded strictly: bytes that are not UTF-8 would decode to other text
    // (U+FFFD), so the manifest bound would not be the bytes the digest
    // covers. A leading byte-order mark is dropped from the text, and stays
