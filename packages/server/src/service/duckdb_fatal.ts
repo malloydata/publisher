@@ -91,35 +91,33 @@ function wrappedFatalAt(
  * has only text, not the error: a load error kept for `/status`, or a compile
  * diagnostic, whose message wraps the driver's text after its own
  * (`Invalid SQL, `, a model path). What precedes a segment is the reader's
- * own and stays. A segment at the very start is DuckDB's bare text, whose
- * continuation lines are not indented, so everything after it goes. A wrapped
- * one ends at the first line break not followed by the four spaces Malloy
- * indents DuckDB's continuation lines with (`Invalid SQL, ` joins them with
- * `\n    `), so the problems a compile message lists after it stay.
+ * own and stays. DuckDB's text runs over several lines (an INTERNAL error
+ * carries a stack trace, whose frames can name server paths), not always
+ * indented, so a segment runs to the end of `text` unless Malloy's list of
+ * compile problems goes on after it: then it ends where Malloy's next
+ * problem starts (`line N: `, or `FILE: ` for another file, as
+ * `prettyErrors` writes them), and the problems after it stay.
  */
 export function withheldFatalText(text: string): string | undefined {
    let out = "";
    let from = 0;
    for (;;) {
-      const rest = text.slice(from);
-      const fatal = wrappedFatalAt(rest);
+      const fatal = wrappedFatalAt(text.slice(from));
       if (!fatal) break;
       const start = from + fatal.at;
       out += `${text.slice(from, start)}${fatal.type} Error: ${KILLER_WORDS}`;
-      if (start === 0) return out;
-      const end = segmentEnd(text, start);
-      if (end === text.length) return out;
+      const end = nextProblemAt(text, start);
+      if (end === undefined) return out;
       from = end;
    }
    return from === 0 ? undefined : out + text.slice(from);
 }
 
-/** Where the wrapped segment starting at `start` ends: the first `\n` not followed by four spaces, or the end of `text`. */
-function segmentEnd(text: string, start: number): number {
-   const boundary = /\n(?! {4})/g;
+/** Where Malloy's next compile problem starts after `start` in a `MalloyError` message (`Error(s) compiling model:` then `prettyErrors`), if one does. */
+function nextProblemAt(text: string, start: number): number | undefined {
+   const boundary = /\n(?=line \d+: |FILE: )/g;
    boundary.lastIndex = start;
-   const found = boundary.exec(text);
-   return found ? found.index : text.length;
+   return boundary.exec(text)?.index;
 }
 
 /** Run `step`, and name the killer that claimed it ({@link claimStepKiller}), even one the step swallowed: a statement another request ran never reaches it, since the watch follows the step's own async context. `onKiller` runs once, at the instance's death, so a caller can latch the crash while concurrent lookups are still waiting. */

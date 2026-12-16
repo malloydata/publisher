@@ -18,6 +18,9 @@ import { packageLoadProblems } from "./environment_store";
  */
 const VALUE = "alice@example.com";
 const FATAL = `INTERNAL Error: Attempted to compare '${VALUE}'\nThis error signals an assertion failure within DuckDB.`;
+/** A real DuckDB 1.5.5 INTERNAL error (an encrypted Parquet re-read), as its driver gives it: a stack trace and a hint follow its first line. */
+const REAL_INTERNAL =
+   "INTERNAL Error: Attempted to dereference shared_ptr that is NULL!\n\nStack Trace:\n\n0        duckdb::Exception::ToJSON(duckdb::ExceptionType, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&) + 48\n1        duckdb::InternalException::InternalException(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&) + 32\n2        duckdb::shared_ptr<duckdb::EncryptionUtil, true>::operator*() const + 92\n3        duckdb::ParquetReader::ReadEncrypted(duckdb_apache::thrift::TBase&, duckdb_apache::thrift::protocol::TProtocol&, duckdb::CryptoMetaData&) const + 72\n4        duckdb::ColumnReader::PrepareRead(duckdb::optional_ptr<duckdb::TableFilter const, true>, duckdb::optional_ptr<duckdb::TableFilterState, true>) + 312\n5        duckdb::ColumnReader::DirectFilter(unsigned long long, unsigned char*, unsigned char*, duckdb::Vector&, duckdb::TableFilter const&, duckdb::TableFilterState&, duckdb::SelectionVector&, unsigned long long&) + 204\n6        duckdb::ParquetReader::Scan(duckdb::ClientContext&, duckdb::ParquetReaderScanState&, duckdb::DataChunk&) + 1228\n7        duckdb::MultiFileFunction<duckdb::ParquetMultiFileInfo>::MultiFileScan(duckdb::ClientContext&, duckdb::TableFunctionInput&, duckdb::DataChunk&) + 220\n8        duckdb::PhysicalTableScan::GetDataInternal(duckdb::ExecutionContext&, duckdb::DataChunk&, duckdb::OperatorSourceInput&) const + 164\n9        duckdb::PipelineExecutor::FetchFromSource(duckdb::DataChunk&) + 140\n10       duckdb::PipelineExecutor::Execute(unsigned long long) + 280\n11       duckdb::PipelineTask::ExecuteTask(duckdb::TaskExecutionMode) + 260\n12       duckdb::ExecutorTask::Execute(duckdb::TaskExecutionMode) + 288\n13       duckdb::Executor::ExecuteTask(bool) + 556\n14       duckdb::ClientContext::ExecuteTaskInternal(duckdb::ClientContextLock&, duckdb::BaseQueryResult&, bool) + 60\n15       duckdb::PendingQueryResult::ExecuteInternal(duckdb::ClientContextLock&) + 104\n16       duckdb::ClientContext::Query(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, duckdb::QueryParameters) + 460\n17       duckdb::Connection::Query(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&) + 44\n18       duckdb_query + 164\n19       QueryWorker::Execute() + 192\n20       Napi::AsyncWorker::OnExecute(Napi::Env) + 32\n21       bun + 21182312\n22       bun + 3941348\n23       bun + 3940232\n24       bun + 3370552\n25       _pthread_start + 136\n26       thread_start + 8\n\nThis error signals an assertion failure within DuckDB. This usually occurs due to unexpected conditions or errors in the program's logic.\nFor more information, see https://duckdb.org/docs/stable/dev/internal_errors";
 const WRAPPED = `Error(s) compiling model:\nm.malloy:3:1: Invalid SQL, ${FATAL.replace("\n", "\n    ")}`;
 const CATALOG =
    'Error(s) compiling model:\nm.malloy:3:1: Catalog Error: Table with name "ordrs" does not exist!';
@@ -82,14 +85,42 @@ describe("a DuckDB fatal error in a package's load record", () => {
          expect(message).toContain(
             "line 1: Invalid SQL, INTERNAL Error: this statement crashed",
          );
-         expect(message).toContain(
-            '  | source: a is duckdb.sql("select 1 as fatal_marker")',
-         );
+         // The model's echoed line goes with the withheld problem.
+         expect(message).not.toContain("fatal_marker");
          expect(message).toContain(
             'line 2: Invalid SQL, Catalog Error: Table with name "ordrs" does not exist!',
          );
          expect(message).toEndWith("line 3: 'revnue' is not defined");
       }
+   });
+
+   it("withholds a real INTERNAL error's stack trace however it is wrapped", () => {
+      // As a table() schema read's error reaches a load record: Malloy logs
+      // the driver's text as it is, so its stack trace is not indented.
+      const table = [
+         "Error(s) compiling model:",
+         "FILE: m.malloy",
+         `line 1: ${REAL_INTERNAL}`,
+         "  | source: a is duckdb.table('x.parquet')",
+         "line 2: 'revnue' is not defined",
+         "FILE: other.malloy",
+         "line 4: 'cost' is not defined",
+      ].join("\n");
+      for (const event of EVENTS(table)) {
+         const message = recorded(callerVisibleEvent(event));
+         expect(message).not.toContain("Stack Trace");
+         expect(message).not.toContain("duckdb::");
+         expect(message).not.toContain("shared_ptr");
+         expect(message).toContain("line 1: INTERNAL Error: this statement");
+         expect(message).toEndWith(
+            "line 2: 'revnue' is not defined\nFILE: other.malloy\nline 4: 'cost' is not defined",
+         );
+      }
+      // Wrapped by anything but Malloy's problem list: cut to the end.
+      for (const event of EVENTS(`duckdb could not read x: ${REAL_INTERNAL}`))
+         expect(recorded(callerVisibleEvent(event))).toBe(
+            "duckdb could not read x: INTERNAL Error: this statement crashed its DuckDB instance and its text is withheld; do not resend it unchanged.",
+         );
    });
 
    it("withholds it in an extract finding's message and detail", () => {
@@ -101,12 +132,17 @@ describe("a DuckDB fatal error in a package's load record", () => {
                code: "extract-origin-incompatible",
                modelPath: "m.malloy",
                message: `duckdb could not describe orders_extract: ${FATAL}`,
-               detail: `connection: duckdb; error: ${FATAL}`,
+               detail: `connection: duckdb; query: SELECT * FROM t; error: ${REAL_INTERNAL}`,
             },
          ],
       });
       const json = JSON.stringify(event);
       expect(json).not.toContain(VALUE);
+      expect(json).not.toContain("assertion failure");
+      expect(json).not.toContain("Stack Trace");
+      expect(json).toContain(
+         "connection: duckdb; query: SELECT * FROM t; error: INTERNAL Error: ",
+      );
       expect(json).toContain(
          "duckdb could not describe orders_extract: INTERNAL Error: ",
       );
