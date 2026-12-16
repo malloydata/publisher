@@ -918,6 +918,79 @@ describe("a version's input contract, behind a host", () => {
          expectUnreadable(error, /^No contract at /);
       });
 
+      describe("a contractLocation that is a directory", () => {
+         const directory = () => {
+            const dir = path.join(envPath, "contract-dir");
+            fs.mkdirSync(dir, { recursive: true });
+            return dir;
+         };
+         const isDirectory = /^No contract at .*: it is a directory\.$/;
+
+         it("on a placement (publish)", async () => {
+            const error = await publish(
+               await newEnvironment(),
+               source("1.0.0"),
+               directory(),
+            ).then(
+               () => undefined,
+               (e: unknown) => e,
+            );
+            expectUnreadable(error, isDirectory);
+         });
+
+         it("on a manifest bind", async () => {
+            const env = await newEnvironment();
+            await publish(env, source("1.0.0"));
+            const error = await env
+               .getVersionService()!
+               .setManifest(PKG, "1.0.0", null, directory())
+               .then(
+                  () => undefined,
+                  (e: unknown) => e,
+               );
+            expectUnreadable(error, isDirectory);
+         });
+
+         it("on a reload", async () => {
+            const env = await newEnvironment();
+            await publish(env, source("1.0.0"));
+            const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+            const error = await env
+               .reloadVersionInputs(PKG, row, { contractLocation: directory() })
+               .then(
+                  () => undefined,
+                  (e: unknown) => e,
+               );
+            expectUnreadable(error, isDirectory);
+         });
+
+         it("recorded, and a directory since: the next load compiles live and the capture load captures", async () => {
+            const first = await publish(
+               await newEnvironment(),
+               source("1.0.0"),
+            );
+            const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+            await repo.markVersionHostOwned(ENV_ID, PKG, "1.0.0");
+            await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
+            const hosted = path.join(envPath, "hosted-then-dir.json");
+            fs.writeFileSync(
+               hosted,
+               JSON.stringify(first.inputsAnswer().contract),
+            );
+            const env = await newEnvironment();
+            const hostRow = { ...row, hostOwned: true };
+            await env.recordVersionContractLocation(PKG, hostRow, hosted);
+            fs.rmSync(hosted);
+            fs.mkdirSync(hosted);
+            const served = await version(env, "1.0.0");
+            expect(served.getInputContract()).toBeUndefined();
+            const answer = await env.captureVersionContract(PKG, hostRow);
+            expect(answer.contract?.contractsMalloy).toContain(
+               "answer :: number",
+            );
+         });
+      });
+
       it("but not on a location outside where this server reads, which stays a plain 400", async () => {
          const env = await newEnvironment();
          await publish(env, source("1.0.0"));
@@ -1139,6 +1212,105 @@ describe("a version's input contract, behind a host", () => {
       const answer = await env.captureVersionContract(PKG, row);
       expect(answer.contract?.schema).toEqual({ ...loaded.getInputContract() });
       expect(kept.contentHash).toBe(row.contentHash);
+   });
+
+   it("keeps, on the capture load, a resident copy's capture over a row left for other content when its own write failed", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      await db.run(
+         `UPDATE version_contracts SET content_hash = 'other-content'
+          WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
+         [ENV_ID, PKG, "1.0.0"],
+      );
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const env = await newEnvironment();
+      // Its load captures over the other content's row, and that write
+      // fails: the copy stays resident, and no later read loads it again.
+      const failing = spyOn(
+         store,
+         "putCapturedVersionContract",
+      ).mockRejectedValueOnce(new Error("store write failed"));
+      let resident: Package;
+      try {
+         resident = await version(env, "1.0.0");
+         expect(failing).toHaveBeenCalledTimes(1);
+      } finally {
+         failing.mockRestore();
+      }
+      expect(resident.capturedInputContract()).toBe(true);
+      expect(await version(env, "1.0.0")).toBe(resident);
+      expect(
+         (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))?.contentHash,
+      ).toBe("other-content");
+      // The capture load retries that write, and answers the copy's capture.
+      const writes = spyOn(store, "putCapturedVersionContract");
+      const compiles = spyOn(PackageClass, "create");
+      let answer: Awaited<ReturnType<Environment["captureVersionContract"]>>;
+      try {
+         answer = await env.captureVersionContract(PKG, row);
+         expect(writes).toHaveBeenCalledTimes(1);
+         expect(compiles).not.toHaveBeenCalled();
+      } finally {
+         writes.mockRestore();
+         compiles.mockRestore();
+      }
+      expect(answer.contract?.schema).toEqual({
+         ...resident.getInputContract(),
+      });
+      const kept = (await store.getVersionContract(ENV_ID, PKG, "1.0.0"))!;
+      expect(kept.contentHash).toBe(row.contentHash);
+      expect(JSON.parse(kept.contract!)).toEqual(resident.getInputContract());
+   });
+
+   it("refuses a capture load over another content's row while a copy that captured none is resident, saying it loads again only after a restart or eviction", async () => {
+      await publish(await newEnvironment(), source("1.0.0"));
+      await db.run(
+         `UPDATE version_contracts SET content_hash = 'other-content'
+          WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
+         [ENV_ID, PKG, "1.0.0"],
+      );
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const env = await newEnvironment();
+      // Its load could not read the store: it compiles live and captures
+      // nothing.
+      const unread = spyOn(store, "getVersionContract").mockRejectedValueOnce(
+         new Error("store read failed"),
+      );
+      let resident: Package;
+      try {
+         resident = await version(env, "1.0.0");
+      } finally {
+         unread.mockRestore();
+      }
+      expect(resident.capturedInputContract()).toBe(false);
+      const refused = await env.captureVersionContract(PKG, row).then(
+         () => undefined,
+         (e: unknown) => e,
+      );
+      expect(refused).toBeInstanceOf(BadRequestError);
+      const message = (refused as Error).message;
+      expect(message).toContain("other content");
+      expect(message).not.toContain("Load the version once");
+      expect(message).toContain("restarts or evicts it");
+   });
+
+   it("captures for a host's version whose recorded location was left by other content, never answering 'already has a contract'", async () => {
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      await repo.markVersionHostOwned(ENV_ID, PKG, "1.0.0");
+      await store.deleteVersionContract(ENV_ID, PKG, "1.0.0");
+      const row = (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!;
+      const env = await newEnvironment();
+      const hosted = path.join(envPath, "hosted-other-content.json");
+      fs.writeFileSync(hosted, JSON.stringify(first.inputsAnswer().contract));
+      await env.recordVersionContractLocation(PKG, row, hosted);
+      // The location was recorded for other content: published again
+      // under the same id since.
+      await db.run(
+         `UPDATE version_contracts SET content_hash = 'other-content'
+          WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
+         [ENV_ID, PKG, "1.0.0"],
+      );
+      const answer = await env.captureVersionContract(PKG, row);
+      expect(answer.contract?.contractsMalloy).toContain("answer :: number");
    });
 
    it("captures once for a copy loaded from a recorded location that then cannot be read, with no stored capture", async () => {

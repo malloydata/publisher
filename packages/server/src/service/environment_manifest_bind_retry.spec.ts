@@ -7,10 +7,12 @@
  * manifest again; the package serves on as it did meanwhile (`bind_failed`).
  * After the last attempt the failure is in `/status` `loadErrors`, with
  * `transient`, `attempts` and `lastError`, on a package that still serves.
- * Any other bind failure is not retried.
+ * A manifest fetch that timed out, or met an object store's 429 or 5xx or a
+ * network failure, is retried the same way. Any other bind failure is not
+ * retried.
  *
  * Driven on a real Package in a real Environment over DuckDB; the transient
- * error is injected into the bind's recompile.
+ * error is injected into the bind's recompile, or into its fetch.
  */
 import {
    afterEach,
@@ -37,6 +39,7 @@ import { QueryPrivileges } from "./model_query_request";
 import type { Package } from "./package";
 import { markDuckDBKiller } from "./duckdb_fatal";
 import { setTransientRetryPolicyForTesting } from "./transient_retry";
+import { ManifestFetchTimeoutError } from "./materialization/run/manifest_loader";
 
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS a")
@@ -268,5 +271,81 @@ describe("a manifest bind a transient error stopped", () => {
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(reload).toHaveBeenCalledTimes(1);
       expect(problems()).toEqual([]);
+   });
+
+   describe("a manifest fetch that failed", () => {
+      type Fetcher = {
+         fetchManifestEntriesWithTimeout(location: string): Promise<unknown>;
+      };
+      /** The bind's fetch throws `error` this many times first. */
+      function failFetches(times: number, error: () => unknown) {
+         const fetcher = env as unknown as Fetcher;
+         const real = fetcher.fetchManifestEntriesWithTimeout.bind(env);
+         let left = times;
+         return spyOn(
+            fetcher,
+            "fetchManifestEntriesWithTimeout",
+         ).mockImplementation(async (location: string) => {
+            if (left > 0) {
+               left--;
+               throw error();
+            }
+            return real(location);
+         });
+      }
+
+      it.each([
+         [
+            "an object store's 503",
+            () =>
+               Object.assign(new Error("Service Unavailable"), { code: 503 }),
+         ],
+         [
+            "an S3 SlowDown",
+            () =>
+               Object.assign(new Error("Slow Down"), {
+                  name: "SlowDown",
+                  $metadata: { httpStatusCode: 503 },
+               }),
+         ],
+         ["a timeout", () => new ManifestFetchTimeoutError(manifest, 15_000)],
+         [
+            "a reset connection",
+            () =>
+               Object.assign(new Error("socket hang up"), {
+                  code: "ECONNRESET",
+               }),
+         ],
+      ])("is bound again in the background after %s", async (_label, error) => {
+         const fetch = failFetches(2, error);
+         try {
+            await bind();
+            expect(status()).toBe("bind_failed");
+            expect(await total(pkg)).toBe(1);
+            await eventually(
+               "the retried bind serves the table",
+               async () => (await total(pkg)) === 42,
+            );
+            expect(status()).toBe("bound");
+            expect(fetch.mock.calls.length).toBe(3);
+            expect(problems()).toEqual([]);
+         } finally {
+            fetch.mockRestore();
+         }
+      });
+
+      it("is not retried when the store refuses the read (403)", async () => {
+         const fetch = failFetches(1, () =>
+            Object.assign(new Error("Forbidden"), { code: 403 }),
+         );
+         try {
+            await bind();
+            expect(status()).toBe("bind_failed");
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            expect(fetch).toHaveBeenCalledTimes(1);
+         } finally {
+            fetch.mockRestore();
+         }
+      });
    });
 });

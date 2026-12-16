@@ -13,7 +13,11 @@ import { BadRequestError, ContractLocationUnreadableError } from "../../errors";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import { LocationTooLargeError, readLocationBounded } from "../materialization";
+import {
+   LocationNotAFileError,
+   LocationTooLargeError,
+   readLocationBounded,
+} from "../materialization";
 import {
    ContractUnreadableError,
    decodeContractForms,
@@ -265,6 +269,18 @@ export async function readContractLocation(
       if (error instanceof LocationTooLargeError) {
          throw new ContractLocationUnreadableError(
             `The contract at ${location} is over the ${CONTRACT_MAX_BYTES}-byte limit.`,
+         );
+      }
+      // A directory (refused at its open on Windows, at its stat elsewhere)
+      // or another non-file holds no contract: the caller's to fix.
+      if (
+         error instanceof LocationNotAFileError ||
+         (error as { code?: unknown } | null)?.code === "EISDIR"
+      ) {
+         const directory =
+            !(error instanceof LocationNotAFileError) || error.directory;
+         throw new ContractLocationUnreadableError(
+            `No contract at ${location}: it is ${directory ? "a directory" : "not a regular file"}.`,
          );
       }
       // Nothing at the location is the caller's to fix; anything else (a

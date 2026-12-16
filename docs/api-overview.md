@@ -141,9 +141,9 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
 - **503 with `reason: STORE_UNRECOVERABLE` and `Retry-After: 30`:** the server's own database (`publisher.db`)
   could not be reopened after a fatal error. `/health/liveness` answers `503`, so a supervised server restarts;
   retry after that.
-- **503 with `reason: ADMISSION_REFUSED` and `Retry-After: 5`:** this server has no room for the request now:
+- **503 with `reason: ADMISSION_REFUSED` and a `Retry-After` from 5 to 10 seconds:** this server has no room for the request now:
   its memory limit or its query concurrency or dry-run slots. The request is fine; retry it later, here or on
-  another server. Every 503 carries a `reason`,
+  another server. Every 503 carries a `reason`, the drain's below included,
   except `/health/readiness`, a Kubernetes probe: it answers `503 {"status":"DOWN"}` (with `loadErrors` under
   `?strict=true`) and no `reason`, and keeps that shape. `/health/liveness` names its `reason`.
 - **503 with `reason: CONNECTION_POOL_EXHAUSTED` and `Retry-After: 5`:** every session this server may open to
@@ -154,6 +154,13 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   database itself out of room (too many connections, out of memory, starting up or shutting down, a statement
   timeout) or lost its session. The message names the connection. Another server meets the same database, so
   wait and retry.
+- **503 with `reason: SERVER_DRAINING` and no `Retry-After`:** this server received SIGTERM and its drain
+  window has passed, so it answers only `/health*` and `/metrics` until it exits. The request is fine; send it to
+  another replica. Before 0.26.0 this body carried no `reason`.
+- **429 with `reason: RATE_LIMITED`:** this client passed the opt-in per-client rate limit (the `rateLimit`
+  setting). The `RateLimit` header's `reset` parameter is the seconds until this client's one-minute window
+  ends; `RateLimit-Policy` is the limit and the window. `/health*`, `/metrics` and `/api/v0/status` are never
+  limited. Before 0.26.0 this body carried no `reason`.
 - **504 with `reason: PACKAGE_LOAD_TIMEOUT`:** a package load (a publish, a dry run, a reload) did not finish
   within `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS`, or its compile ran past twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS`.
   It was cancelled (its git clone or S3 request, its worker job, its Postgres statements; a GCS download is
@@ -236,7 +243,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `DUCKDB_STREAM_STALLED`           | 503                | A DuckDB stream returned no rows for `duckdb.streamStallTimeoutMs`, so its statement was interrupted; the connection serves the next one. `Retry-After: 5`; retry, and if it repeats ask the operator to raise the bound. |
 | `CONNECTION_UNRECOVERABLE`        | 503                | This server does not reopen the connection until it restarts. No `Retry-After`; another replica can answer. |
 | `STORE_UNRECOVERABLE`             | 503                | This server's own database (`publisher.db`) cannot be reopened. `Retry-After: 30`. |
-| `ADMISSION_REFUSED`               | 503                | This server has no room for the request now. `Retry-After: 5`; retry here or elsewhere. |
+| `ADMISSION_REFUSED`               | 503                | This server has no room for the request now. `Retry-After` from 5 to 10 (jittered from 0.26.0); retry here or elsewhere. |
 | `CONNECTION_POOL_EXHAUSTED`       | 503                | Every session this server may open to one connection's database was busy for the whole wait; the message names the connection. `Retry-After: 5`. |
 | `DATABASE_BUSY`                   | 503                | A package load's schema read found one connection's database out of room, or lost its session; the message names the connection. `Retry-After: 5`. |
 | `PACKAGE_LOAD_TIMEOUT`            | 504                | A package load ran past `PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS` (or its compile past twice `PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS`) and was cancelled, nothing committed; the message names the phase and the setting. No `Retry-After`. |
@@ -259,7 +266,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `INDEX_SOURCE_UNBUILT`            | 409                | An index query's source has no ready stored table; `unbuiltReason` says why. |
 | `EXTRACT_AWAITING_BUILD`          | 409                | Deprecated: never sent since 0.25.0. An extract not built here answers `SOURCE_REFUSED` (`load-table-unbuilt`), with this on `detail.legacyReason` for one minor. |
 | `EXTRACT_REFUSED`                 | 409                | Deprecated: never sent since 0.25.0. An extract refused when the package loaded answers `SOURCE_REFUSED` (its own `extract-*` finding code), with this on `detail.legacyReason` for one minor. |
-| `CONTRACT_UNREADABLE`             | 400                | A `contractLocation` that a placement (publish), a manifest bind or a reload names holds no contract this server can read: nothing is there, it is over the size limit, or it is not a contract ([inputs](inputs.md#2-contracts)). Nothing it names is recorded, so a location recorded before stays in force: fix the location and send again, or, when the recorded one can no longer be read either, run the capture load and name the contract it returns. Any other read failure is a 500; a malformed location, or one outside the allowed roots, is a 400 with no reason. |
+| `CONTRACT_UNREADABLE`             | 400                | A `contractLocation` that a placement (publish), a manifest bind or a reload names holds no contract this server can read: nothing is there, it is a directory or other non-file, it is over the size limit, or it is not a contract ([inputs](inputs.md#2-contracts)). Nothing it names is recorded, so a location recorded before stays in force: fix the location and send again, or, when the recorded one can no longer be read either, run the capture load and name the contract it returns. Any other read failure is a 500; a malformed location, or one outside the allowed roots, is a 400 with no reason. |
 | `INPUTS_REFUSED`                  | 424                | A strict publish whose inputs fail their binding check ([inputs](inputs.md#4-the-binding-check)), or a capture load (`reload=true&strict=true`) whose capture its findings refused (`load-input-type-unchecked`, [inputs](inputs.md#2-contracts)); `inputFindings` lists every finding. |
 | `INPUTS_GENERATION_STALE`         | 409                | A host's binding-record push (`PUT …/versions/{v}/inputs`) no newer than the generation the version has applied ([inputs](inputs.md#the-binding-record)); `appliedGeneration` gives it, and nothing was applied. |
 | `SOURCE_REFUSED`                  | 409                | No binding satisfies the queried source's contract ([inputs](inputs.md#5-serving-and-refusal)): an input it reads fails its binding check, or its stored table or extract is past its freshness bound and has no live answer (`load-table-expired`: an extract, `freshness.fallback="refuse"`, or a refused upstream); or, from 0.26.0, two manifest entries claim the compiler key of a table the query reads (`load-table-key-conflict`: the host must send one, and a build alone does not clear it); `finding` says which. The rest of the package serves. Since 0.25.0 it replaces `EXTRACT_EXPIRED`, `EXTRACT_AWAITING_BUILD` and `EXTRACT_REFUSED` for an extract's reader (finding `load-table-expired`, `load-table-unbuilt`, or the extract's own `extract-*` code), the old reason kept on `detail.legacyReason` for one minor, and `extract` naming the extract. Not retried on another replica, except `load-table-unbuilt` with an `extract` object, retried once ([extracts](extracts.md#the-extract_-errors), "Retries"). |

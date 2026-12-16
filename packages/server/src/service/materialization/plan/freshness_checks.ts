@@ -554,8 +554,8 @@ export function durationText(seconds: number): string {
  * schedule. Undefined when none applies: the index refresh then re-reads
  * every 24 hours (the index's own default, docs/freshness.md §3.5). An index
  * over a stored table follows that table's builds and has none of its own.
- * Read by the index refresh (a separate change); here so the rule has one
- * home.
+ * Read by the checks here and by the index refresh
+ * (`retrieval/index/value_refresh.ts`), so the rule has one home.
  */
 export function resolveIndexFreshness(input: {
    stored: boolean;

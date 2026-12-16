@@ -112,7 +112,8 @@ carry none. `MANIFEST_UNAVAILABLE` alone appears on 400, 422, 500 and 503. The r
 5. **Never eject a worker because of a request's error status.** A worker's health comes only from
    `/health/liveness`, from `operationalState`, and from whether `/status` answers at all, judged
    over several polls. A worker that is shutting down answers `503` after its drain window; on
-   0.25 that body carries no `reason`. Both are expected.
+   0.25 that body carries no `reason`, and from 0.26 it carries `reason: SERVER_DRAINING`. Both are
+   expected.
 
 `409 SOURCE_REFUSED` is answered the same way on every replica, so it is not retried, with one
 exception. A reader of an extract that answered `load-table-unbuilt` with an `extract` object in the
@@ -143,7 +144,8 @@ body is retried once on another replica, which may hold a newer generation
   Rebuild the table instead.
 - **Do not answer `bind_failed` by re-placing the version elsewhere.** The other worker reads the
   same bucket. Re-send the manifest instead (below).
-- **Do not retry in lockstep** on `Retry-After`. Add your own jitter.
+- **Do not retry in lockstep** on `Retry-After`. Add your own jitter. From 0.26 an
+  `ADMISSION_REFUSED` answer's `Retry-After` is already drawn from 5 to 10 s; jitter anyway.
 
 ## When the host is absent
 
@@ -189,6 +191,12 @@ worker serves what it has bound until a time-based expiry, and then several thin
   - On 0.25, a fetch that fails or times out leaves the version on `manifestBindingStatus:
 bind_failed`, serving live. It is retried in the background only for a transient database
     error, so an object-store blip at restart time sticks until the host acts.
+  - From 0.26, a fetch that times out, meets an object store's 408, 429 or 5xx, or a network
+    failure is also retried in the background, with backoff, for up to 5 minutes. A host-owned
+    version whose lazy load or reload cannot fetch a manifest location this worker bound before
+    binds the manifest it last bound there and reports its `boundManifestDigest`, then fetches
+    again until it binds. A restart has no last-bound manifest, and a bind you send never falls
+    back, so the check below still holds.
   - Poll `/status` after every restart. For each loaded version on `bind_failed`, `PUT` the manifest
     again (`PUT …/versions/{v}/manifest` with its `manifestLocation`). Then confirm by `bound` and
     `boundManifestDigest`.
