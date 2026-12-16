@@ -228,9 +228,9 @@ lock refuses to be taken under an owned-name lock). 0.26.0 and 0.26.1 fixed the 
 keys, the environment lock on every environment write, `latest` moved only under the package lock, a package delete
 that takes every version's lock first, and a reclaim that no longer holds the table lock across its DROPs.
 
-**Planned for 0.27.0.** One object per identity for its whole life (`PackageNode` for a package, `Slot` for a version,
+**Planned for 0.27.0.** One object per identity for its whole life (`PackageNode` for a package, `VersionSlot` for a version,
 `TableSet` for a package's tables), each lock a field on its object, ranked by depth; one acquisition module
 (`service/locks/`) with a lint and a test-only lock-order assertion, and nothing checked in production; dead marks
 and one create/delete protocol; an environment delete that reclaims its tables and fails closed; and the per-version
-state now spread over `Environment` moved onto the Slot. None of it is on `main` yet;
+state now spread over `Environment` moved onto the VersionSlot. None of it is on `main` yet;
 [the design's §5](design/server-domain.md#5-phase-plan) has the phases and their order.
