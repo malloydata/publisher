@@ -93,11 +93,23 @@ let connection = lakeConnection;
 let withDestination = false;
 let attachSpy: { mockRestore(): void };
 
-async function attach(session: DuckDBConnection, alias: string) {
+/**
+ * Attaches the catalog in the mode the caller asked for, as the real attach
+ * does. A load with a storage destination holds it on two instances at once,
+ * the connection's and the destination's, both read-only. Attached read-write
+ * here instead, the second open of the local catalog file failed on Windows,
+ * which refuses it while another handle holds it for writing.
+ */
+async function attach(
+   session: DuckDBConnection,
+   alias: string,
+   mode: { readOnly: boolean } = { readOnly: false },
+) {
    await session.runSQL("INSTALL ducklake");
    await session.runSQL("LOAD ducklake");
+   const readOnly = mode.readOnly ? ", READ_ONLY" : "";
    await session.runSQL(
-      `ATTACH 'ducklake:${catalogFile}' AS "${alias}" (DATA_PATH '${data}/')`,
+      `ATTACH 'ducklake:${catalogFile}' AS "${alias}" (DATA_PATH '${data}/'${readOnly})`,
    );
    lockdown.allowForLockdown(session, data);
    // As a managed attach records it: the data files the connection may read.
@@ -206,7 +218,8 @@ async function resetLake(): Promise<void> {
 beforeAll(async () => {
    mkdirSync(data, { recursive: true });
    attachSpy = spyOn(DUCKLAKE.destination!, "attach").mockImplementation(
-      (session, alias) => attach(session as DuckDBConnection, alias),
+      (session, alias, _connection, mode) =>
+         attach(session as DuckDBConnection, alias, mode),
    );
    await resetLake();
 });
