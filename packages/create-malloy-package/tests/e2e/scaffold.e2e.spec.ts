@@ -579,7 +579,9 @@ describe("the bind address is the one the generated workspace promises", () => {
  *
  * If this ever fails, the server has stopped honouring the joined form, and
  * scaffold.ts's parser should be brought back into line with it rather than the
- * other way round.
+ * other way round. This boots this tree's `serverBin`, not SERVER_VERSION: the
+ * scaffolder adopts the joined form only from the first release that reads it
+ * (JOINED_FLAGS_SINCE), because a workspace runs SERVER_VERSION.
  */
 describe("Publisher's own parser honours --host=<address>", () => {
    const lan = lanAddress();
@@ -669,35 +671,44 @@ describe("Publisher's own parser honours --host=<address>", () => {
    );
 
    lanTest(
-      "so a start script carrying that form is adopted as npm start",
+      "so a start script carrying that form is adopted as loopback only for a server that reads it",
       () => {
          // The same string the server was just booted with, in the place the
          // tool reads it from: it fails if the tool ever calls the joined form
-         // anything but the loopback bind just observed.
-         const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmp-e2e-adopt-"));
-         try {
-            fs.writeFileSync(
-               path.join(dir, "package.json"),
-               JSON.stringify({
-                  name: "someone-elses-app",
-                  scripts: {
-                     start:
-                        `npx -y @malloy-publisher/server --root . ` +
-                        `--config ./publisher.config.json --host=${BIND_HOST} ` +
-                        `--watch-env default`,
-                  },
-               }) + "\n",
+         // anything but the loopback bind just observed. The pinned server
+         // (SERVER_VERSION) predates the joined form and drops it, so there the
+         // same script is declined.
+         for (const [serverVersion, adopted] of [
+            ["0.26.0", true],
+            [undefined, false],
+         ] as const) {
+            const dir = fs.mkdtempSync(
+               path.join(os.tmpdir(), "cmp-e2e-adopt-"),
             );
-            const result = scaffold({
-               name: "sales",
-               cwd: dir,
-               host: "claude-code",
-               force: false,
-            });
-            expect(result.hasStartScript).toBe(true);
-            expect(result.declinedStartScript).toBeUndefined();
-         } finally {
-            fs.rmSync(dir, { recursive: true, force: true });
+            try {
+               fs.writeFileSync(
+                  path.join(dir, "package.json"),
+                  JSON.stringify({
+                     name: "someone-elses-app",
+                     scripts: {
+                        start:
+                           `npx -y @malloy-publisher/server --root . ` +
+                           `--config ./publisher.config.json --host=${BIND_HOST} ` +
+                           `--watch-env default`,
+                     },
+                  }) + "\n",
+               );
+               const result = scaffold({
+                  name: "sales",
+                  cwd: dir,
+                  host: "claude-code",
+                  force: false,
+                  serverVersion,
+               });
+               expect(result.hasStartScript).toBe(adopted);
+            } finally {
+               fs.rmSync(dir, { recursive: true, force: true });
+            }
          }
       },
    );

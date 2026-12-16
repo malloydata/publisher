@@ -128,15 +128,20 @@ function resolveCommand(command: string, scripts: Record<string, string>) {
  * The value of the last --host Publisher would actually read off a command line,
  * quotes stripped, and undefined when it would read none.
  *
- * `--host <addr>` or `--host=<addr>`, the two spellings the flag reader in
- * packages/server/src/settings/settings.ts accepts. This is the second opinion
- * on scaffold.ts's own parser, so it is written from the server's source rather
- * than from what the line looks like it means.
+ * `--host <addr>`, and `--host=<addr>` when `joined`: the flag reader in
+ * packages/server/src/settings/settings.ts reads the joined form from 0.26.0, and
+ * before that it is the name of no flag, so it is dropped in silence and the bind
+ * falls back to `PUBLISHER_HOST || "0.0.0.0"`. A helper that accepted `=` for the
+ * pinned server agreed with the bug it was supposed to catch. This is the second
+ * opinion on scaffold.ts's own parser, so it is written from the server's source
+ * rather than from what the line looks like it means.
  */
-function lastHostFlag(command: string): string | undefined {
+function lastHostFlag(command: string, joined = false): string | undefined {
    let value: string | undefined;
    for (const match of command.matchAll(
-      /--host(?:\s+|=)("[^"]*"|'[^']*'|\S+)/g,
+      joined
+         ? /--host(?:\s+|=)("[^"]*"|'[^']*'|\S+)/g
+         : /--host\s+("[^"]*"|'[^']*'|\S+)/g,
    )) {
       value = match[1].replace(/^["']|["']$/g, "");
    }
@@ -158,7 +163,7 @@ function isLoopback(host: string | undefined): boolean {
  * ours fails here rather than reading as a Publisher boot because the file said
  * so. Nothing in here matches on prose.
  */
-function expectEveryBootIsPrivatePublisher(): void {
+function expectEveryBootIsPrivatePublisher(joined = false): void {
    const agents = agentsFile();
    expect(agents).not.toContain("{{");
    const scripts = workspaceScripts();
@@ -181,10 +186,10 @@ function expectEveryBootIsPrivatePublisher(): void {
                `"${resolved}" and does not boot Publisher`,
          );
       }
-      if (!isLoopback(lastHostFlag(resolved))) {
+      if (!isLoopback(lastHostFlag(resolved, joined))) {
          throw new Error(
             `AGENTS.md says to run "${command}", which in this workspace runs ` +
-               `"${resolved}" and binds ${lastHostFlag(resolved) ?? "no --host"} ` +
+               `"${resolved}" and binds ${lastHostFlag(resolved, joined) ?? "no --host"} ` +
                `rather than a loopback address, so the unauthenticated REST and ` +
                `MCP endpoints are on the network`,
          );
@@ -1781,57 +1786,74 @@ describe("scaffold: AGENTS.md across every start/reset script state", () => {
  * LAN while AGENTS.md said the opposite in the same file.
  *
  * The `--host=<addr>` rows are why this table is judged against Publisher's
- * parser rather than against what a command line looks like it means. Publisher
- * reads `--host <addr>` and `--host=<addr>` alike (the flag reader in
- * packages/server/src/settings/settings.ts). tests/e2e/scaffold.e2e.spec.ts boots
- * a real server with the joined form and asks the network what it bound, which is
- * the only thing that keeps this table honest if that parser ever changes.
+ * parser rather than against what a command line looks like it means. A
+ * workspace runs the server it pins (SERVER_VERSION, 0.18.7), whose flag reader
+ * matches `--host` as a whole argument and takes the next one: the joined form is
+ * dropped without a word and the bind is 0.0.0.0. From 0.26.0 the server reads
+ * both spellings (packages/server/src/settings/settings.ts), so each joined row
+ * has a verdict per side of that gate, and `serverVersion` is injected.
+ * tests/e2e/scaffold.e2e.spec.ts boots this tree's server with the joined form
+ * and asks the network what it bound, which is the only thing that keeps the
+ * 0.26.0 side honest.
  */
 describe("scaffold: which existing start script counts as ours", () => {
-   const cases: { host: string; adopted: boolean }[] = [
-      { host: "--host 127.0.0.1", adopted: true },
-      { host: "--host ::1", adopted: true },
-      { host: "--host [::1]", adopted: true },
-      { host: "--host 127.5.5.5", adopted: true },
-      { host: '--host "127.0.0.1"', adopted: true },
-      // The last flag wins, as it does on a real command line.
-      { host: "--host 0.0.0.0 --host 127.0.0.1", adopted: true },
-      { host: "--host 127.0.0.1 --host 0.0.0.0", adopted: false },
-      { host: "--host 0.0.0.0", adopted: false },
-      { host: "--host 192.168.1.9", adopted: false },
-      // A different flag that merely starts with the same letters.
-      { host: "--hostname 127.0.0.1", adopted: false },
-      // The joined form, which Publisher reads as the two-argument one.
-      { host: "--host=127.0.0.1", adopted: true },
-      { host: "--host=localhost", adopted: true },
-      { host: "--host=0.0.0.0", adopted: false },
-      // An empty joined value is ignored, so the bind is the default.
-      { host: "--host=", adopted: false },
-      // The last one wins, in either spelling and either order.
-      { host: "--host=127.0.0.1 --host 0.0.0.0", adopted: false },
-      { host: "--host 0.0.0.0 --host=127.0.0.1", adopted: true },
-      { host: "", adopted: false },
-   ];
+   /** `adopted` for the pinned server; `adoptedJoined` for one that reads `--flag=value`, when it differs. */
+   const cases: { host: string; adopted: boolean; adoptedJoined?: boolean }[] =
+      [
+         { host: "--host 127.0.0.1", adopted: true },
+         { host: "--host ::1", adopted: true },
+         { host: "--host [::1]", adopted: true },
+         { host: "--host 127.5.5.5", adopted: true },
+         { host: '--host "127.0.0.1"', adopted: true },
+         // The last flag wins, as it does on a real command line.
+         { host: "--host 0.0.0.0 --host 127.0.0.1", adopted: true },
+         { host: "--host 127.0.0.1 --host 0.0.0.0", adopted: false },
+         { host: "--host 0.0.0.0", adopted: false },
+         { host: "--host 192.168.1.9", adopted: false },
+         // A different flag that merely starts with the same letters.
+         { host: "--hostname 127.0.0.1", adopted: false },
+         // The joined form: dropped by the pinned server, so it is the same
+         // exposure as carrying no --host at all; read as loopback from 0.26.0.
+         { host: "--host=127.0.0.1", adopted: false, adoptedJoined: true },
+         { host: "--host=localhost", adopted: false, adoptedJoined: true },
+         { host: "--host=0.0.0.0", adopted: false },
+         // An empty joined value is ignored, so the bind is the default.
+         { host: "--host=", adopted: false },
+         // And a joined form cannot rescue a real one, in either order; the last
+         // one wins from 0.26.0.
+         { host: "--host=127.0.0.1 --host 0.0.0.0", adopted: false },
+         {
+            host: "--host 0.0.0.0 --host=127.0.0.1",
+            adopted: false,
+            adoptedJoined: true,
+         },
+         { host: "", adopted: false },
+      ];
 
-   for (const { host, adopted } of cases) {
+   for (const { host, adopted, adoptedJoined = adopted } of cases) {
       const label = host === "" ? "no --host at all" : host;
-      test(`${label} is ${adopted ? "adopted" : "not adopted"}`, () => {
-         const script =
-            `npx -y @malloy-publisher/server --root . ` +
-            `--config ./publisher.config.json ${host} --watch-env default`;
-         writePackageJson({ start: script });
-         const result = run();
+      for (const [pin, serverVersion, expected] of [
+         ["pinned", undefined, adopted],
+         ["0.26.0", "0.26.0", adoptedJoined],
+      ] as const) {
+         test(`${label} is ${expected ? "adopted" : "not adopted"} by a ${pin} server`, () => {
+            const script =
+               `npx -y @malloy-publisher/server --root . ` +
+               `--config ./publisher.config.json ${host} --watch-env default`;
+            writePackageJson({ start: script });
+            const result = run({ serverVersion });
 
-         expect(result.hasStartScript).toBe(adopted);
-         // Adopted or not, the script is the user's and stays as it is.
-         expect(workspaceScripts().start).toBe(script);
-         if (!adopted) {
-            expect(agentsFile()).not.toContain("npm start");
-         }
-         // The invariant either way: nothing this run wrote tells anyone to
-         // boot a server that is not private.
-         expectEveryBootIsPrivatePublisher();
-      });
+            expect(result.hasStartScript).toBe(expected);
+            // Adopted or not, the script is the user's and stays as it is.
+            expect(workspaceScripts().start).toBe(script);
+            if (!expected) {
+               expect(agentsFile()).not.toContain("npm start");
+            }
+            // The invariant either way: nothing this run wrote tells anyone to
+            // boot a server that is not private.
+            expectEveryBootIsPrivatePublisher(serverVersion !== undefined);
+         });
+      }
    }
 
    /**
@@ -1900,27 +1922,56 @@ describe("scaffold: which existing start script counts as ours", () => {
     * has nothing to do with Publisher, and that is the case the CLI prints
     * nothing for. index.spec.ts checks the printed half.
     */
-   test("a joined non-loopback --host is reported as a declined Publisher script", () => {
-      writePackageJson({
-         start:
-            `npx -y @malloy-publisher/server --root . ` +
-            `--config ./publisher.config.json --host=0.0.0.0 ` +
-            `--watch-env default`,
-      });
-      const result = run();
-      expect(result.hasStartScript).toBe(false);
-      expect(result.declinedStartScript?.reason).toBe("non-loopback-host");
-      expect(result.declinedStartScript?.host).toBe("0.0.0.0");
-   });
+   test.each([
+      ["0.25.9", false],
+      ["0.18.7", false],
+      ["0.26.0", true],
+      ["0.26.1", true],
+      ["0.27.0-rc.1", true],
+      ["1.0.0", true],
+   ])(
+      "a workspace pinning server %s reads --host=127.0.0.1 as loopback: %p",
+      (serverVersion, adopted) => {
+         writePackageJson({
+            start:
+               `npx -y @malloy-publisher/server --root . ` +
+               `--config ./publisher.config.json --host=127.0.0.1 ` +
+               `--watch-env default`,
+         });
+         expect(run({ serverVersion }).hasStartScript).toBe(adopted);
+      },
+   );
 
-   test("a joined --host=127.0.0.1 is adopted as the generated boot it is", () => {
+   test("a joined --host is reported as a declined Publisher script, as the dropped form it is for the pinned server", () => {
       writePackageJson({
          start:
             `npx -y @malloy-publisher/server --root . ` +
             `--config ./publisher.config.json --host=127.0.0.1 ` +
             `--watch-env default`,
       });
-      expect(run().hasStartScript).toBe(true);
+      const result = run();
+      expect(result.hasStartScript).toBe(false);
+      // Not "nothing to do with Publisher": it is Publisher, on 0.0.0.0.
+      expect(result.declinedStartScript).toMatchObject({
+         reason: "no-host-flag",
+         joinedHostFlag: "127.0.0.1",
+      });
+   });
+
+   test("a joined non-loopback --host is a non-loopback host for a server that reads it", () => {
+      writePackageJson({
+         start:
+            `npx -y @malloy-publisher/server --root . ` +
+            `--config ./publisher.config.json --host=0.0.0.0 ` +
+            `--watch-env default`,
+      });
+      const result = run({ serverVersion: "0.26.0" });
+      expect(result.hasStartScript).toBe(false);
+      expect(result.declinedStartScript).toMatchObject({
+         reason: "non-loopback-host",
+         host: "0.0.0.0",
+      });
+      expect(result.declinedStartScript?.joinedHostFlag).toBeUndefined();
    });
 
    /**
@@ -1957,7 +2008,7 @@ describe("scaffold: which existing start script counts as ours", () => {
       writePackageJson({
          start:
             `npx -y @malloy-publisher/server --root . ` +
-            `--config ./publisher.config.json --host=0.0.0.0 ` +
+            `--config ./publisher.config.json --host=127.0.0.1 ` +
             `--watch-env default`,
       });
       const result = run();
@@ -1980,8 +2031,8 @@ describe("scaffold: which existing start script counts as ours", () => {
             throw new Error(
                `AGENTS.md tells this workspace it is bound to loopback: ` +
                   `"${sentence.trim()}". Its package.json start script is a ` +
-                  `Publisher boot carrying --host=0.0.0.0, so npm start here ` +
-                  `serves 0.0.0.0.`,
+                  `Publisher boot carrying --host=127.0.0.1, which the pinned ` +
+                  `server drops, so npm start here serves 0.0.0.0.`,
             );
          }
       }

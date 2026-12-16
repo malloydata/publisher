@@ -520,10 +520,19 @@ function declinedScriptReason(
    }
    switch (declined.reason) {
       case "no-host-flag":
-         return (
-            `this directory's ${kind} script boots Publisher with no --host, ` +
-            "and Publisher binds every interface by default"
-         );
+         // The joined form is worth its own sentence: that script *looks* like
+         // it binds loopback, and the reason it does not is invisible from the
+         // command line itself. Told "no --host" over a script whose text holds
+         // `--host=127.0.0.1`, a reader concludes this tool cannot read, and
+         // ignores the warning under it.
+         return declined.joinedHostFlag === undefined
+            ? `this directory's ${kind} script boots Publisher with no --host, ` +
+                 "and Publisher binds every interface by default"
+            : `this directory's ${kind} script writes ` +
+                 `--host=${printable(declined.joinedHostFlag)}, which ` +
+                 "Publisher's own argument parser does not accept: it reads " +
+                 "--host and the address as two arguments, drops the joined " +
+                 "form without a word, and binds every interface";
       case "unrecognised-shape":
          return (
             `this directory's ${kind} script names the Publisher server inside ` +
@@ -638,7 +647,8 @@ function bindRisk(declined: DeclinedScript | undefined): BindRisk | undefined {
          // unknown would contradict the flag this code just read.
          return undefined;
       case "no-host-flag":
-         // The address is known, and it is the default one.
+         // True of the joined `--host=<addr>` form as well: the server drops it
+         // and falls back, so the address is known and it is the default one.
          return { known: true, address: "0.0.0.0, Publisher's default" };
       case "non-loopback-host":
          return declined.host === undefined

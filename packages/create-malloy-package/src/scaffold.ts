@@ -76,6 +76,16 @@ export interface DeclinedScript {
       | "no-init-flag";
    /** The --host value the script carries, when it carries one. */
    host?: string;
+   /**
+    * The value written as `--host=<value>` when the pinned server does not read
+    * that form (see {@link JOINED_FLAGS_SINCE}): it matches the whole argv
+    * entry `--host` and takes the next one, so the flag is dropped in silence
+    * and the bind falls back to 0.0.0.0. Carried alongside
+    * `reason: "no-host-flag"`, which is what such a script really is as far as
+    * the server is concerned, so a caller can say which of the two shapes it
+    * saw without guessing.
+    */
+   joinedHostFlag?: string;
 }
 
 /**
@@ -156,6 +166,8 @@ export interface ScaffoldOptions {
    host: Host;
    /** Overwrite existing workspace files instead of leaving them in place. */
    force: boolean;
+   /** The server version the workspace pins, which decides what its scripts mean; SERVER_VERSION when omitted. Injected by tests. */
+   serverVersion?: string;
 }
 
 export interface ScaffoldResult {
@@ -364,6 +376,19 @@ const BIND_HOST = "127.0.0.1";
  * own package.json.
  */
 export const SERVER_VERSION = "0.18.7";
+
+/** The first release whose server reads `--flag=value`: a workspace runs SERVER_VERSION, not this tree's server, and an older one drops the joined form and binds 0.0.0.0. */
+const JOINED_FLAGS_SINCE = "0.26.0";
+
+/** Whether a server at `version` reads `--flag=value` as `--flag value`. */
+function readsJoinedFlags(version: string): boolean {
+   const core = (v: string) => v.split(/[-+]/)[0].split(".").map(Number);
+   const [have, since] = [core(version), core(JOINED_FLAGS_SINCE)];
+   for (let i = 0; i < since.length; i++) {
+      if ((have[i] ?? 0) !== since[i]) return (have[i] ?? 0) > since[i];
+   }
+   return true;
+}
 
 /**
  * The workspace's own boot. `--materialize-simulate` beside `--watch-env` makes
@@ -1020,12 +1045,19 @@ function wireWorkspace(
    // script" is the wrong sentence over a script that boots Publisher onto the
    // LAN, and that case is the one worth telling the user about.
    const scripts = workspaceScripts(cwd);
+   const joined = readsJoinedFlags(options.serverVersion ?? SERVER_VERSION);
    const declinedStart = declineReasonFor(
       scripts?.start,
       result.envName,
       false,
+      joined,
    );
-   const declinedReset = declineReasonFor(scripts?.reset, result.envName, true);
+   const declinedReset = declineReasonFor(
+      scripts?.reset,
+      result.envName,
+      true,
+      joined,
+   );
    result.hasStartScript =
       typeof scripts?.start === "string" && declinedStart === undefined;
    result.declinedStartScript = declinedStart;
@@ -1430,11 +1462,12 @@ function workspaceScripts(cwd: string): Record<string, unknown> | undefined {
 function isPublisherScript(
    script: unknown,
    envName: string,
-   requireInit = false,
+   requireInit: boolean,
+   joined: boolean,
 ): boolean {
    return (
       typeof script === "string" &&
-      declineReasonFor(script, envName, requireInit) === undefined
+      declineReasonFor(script, envName, requireInit, joined) === undefined
    );
 }
 
@@ -1442,6 +1475,7 @@ function isPublisherScript(
  * Why a scripts entry was not adopted, or undefined when it was (and undefined
  * when there is no entry at all: nothing was declined, so there is nothing to
  * report). requireInit is for `reset`, which is the same boot plus --init.
+ * `joined`: the pinned server reads `--flag=value` (see {@link JOINED_FLAGS_SINCE}).
  *
  * The reason is carried rather than collapsed to a boolean because the caller
  * prints it, and "this directory's package.json has no Publisher start script"
@@ -1452,7 +1486,8 @@ function isPublisherScript(
 function declineReasonFor(
    script: unknown,
    envName: string,
-   requireInit = false,
+   requireInit: boolean,
+   joined: boolean,
 ): DeclinedScript | undefined {
    if (typeof script !== "string") {
       return undefined;
@@ -1473,10 +1508,16 @@ function declineReasonFor(
    if (!isSingleServerInvocation(script)) {
       return { script, reason: "unrecognised-shape" };
    }
-   const host = hostFlagOf(script);
+   const host = hostFlagOf(script, joined);
    if (host === undefined) {
-      // Publisher's own default is 0.0.0.0, so no flag is not loopback.
-      return { script, reason: "no-host-flag" };
+      // Publisher's own default is 0.0.0.0, so no flag is not loopback. Before
+      // JOINED_FLAGS_SINCE a `--host=<value>` counts as no flag here, because
+      // that is what it is to the server: it matches none of its argument
+      // branches, is dropped without a word, and the bind falls back to 0.0.0.0.
+      const dropped = joined ? undefined : joinedHostFlagOf(script);
+      return dropped === undefined
+         ? { script, reason: "no-host-flag" }
+         : { script, reason: "no-host-flag", joinedHostFlag: dropped };
    }
    if (!isLoopbackHost(host)) {
       return { script, reason: "non-loopback-host", host };
@@ -1501,7 +1542,7 @@ function declineReasonFor(
    // script only when it is a script this tool could have written itself.
    // Anything else is left exactly as it is and the caller falls back to the
    // explicit command, which does boot this workspace on these ports.
-   if (!matchesGeneratedInvocation(script, envName, requireInit)) {
+   if (!matchesGeneratedInvocation(script, envName, requireInit, joined)) {
       return { script, reason: "different-invocation" };
    }
    return undefined;
@@ -1578,6 +1619,7 @@ function matchesGeneratedInvocation(
    script: string,
    envName: string,
    requireInit: boolean,
+   joined: boolean,
 ): boolean {
    const tokens = splitOnShellWhitespace(script);
    const index = tokens.findIndex((token) =>
@@ -1590,15 +1632,14 @@ function matchesGeneratedInvocation(
    let init = false;
    const rest = tokens.slice(index + 1).map(unquote);
    for (let i = 0; i < rest.length; i++) {
-      const joined = joinedValueFlag(rest[i]);
-      if (joined) {
+      const split = joined ? joinedValueFlag(rest[i]) : undefined;
+      if (split) {
          // `--flag=value`, which the server reads as `--flag value`.
-         const joinedFlag =
-            GENERATED_FLAG_SPELLINGS[joined.flag] ?? joined.flag;
-         if (GENERATED_FLAGS[joinedFlag] === undefined || !joined.value) {
+         const joinedFlag = GENERATED_FLAG_SPELLINGS[split.flag] ?? split.flag;
+         if (GENERATED_FLAGS[joinedFlag] === undefined || !split.value) {
             return false;
          }
-         values.set(joinedFlag, joined.value);
+         values.set(joinedFlag, split.value);
          continue;
       }
       const flag = GENERATED_FLAG_SPELLINGS[rest[i]] ?? rest[i];
@@ -1608,9 +1649,9 @@ function matchesGeneratedInvocation(
       }
       const accepts = GENERATED_FLAGS[flag];
       if (accepts === undefined) {
-         // A positional argument, a joined boolean (`--init=true`, which the
-         // server does not read) and a flag this tool does not write all land
-         // here.
+         // A joined `--flag=value` the pinned server does not read, a joined
+         // boolean (`--init=true`), a positional argument and a flag this tool
+         // does not write all land here.
          return false;
       }
       const value = rest[i + 1];
@@ -2012,11 +2053,16 @@ export function shellTokens(script: string): string[] {
 }
 
 /**
- * The value of the last `--host <value>` or `--host=<value>` in a command
- * line, if it carries one: the two spellings the server's flag reader in
- * `packages/server/src/settings/settings.ts` accepts for a value flag.
+ * The value of the last `--host <value>` in a command line, or, when `joined`
+ * (the pinned server reads it), `--host=<value>`: what the server's flag reader
+ * in `packages/server/src/settings/settings.ts` accepts for a value flag.
+ * Before that release the joined form is the name of no flag, and an unknown
+ * flag is only warned about, so it is dropped and the REST bind falls back to
+ * 0.0.0.0 (the MCP listener defaults to loopback on its own). Accepting it there
+ * would suppress the exposure warning that a script with no --host at all
+ * correctly gets.
  */
-function hostFlagOf(script: string): string | undefined {
+function hostFlagOf(script: string, joined: boolean): string | undefined {
    // A positional walk rather than a scan, because that is what the server
    // does. Every value-taking flag consumes the NEXT token, so a flag whose own
    // value is missing swallows `--host` as that value and the server never sees
@@ -2037,10 +2083,10 @@ function hostFlagOf(script: string): string | undefined {
    for (let i = spec + 1; i < tokens.length; i++) {
       const token = tokens[i];
       const next = tokens[i + 1];
-      const joined = joinedValueFlag(token);
-      if (joined) {
+      const split = joined ? joinedValueFlag(token) : undefined;
+      if (split) {
          // Its value is in the token; an empty one is ignored, as the server does.
-         if (joined.flag === "--host" && joined.value) value = joined.value;
+         if (split.flag === "--host" && split.value) value = split.value;
          continue;
       }
       // Mirrors the server's flag reader, which takes the next entry only when
@@ -2054,6 +2100,17 @@ function hostFlagOf(script: string): string | undefined {
          value = next;
       }
       i++;
+   }
+   return value;
+}
+
+/** The value of the last `--host=<value>`, the form a server before JOINED_FLAGS_SINCE ignores. */
+function joinedHostFlagOf(script: string): string | undefined {
+   let value: string | undefined;
+   for (const match of script.matchAll(
+      /(?:^|\s)--host=("[^"]*"|'[^']*'|\S*)/g,
+   )) {
+      value = match[1].replace(/^["']|["']$/g, "");
    }
    return value;
 }
@@ -2164,7 +2221,12 @@ function writeWorkspacePackageJson(
          // `reset` is the same boot plus --init, so it has to be recognised
          // with requireInit or this tool reports its own generated reset as
          // someone else's script it overwrote.
-         !isPublisherScript(previous, result.envName, name === "reset")
+         !isPublisherScript(
+            previous,
+            result.envName,
+            name === "reset",
+            readsJoinedFlags(options.serverVersion ?? SERVER_VERSION),
+         )
       ) {
          // Only someone else's script is worth reporting as lost. It is echoed
          // through printable() because it came out of a package.json in a

@@ -132,9 +132,11 @@ is not the last word. On boot it prints
 `MCP server listening at ...`, and those two lines are the addresses it really bound.
 An unknown flag is accepted without a word of complaint, so a mistyped `--hostt` is
 dropped in silence and the bind falls back to Publisher's own `0.0.0.0` while the
-command still reads as loopback. Publisher reads `--host 127.0.0.1` and `--host=127.0.0.1`
-alike. It is the same log you scroll through hunting `EADDRINUSE`, so read the
-listening lines while you are in there.
+command still reads as loopback. `--host=127.0.0.1` fails in exactly that way and is
+the easier one to write by accident: Publisher reads `--host` and its address as two
+separate arguments, so the joined `=` form matches no flag it knows, is dropped
+without a word, and the bind falls back to `0.0.0.0`. It is the same log you scroll
+through hunting `EADDRINUSE`, so read the listening lines while you are in there.
 
 One more restart trap: if a package is added to `publisher.config.json` after the
 server has booted once, a plain restart will not serve it. Publisher reads that file
