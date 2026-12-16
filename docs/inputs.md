@@ -217,6 +217,19 @@ answers 424 `INPUTS_REFUSED` with them: the model is the author's to fix. A dry-
 (`?dryRun=true`) with no `contractLocation` is another way to obtain a version's contract: it
 captures one from the same files and returns it, and publishes nothing.
 
+**Reading the contract a version holds.** `GET …/packages/{pkg}/versions/{versionId}/contract`
+answers the contract this server holds for a published version, in both forms, with its `origin`:
+`host` when a host recorded a `contractLocation` for this content (read now, so a changed location
+answers the new contract), `captured` when it is the version's own capture, stored here, for a
+version no host owns. A host's version (host-owned, or bound to a build manifest) answers `host` or
+404, never a stored capture: its contract is the host's. As for the capture load, a recorded
+location that holds no contract is none, so a version no host owns answers its stored capture of
+this content in its place; that answer, while a location is recorded, means the copy served
+compiles live, unchecked. A read of the location that fails otherwise (a timeout, the network)
+answers 500. A location or capture stored for other content is none. With none, it answers 404
+with no `reason`. It loads nothing, compiles nothing and writes nothing, so it never
+captures: the capture load stays the one explicit way to capture a version's contract.
+
 **The type binds every provider, in Malloy types alone.** A provider whose own types differ fails
 the check; it does not widen the type. An ingest goes further: it passes the type's columns and
 types to dlt as column hints, so the table is created in the declared types from its first run
