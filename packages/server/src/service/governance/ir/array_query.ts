@@ -208,7 +208,7 @@ function joinsInside(arrayQuery: IrObject, found: ArrayQueryJoin[]): void {
  * clone keeps that aliasing), so a source many queries reach is read the first
  * time only and its joins are listed once, in first-reached order. Nothing is
  * kept between calls: a load reads a freshly hydrated ModelDef, which no
- * earlier call has seen (ms2data/service#7795).
+ * earlier call has seen.
  */
 export function arrayQueryJoins(root: unknown): ArrayQueryJoin[] {
    const found: ArrayQueryJoin[] = [];

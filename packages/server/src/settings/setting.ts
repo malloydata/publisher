@@ -17,10 +17,10 @@ export interface Resolving {
 }
 
 /**
- * How today's names are read where that differs from the setting's type. Step 1
- * of the configuration design keeps these, so no value changes meaning: where
- * a boolean's reading here and the common reader disagree, today's wins, with a
- * warning. Each is removed, from here, by the step that ends it.
+ * How a setting's deprecated names are read where that differs from the
+ * setting's type, so no value changes meaning: where a boolean's reading here
+ * and the common reader disagree, the deprecated name's reading wins, with a
+ * warning.
  */
 export interface TodayReading {
    /**
@@ -43,8 +43,8 @@ export interface TodayReading {
 }
 
 /**
- * Today's names for a setting, read with a deprecation warning where the
- * design renamed them, and removed in step 3.
+ * A setting's deprecated names, ones that shipped before its derived names,
+ * each read with a deprecation warning.
  */
 export interface Aliases {
    env?: readonly string[];
@@ -158,7 +158,7 @@ export function setting<K extends string, T>(
    };
 }
 
-/** `mcp.port` -> `PUBLISHER_MCP_PORT`: the variable step 2 reads. */
+/** `mcp.port` -> `PUBLISHER_MCP_PORT`: the derived variable. */
 export function derivedEnvName(key: string): string {
    return `PUBLISHER_${key
       .replace(/\./g, "_")
@@ -166,7 +166,7 @@ export function derivedEnvName(key: string): string {
       .toUpperCase()}`;
 }
 
-/** `mcp.port` -> `--mcp-port`: the flag step 2 reads. */
+/** `mcp.port` -> `--mcp-port`: the derived flag. */
 export function derivedFlagName(key: string): string {
    return `--${key
       .replace(/\./g, "-")

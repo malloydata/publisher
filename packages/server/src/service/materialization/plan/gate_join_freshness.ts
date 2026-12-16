@@ -111,8 +111,6 @@ function admittedDatabaseTables(
    const out: AdmittedTable[] = [];
    for (const [id, source] of Object.entries(plan?.sources ?? {})) {
       if (source.preaggregate || isPersistedResultSourceID(id)) continue;
-      const storage = source.annotationFields?.storage;
-      if (typeof storage === "string" && storage.trim()) continue;
       if (!eligibility?.eligibleEntityIds.has(source.sourceEntityId)) continue;
       const materialized = materializePlans[id];
       out.push({

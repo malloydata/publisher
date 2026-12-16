@@ -93,8 +93,6 @@ import {
 import {
    manifestUnderCompilerKey,
    pin,
-   refusedCode,
-   refusingAt,
    pinNothing,
    type Pinned,
    readsByAddress,
@@ -929,14 +927,6 @@ export class ModelServing {
    }
 
    /**
-    * Refuse a query an extract's copy would answer differently from live
-    * (extracts/extract_query_checks.ts): a refinement's `where:` on an
-    * output that is not a plain projection of its source's field
-    * (`EXTRACT_REFINEMENT_REFUSED`), and a `timezone:` query reading a
-    * stored zone-dependent truncation (`EXTRACT_TIMEZONE_REFUSED`). Read
-    * from the caller's own compile, before any gate is grafted onto it.
-    */
-   /**
     * 409 `SOURCE_REFUSED` when no binding satisfies the queried source's
     * contract (docs/inputs.md, §5, "A source is refused only when no binding
     * satisfies its contract"):
@@ -980,12 +970,12 @@ export class ModelServing {
       pinned: Pinned,
       answer: Answer = LIVE_ANSWER,
    ): Promise<void> {
-      const { snapshot, asOf } = pinned;
+      const { asOf } = pinned;
       // A rollup, persisted view or persisted query that covers the query
       // but has no table to read (not built, or past its bound): a live
       // answer stands in for it, so its fallback decides, not its base's.
       if (answer.leg === "live") {
-         const covered = refusingCoveringTable(answer, snapshot);
+         const covered = refusingCoveringTable(answer, pinned.store);
          if (covered !== undefined) this.throwUnserved(ctx, covered, asOf);
       }
       // The store's refused stored handles: admission enforces them, since
@@ -1136,7 +1126,7 @@ export class ModelServing {
     * refuses rather than answers live (`refuse`, or the retired
     * `stale_ok`): a table it read, or, for a rollup, the rollup's own entry
     * or its base's table. Such an answer is never retried on the warehouse
-    * when its store fails (docs/freshness.md, Decision 6).
+    * when its store fails (docs/freshness.md).
     */
    private answerRefusesLive(answer: Answer, pinned: Pinned): boolean {
       if (answer.leg === "live") return false;
@@ -1216,6 +1206,14 @@ export class ModelServing {
       throw new SourceRefusedError(String(sourceName), refusal.finding);
    }
 
+   /**
+    * Refuse a query an extract's copy would answer differently from live
+    * (extracts/extract_query_checks.ts): a refinement's `where:` on an
+    * output that is not a plain projection of its source's field
+    * (`EXTRACT_REFINEMENT_REFUSED`), and a `timezone:` query reading a
+    * stored zone-dependent truncation (`EXTRACT_TIMEZONE_REFUSED`). Read
+    * from the caller's own compile, before any gate is grafted onto it.
+    */
    private async assertExtractReads(prepared: Prepared): Promise<void> {
       const targets = this.host.extractQueryTargets?.() ?? [];
       if (targets.length === 0) return;
@@ -2373,8 +2371,8 @@ export class ModelServing {
     * The opaque 403 for a run that failed binding its givens, when a gate
     * grafted onto `runnable` reads a given the caller did not supply, else
     * undefined. Bad givens surface as Malloy `runtime-given-*` errors, mapped
-    * to a 400 (the prefix is a pinned coupling to Malloy's error codes; also
-    * in environment.ts). But a grafted gate's givens bind in the same
+    * to a 400 (the prefix is a pinned coupling to Malloy's error codes, read
+    * in governance/givens.ts). But a grafted gate's givens bind in the same
     * prepare, before any SQL runs, and Malloy's message names the missing
     * one, which `docs/authorize.md` promises a denied caller never sees.
     */
@@ -2460,7 +2458,7 @@ const COVERING_DECLINES = new Set([
  */
 function refusingCoveringTable(
    answer: Answer,
-   snapshot: Pinned["snapshot"],
+   store: Pinned["store"],
 ): { sourceName: string; code: UnservedTableCode } | undefined {
    for (const c of answer.considered) {
       const declines = [
@@ -2476,25 +2474,11 @@ function refusingCoveringTable(
       for (const d of declines) {
          if (!COVERING_DECLINES.has(d.code)) continue;
          for (const id of d.tableIds ?? []) {
-            const entry = snapshot.entries[id];
-            const binding = snapshot.bindings.find(
-               (b) => b.virtualHandle === id,
-            );
-            const planned = refusingAt(snapshot, id);
-            const fallback =
-               entry?.freshnessFallback ?? binding?.freshnessFallback;
-            if (planned || refusesPastBound(fallback)) {
+            const refusal = store.refusalAt(id);
+            if (refusal) {
                return {
-                  sourceName:
-                     planned?.sourceName ??
-                     binding?.sourceName ??
-                     ("name" in d ? d.name : id),
-                  code: planned
-                     ? refusedCode(
-                          planned,
-                          entry !== undefined || binding !== undefined,
-                       )
-                     : "load-table-expired",
+                  sourceName: refusal.sourceName ?? ("name" in d ? d.name : id),
+                  code: refusal.code,
                };
             }
          }

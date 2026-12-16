@@ -391,7 +391,7 @@ describe.skipIf(!POSTGRES_URL)(
             ).bindManifest(pkg, manifest);
             expect(
                Object.keys(
-                  pkg.materialization().getBuildManifestEntries() ?? {},
+                  pkg.materialization().binding.getBuildManifestEntries() ?? {},
                ),
             ).toEqual([]);
             expect(await answered()).toEqual({

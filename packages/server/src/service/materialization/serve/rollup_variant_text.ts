@@ -11,6 +11,7 @@
  * re-emitted verbatim where marked.
  */
 
+import { activeName } from "../../governance/ir/fields";
 import type { ColumnCast } from "./stored_typed_source";
 import type { JoinRollupBranch } from "./join_rollup";
 import { routeOfNote } from "../../annotation_reader";
@@ -153,7 +154,7 @@ function baseFieldNotes(
       | { fields?: { name?: unknown; as?: unknown }[] }
       | undefined;
    return new Map(
-      (base?.fields ?? []).map((f) => [String(f.as ?? f.name), fieldNotes(f)]),
+      (base?.fields ?? []).map((f) => [activeName(f), fieldNotes(f)]),
    );
 }
 
@@ -258,7 +259,7 @@ export function grainColumns(
    const timeframes = new Map<string, string>();
    for (const f of base?.fields ?? []) {
       if (typeof f.timeframe === "string") {
-         timeframes.set(String(f.as ?? f.name), f.timeframe);
+         timeframes.set(activeName(f), f.timeframe);
       }
    }
    const notes = baseFieldNotes(plan, modelDef);

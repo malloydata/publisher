@@ -8,7 +8,7 @@
  * Three states (docs/inputs.md, §5, "Expiry is a contract break"): `fresh`
  * up to the window, `stale` from the window to the bound, and `expired`
  * past the bound, where the bound is `freshness.max`, or twice the window
- * when no max is given (docs/freshness.md, Decision 12). A `fresh` or
+ * when no max is given (docs/freshness.md). A `fresh` or
  * `stale` table serves (a stale one marked so); an `expired` one has lost
  * its binding, and the source answers per its fallback.
  *
@@ -22,7 +22,7 @@
  * Pure: the caller passes the instant.
  *
  * One model for every mechanism and mode: a `#@ persist`, `#(materialize)` or
- * rollup table, database or `storage=`, built by a standalone run or a host,
+ * rollup table or an extract's, built by a standalone run or a host,
  * is held to the facts its declarations give ({@link declaredFreshnessFacts}),
  * and they mean the same thing. The declaration alone decides them: a
  * manifest carries a table's `dataAsOf` and nothing else about its
@@ -98,7 +98,8 @@ export function withDeclaredFreshness<
 
 /**
  * The bound of a table with `facts`, in seconds: its declared
- * `freshness.max`, or twice its window when it has none (docs/freshness.md, Decision 12). Undefined with neither.
+ * `freshness.max`, or twice its window when it has none (docs/freshness.md).
+ * Undefined with neither.
  */
 export function freshnessBoundSeconds(
    facts: Pick<
@@ -386,11 +387,10 @@ export function declaredFreshnessFacts(
 /**
  * What a stored answer does when its store fails at run time: `live`, retry
  * it on the warehouse; `base`, fall to the base source (a rollup, which only
- * accelerates: Decision 6, "a rollup falls to its base source"); `refuse`,
- * never answer from the warehouse; undefined, return the error. One rule,
- * resolved where a binding's freshness is: a `refuse` (or retired
- * `stale_ok`) fallback refuses whatever the kind (materialization
- * architecture, divergence 11).
+ * accelerates, so it falls to its base source); `refuse`, never answer from
+ * the warehouse; undefined, return the error. One rule, resolved where a
+ * binding's freshness is: a `refuse` (or retired `stale_ok`) fallback
+ * refuses whatever the kind.
  */
 export type StoreFailureFallback = "live" | "base" | "refuse";
 

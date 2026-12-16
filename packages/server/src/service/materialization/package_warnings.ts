@@ -7,6 +7,7 @@
  * models): one wording per code, read by `Package` through the facade.
  */
 
+import { queryNameOfBuildName } from "./domain/table_name";
 import {
    findingSeverity,
    ROLLUP_NOT_BUILT_CODE,
@@ -44,11 +45,12 @@ import {
    type IncrementalCheck,
    type IncrementalCheckFinding,
 } from "./domain/incremental";
-import type { UnprovenGeneration } from "./run/incremental_upstream";
+import type { UnprovenGeneration } from "./domain/incremental";
 import {
    isPersistedQuerySourceID,
    isRollupOrigin,
    type MaterializePlan,
+   viewSubject,
 } from "./domain/table_plans";
 import type {
    BuildPlan,
@@ -68,10 +70,7 @@ import {
    type NativeSchemaNotice,
    nativeSchemaNotices,
 } from "./serve/native_schema_notices";
-import {
-   VERDICT_WARNING_CODES,
-   type ServeVerdict,
-} from "./serve/serve_verdict";
+import { verdictReasonFacts, type ServeVerdict } from "./serve/serve_verdict";
 
 type ApiPackage = components["schemas"]["Package"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
@@ -706,9 +705,9 @@ function authoredSubject(
    >,
 ): string {
    const view = persistedViews[sourceID];
-   if (view) return `${view.sourceName} -> ${view.viewName}`;
+   if (view) return viewSubject(view);
    return isPersistedQuerySourceID(sourceID)
-      ? name.replace(/__query$/, "")
+      ? queryNameOfBuildName(name)
       : name;
 }
 
@@ -750,7 +749,7 @@ export function asOfBuildWarnings(
       const view = persistedViews[sourceID];
       const query =
          view === undefined && isPersistedQuerySourceID(sourceID)
-            ? table.name.replace(/__query$/, "")
+            ? queryNameOfBuildName(table.name)
             : undefined;
       const subject = authoredSubject(sourceID, table.name, persistedViews);
       const what = view
@@ -905,7 +904,9 @@ export function verdictWarnings(
    verdicts: readonly ServeVerdict[],
 ): ApiPackageWarning[] {
    return verdicts.flatMap((v) => {
-      const code = v.reason ? VERDICT_WARNING_CODES[v.reason] : undefined;
+      const code = v.reason
+         ? verdictReasonFacts(v.reason)?.warningCode
+         : undefined;
       if (!code) return [];
       return [
          {

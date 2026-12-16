@@ -474,7 +474,7 @@ describe("deriveSelfInstructions", () => {
          environmentId: "env-1",
          packageName: "pkg",
          materializationId: "run-1",
-         forceRefresh: false,
+         reseed: false,
          now: new Date("2024-07-01T00:00:00Z"),
          declarations: { s1: INCREMENTAL_DECLARATION },
          materializers: {},

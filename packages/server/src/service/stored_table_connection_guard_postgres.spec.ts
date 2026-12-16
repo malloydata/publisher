@@ -263,7 +263,7 @@ describe.skipIf(!POSTGRES_URL)(
             ).bindManifest(pkg, manifest);
             // What every compile and leg of the package is handed.
             const handed = Object.keys(
-               pkg.materialization().getBuildManifestEntries() ?? {},
+               pkg.materialization().binding.getBuildManifestEntries() ?? {},
             );
             const res = await pkg
                .getModel("m.malloy")!

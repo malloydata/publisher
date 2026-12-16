@@ -190,10 +190,9 @@ const PASSTHROUGH_BUILDS: Readonly<
          ),
       keepsWarehouseTypes: true,
    },
-   // An extract origin only (no `storage=` build reads it): read as written.
+   // An extract origin only: read as written.
    mysql: {
       prepareRead: readAsWritten,
-      windowRows: false,
    },
 });
 

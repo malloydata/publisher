@@ -1290,8 +1290,8 @@ export class InvalidModelPathError extends BadRequestError {
 
 /**
  * A query request that names neither query text nor a query to run (or a view
- * without its source). A subclass so MCP advice can say how to name a view,
- * which it used to try by matching a message no throw site produced. Still a 400.
+ * without its source). A subclass so MCP advice can say how to name a view by
+ * its class, not its message. Still a 400.
  */
 export class InvalidQueryRequestError extends BadRequestError {
    override get kind(): "invalid_query_request" {
@@ -2718,14 +2718,17 @@ export interface ExtractUnavailableDetails extends ExtractDeclaredBy {
    field?: string;
 }
 
-/** Every reason an extract refusal carries, each with its phrase. */
-type ExtractRefusalReason =
+/**
+ * Every kind of extract refusal message, each with its phrase (not the
+ * refusal metric's `ExtractRefusalReason` label, materialization_metrics.ts).
+ */
+type ExtractMessageKind =
    | ExtractUnavailableReason
    | "EXTRACT_REFINEMENT_REFUSED"
    | "EXTRACT_TIMEZONE_REFUSED";
 
 /** What each extract refusal's reason says, in its message. */
-const EXTRACT_REFUSAL_PHRASES: Record<ExtractRefusalReason, string> = {
+const EXTRACT_REFUSAL_PHRASES: Record<ExtractMessageKind, string> = {
    EXTRACT_AWAITING_BUILD: "it has no built table here yet",
    EXTRACT_REFUSED: "it was refused when the package loaded",
    EXTRACT_EXPIRED: "its bound generation is past its freshness bound",
@@ -2751,7 +2754,7 @@ function extractWhat(form: ExtractTargetForm): string {
  * from another table of <connection>.`
  */
 function extractRefusalMessage(
-   reason: ExtractRefusalReason,
+   reason: ExtractMessageKind,
    declaredBy: ExtractDeclaredBy,
    detail?: string,
 ): string {
@@ -3058,8 +3061,8 @@ export class WriteConflictError extends Error {
 /**
  * A write to a package installed from a `location`, which a reload would
  * discard: a reload fetches the package again from there and replaces its
- * files. 409, `reason` PACKAGE_INSTALLED_FROM_LOCATION. Interim, until package
- * storage keeps server-side writes apart from the fetched copy (#1560).
+ * files. 409, `reason` PACKAGE_INSTALLED_FROM_LOCATION: package storage does
+ * not keep server-side writes apart from the fetched copy.
  */
 export class InstalledFromLocationError extends Error {
    get kind(): "installed_from_location" {
