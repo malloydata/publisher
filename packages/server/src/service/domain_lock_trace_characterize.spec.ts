@@ -6,7 +6,8 @@
  * each environment, package and version operation takes, and in what
  * nesting, pinned by a golden. P1 (one object per identity) and P2a (locks as
  * fields) must leave this golden unchanged except where a phase says it
- * changes it; the point fixes change the entries labelled below.
+ * changes it. The entries labelled below are pinned as 0.26.1's point fixes
+ * (F8, F9(i), F13) left them.
  *
  * Each step runs alone on a settled server through the controllers (or the
  * store, for environments), and the recorder (test_helpers/domain_harness)
@@ -217,23 +218,35 @@ describe("the locks each operation takes", () => {
       ]);
    });
 
-   // characterizes current behaviour; F8 changes this (a PATCH and a delete
-   // take the environment's lock, and a create the registry's).
-   it("an environment PATCH takes L1 only, and a delete takes no lock", () => {
-      expect(trace["environment PATCH, readme only"]).toEqual(["L1(org)"]);
-      expect(trace["environment delete"]).toEqual([]);
+   // F8 (0.26.1, da7a97929a): create, PATCH and delete take the
+   // environment's L0, keyed by its folded name; a PATCH and a create take L1
+   // under it.
+   it("an environment create, PATCH and delete take L0, and a create or PATCH takes L1 under it", () => {
+      expect(trace["environment PATCH, readme only"]).toEqual([
+         "L0(org)",
+         "L0(org) > L1(org)",
+      ]);
+      expect(trace["environment create"]).toEqual([
+         "L0(fresh)",
+         "L0(fresh) > L1(fresh)",
+      ]);
+      expect(trace["environment delete"]).toEqual(["L0(fresh)"]);
    });
 
-   // characterizes current behaviour; F9(i) changes this (composite 7:
-   // package, then the old and new versions' locks).
-   it("moving latest takes no lock", () => {
-      expect(trace["set latest"]).toEqual([]);
+   // F9(i) (0.26.1, 7074ab147c): moving latest holds the package's L2.
+   // Composite 7's version locks (package -> slot(old), slot(new)) are not
+   // taken yet.
+   it("moving latest takes the package's L2 alone", () => {
+      expect(trace["set latest"]).toEqual(["L2(sales)"]);
    });
 
-   // characterizes current behaviour; F13 changes this (the delete takes
-   // every version's lock under the package's).
-   it("a versioned package's delete takes L2 alone, no version's L3", () => {
-      expect(trace["versioned package delete"]).toEqual(["L2(sales)"]);
+   // F13 (0.26.1, d3d7a7782a): the delete takes every version's L3 under the
+   // package's L2 before it removes anything.
+   it("a versioned package's delete takes each remaining version's L3 under L2", () => {
+      expect(trace["versioned package delete"]).toEqual([
+         "L2(sales)",
+         "L2(sales) > L3(sales@1.0.0)",
+      ]);
    });
 
    it("a first publish takes L2 then the version's L3, then its folder's L3'; a later publish takes no L2", () => {

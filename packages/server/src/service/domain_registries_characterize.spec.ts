@@ -71,9 +71,10 @@ describe("the environment registry", () => {
       expect(server.store.peekEnvironment("Org")).toBeUndefined();
    });
 
-   // characterizes current behaviour; F8 changes this (a registry mutex with
-   // a pending set of folded names refuses the second).
-   it("lets two concurrent case-variant creates both in", async () => {
+   // F8 (0.26.1, da7a97929a): a create holds the environment's L0, keyed by
+   // the folded name, so the second of two concurrent case-variant creates
+   // meets the first one's environment and is refused, as it is in turn.
+   it("refuses the second of two concurrent case-variant creates", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       const results = await Promise.allSettled([
          server.store.addEnvironment({
@@ -85,9 +86,9 @@ describe("the environment registry", () => {
             connections: [],
          } as never),
       ]);
-      expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
+      expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"]);
       expect(server.store.peekEnvironment("Sales")).toBeDefined();
-      expect(server.store.peekEnvironment("sales")).toBeDefined();
+      expect(server.store.peekEnvironment("sales")).toBeUndefined();
    });
 
    it("keeps one object across a PATCH and a reload", async () => {
@@ -185,9 +186,9 @@ describe("the version rules' object", () => {
 });
 
 describe("the package and version lock keys", () => {
-   // characterizes current behaviour; F12 changes this (the package part of
-   // L2, L3 and L3' is folded).
-   it("L2 is keyed by the package name as spelled: Sales and sales do not serialize", async () => {
+   // F12 (0.26.1, 303305ccab): the package part of L2, L3 and L3' is folded
+   // (lockKeyOf).
+   it("L2 is keyed by the folded package name: Sales and sales serialize", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       const org = await server.environment("org");
       expect(
@@ -195,16 +196,17 @@ describe("the package and version lock keys", () => {
             (fn) => org.withPackageLock("Sales", fn),
             (fn) => org.withPackageLock("sales", fn),
          ),
-      ).toBe(false);
+      ).toBe(true);
       expect(
          await serializes(
             (fn) => org.withPackageLock("sales", fn),
-            (fn) => org.withPackageLock("sales", fn),
+            (fn) => org.withPackageLock("other", fn),
          ),
-      ).toBe(true);
+      ).toBe(false);
+      expect(lockMapKeys(org, "packageMutexes")).not.toContain("Sales");
    });
 
-   it("L3 folds the version's spelling, not the package's", async () => {
+   it("L3 folds the package name and the version's spelling", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       const versions = await server.versionService("org");
       const lock = (pkg: string, v: string) => (fn: () => Promise<void>) =>
@@ -218,15 +220,15 @@ describe("the package and version lock keys", () => {
       expect(
          await serializes(lock("sales", "01.0.0"), lock("sales", "1.0.0")),
       ).toBe(true);
-      // characterizes current behaviour; F12 changes this.
+      // F12 (303305ccab).
       expect(
          await serializes(lock("Sales", "1.0.0"), lock("sales", "1.0.0")),
-      ).toBe(false);
+      ).toBe(true);
       expect(
          lockMapKeys(versions, "versionLocks")
             .filter((k) => k.toLowerCase().startsWith("sales@"))
             .sort(),
-      ).toEqual(["Sales@1.0.0", "sales@1.0.0", "sales@1.0.0-rc1"]);
+      ).toEqual(["sales@1.0.0", "sales@1.0.0-rc1"]);
    });
 
    it("the version spelling key (today's slot key) folds case and numeric padding, and keeps build metadata", () => {
