@@ -218,8 +218,11 @@ export class AzureBlobPackageSource implements PackageSource {
       }
 
       // A folder matches by whole segments: `.../sales` never takes the
-      // blobs of a sibling `.../sales-old/`.
-      const prefix = blobPath ? `${blobPath.replace(/\/+$/, "")}/` : "";
+      // blobs of a sibling `.../sales-old/`. Trailing `/`s are trimmed by a
+      // loop, not a regex, which backtracks on a long run of them.
+      let folder = blobPath;
+      while (folder.endsWith("/")) folder = folder.slice(0, -1);
+      const prefix = folder ? `${folder}/` : "";
       const names = await unlessAborted(
          listBlobNames(containerClient, prefix, signal),
          signal,
