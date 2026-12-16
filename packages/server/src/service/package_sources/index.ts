@@ -139,9 +139,9 @@ export class PackageSources {
          return {
             source: this.azure,
             location,
-            action: "download Azure directory",
+            action: "download Azure archive",
             subject: shown,
-            starting: `Downloading Azure directory from "${shown}" to "${targetPath}"`,
+            starting: `Downloading Azure archive from "${shown}" to "${targetPath}"`,
          };
       }
 
@@ -161,7 +161,7 @@ export class PackageSources {
 
    /**
     * Fetch a published package location into `targetPath`: a GitHub URL, a
-    * gs:// or s3:// prefix or an Azure Blob Storage folder (or .zip), or an
+    * gs:// or s3:// prefix (or .zip), an Azure Blob Storage .zip, or an
     * absolute local directory or .zip.
     * Callers pass a staging folder, so a long download holds no lock.
     */

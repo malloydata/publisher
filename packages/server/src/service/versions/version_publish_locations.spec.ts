@@ -536,18 +536,6 @@ const LOCATION_KINDS: {
       },
    })),
    {
-      kind: "an Azure folder",
-      setUp: (files) => {
-         for (const [relative, content] of Object.entries(files)) {
-            objects.set(
-               `bucket/folders/sales/${relative}`,
-               Buffer.from(content),
-            );
-         }
-         return "https://acct.blob.core.windows.net/bucket/folders/sales";
-      },
-   },
-   {
       kind: "a Git repository",
       setUp: (files) => {
          repoFiles = files;

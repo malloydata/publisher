@@ -86,11 +86,10 @@ with a warning in the log. Only local directories are eligible for `--watch-env`
 
 A `location` in Azure Blob Storage is written
 `https://<account>.blob.core.windows.net/<container>/<path>` or, for an ADLS Gen2 account,
-`abfss://<container>@<account>.dfs.core.windows.net/<path>`. A `<path>` ending in `.zip` is one
-archive, extracted; any other `<path>` is a folder whose blobs are downloaded, matched by whole
-folder (`.../sales` does not take the blobs under `.../sales-old/`); no `<path>` is the whole
-container. `<path>` is URL text, as the Azure portal and a browser copy it: `sales%20data` is the
-folder `sales data`, and a blob name holding a literal `%` is written `%25`. Publisher reads it as
+`abfss://<container>@<account>.dfs.core.windows.net/<path>`, where `<path>` names one `.zip`
+archive, downloaded and extracted; a package in Azure is always one archive, so a folder or any
+other blob is refused with 400. `<path>` is URL text, as the Azure portal and a browser copy it:
+`sales%20data/v1.zip` is the blob `sales data/v1.zip`, and a literal `%` is written `%25`. Publisher reads it as
 its own Azure identity, through the Azure SDK's
 `DefaultAzureCredential`: workload identity on AKS, a managed identity, a service principal in
 `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`, or an `az login` on a developer

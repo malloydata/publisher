@@ -13,7 +13,7 @@ import { AzureBlobPackageSource } from "./azure_source";
 import { PackageSources } from "./index";
 
 interface FakeBlob {
-   content?: string;
+   content?: string | Buffer;
    metadata?: Record<string, string>;
 }
 
@@ -51,7 +51,9 @@ function fakeService(
                   }
                   return {
                      readableStreamBody: Readable.from([
-                        Buffer.from(blob.content ?? ""),
+                        Buffer.isBuffer(blob.content)
+                           ? blob.content
+                           : Buffer.from(blob.content ?? ""),
                      ]),
                   };
                },
@@ -77,6 +79,15 @@ function filesUnder(dir: string): string[] {
 }
 
 const OPTS = { environmentName: "env", packageName: "pkg" };
+
+/** A real package archive: model.malloy, models/more.malloy, publisher.json. */
+const SALES_ZIP = fs.readFileSync(
+   path.join(
+      __dirname,
+      "../../../tests/fixtures/publish-locations/zips/sales-1.0.0.zip",
+   ),
+);
+const SALES_FILES = ["model.malloy", "models/more.malloy", "publisher.json"];
 
 describe("Azure package locations", () => {
    it("claims the Blob and ADLS Gen2 forms, and nothing GCS, S3 or Git claims", () => {
@@ -188,121 +199,100 @@ describe("Azure package locations", () => {
       const sources = new PackageSources(
          {
             azureBlobService: fakeService(
-               { "packages/sales/model.malloy": { content: "x" } },
+               { "packages/sales.zip": { content: SALES_ZIP } },
                accounts,
             ),
          },
          (location) => location,
       );
-      const location = "https://acct.blob.core.windows.net/packages/sales";
+      const location = "https://acct.blob.core.windows.net/packages/sales.zip";
       expect(sources.forConfiguredLocation(location, "/t")?.source).toBe(
          sources.azure,
       );
       expect(
          sources.forConfiguredLocation(
-            "abfss://packages@acct.dfs.core.windows.net/sales",
+            "abfss://packages@acct.dfs.core.windows.net/sales.zip",
             "/t",
          )?.source,
       ).toBe(sources.azure);
       await withDir(async (dir) => {
          const target = path.join(dir, "pkg");
          await sources.fetchForPublish("env", "pkg", location, target);
-         expect(filesUnder(target)).toEqual(["model.malloy"]);
+         expect(filesUnder(target)).toEqual(SALES_FILES);
       });
       expect(accounts).toEqual(["https://acct.blob.core.windows.net"]);
    });
 });
 
 describe("AzureBlobPackageSource", () => {
-   it("downloads a folder's blobs by whole folder, leaving out a sibling's and ADLS directory markers", async () => {
+   it("downloads one archive from either form and extracts it, leaving nothing beside the target", async () => {
       const source = new AzureBlobPackageSource(
-         fakeService({
-            "packages/sales/publisher.json": { content: "{}" },
-            "packages/sales/model.malloy": { content: "source: s is x" },
-            "packages/sales/models": { metadata: { hdi_isfolder: "true" } },
-            "packages/sales/models/more.malloy": { content: "source: t" },
-            "packages/sales-old/stale.malloy": { content: "old" },
-         }),
+         fakeService({ "packages/team/sales.zip": { content: SALES_ZIP } }),
       );
-      await withDir(async (dir) => {
-         const target = path.join(dir, "pkg");
-         await source.fetch(
-            "https://acct.blob.core.windows.net/packages/sales/",
-            target,
-            OPTS,
-         );
-         expect(filesUnder(target)).toEqual([
-            "model.malloy",
-            "models/more.malloy",
-            "publisher.json",
-         ]);
-         expect(
-            fs.readFileSync(path.join(target, "model.malloy"), "utf8"),
-         ).toBe("source: s is x");
-      });
+      for (const location of [
+         "https://acct.blob.core.windows.net/packages/team/sales.zip",
+         "abfss://packages@acct.dfs.core.windows.net/team/sales.zip",
+      ]) {
+         await withDir(async (dir) => {
+            const target = path.join(dir, "pkg");
+            await source.fetch(location, target, OPTS);
+            expect(filesUnder(target)).toEqual(SALES_FILES);
+            expect(fs.readdirSync(dir)).toEqual(["pkg"]);
+         });
+      }
    });
 
-   it("answers an empty folder and a missing archive as not found", async () => {
-      const source = new AzureBlobPackageSource(fakeService({}));
+   it("refuses a location that is not one .zip archive, before any request", async () => {
+      const accounts: string[] = [];
+      const source = new AzureBlobPackageSource(fakeService({}, accounts));
       await withDir(async (dir) => {
          for (const location of [
             "https://acct.blob.core.windows.net/packages/sales",
-            "https://acct.blob.core.windows.net/packages/sales.zip",
+            "https://acct.blob.core.windows.net/packages/sales/",
+            "https://acct.blob.core.windows.net/packages",
+            "abfss://packages@acct.dfs.core.windows.net/sales/model.malloy",
          ]) {
             await expect(
                source.fetch(location, path.join(dir, "pkg"), OPTS),
-            ).rejects.toBeInstanceOf(EnvironmentNotFoundError);
+            ).rejects.toBeInstanceOf(BadRequestError);
          }
-         // The archive download leaves nothing beside the target.
          expect(fs.readdirSync(dir)).toEqual([]);
       });
+      expect(accounts).toEqual([]);
    });
 
-   it("fetches a folder whose location is percent-encoded", async () => {
+   it("reads a percent-encoded archive name", async () => {
       const source = new AzureBlobPackageSource(
-         fakeService({ "packages/sales data/model.malloy": { content: "x" } }),
+         fakeService({ "packages/sales data/v1.zip": { content: SALES_ZIP } }),
       );
       await withDir(async (dir) => {
          const target = path.join(dir, "pkg");
          await source.fetch(
-            "https://acct.blob.core.windows.net/packages/sales%20data",
+            "https://acct.blob.core.windows.net/packages/sales%20data/v1.zip",
             target,
             OPTS,
          );
-         expect(filesUnder(target)).toEqual(["model.malloy"]);
+         expect(filesUnder(target)).toEqual(SALES_FILES);
       });
    });
 
-   it("answers a blob removed between the listing and its download as not found", async () => {
-      const service = (() => ({
-         getContainerClient: () => ({
-            listBlobsFlat: () =>
-               (async function* () {
-                  yield { name: "sales/model.malloy" };
-               })(),
-            getBlobClient: () => ({
-               download: async () => {
-                  throw new RestError("The specified blob does not exist.", {
-                     statusCode: 404,
-                  });
-               },
-            }),
-         }),
-      })) as unknown as (accountUrl: string) => BlobServiceClient;
+   it("answers a missing archive as not found, leaving nothing beside the target", async () => {
+      const source = new AzureBlobPackageSource(fakeService({}));
       await withDir(async (dir) => {
          await expect(
-            new AzureBlobPackageSource(service).fetch(
-               "https://acct.blob.core.windows.net/packages/sales",
+            source.fetch(
+               "https://acct.blob.core.windows.net/packages/sales.zip",
                path.join(dir, "pkg"),
                OPTS,
             ),
          ).rejects.toBeInstanceOf(EnvironmentNotFoundError);
+         expect(fs.readdirSync(dir)).toEqual([]);
       });
    });
 
    it("rejects, without an unhandled stream error, when the download's file cannot be opened", async () => {
       const source = new AzureBlobPackageSource(
-         fakeService({ "packages/sales.zip": { content: "PK" } }),
+         fakeService({ "packages/sales.zip": { content: SALES_ZIP } }),
       );
       await withDir(async (dir) => {
          const target = path.join(dir, "pkg");
@@ -327,20 +317,19 @@ describe("AzureBlobPackageSource", () => {
       });
    });
 
-   it("stops waiting on a listing when the load is cancelled", async () => {
+   it("stops waiting on a download when the load is cancelled", async () => {
       const service = (() => ({
          getContainerClient: () => ({
-            listBlobsFlat: () =>
-               (async function* () {
-                  yield await new Promise<never>(() => {});
-               })(),
+            getBlobClient: () => ({
+               download: () => new Promise<never>(() => {}),
+            }),
          }),
       })) as unknown as (accountUrl: string) => BlobServiceClient;
       const controller = new AbortController();
       const why = new Error("the load's deadline passed");
       await withDir(async (dir) => {
          const fetching = new AzureBlobPackageSource(service).fetch(
-            "https://acct.blob.core.windows.net/packages/sales",
+            "https://acct.blob.core.windows.net/packages/sales.zip",
             path.join(dir, "pkg"),
             { ...OPTS, signal: controller.signal },
          );

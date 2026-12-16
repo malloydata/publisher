@@ -9,43 +9,15 @@ import {
    isAzureNotFound,
    parseAzureBlobLocation,
 } from "../azure_blob";
-import { EnvironmentNotFoundError } from "../../errors";
+import { BadRequestError, EnvironmentNotFoundError } from "../../errors";
 import { logger } from "../../logger";
+import { assertSafeEnvironmentPath } from "../../path_safety";
 import {
-   assertSafeEnvironmentPath,
-   safeJoinUnderRoot,
-} from "../../path_safety";
-import {
-   settledOrThrow,
    unlessAborted,
    type PackageFetchOptions,
    type PackageSource,
 } from "./types";
 import { downloadAndUnzip } from "./zip";
-
-/**
- * The blobs under `prefix`, every page of them. An ADLS Gen2 (hierarchical
- * namespace) account lists each directory as an empty blob marked
- * `hdi_isfolder`; those are left out, as is any name ending in `/`.
- */
-async function listBlobNames(
-   container: ContainerClient,
-   prefix: string,
-   signal: AbortSignal | undefined,
-): Promise<string[]> {
-   const names: string[] = [];
-   for await (const blob of container.listBlobsFlat({
-      ...(prefix && { prefix }),
-      includeMetadata: true,
-      ...(signal && { abortSignal: signal }),
-   })) {
-      if (blob.name.endsWith("/") || blob.metadata?.hdi_isfolder === "true") {
-         continue;
-      }
-      names.push(blob.name);
-   }
-   return names;
-}
 
 /**
  * Download one blob to `filePath`, chunk by chunk, each write awaited, as the
@@ -92,7 +64,11 @@ async function downloadBlob(
    }
 }
 
-/** Every blob under an Azure folder, or one archive extracted. */
+/**
+ * One package archive in Azure Blob Storage, downloaded and extracted. A
+ * package in Azure is always a single `.zip` blob: a location naming a folder,
+ * or anything else, is refused rather than read blob by blob.
+ */
 export class AzureBlobPackageSource implements PackageSource {
    /** `client` builds an account's client on use, so construction does no I/O. */
    constructor(private readonly client: AzureBlobServiceFactory) {}
@@ -109,85 +85,38 @@ export class AzureBlobPackageSource implements PackageSource {
          container,
          path: blobPath,
       } = parseAzureBlobLocation(location);
+      if (!blobPath.endsWith(".zip")) {
+         throw new BadRequestError(
+            "An Azure package location names one .zip archive: https://<account>.blob.core.windows.net/<container>/<path>.zip or abfss://<container>@<account>.dfs.core.windows.net/<path>.zip.",
+         );
+      }
       const containerClient =
          this.client(accountUrl).getContainerClient(container);
-      const notFound = (error: unknown) =>
-         isAzureNotFound(error)
-            ? new EnvironmentNotFoundError(
-                 `Environment ${environmentName} not found in ${location}`,
-              )
-            : error;
 
-      if (blobPath.endsWith(".zip")) {
-         // One archive, extracted beside itself into the target, then removed.
-         const zipFilePath = `${absoluteDirPath}.zip`;
-         await downloadAndUnzip(zipFilePath, async () => {
-            await fs.promises.mkdir(path.dirname(zipFilePath), {
-               recursive: true,
-            });
-            // Before the request: a cancel during the mkdir above starts no
-            // credential lookup or request.
-            signal?.throwIfAborted();
-            await downloadBlob(
-               containerClient,
-               blobPath,
-               zipFilePath,
-               signal,
-            ).catch((error: unknown) => {
-               throw notFound(error);
-            });
-         });
-         logger.info(
-            `Downloaded Azure zip file ${location} to ${absoluteDirPath}`,
-         );
-         return;
-      }
-
-      // A folder matches by whole segments: `.../sales` never takes the
-      // blobs of a sibling `.../sales-old/`. Trailing `/`s are trimmed by a
-      // loop, not a regex, which backtracks on a long run of them.
-      let folder = blobPath;
-      while (folder.endsWith("/")) folder = folder.slice(0, -1);
-      const prefix = folder ? `${folder}/` : "";
-      const names = await unlessAborted(
-         listBlobNames(containerClient, prefix, signal),
-         signal,
-      ).catch((error: unknown) => {
-         throw notFound(error);
-      });
-      if (names.length === 0) {
-         throw new EnvironmentNotFoundError(
-            `Environment ${environmentName} not found in ${location}`,
-         );
-      }
-      await fs.promises.rm(absoluteDirPath, { recursive: true, force: true });
-      await fs.promises.mkdir(absoluteDirPath, { recursive: true });
-      // Every file's directory work settles before a failure is answered,
-      // and the first failure aborts the others' requests (see
-      // settledOrThrow).
-      await settledOrThrow(names, signal, async (name, group) => {
-         const absoluteFilePath = safeJoinUnderRoot(
-            absoluteDirPath,
-            name.slice(prefix.length),
-         );
-         await fs.promises.mkdir(path.dirname(absoluteFilePath), {
+      // The archive, extracted beside itself into the target, then removed.
+      const zipFilePath = `${absoluteDirPath}.zip`;
+      await downloadAndUnzip(zipFilePath, async () => {
+         await fs.promises.mkdir(path.dirname(zipFilePath), {
             recursive: true,
          });
-         // Not started once cancelled.
-         group.throwIfAborted();
-         // A blob removed after the listing is not found, as a missing
-         // archive or an empty folder is.
+         // Before the request: a cancel during the mkdir above starts no
+         // credential lookup or request.
+         signal?.throwIfAborted();
          await downloadBlob(
             containerClient,
-            name,
-            absoluteFilePath,
-            group,
+            blobPath,
+            zipFilePath,
+            signal,
          ).catch((error: unknown) => {
-            throw notFound(error);
+            throw isAzureNotFound(error)
+               ? new EnvironmentNotFoundError(
+                    `Environment ${environmentName} not found in ${location}`,
+                 )
+               : error;
          });
       });
       logger.info(
-         `Downloaded Azure directory ${location} to ${absoluteDirPath}`,
+         `Downloaded Azure zip file ${location} to ${absoluteDirPath}`,
       );
    }
 }
