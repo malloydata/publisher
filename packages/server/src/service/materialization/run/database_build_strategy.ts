@@ -204,6 +204,16 @@ export class DatabaseTier {
          );
       }
 
+      // A build that stops before the swap drops its staging table and
+      // leaves the previous table serving.
+      const dropStaging = () =>
+         dropStagingAfterFailure({
+            connection,
+            runOptions,
+            dialect,
+            stagingTableName,
+            connectionName: persistSource.connectionName,
+         });
       const startTime = performance.now();
       await connection.runSQL(
          `DROP TABLE IF EXISTS ${quotedStaging}`,
@@ -215,13 +225,7 @@ export class DatabaseTier {
       try {
          buildCostBytes = await createStaging(request, quotedStaging);
       } catch (err) {
-         await dropStagingAfterFailure({
-            connection,
-            runOptions,
-            dialect,
-            stagingTableName,
-            connectionName: persistSource.connectionName,
-         });
+         await dropStaging();
          throw err;
       }
       // The column contract, read over the staging table before the swap:
@@ -239,13 +243,7 @@ export class DatabaseTier {
             declared: persistSourceDeclaredColumns(persistSource),
          });
       } catch (err) {
-         await dropStagingAfterFailure({
-            connection,
-            runOptions,
-            dialect,
-            stagingTableName,
-            connectionName: persistSource.connectionName,
-         });
+         await dropStaging();
          throw err;
       }
       // Last check before the served table changes: an abort that arrived
@@ -253,13 +251,7 @@ export class DatabaseTier {
       // run here, with the previous table still serving. One that arrives
       // during the swap can still land.
       if (signal?.aborted) {
-         await dropStagingAfterFailure({
-            connection,
-            runOptions,
-            dialect,
-            stagingTableName,
-            connectionName: persistSource.connectionName,
-         });
+         await dropStaging();
          throw new BuildCancelledError();
       }
       await swapIntoPlace({
