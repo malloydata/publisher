@@ -503,6 +503,11 @@ def repeats(cfg: Any = None) -> int:
     return int(value or config.BUILTIN[("performance", "repeats")])
 
 
+# The version of the rule below (a replay's p50 and p95, each query counted as often as it runs), to be
+# stored beside each fact it makes.
+PERCENTILE_VERSION = 1
+
+
 def weighted_percentile(pairs: list[tuple[float, int]], p: float) -> float | None:
     """The p-th percentile (0..1) of values each counted as often as its
     weight (a query's time and how often it ran): the smallest value whose

@@ -323,6 +323,11 @@ POOLED_FIELDS = ("split", "tags", "base_tries", "base_passes", "base_measured", 
                  "base_fails", "candidate_fails")
 
 
+# The version of the rule below (each side's totals and each question's tries pooled, as a Comparison stores
+# them), to be stored beside each fact it makes.
+POOL_VERSION = 1
+
+
 def side_totals(scs: list[values.Scorecard], best: str, aside: set[str] = frozenset()) -> dict[str, Any]:
     order = scs[0].statuses
     every = [v for s in scs for v in s.items if v["status"] in order and v["qid"] not in aside]

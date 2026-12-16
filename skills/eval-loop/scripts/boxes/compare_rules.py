@@ -476,6 +476,11 @@ def overfit_reason(note: str, kind: str | None, kept_at: str, touched: Iterable[
     return why
 
 
+# The version of the rule below (a question's reading across a check's tries, and so answers right), to be
+# stored beside each fact it makes.
+SERIES_READING_VERSION = 1
+
+
 def series_reading(outcomes: Iterable[str | None]) -> str | None:
     """SERIES_READINGS for one question's tries (`series_try`, in order);
     None with no try, or when no try was right or wrong (every one was left

@@ -190,6 +190,13 @@ def candidate_rows(run_id: str, target: str, events: list[dict[str, Any]]) -> li
     return out
 
 
+# The versions of two rules the Store answers by (Store.run_scorecard_row: the Scorecard that counts for a run
+# is the first of its own Measurement; Store.routes_of: the routes of a model version are the newest stored
+# for its Subject), to be stored beside each fact they make.
+RUN_SCORECARD_VERSION = 1
+ROUTES_OF_VERSION = 1
+
+
 class Store:
     def __init__(self, out: pathlib.Path, target: str, quiet: bool = True, workflow_run_id: str = ""):
         self.out = pathlib.Path(out)

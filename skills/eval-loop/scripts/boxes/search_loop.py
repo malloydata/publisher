@@ -67,6 +67,11 @@ def pct(x: float | None) -> str:
     return "-" if x is None else f"{100 * x:.1f}%"
 
 
+# The version of the rule below (where the search loop stands on its base), to be stored beside each fact it
+# makes.
+ACCOUNT_VERSION = 1
+
+
 def account(base: values.Scorecard, steps: list[tuple[values.Decision, values.Comparison]],
             scorecards: dict[str, values.Scorecard], work: set[str],
             settings: dict[str, Any] | None = None) -> dict[str, Any]:

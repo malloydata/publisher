@@ -264,6 +264,10 @@ def try_counts(verdicts: list[dict[str, Any]]) -> list[dict[str, Any]]:
 JOINS_KNOWN = {True: "known", False: "not_known"}
 
 
+# The version of the rule below (a search Scorecard's totals), to be stored beside each fact it makes.
+TOTALS_VERSION = 1
+
+
 def totals(verdicts: list[dict[str, Any]], settings: dict[str, Any] | None = None) -> dict[str, Any]:
     n = len(verdicts)
     count = {s: sum(1 for v in verdicts if v["status"] == s) for s in (*STATUSES, UNDECIDED)}

@@ -995,6 +995,11 @@ def search_outcome(calls: Iterable[dict[str, Any]], routes: dict[str, Any] | Non
     return {**base, **got}
 
 
+# The version of the rule below (a question's search outcome over its tries), to be stored beside each fact
+# it makes.
+SEARCH_OUTCOME_VERSION = 1
+
+
 def question_search_outcome(outcomes: Iterable[str]) -> str:
     """A question's status over its tries: the worst search outcome of any try,
     so a question has a search outcome when every try did at least that well. Not
@@ -1014,6 +1019,11 @@ def search_outcome_score(outcomes: Iterable[str]) -> float | None:
     top = len(SEARCH_OUTCOMES) - 1
     on = [(top - SEARCH_OUTCOMES.index(x)) / top for x in outcomes if x in SEARCH_OUTCOMES]
     return sum(on) / len(on) if on else None
+
+
+# The version of the rule below (the counts of the one sentence search is said in), to be stored beside each
+# fact it makes.
+SEARCH_COUNTS_VERSION = 1
 
 
 def search_counts(readings: Iterable[dict[str, Any]]) -> dict[str, Any]:
@@ -1151,6 +1161,10 @@ def search_group(recall: float | None, answer_outcome: str | None) -> str:
     if recall is None:
         return NOT_CHECKABLE
     return ("found_" if recall >= 1.0 else "missed_") + SEARCH_GROUP_ANSWER[answer_outcome]
+
+
+# The version of the rule below (an answer's search group), to be stored beside each fact it makes.
+SEARCH_GROUP_VERSION = 1
 
 
 def answer_search_group(retrieval: str | None, outcome: str | None) -> str:

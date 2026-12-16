@@ -47,6 +47,11 @@ SEARCH = {"max_candidates": 10, "no_gain_in_a_row": 2, "gain_points": 5.0, "gain
 
 
 
+# The version of the rule below (whether the search loop reached its bar), to be stored beside each fact it
+# makes.
+SEARCH_GAIN_VERSION = 1
+
+
 def search_gain_reached(before_found: int, before_items: int, after_found: int, after_items: int, lost: int,
                         settings: dict[str, Any] | None = None) -> bool:
     """Whether the search loop's gain reached the bar (SEARCH, or `settings`): the found share of working
@@ -146,6 +151,11 @@ def no_gain_in_a_row(gains: Iterable[int | None]) -> int:
             continue
         n = 0 if g else n + 1
     return n
+
+
+# The version of the rule below (which phase a quality run is in, and why the search phase ended), to be
+# stored beside each fact it makes.
+SEARCH_PHASE_VERSION = 1
 
 
 def search_phase(*, open_loop: bool, next_step: str, next_why: str, not_found: int, not_left: int, ended: str,
