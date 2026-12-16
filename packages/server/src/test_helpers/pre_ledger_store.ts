@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import type { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
+import type { CatalogDriver } from "../storage/catalog_driver";
 import { LEDGER_TABLE } from "../storage/migrations/runner";
 
 /**
@@ -12,7 +12,7 @@ import { LEDGER_TABLE } from "../storage/migrations/runner";
  * read the ledger, see every migration applied, and skip the one under test.
  */
 export async function forgetMigrationLedger(
-   db: DuckDBConnection,
+   db: Pick<CatalogDriver, "run">,
 ): Promise<void> {
    await db.run(`DROP TABLE IF EXISTS ${LEDGER_TABLE}`);
 }

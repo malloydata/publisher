@@ -27,6 +27,7 @@ import {
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import {
    Environment,
+   holdsIncompleteUpstreamCheck,
    holdsTableRefusal,
    refusedRecheckDelay,
 } from "../environment";
@@ -1769,6 +1770,94 @@ describe("what a version's binding check reports", () => {
       // extract.
       expect(holdsTableRefusal(holding("load-table-unreadable"))).toBe(false);
       expect(holdsTableRefusal(holding("load-type-field-missing"))).toBe(false);
+   });
+
+   it("re-checks on its timer a plan whose upstream check the session broker cut short", () => {
+      const planned = (reason: string) => ({
+         getBuildPlan: () =>
+            ({ omittedSources: [{ sourceID: "s@f", reason }] }) as never,
+      });
+      expect(
+         holdsIncompleteUpstreamCheck(planned("upstream_check_incomplete")),
+      ).toBe(true);
+      expect(holdsIncompleteUpstreamCheck(planned("projection_failed"))).toBe(
+         false,
+      );
+      // A plan that cannot be read now says nothing.
+      expect(
+         holdsIncompleteUpstreamCheck({
+            getBuildPlan: () => {
+               throw new Error("refreshing");
+            },
+         } as never),
+      ).toBe(false);
+   });
+
+   it("re-derives an unversioned package's plan on its timer while an upstream check is incomplete", async () => {
+      // The environment's own method, over a package whose plan left a
+      // source out as upstream_check_incomplete.
+      const env = Object.create(Environment.prototype) as Record<
+         string,
+         unknown
+      > & { scheduleIncompleteUpstreamRefresh(pkg: unknown): void };
+      Object.assign(env, {
+         incompleteUpstreamRefreshes: new WeakMap(),
+         refusedRecheckBaseMs: 20,
+         refusedRecheckMaxMs: 20,
+         closed: false,
+         planRefreshesClosed: false,
+         isLoadedCopy: () => true,
+         servesOlderModel: () => false,
+      });
+      let incomplete = true;
+      let refreshed = 0;
+      const pkg = {
+         getVersionId: () => undefined,
+         getBuildPlan: () => ({
+            omittedSources: incomplete
+               ? [{ sourceID: "s@f", reason: "upstream_check_incomplete" }]
+               : [],
+         }),
+         markBuildPlanStale: () => undefined,
+         refreshBuildPlan: async () => {
+            refreshed++;
+            // The second re-derivation reads the table: planned.
+            if (refreshed >= 2) incomplete = false;
+            return true;
+         },
+      };
+      env.scheduleIncompleteUpstreamRefresh(pkg);
+      for (let i = 0; i < 100 && refreshed < 2; i++) {
+         await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(refreshed).toBe(2);
+      // Planned now: no further re-derivation is scheduled.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(refreshed).toBe(2);
+   });
+
+   it("arms the incomplete-upstream timer when a plan is derived again", () => {
+      const env = Object.create(Environment.prototype) as Record<
+         string,
+         unknown
+      > & { reconcileIncompleteUpstream(pkg: unknown): void };
+      const calls: string[] = [];
+      const unversioned = {
+         getVersionId: () => undefined,
+         getPackageName: () => "p",
+      };
+      Object.assign(env, {
+         packages: new Map([["p", unversioned]]),
+         scheduleIncompleteUpstreamRefresh: () => calls.push("refresh"),
+         reconcileRefusedRecheck: (name: string) =>
+            calls.push(`recheck ${name}`),
+      });
+      env.reconcileIncompleteUpstream(unversioned);
+      env.reconcileIncompleteUpstream({
+         getVersionId: () => "1.0.0",
+         getPackageName: () => "v",
+      });
+      expect(calls).toEqual(["refresh", "recheck v"]);
    });
 
    it("stops re-checking a version on its timer once it unloads", async () => {
