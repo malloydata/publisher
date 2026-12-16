@@ -1802,6 +1802,10 @@ class EveryPage(Served):
             keep = pathlib.Path(os.environ["HISTORY_PAGES_KEEP"])
             keep.mkdir(parents=True, exist_ok=True)
             (keep / f"{name}.json").write_text(json.dumps(pages))
+        # A page read before it finished loading may lack a part, so words found on it prove nothing of the
+        # page, and words missing from it prove nothing either. Every test that reads these pages stops here.
+        self.assertEqual(sorted(n for n, p in pages.items() if not p["errors"] and p.get("ready") is not True), [],
+                         "these pages had not finished loading when they were read")
         return pages
 
     def test_a_run_that_checked_search_first_says_so_on_its_pages(self):
