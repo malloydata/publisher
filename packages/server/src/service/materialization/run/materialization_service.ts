@@ -298,6 +298,17 @@ export type RunDeprecationCode =
    | "deprecated-extract-generation-alias";
 
 /**
+ * Each deprecation's log line: fixed text, its subject in the fields. The
+ * run's metadata carries the full message, which names caller input.
+ */
+const RUN_DEPRECATION_LOG: Readonly<Record<RunDeprecationCode, string>> = {
+   "deprecated-build-instruction-destination":
+      "A build instruction names a destination for a stored table of a managed connection, which is ignored: the table is built in the connection. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: omit destination for a stored table",
+   "deprecated-extract-generation-alias":
+      "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation",
+};
+
+/**
  * Log `deprecations` once per lineage (environment, package, source and
  * code) and count every use (`publisher_deprecated_usage_total`).
  */
@@ -322,7 +333,7 @@ function noteRunDeprecations(
       ) {
          continue;
       }
-      logger.warn(d.message, {
+      logger.warn(RUN_DEPRECATION_LOG[d.code], {
          code: d.code,
          packageName,
          sourceEntityId: d.sourceEntityId,

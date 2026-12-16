@@ -698,6 +698,10 @@ describe("MaterializationService", () => {
             const warn = sinon.spy(logger, "warn");
             const args = (c: sinon.SinonSpyCall) => c.args as unknown[];
             const deprecation = `An extract's build instruction for '${address}' names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation`;
+            // The log line is fixed text, its subject in the fields; the
+            // run's metadata carries the message naming the instruction.
+            const logged =
+               "An extract's build instruction names its generation as extract.generation. Deprecated in 0.26.0, refusal (400) planned for 0.27.0: send BuildInstruction.generation";
             try {
                const create = (generation: Partial<BuildInstruction>) =>
                   serviceWith(ctx, {
@@ -720,7 +724,7 @@ describe("MaterializationService", () => {
                await create({ generation: 1 });
                await create({ generation: 1, extract: { generation: 1 } });
                expect(
-                  warn.getCalls().filter((c) => args(c)[0] === deprecation),
+                  warn.getCalls().filter((c) => args(c)[0] === logged),
                ).toHaveLength(0);
                expect(metadataOf(1)).not.toHaveProperty("deprecations");
                expect(
@@ -736,7 +740,7 @@ describe("MaterializationService", () => {
                expect(
                   warn
                      .getCalls()
-                     .filter((c) => args(c)[0] === deprecation)
+                     .filter((c) => args(c)[0] === logged)
                      .map((c) => args(c)[1]),
                ).toEqual([
                   {
