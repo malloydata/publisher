@@ -1440,7 +1440,8 @@ own). It keeps, whatever their age, a generation that any of these names:
 
 A table holding a kept generation stays, so an incremental chain's base table stays while any
 generation on it is kept, and its superseded deltas keep their snapshots. A generation is dropped
-only once the run that first superseded it committed longer ago than the longest a query may run,
+only once the first run that superseded it and that its package bound (a run whose bind failed left
+the older generation serving, so it starts no wait) committed longer ago than the longest a query may run,
 and never sooner than an hour: the larger of `query.maxTimeoutMs`, `query.timeoutMs` and one hour,
 where a 0 (no limit) leaves the hour. With a finite `query.maxTimeoutMs`, a statement that began on
 it has ended by then. With `query.maxTimeoutMs` 0, a request may set a longer timeout of its own,

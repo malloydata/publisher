@@ -168,6 +168,12 @@ export interface LineRun {
    id: string;
    /** When it committed, in ms. */
    committedAt: number;
+   /**
+    * Whether its package bound it (its record's `autoLoad: "loaded"`). A run
+    * that did not bind never served, so it never starts an older
+    * generation's grace. Absent: bound.
+    */
+   bound?: boolean;
    entries: readonly ManifestEntry[];
 }
 
@@ -182,9 +188,10 @@ export interface LineRun {
  *   newest one older than the newest of those (the previous one, which a
  *   rollback by deleting the newest run serves); with none named by the
  *   newest run (its extract left the model), the newest one is kept;
- * - a generation is superseded only once the run that first named a newer
- *   one committed no later than `settledBefore`, so a statement that began
- *   on it before the rebind has ended;
+ * - a generation is superseded only once the first BOUND run that named a
+ *   newer one committed no later than `settledBefore`, so a statement that
+ *   began on it before the rebind has ended: a run whose bind failed left
+ *   the older generation serving, so its commit starts no grace;
  * - a table is given back only when every generation on it is superseded.
  *
  * A generation with no address or number is kept. What else keeps a table
@@ -199,6 +206,7 @@ export function supersededGenerations(
    interface Seen {
       entry: ManifestEntry;
       generation: number;
+      /** The first commit of a bound run naming it; Infinity if none. */
       firstNamedAt: number;
    }
    const newest = line.find((r) => r.id === newestId);
@@ -224,12 +232,13 @@ export function supersededGenerations(
          const gens = byAddress.get(address) ?? new Map<number, Seen>();
          byAddress.set(address, gens);
          const seen = gens.get(generation);
+         const namedAt = run.bound === false ? Infinity : run.committedAt;
          if (!seen) {
-            const s = { entry, generation, firstNamedAt: run.committedAt };
+            const s = { entry, generation, firstNamedAt: namedAt };
             gens.set(generation, s);
             holds.entries.push(s);
-         } else if (run.committedAt < seen.firstNamedAt) {
-            seen.firstNamedAt = run.committedAt;
+         } else if (namedAt < seen.firstNamedAt) {
+            seen.firstNamedAt = namedAt;
          }
       }
    }
@@ -249,8 +258,7 @@ export function supersededGenerations(
             ? ordered[0]
             : ordered.find((s) => s.generation < top);
       if (previous) keptGenerations.add(previous);
-      // When each stopped being the newest: the first commit of a newer
-      // one. Walked newest first, carrying the earliest such commit, so the
+      // When each stopped serving: the first bound commit of a newer one. Walked newest first, carrying the earliest such commit, so the
       // pass is linear in the generations (a long history has thousands).
       let supersededAt = Infinity;
       for (const s of ordered) {

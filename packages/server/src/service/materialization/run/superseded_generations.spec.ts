@@ -123,7 +123,12 @@ function run(
    id: string,
    hour: number,
    entries: ManifestEntry[],
-   options: { mode?: string; version?: string | null } = {},
+   options: {
+      mode?: string;
+      version?: string | null;
+      /** What its package's load of it recorded; a bound run's is "loaded". */
+      autoLoad?: string;
+   } = {},
 ): Materialization {
    const at = new Date(hour * HOUR);
    return {
@@ -135,7 +140,10 @@ function run(
       manifest: {
          entries: Object.fromEntries(entries.map((e) => [e.sourceEntityId, e])),
       },
-      metadata: { mode: options.mode ?? "auto" },
+      metadata: {
+         mode: options.mode ?? "auto",
+         autoLoad: options.autoLoad ?? "loaded",
+      },
       error: null,
       createdAt: at,
       completedAt: at,
@@ -391,6 +399,45 @@ describe("superseded extract generations", () => {
       for (const g of gens.slice(2)) {
          expect(snapshots).toContain(g.extract!.snapshot!);
       }
+   });
+
+   it("starts no generation's grace at a run whose bind failed, only at the next bound run", async () => {
+      const gens = await buildGenerations(4);
+      const now = Date.now() / HOUR;
+      // Generation 1 bound; generation 2's run committed two hours ago, but
+      // its bind failed, so generation 1 served on until generation 3's run
+      // bound just now.
+      const runs = [
+         run("1", now - 3, [gens[0]]),
+         run("2", now - 2, [gens[1]], { autoLoad: "failed" }),
+         run("3", now, [gens[2]]),
+      ];
+      await reclaimer(runs).reclaimSupersededGenerations(
+         ENV,
+         PKG,
+         "3",
+         {},
+         true,
+      );
+      // Not dropped the instant the bound run lands: its grace starts now.
+      expect(await tablesInLake()).toEqual(
+         [gens[0], gens[1], gens[2], gens[3]].map(name).sort(),
+      );
+      // Once that bound run is older than the grace, a later run drops it.
+      const later = [
+         run("1", now - 4, [gens[0]]),
+         run("2", now - 3, [gens[1]], { autoLoad: "failed" }),
+         run("3", now - 1, [gens[2]]),
+         run("4", now, [gens[3]]),
+      ];
+      await reclaimer(later).reclaimSupersededGenerations(
+         ENV,
+         PKG,
+         "4",
+         {},
+         true,
+      );
+      expect(await tablesInLake()).toEqual([gens[2], gens[3]].map(name).sort());
    });
 
    it("reclaims past a registered location that holds no usable manifest, which names nothing", async () => {

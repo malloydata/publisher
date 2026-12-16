@@ -3058,6 +3058,10 @@ export class Reclaimer {
          line.map((m) => ({
             id: m.id,
             committedAt: committedAt(m),
+            // The run being reclaimed for is bound (the caller checked);
+            // any other started an older generation's grace only if its
+            // package bound it.
+            bound: m.id === runId || m.metadata?.autoLoad === "loaded",
             entries: Object.values(m.manifest?.entries ?? {}),
          })),
          runId,
