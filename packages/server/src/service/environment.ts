@@ -281,6 +281,56 @@ const MAX_LAST_BOUND_MANIFESTS = 256;
 const CONNECTION_CHANGES_KEPT = 64;
 const RETIRED_DIR_NAME = ".retired";
 /**
+ * In a `.retired/<name>.duckdb-<uuid>/` entry: the deleted DuckDB files not
+ * yet moved into it, written before the move and removed once it is done,
+ * so a restart finishes a move the process did not (resumePendingDuckDBMoves).
+ */
+const PENDING_DUCKDB_MOVE = "pending-move.json";
+
+/**
+ * Move a deleted DuckDB connection's files (by name, directly under the
+ * environment) into `retiredDir`, recording the move there first and
+ * clearing the record once it is done. Both files or the move fails, and is
+ * retried: a WAL left in place would replay into a new database.
+ */
+async function moveDeletedDuckDBFiles(
+   environmentPath: string,
+   retiredDir: string,
+   files: readonly string[],
+): Promise<void> {
+   await fs.promises.mkdir(retiredDir, { recursive: true });
+   const marker = safeJoinUnderRoot(retiredDir, PENDING_DUCKDB_MOVE);
+   await fs.promises.writeFile(marker, JSON.stringify({ files }), "utf-8");
+   for (const name of files) {
+      try {
+         await fs.promises.rename(
+            safeJoinUnderRoot(environmentPath, name),
+            safeJoinUnderRoot(retiredDir, name),
+         );
+      } catch (error) {
+         if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+            throw error;
+         }
+      }
+   }
+   await fs.promises.rm(marker, { force: true });
+}
+
+/** The file names a pending-move record lists: plain names, never a path. */
+function parsePendingDuckDBMove(text: string): string[] {
+   const parsed = JSON.parse(text) as { files?: unknown };
+   const files = Array.isArray(parsed.files) ? parsed.files : [];
+   const names = files.filter(
+      (name): name is string =>
+         typeof name === "string" &&
+         name.endsWith(".duckdb") !== name.endsWith(".duckdb.wal") &&
+         path.basename(name) === name &&
+         !name.startsWith("."),
+   );
+   if (names.length === 0) throw new Error("no file names");
+   return names;
+}
+/**
  * What a published version's load that the deadline refused leaves behind
  * when it stored the contract it captured (keepVersionContract).
  */
@@ -1250,6 +1300,10 @@ export class Environment {
          );
       }
 
+      // Before any connection is built: a deleted connection's database a
+      // previous run could not move aside must not be opened by one
+      // recreated under its name.
+      await Environment.resumePendingDuckDBMoves(environmentPath);
       logger.info(`Creating environment with connection configuration`);
       const malloyConfig = buildEnvironmentMalloyConfig(
          connections,
@@ -2829,11 +2883,107 @@ export class Environment {
          if (dir.indexOf("..") !== -1) continue;
          if (path.basename(dir) !== dirName) continue;
          try {
-            await fs.promises.rm(dir, { recursive: true, force: true });
+            // A deleted DuckDB file's move that could not be finished keeps
+            // its entry, the only record that the file at its path is the
+            // deleted database (resumePendingDuckDBMoves).
+            const kept =
+               dirName === RETIRED_DIR_NAME
+                  ? await Environment.pendingDuckDBMoveEntries(dir)
+                  : [];
+            if (kept.length === 0) {
+               await fs.promises.rm(dir, { recursive: true, force: true });
+               continue;
+            }
+            for (const entry of await fs.promises.readdir(dir)) {
+               if (kept.includes(entry)) continue;
+               await fs.promises.rm(safeJoinUnderRoot(dir, entry), {
+                  recursive: true,
+                  force: true,
+               });
+            }
          } catch (err) {
             logger.warn(`Failed to sweep stale ${dirName} dir at ${dir}`, {
                error: err,
             });
+         }
+      }
+   }
+
+   /** The `.retired/` entries that still record a deleted DuckDB file's move. */
+   private static async pendingDuckDBMoveEntries(
+      retiredRoot: string,
+   ): Promise<string[]> {
+      const entries = await fs.promises
+         .readdir(retiredRoot)
+         .catch(() => [] as string[]);
+      const pending: string[] = [];
+      for (const entry of entries) {
+         const marker = safeJoinUnderRoot(
+            retiredRoot,
+            entry,
+            PENDING_DUCKDB_MOVE,
+         );
+         if (
+            await fs.promises
+               .access(marker)
+               .then(() => true)
+               .catch(() => false)
+         ) {
+            pending.push(entry);
+         }
+      }
+      return pending;
+   }
+
+   /**
+    * Finish each deleted DuckDB file's move a previous run recorded and did
+    * not finish (an open file cannot be renamed on Windows, and the process
+    * stopped before the path was opened again): the files move into their
+    * `.retired/` entry, which the sweep then removes. A move that fails here
+    * too is registered with the instance sharing, so an open of the path
+    * runs it first, or is refused, and never opens the deleted database.
+    */
+   private static async resumePendingDuckDBMoves(
+      environmentPath: string,
+   ): Promise<void> {
+      const retiredRoot = safeJoinUnderRoot(environmentPath, RETIRED_DIR_NAME);
+      for (const entry of await Environment.pendingDuckDBMoveEntries(
+         retiredRoot,
+      )) {
+         const entryPath = safeJoinUnderRoot(retiredRoot, entry);
+         let files: string[];
+         try {
+            files = parsePendingDuckDBMove(
+               await fs.promises.readFile(
+                  safeJoinUnderRoot(entryPath, PENDING_DUCKDB_MOVE),
+                  "utf-8",
+               ),
+            );
+         } catch (error) {
+            logger.warn("Could not read a pending DuckDB file move", {
+               entry,
+               error,
+            });
+            continue;
+         }
+         const move = () =>
+            moveDeletedDuckDBFiles(environmentPath, entryPath, files);
+         try {
+            await move();
+         } catch (error) {
+            logger.warn(
+               "Could not finish moving a deleted connection's DuckDB file aside; it moves before its path is next opened",
+               { entry, error },
+            );
+            await retireDuckDBFile(
+               safeJoinUnderRoot(environmentPath, files[0]!),
+               async () => {
+                  await move();
+                  await fs.promises
+                     .rm(entryPath, { recursive: true, force: true })
+                     .catch(() => {});
+               },
+            );
          }
       }
    }
@@ -11055,23 +11205,11 @@ export class Environment {
             moving = undefined;
             throw error;
          }));
-      const move = async (): Promise<void> => {
-         await fs.promises.mkdir(retiredDir, { recursive: true });
-         // Both, or the move fails and is retried: a WAL left in place would
-         // replay into the new database.
-         for (const file of [duckdbPath, `${duckdbPath}.wal`]) {
-            try {
-               await fs.promises.rename(
-                  file,
-                  path.join(retiredDir, path.basename(file)),
-               );
-            } catch (error) {
-               if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-                  throw error;
-               }
-            }
-         }
-      };
+      const move = (): Promise<void> =>
+         moveDeletedDuckDBFiles(this.environmentPath, retiredDir, [
+            path.basename(duckdbPath),
+            `${path.basename(duckdbPath)}.wal`,
+         ]);
       const removeMoved = async (): Promise<void> => {
          try {
             await fs.promises.rm(retiredDir, { recursive: true, force: true });
@@ -11126,9 +11264,12 @@ export class Environment {
          // Under the connection lock, so a later delete of a connection
          // recreated under the name cannot supersede this one between the
          // check and the rename, which would move the recreated database.
-         await this.runConnectionUpdateExclusive(() =>
+         const moved = await this.runConnectionUpdateExclusive(() =>
             tryMove("at its release"),
          );
+         // A move still pending keeps its entry, whose record is what a
+         // restart finishes it from (resumePendingDuckDBMoves).
+         if (!moved && retired.isCurrent()) return;
          await removeMoved();
       };
    }
