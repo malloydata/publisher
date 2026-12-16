@@ -186,6 +186,7 @@ const VERSION_REASONS: Record<PackageVersionErrorReason, true> = {
    VERSION_BUILDING: true,
    VERSION_NOT_LATEST: true,
    VERSION_ARCHIVED: true,
+   INVALID_REQUEST: true,
 };
 
 const CASES: Array<[string, () => unknown]> = [

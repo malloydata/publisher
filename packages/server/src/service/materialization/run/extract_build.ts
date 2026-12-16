@@ -114,6 +114,8 @@ import {
 
 /** What an extract run needs of its environment. */
 export interface ExtractBuildContext {
+   /** The package the build is for, `<environment>/<package>`: the owner its tables are marked with. */
+   owner: string;
    environment: Pick<
       BuildEnvironment,
       "getApiConnection" | "getStorageDestination" | "getEnvironmentPath"
@@ -602,7 +604,7 @@ async function buildFromOrigin(
          site,
          { connection },
          staged,
-         nonce,
+         { nonce, owner: context.owner },
          context.describeOrigin,
          {
             ...(context.signal ? { signal: context.signal } : {}),
@@ -663,7 +665,7 @@ async function buildFromOrigin(
                      deltaSQL,
                      queryMetadata,
                   ).then((r) => r.selectSQL),
-               nonce,
+               { nonce, owner: context.owner },
             );
          },
       }).catch((error: unknown) => {
@@ -673,7 +675,12 @@ async function buildFromOrigin(
       });
       return confirmDelta(site, order, applied!);
    }
-   const commit = fullGenerationCommit(order, site, nonce, read);
+   const commit = fullGenerationCommit(
+      order,
+      site,
+      { nonce, owner: context.owner },
+      read,
+   );
    const built = await buildGeneration({
       ...common,
       declaredColumns: planned.columns,
@@ -730,7 +737,12 @@ async function buildChained(
          "its query reads a table of the managed database besides the package's own extracts, which a chained build does not read",
       );
    }
-   const commit = fullGenerationCommit(order, site, nonce, plainRead());
+   const commit = fullGenerationCommit(
+      order,
+      site,
+      { nonce, owner: context.owner },
+      plainRead(),
+   );
    const written = await withDestinationSession(
       site,
       { purpose: "extract_build", build: true, signal: context.signal },
@@ -765,7 +777,7 @@ async function buildChained(
                sql,
                plainRead(),
                async (d) => d,
-               nonce,
+               { nonce, owner: context.owner },
             );
          }
          const schema = await createTableAndDescribe(

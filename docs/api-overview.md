@@ -296,6 +296,9 @@ read a value you do not know as the status's generic case. Every value the serve
 | `PACKAGE_VERSION_INVALID`         | 400                | A versioned publish whose `version` is not a semantic version. |
 | `VERSION_ID_INVALID`              | 400                | A requested `versionId` is not a semantic version. |
 | `VERSION_NOT_FOUND`               | 404                | The package has no such version. |
+| `ENVIRONMENT_NOT_FOUND`           | 404                | The environment the request names is not served (watch mode also answers it for an environment with no packages). |
+| `PACKAGE_NOT_FOUND`               | 404                | The package the request names is not served by the environment. A package without the version asked for is `VERSION_NOT_FOUND`. |
+| `INVALID_REQUEST`                 | 400                | A manifest bind's body, or the `manifestLocation` or `contractLocation` it names, is malformed; resending it unchanged fails the same way. (A version id that is not a version is `VERSION_ID_INVALID`; a manifest that cannot be read is `MANIFEST_UNAVAILABLE`.) |
 | `VERSION_CONFLICT`                | 409                | That version is already published with different content. |
 | `PACKAGE_IS_VERSIONED`            | 409                | The package has published versions, which are immutable, so it cannot be changed in place. |
 | `PACKAGE_NOT_VERSIONED`           | 409                | A package update named a new `location` for a package with no versions: publish it as a version. |

@@ -117,6 +117,7 @@ const originOf = (rows: Row[]) =>
 /** A build context whose origin answers `rows()` for `origin_rows`. */
 function context(rows: () => Row[]): ExtractBuildContext {
    return {
+      owner: "e1/pkg",
       environment: {
          getApiConnection: () => ({ name: "pg", type: "postgres" }) as never,
          getStorageDestination: () => lake.destination,

@@ -634,13 +634,16 @@ serving API's refusal of the same name ([the drop route](materialization.md#the-
 This holds on an admin-only listener too, because it reads the mark from the catalog, not from the loaded
 environments. Write another table. To drop the build's table, use the package's drop route on the serving
 API, which checks whether the package still serves it; a table DELETE here does not, so a DELETE followed by a
-write leaves the package serving the new rows. A table PUT that creates a table, and a table PUT or load into
-a table whose comment is not a mark (an extract's `extract <address> g<n>` comment is not one), are not
-affected.
+write leaves the package serving the new rows. An extract's generation tables and each address's
+`<address>__head` table carry the mark too, written in the build's transaction. A table PUT that creates a
+table, and a table PUT or load into a table whose comment is not a mark, are not affected.
 
-Not covered: an extract's generation tables, which carry no mark, so on an admin-only listener nothing
-protects them; a table whose build could not write its mark (the mark is best-effort); and a compaction or a
-schema DELETE, which only `SCHEMA_IS_DESTINATION` refuses. The check is not atomic with the write, in two
+Not covered: an extract generation or head table an earlier release built, which carries no mark until a build
+of its address writes one (a head table at any build, an incremental generation table at its next delta). A full
+generation is written once, so a legacy full-generation table stays unmarked until a later generation replaces it
+and it is reclaimed; a table whose
+build could not write its mark (the mark is best-effort); and a compaction or a schema DELETE, which only
+`SCHEMA_IS_DESTINATION` refuses. The check is not atomic with the write, in two
 ways. It is its own query before the write's transaction begins, with the session's setup (attach, settings,
 lockdown) between them, so a build that replaces the table in that window is overwritten; a build that commits
 after the transaction began fails a load with `409 LOAD_CONFLICT`, and a table PUT's commit failure answers
