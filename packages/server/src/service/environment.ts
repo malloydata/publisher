@@ -697,6 +697,15 @@ function versionKey(packageName: string, versionId: string): string {
    return `${packageName}@${versionId}`;
 }
 
+/** What an environment request changed: an absent field was not carried. */
+export interface EnvironmentUpdate {
+   readme?: string;
+   /** The connection list's new state, credentials merged in. */
+   connections?: ApiConnection[];
+   /** The storage destination list's new state. */
+   storageDestinations?: ApiConnection[];
+}
+
 export class Environment {
    private packages: Map<string, Package> = new Map();
    /**
@@ -976,6 +985,9 @@ export class Environment {
    // Called with each package the moment it enters `this.packages`. Set by
    // EnvironmentStore (see setPackageLoadedHook); null means nobody listens.
    private packageLoadedHook: ((pkg: Package) => void) | null = null;
+   /** Writes a package's row after a request added or changed it (EnvironmentStore). */
+   private packageRowHook: ((packageName: string) => Promise<void>) | null =
+      null;
 
    /** Absolute path on disk where this environment's package files live. */
    public getEnvironmentPath(): string {
@@ -1013,6 +1025,44 @@ export class Environment {
       void this.reloadEnvironmentMetadata();
    }
 
+   /**
+    * Write README.md, then `persist` the request's change: a README that
+    * cannot be written writes nothing to the store, and a store write that
+    * fails puts the README back as it was (removed, if there was none), so a
+    * failed request changes neither.
+    */
+   private async writeReadmeThenPersist(
+      readme: string | undefined,
+      persist: () => Promise<void>,
+   ): Promise<void> {
+      const readmePath = path.join(this.environmentPath, "README.md");
+      const previous =
+         readme === undefined
+            ? undefined
+            : await fs.promises.readFile(readmePath, "utf-8").catch(() => null);
+      await this.writeEnvironmentReadme(readme);
+      try {
+         await persist();
+      } catch (error) {
+         if (readme !== undefined) {
+            await (
+               previous === null
+                  ? fs.promises.rm(readmePath, { force: true })
+                  : fs.promises.writeFile(readmePath, previous ?? "", "utf-8")
+            ).catch((restoreError: unknown) =>
+               logger.error(
+                  "Could not put README.md back after the environment's change did not save",
+                  {
+                     environmentName: this.environmentName,
+                     error: restoreError,
+                  },
+               ),
+            );
+         }
+         throw error;
+      }
+   }
+
    private async writeEnvironmentReadme(readme?: string): Promise<void> {
       if (readme === undefined) return;
 
@@ -1031,7 +1081,18 @@ export class Environment {
       }
    }
 
-   public async update(payload: ApiEnvironment) {
+   /**
+    * Apply a create-or-PATCH body. `persist`, when given, writes what the
+    * body changed (the readme, and each list it carries as the list's new
+    * state), under the connection lock and after every check that can
+    * refuse. The README file is written first and put back if that write
+    * fails; memory changes last, so a write that fails leaves the
+    * environment as it was.
+    */
+   public async update(
+      payload: ApiEnvironment,
+      options: { persist?: (change: EnvironmentUpdate) => Promise<void> } = {},
+   ) {
       const payloadConnections = payload.connections;
       if (payloadConnections || payload.storageDestinations !== undefined) {
          await this.runConnectionUpdateExclusive(async () => {
@@ -1100,8 +1161,22 @@ export class Environment {
                   nextMalloyConfig?.apiConnections ?? this.apiConnections,
                   nextDestinations ?? this.destinations,
                );
+               await this.writeReadmeThenPersist(payload.readme, () =>
+                  options.persist
+                     ? options.persist({
+                          ...(payload.readme !== undefined
+                             ? { readme: payload.readme }
+                             : {}),
+                          ...(nextMalloyConfig
+                             ? { connections: nextMalloyConfig.apiConnections }
+                             : {}),
+                          ...(nextDestinations
+                             ? { storageDestinations: nextDestinations }
+                             : {}),
+                       })
+                     : Promise.resolve(),
+               );
                if (payload.readme !== undefined) {
-                  await this.writeEnvironmentReadme(payload.readme);
                   this.metadata.readme = payload.readme;
                }
             } catch (error) {
@@ -1134,8 +1209,15 @@ export class Environment {
             }
          });
       } else if (payload.readme !== undefined) {
-         await this.writeEnvironmentReadme(payload.readme);
-         this.metadata.readme = payload.readme;
+         const readme = payload.readme;
+         // Under the same lock as a PATCH that carries lists, so two PATCHes
+         // cannot leave the file, the store and memory with different readmes.
+         await this.runConnectionUpdateExclusive(async () => {
+            await this.writeReadmeThenPersist(readme, async () => {
+               await options.persist?.({ readme });
+            });
+            this.metadata.readme = readme;
+         });
       }
 
       return this;
@@ -2851,6 +2933,17 @@ export class Environment {
    private static loadsRunning = 0;
 
    /**
+    * Attach (or detach with `null`) the write of a package's row, awaited
+    * after a request adds or changes that package; boot, install and reload
+    * never run it.
+    */
+   public setPackageRowHook(
+      hook: ((packageName: string) => Promise<void>) | null,
+   ): void {
+      this.packageRowHook = hook;
+   }
+
+   /**
     * Attach (or detach with `null`) a callback run each time a package enters
     * the package map (boot, add, install, reload). It must only schedule work.
     */
@@ -3998,6 +4091,15 @@ export class Environment {
    public statusSnapshotMissesForTesting(): number {
       assertTestSeam("statusSnapshotMissesForTesting");
       return this.statusSnapshot.missesForTesting();
+   }
+
+   /**
+    * The id of this environment's catalog row, once it is bound (every
+    * served environment is): what a write of one of its resources keys its
+    * row by, without reading the environment's row.
+    */
+   public catalogId(): string | null {
+      return this.boundEnvironmentId;
    }
 
    /**
@@ -7462,7 +7564,20 @@ export class Environment {
       await this.rebindServeBindingsFromLocalStore(pkg, replaces);
    }
 
+   /**
+    * Add the package and write its row: the store change rides the method
+    * that changes memory, not its caller.
+    */
    public async addPackage(
+      packageName: string,
+      options: Parameters<Environment["addPackageToMemory"]>[1] = {},
+   ) {
+      const added = await this.addPackageToMemory(packageName, options);
+      await this.packageRowHook?.(packageName);
+      return added;
+   }
+
+   private async addPackageToMemory(
       packageName: string,
       /**
        * `refreshSchemas`: a publish refetches the schemas the package reads.
@@ -9641,7 +9756,22 @@ export class Environment {
       }
    }
 
+   /** Update the package and write its row, as {@link addPackage} does. */
    public async updatePackage(
+      packageName: string,
+      body: ApiPackage,
+      options: Parameters<Environment["updatePackageInMemory"]>[2] = {},
+   ) {
+      const updated = await this.updatePackageInMemory(
+         packageName,
+         body,
+         options,
+      );
+      await this.packageRowHook?.(packageName);
+      return updated;
+   }
+
+   private async updatePackageInMemory(
       packageName: string,
       body: ApiPackage,
       options: {

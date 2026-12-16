@@ -958,11 +958,6 @@ export class PackageController {
          throw new Error(`Failed to create package ${packageName}`);
       }
 
-      await this.environmentStore.addPackageToDatabase(
-         environmentName,
-         packageName,
-      );
-
       return result;
    }
 
@@ -1129,10 +1124,6 @@ export class PackageController {
          admit: (update, resident) => admitPatch(packageName, update, resident),
          manifestPreread: manifest.preread,
       });
-      await this.environmentStore.addPackageToDatabase(
-         environmentName,
-         packageName,
-      );
 
       return result;
    }

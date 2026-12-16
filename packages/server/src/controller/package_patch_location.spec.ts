@@ -71,7 +71,6 @@ describe("PATCH of a package installed from a location", () => {
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment: sinon.stub().resolves(env),
-         addPackageToDatabase: sinon.stub().resolves(undefined),
          downloadPackageInto: async (
             _env: string,
             _pkg: string,
@@ -166,7 +165,6 @@ describe("PATCH of a package installed from a location", () => {
       const store = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment: sinon.stub().resolves(fresh),
-         addPackageToDatabase: sinon.stub().resolves(undefined),
          downloadPackageInto: async () => {
             throw new Error("a PATCH must not download");
          },
@@ -192,7 +190,6 @@ describe("PATCH of a package installed from a location", () => {
       const otherStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment: sinon.stub().resolves(other),
-         addPackageToDatabase: sinon.stub().resolves(undefined),
       });
       const error = await new PackageController(
          otherStore,
@@ -224,7 +221,6 @@ describe("PATCH of a package installed from a location", () => {
       const store = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment: sinon.stub().resolves(fresh),
-         addPackageToDatabase: sinon.stub().resolves(undefined),
       });
       const restarted = new PackageController(store, testRetrieval(store));
       expect(fresh.peekPackage("local")).toBeUndefined();

@@ -2,7 +2,7 @@
 
 This page has two parts. [§2](#2-as-built) describes what Publisher does as built: 0.25.0, and the
 declaration half of freshness design v1 that 0.26.0 adds (resolution, the follow rules, and the
-nine checks, each a warning until 0.27.0). [§3](#3-planned-freshness-design-v1) is the approved
+nine checks, each a warning until the load failures planned for 0.28.0). [§3](#3-planned-freshness-design-v1) is the approved
 freshness design, version 1, whose run half (schedule semantics, skipping a table whose inputs have
 no new data, refreshing an index, and status) is **planned and not built**.
 [§4](#4-0250-as-built-vs-v1) lists where 0.25.0, 0.26.0 and v1 differ, so an author can tell which
@@ -65,7 +65,7 @@ A rollup, index or extension over a stored table that writes a freshness key of 
 `freshness-key-on-follower`. In 0.26.0 a rollup's and an extension's own keys are still read: a
 rollup's over the table it follows, and an extension's folded into that table, as before (the
 narrowest window and bound, and the strictest fallback, each completed by the package default).
-From 0.27.0 they fail the load. Before 0.26.0 a rollup put its base's own declaration, and then the
+Failing the load is planned for 0.28.0. Before 0.26.0 a rollup put its base's own declaration, and then the
 model file's, between its own and the package's ([preaggregation](preaggregation.md#freshness)). An
 extract resolves its window from its tag, else the package default, and reads `freshness.max` from
 its tag only.
@@ -77,7 +77,7 @@ source whose `sourceID` sorts first, and the package warns `freshness-shared-tab
 Before 0.26.0 their declarations folded: the narrowest window, the narrowest bound, and the
 strictest fallback.
 
-**The checks (0.26.0).** Each is a package warning in 0.26.0 and fails the load from 0.27.0, except
+**The checks (0.26.0).** Each is a package warning in 0.26.0, with failing the load planned for 0.28.0, except
 a structural chain link, which stays a warning:
 
 | # | Code | Fires on |
@@ -155,8 +155,8 @@ when that table has none, warns `freshness-reader-fresher-than-input`, naming bo
 two fixes: tighten the input, or loosen the reader. A `1h` table over a `24h` table still loads.
 The link comes from the build plan's edges:
 
-- **Certain:** a source built directly on a stored source, through `extend` or a rename. It fails
-  the load from 0.27.0.
+- **Certain:** a source built directly on a stored source, through `extend` or a rename. Failing
+  the load is planned for 0.28.0.
 - **Structural:** a link through a persisted view, a named query or a rollup's join. It stays a
   warning, with the same message.
 - **None:** a reference join reads the joined source at query time, and an inlined join inlines
@@ -183,7 +183,7 @@ dimension over a live source is not re-read on any clock between builds.
 ## 3. Planned: freshness design v1
 
 > **Freshness design v1.** Approved. 0.26.0 builds its declaration half: resolution, the follow
-> rules, and the checks of §3.6 as warnings, which fail the load from 0.27.0 (§2). Its run half
+> rules, and the checks of §3.6 as warnings, with failing the load planned for 0.28.0 (§2). Its run half
 > (§3.3's triggers, skipping, the index refresh, and status) is planned and not built.
 
 An author states how old each stored table's data may get, and the engine keeps the table inside
@@ -267,7 +267,7 @@ inputs is rebuilt in that run, for example the upstreams a run of named sources 
 carries. Under a schedule every input is rebuilt when the cron fires, so nothing built over them is
 skipped. A run that names a table and forces it always rebuilds that table; only what it pulls in
 can be skipped. Publisher cannot yet tell that an input's source data is unchanged without rebuilding it.
-The skip becomes useful with `freshness.check` in 0.27.0 (§3.8), which can confirm that an input has
+The skip becomes useful with `freshness.check`, planned for 0.28.0 (§3.8), which can confirm that an input has
 not changed without rebuilding it.
 
 ### 3.4 Chains
@@ -336,12 +336,12 @@ before it fails.
 8. Any other key in the freshness group, `freshness.check` included.
 9. Under a schedule, `freshness.max` shorter than the longest gap between cron firings.
 
-**Checks before enforcement** (before 0.27.0 turns the warnings into load failures): scan schedule
+**Checks before enforcement** (before the load failures planned for 0.28.0): scan schedule
 packages for per-source, rollup or index windows; scan for tables shared with different freshness;
 confirm nothing acts on an index's `fallback` or `refresh`; count packages that index a live source
 under a default window or a schedule; run the chain check on real build plans; check whether drafts
 refresh on windows; and scan production for unknown keys under `materialization` (such as
-`"$comment"`), which check 7 fails from 0.27.0.
+`"$comment"`), which check 7 is planned to fail in 0.28.0.
 
 ### 3.7 Use cases
 
@@ -383,8 +383,8 @@ In order:
 
 ## 4. 0.25.0 as built vs v1
 
-The 0.26.0 column is v1 as built: the declaration half (each new rule warns, and fails the load
-from 0.27.0) and the refresh and status half.
+The 0.26.0 column is v1 as built: the declaration half (each new rule warns; failing the load
+is planned for 0.28.0) and the refresh and status half.
 
 | Topic | 0.25.0 | 0.26.0 | v1 (planned) |
 | --- | --- | --- | --- |

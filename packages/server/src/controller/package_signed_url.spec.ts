@@ -118,7 +118,6 @@ beforeEach(async () => {
    const admin = fakeOf<PackageAdmin>({
       publisherConfigIsFrozen: false,
       getEnvironment: async () => env,
-      addPackageToDatabase: async () => undefined,
       downloadPackageInto: (
          ...args: Parameters<typeof store.downloadPackageInto>
       ) => store.downloadPackageInto(...args),
@@ -140,6 +139,10 @@ afterEach(async () => {
    await env.closeAllConnections();
    await disposeTempStorage({ db, root });
 });
+
+/** A row's revision column reads as a bigint, which JSON.stringify refuses. */
+const bigintAsString = (_key: string, value: unknown) =>
+   typeof value === "bigint" ? String(value) : value;
 
 /** Everything logged so far, errors flattened to their message, stack and cause. */
 function logText(): string {
@@ -188,7 +191,7 @@ describe("a package published from a signed https .zip", () => {
          "SELECT * FROM versions WHERE package_name = ?",
          [PKG],
       );
-      expect(JSON.stringify(raw)).not.toContain(SIGNATURE);
+      expect(JSON.stringify(raw, bigintAsString)).not.toContain(SIGNATURE);
       expect(JSON.stringify([published, read, rows])).not.toContain(SIGNATURE);
       expect(logText()).not.toContain(SIGNATURE);
       expect(logText()).toContain(NAMED);
@@ -210,7 +213,9 @@ describe("a package published from a signed https .zip", () => {
       expect(rows.map((row) => row.manifestPath)).toEqual([
          `${SIGNED_ORIGIN}/manifest.json`,
       ]);
-      expect(JSON.stringify([published, rows, raw])).not.toContain(SIGNATURE);
+      expect(
+         JSON.stringify([published, rows, raw], bigintAsString),
+      ).not.toContain(SIGNATURE);
       expect(logText()).not.toContain(SIGNATURE);
    });
 

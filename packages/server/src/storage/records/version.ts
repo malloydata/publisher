@@ -1,0 +1,74 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// A stored row's shape: what the store reads and writes, never the API's.
+
+/** Why a missing version's folder is not fetched again (Version.restoreStatus). */
+export type VersionRestoreStatus = "hash_mismatch";
+
+/**
+ * One published, immutable version of a package. Its files never change after
+ * publish; its lifecycle state, `latest` stamps and manifest binding do.
+ */
+export interface Version {
+   /** The semantic version, exactly as the version's publisher.json declared it. */
+   versionId: string;
+   environmentId: string;
+   packageName: string;
+   /** The version's folder under the package: the version with `+` as `_`. */
+   dirName: string;
+   /** SHA-256 (hex) over the version's files at publish. */
+   contentHash: string;
+   /**
+    * The location it was published from, as `redactLocation` records it: a URL's userinfo,
+    * query and fragment are dropped (a GitHub location keeps its ref). Re-fetched from, except a
+    * signed https `.zip`, whose recorded location holds no signature and is refused, not fetched.
+    */
+   sourceLocation: string | null;
+   /** The build manifest the version is bound to; null serves live. */
+   manifestPath: string | null;
+   /**
+    * A host has bound the version to a manifest that bound, or built it (a
+    * run with `buildInstructions`). Its binding is then the host's: with no
+    * manifest it serves live, never this server's own run store. Never
+    * cleared.
+    */
+   hostOwned: boolean;
+   /**
+    * `hash_mismatch`: the version's folder went missing and its location no
+    * longer hashes to what was published, so it is not fetched again until
+    * the version is placed again (a publish of the same content). Absent or
+    * null otherwise.
+    */
+   restoreStatus?: VersionRestoreStatus | null;
+   /** Taken out of service: never loaded or served. */
+   archived: boolean;
+   archivedAt: Date | null;
+   /** When it last became the package's `latest`. */
+   promotedAt: Date | null;
+   /** When it last stopped being the package's `latest`. */
+   demotedAt: Date | null;
+   /** The description from the version's own publisher.json. */
+   description: string | null;
+   gitCommitSha: string | null;
+   gitRef: string | null;
+   createdAt: Date;
+   updatedAt: Date;
+   /** Each update adds 1; v1's ETag, and the If-Match a write names. */
+   revision: number;
+}
+
+/** What a publish records; the rest of a Version is set by the registry. */
+export type NewVersion = Pick<
+   Version,
+   | "versionId"
+   | "environmentId"
+   | "packageName"
+   | "dirName"
+   | "contentHash"
+   | "sourceLocation"
+   | "manifestPath"
+   | "description"
+> &
+   /** Whether the publish bound a host manifest; false when absent. */
+   Partial<Pick<Version, "hostOwned">>;
