@@ -255,3 +255,36 @@ def kind_of(text: str) -> str:
 SAMPLE_SIZE = 20
 # The window R sample-logs pick reads when no --since is given, in days.
 WINDOW_DAYS = 7
+
+
+# ---- The newest row of a revisioned table ----
+# A case, a golden, a review and the set's settings are stored again with a higher revision when they
+# change, and every revision is kept. The row that counts is the highest revision; on a tie the row written
+# later. One rule for every reader: a pulled set (set_store.py), the resume, and the stored `latest` mark.
+LATEST_VERSION = 1
+
+
+def revision(r: dict) -> int:
+    """A stored row's revision as a number; 0 when it holds none, or one that is not a number."""
+    try:
+        return int(r.get("revision") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def latest(rows: Iterable[dict], keys: tuple[str, ...] = ("target", "qid")) -> dict[tuple, dict]:
+    """The highest revision per key. On a tie the row written later (`at`,
+    when both rows carry one) wins, else the row read later, so the order
+    rows were loaded in does not decide between two contents
+    (history_model.raw_sql reads the same way)."""
+    out: dict[tuple, dict] = {}
+    for r in rows:
+        k = tuple(str(r.get(c) or "") for c in keys)
+        prev = out.get(k)
+        if prev is None or revision(r) > revision(prev):
+            out[k] = r
+        elif revision(r) == revision(prev):
+            a, b = str(r.get("at") or ""), str(prev.get("at") or "")
+            if not (a and b) or a >= b:
+                out[k] = r
+    return out
