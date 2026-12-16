@@ -4172,6 +4172,43 @@ def cmd_caveat(a) -> int:
     return 0
 
 
+def settle_open_change(a, st: State) -> None:
+    """Before a run ends: a change still open is not left with no decision and no diff (paid run 10: c3
+    ended "open" because its check could not be compared). Its diff is stored and it is recorded undecided
+    for `run_ended` (leave_undecided, so it can be decided again), and its edit is put back so the model
+    served after the run is one the run decided. A run that was found void has already recorded its changes
+    undecided."""
+    oc = st.open_candidate()
+    if not oc:
+        return
+    c = oc[1]
+    try:
+        on_disk = snapshot_tree(a)
+    except (Refused, OSError):
+        on_disk = None
+    if c.get("kind") == "quality" and not c.get("cand_tree") and on_disk:
+        # The edit as the conductor left it, before anything is written back over it.
+        try:
+            record_tree(a, st, c)
+        except (Refused, OSError):
+            pass
+    leave_undecided(a, st, c, "run_ended")
+    # Its edit is put back only while it is the model served: the files hold it, or R served it. A caller
+    # that already put a model back (eval.py optimize serves the model before every unconfirmed edit) is
+    # left as it is.
+    served = c.get("serving") == "candidate" or bool(
+        on_disk and on_disk == c.get("cand_tree") and on_disk != c.get("base_tree"))
+    if not served:
+        return
+    try:
+        back = serve_before(a, st, c)
+    except (Refused, OSError):
+        back = False
+    print(f"# {c['id']}: its edit is put back: the model served is the one before it" if back else
+          f"# {c['id']}: its edit could not be put back from here (no [model] repo and no serve command): undo it "
+          f"by hand; its diff is stored with the change", file=sys.stderr)
+
+
 def cmd_end(a) -> int:
     st = State.load(a.out)
     step = st.get("step")
@@ -4194,6 +4231,7 @@ def cmd_end(a) -> int:
     except AuditUnavailable as exc:
         strong, unaudited = ([st["void"]] if st.get("void") else []), exc
         unaudited = None if strong else exc
+    settle_open_change(a, st)
     status = "stopped" if strong or unaudited else a.status
     reason = ("golden_read" if strong else "golden_audit_failed" if unaudited
               else reason or ("golden_audit_skipped" if st.get("golden_audit_skipped") else ""))

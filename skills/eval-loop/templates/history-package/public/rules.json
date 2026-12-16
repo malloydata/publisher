@@ -467,6 +467,10 @@
    "result": "dropped",
    "words": "the replay returned different rows"
   },
+  "run_ended": {
+   "result": "undecided",
+   "words": "the run ended before it was decided"
+  },
   "score_rises": {
    "result": "dropped",
    "words": "the working questions did not pass more often with it: net was 0 or less"

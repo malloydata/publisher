@@ -940,6 +940,14 @@ class UnconfirmedAtEveryExitTest(SearchOptimizeBase):
         with mock.patch.object(optimize.Run, "afford", afford):
             self.assertEqual(self.optimize(), optimize.EXIT_BUDGET, self.err)
         self.no_unconfirmed_edit_is_served()
+        # The answer candidate was still open when the run stopped: it ends undecided because the run ended,
+        # never "open" with no decision (paid run 10's c3).
+        st = record.State.load(self.out)
+        self.assertEqual([c["id"] for c in st.cands().values() if c.get("last") == "open"], [])
+        ended = [e for e in record.read_rows(self.out, "candidate_event") if e.get("reason") == "run_ended"]
+        self.assertEqual([e["event"] for e in ended], ["undecided"])
+        self.assertTrue([d for d in record.read_rows(self.out, "decision")
+                         if d["candidate_id"] == ended[0]["candidate_id"] and d["reason"] == "run_ended"])
 
     def test_a_refusal_between_two_candidates(self):
         real = record.show_report

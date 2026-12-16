@@ -36,6 +36,9 @@ names them: `../reference/framework.md`.
   model made is the exception: `R repair` applies it and nobody waits.
 - Each edit states its kind (step 2.2).
 - `R end` closes with the overfit note for each kept edit (step 5).
+- No change ends a run open. `R end` stores the diff of a change that is
+  still open, records it undecided (`run_ended`: the run ended before it
+  was decided), and puts its edit back when the files still hold it.
 Never open a run's folder, `held-out/`, or the stored golden or answer rows
 (`concepts.md`, "Who reads which golden"). What diagnose wrote is in `R show`:
 under each failure cluster that names a working question it prints the cause

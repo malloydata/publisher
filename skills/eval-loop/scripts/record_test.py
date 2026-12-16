@@ -1674,6 +1674,31 @@ class ModelChangeTest(ModelRepoBase):
         self.R("measure"), self.R("measure"), self.R("check")
         self.R("decide")
 
+    def test_a_change_still_open_when_the_run_ends_is_undecided_with_its_diff_stored_and_its_edit_put_back(self):
+        """Paid run 10: c3's check could not be compared, the run ended, and c3 was left "open" with no decision
+        row and no diff stored. No change ends a run that way: R end stores its diff, records it undecided for
+        the reason that the run ended before it was decided, and puts its edit back."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        before = model.read_text()
+        model.write_text("source: s is t\n")
+        self.R("measure")   # a half-measured check: it was never compared
+        self.R("end", "--status", "stopped", "--reason", "budget")
+        wf = self.state()["workflow"]
+        c = self.state()["candidates"]["1"]
+        self.assertEqual(c["last"], "undecided")
+        (ev,) = [e for e in self.rows("opt_candidate_event__") if e["candidate_id"] == f"{wf}_c1" and e["event"] == "undecided"]
+        self.assertEqual(ev["reason"], "run_ended")
+        (d,) = [r for r in self.rows("opt_decision__") if r["candidate_id"] == f"{wf}_c1"]
+        self.assertEqual((d["result"], d["reason"]), ("undecided", "run_ended"))
+        (row,) = self.rows("opt_model_edit__")
+        self.assertIn("\n--- a comment\n", row["diff"])   # the edit took the comment line out
+        self.assertEqual(model.read_text(), before, "its edit is put back")
+        self.assertIn(f"{wf}_c1: undecided: the run ended before it was decided", self.err)
+        self.assertIn("its edit is put back", self.err)
+        # Nothing is left open, and a run with no open change ends as before.
+        self.assertIsNone(record.State.load(self.out).open_candidate())
+
     def test_a_kept_edit_stores_its_diff_commit_branch_and_pull_request(self):
         self.candidate()
         self.git("switch", "-qc", "edit")
