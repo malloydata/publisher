@@ -28,6 +28,18 @@ import {
    spyOn,
 } from "bun:test";
 import { withPinnedExtracts } from "./extract_pin";
+import { makeSnapshot, pin } from "../materialization/domain/binding";
+import type { ManifestEntry } from "../materialization/domain/types";
+
+/** A query's pin over a snapshot holding `entries` as its extract generations. */
+function pinnedOver(entries: readonly unknown[]) {
+   return pin(
+      makeSnapshot([], {}, undefined, undefined, undefined, [
+         ...entries,
+      ] as ManifestEntry[]),
+      new Date(),
+   );
+}
 import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
@@ -47,6 +59,7 @@ import {
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../variant_copy";
 import {
    BadRequestError,
+   ConnectionPoolExhaustedError,
    DuckLakeCatalogUnavailableError,
    ExtractCatalogUnreadableError,
    errorDetailFields,
@@ -80,10 +93,12 @@ import {
    ExtractDeclarationError,
    extractBinderOf,
    type ExtractEnvironment,
-   type ExtractManifestEntry,
-   DATA_AS_OF_SKEW_MS,
    REFUSED_STAND_IN_COLUMN,
 } from "./extract_binding";
+import {
+   DATA_AS_OF_SKEW_MS,
+   type ExtractManifestEntry,
+} from "../materialization/domain/extract_resolution";
 import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import { NO_EXTRACTS, type ExtractScan } from "./extract_scan";
 
@@ -334,6 +349,33 @@ const refusesReads = {
       throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
    },
 } as unknown as Connection;
+
+/**
+ * `origin`, whose every statement this server's session broker turns away
+ * (a full metadata lane): its schema reads answer, its describe does not.
+ * It says nothing of the origin.
+ */
+function busyReads(): Connection {
+   return new Proxy(origin, {
+      get(target, prop, receiver) {
+         if (prop === "runSQL") {
+            return async () => {
+               throw ConnectionPoolExhaustedError.forSessions({
+                  connection: "pg",
+                  lane: "metadata",
+                  cap: 3,
+                  inUse: 1,
+                  waiting: 1,
+                  waitedMs: 50,
+                  cause: "lane",
+               });
+            };
+         }
+         const value = Reflect.get(target, prop, receiver);
+         return typeof value === "function" ? value.bind(target) : value;
+      },
+   }) as Connection;
+}
 
 async function lakeSQL(sql: string) {
    return (await destination.runSQL(sql)).rows;
@@ -1130,7 +1172,7 @@ query: flip_extract is pg.table('main.src_orders') -> { select: id }
          // The query begins at `start`, however long setting up took: the
          // entry is then 1s inside its bound.
          setSystemTime(new Date(start));
-         await withPinnedExtracts([...manifest] as never, async () => {
+         await withPinnedExtracts(pinnedOver(manifest), async () => {
             expect((await read(crossing)).rows).toEqual([{ id: 1 }]);
             setSystemTime(new Date(start + 10_000));
             expect((await read(crossing)).rows).toEqual([{ id: 1 }]);
@@ -1140,21 +1182,31 @@ query: flip_extract is pg.table('main.src_orders') -> { select: id }
       }
    });
 
+   /** The refusal's reason and finding code: expired, not any other refusal. */
+   const findingOf = (error: unknown) => {
+      expect(errorReason(error)).toBe("SOURCE_REFUSED");
+      return (
+         internalErrorToHttpError(error as Error, { log: false }).json as {
+            finding?: { code?: string };
+         }
+      ).finding?.code;
+   };
+
    it("K-D: an extract past its bound when the query began is refused before its statement runs, whatever the clock reads then", async () => {
       const { manifest, crossing, late, start, read } =
          await pinnedSetUp("pinned_late");
       try {
-         await withPinnedExtracts([...manifest] as never, async () => {
-            expect(errorReason(await failureOf(read(late)))).toBe(
-               "SOURCE_REFUSED",
+         await withPinnedExtracts(pinnedOver(manifest), async () => {
+            expect(findingOf(await failureOf(read(late)))).toBe(
+               "load-table-expired",
             );
          });
          // Begun past the bound, then the clock reads earlier: still refused.
          setSystemTime(new Date(start + 120_000));
-         await withPinnedExtracts([...manifest] as never, async () => {
+         await withPinnedExtracts(pinnedOver(manifest), async () => {
             setSystemTime(new Date(start - 120_000));
-            expect(errorReason(await failureOf(read(crossing)))).toBe(
-               "SOURCE_REFUSED",
+            expect(findingOf(await failureOf(read(crossing)))).toBe(
+               "load-table-expired",
             );
          });
       } finally {
@@ -1174,7 +1226,7 @@ query: flip_extract is pg.table('main.src_orders') -> { select: id }
          ...two,
          extract: { ...two.extract, snapshot: next },
       });
-      await withPinnedExtracts([...manifest] as never, async () => {
+      await withPinnedExtracts(pinnedOver(manifest), async () => {
          expect((await read(flip)).rows).toEqual([{ id: 1 }]);
          // Generation 2 lands mid-query, at the snapshot the entry names:
          // a statement deciding afresh would now read it.
@@ -1182,7 +1234,7 @@ query: flip_extract is pg.table('main.src_orders') -> { select: id }
          expect((await read(flip)).rows).toEqual([{ id: 1 }]);
       });
       // The next query reads generation 2.
-      await withPinnedExtracts([...manifest] as never, async () => {
+      await withPinnedExtracts(pinnedOver(manifest), async () => {
          expect((await read(flip)).rows).toEqual([{ id: 2 }]);
       });
    });
@@ -3671,7 +3723,12 @@ describe("the extract outcome rule, standalone and hosted alike", () => {
        * `queries`: it is looked up, and every read of its origin is refused;
        * `unconfigured`: the environment has no connection of that name.
        */
-      originDown: false | "lookup" | "queries" | "unconfigured" = false,
+      originDown:
+         | false
+         | "lookup"
+         | "queries"
+         | "unconfigured"
+         | "busy" = false,
       /** Described at load, as a server describes it. */
       describing = false,
       /** The environment's configured connections, when it lists them. */
@@ -3682,9 +3739,14 @@ describe("the extract outcome rule, standalone and hosted alike", () => {
       const listed = configured
          ? { ...env, connections: () => configured as never }
          : env;
-      const base = describing
-         ? { ...listed, describe: describeExtractColumns }
-         : listed;
+      // A busy origin's describe retries only briefly here, not to a load's
+      // deadline (it runs in none).
+      const describe: typeof describeExtractColumns =
+         originDown === "busy"
+            ? (c, q, o) =>
+                 describeExtractColumns(c, q, { ...o, timeoutMs: 200 })
+            : describeExtractColumns;
+      const base = describing ? { ...listed, describe } : listed;
       const binder = new ExtractBinder(
          { packageName: name, packagePath: dir },
          mode === "standalone"
@@ -3697,6 +3759,7 @@ describe("the extract outcome rule, standalone and hosted alike", () => {
                throw new UnconfiguredConnectionError("pg");
             }
             if (n === "pg" && originDown === "queries") return refusesReads;
+            if (n === "pg" && originDown === "busy") return busyReads();
             if (n === "pg") return origin;
             throw new UnconfiguredConnectionError(n ?? "");
          },
@@ -3719,10 +3782,29 @@ describe("the extract outcome rule, standalone and hosted alike", () => {
          .noticeWarnings()
          .filter((w) => w.code.startsWith("extract-"))
          .map((w) => w.code);
+      // A busy origin: what a read resolves too, which a status may mask.
+      const reads: string[] = [];
+      if (originDown === "busy") {
+         const internals = bound as unknown as {
+            destinationConnection(): Promise<Connection>;
+            boundTargets(): Promise<{ target: { address: string } }[]>;
+            targetStates(
+               targets: unknown[],
+               destination: Connection,
+            ): Promise<Map<string, { state: string }>>;
+         };
+         const targets = (await internals.boundTargets()).map((t) => t.target);
+         const states = await internals.targetStates(
+            targets,
+            await internals.destinationConnection(),
+         );
+         reads.push(`reads ${states.get(targets[0].address)?.state}`);
+      }
       return [
          status.state,
          ...(status.finding ? [`finding ${status.finding.code}`] : []),
          ...warned.map((c) => `warns ${c}`),
+         ...reads,
       ].join(" ");
    }
 
@@ -3874,7 +3956,7 @@ query: p_plain is pg.table('main.src_orders') -> { select: id }
          string,
          keyof typeof packages,
          ExtractManifestEntry[],
-         false | "queries",
+         false | "queries" | "busy",
          string,
       ][] = [
          [
@@ -3905,6 +3987,22 @@ query: p_plain is pg.table('main.src_orders') -> { select: id }
             [entryOf("credible.p_plain", plainAddress, 1)],
             "queries",
             "bound finding extract-origin-unreachable warns extract-origin-unreachable",
+         ],
+         // A describe this server's session broker turned away is a check
+         // that did not finish: never a refusal (0.25.5).
+         [
+            "a describe the session broker turned away, nothing bound",
+            "plain",
+            [],
+            "busy",
+            "awaiting_build reads awaiting_build",
+         ],
+         [
+            "a describe the session broker turned away, a generation bound",
+            "plain",
+            [entryOf("credible.p_plain", plainAddress, 1)],
+            "busy",
+            "bound finding extract-origin-unreachable warns extract-origin-unreachable reads bound",
          ],
       ];
       for (const [row, k, entries, down, expected] of rows) {

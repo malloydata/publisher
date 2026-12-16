@@ -2043,7 +2043,16 @@ export class VersionFilesMissingError extends Error {
       return "version_files_missing";
    }
 
-   constructor(message: string) {
+   /**
+    * `retryable`: the files could not be fetched again from where the
+    * version was published (or a recent fetch failed and is backed off), so
+    * a later request may restore them; false when the location no longer
+    * holds what was published.
+    */
+   constructor(
+      message: string,
+      readonly retryable = false,
+   ) {
       super(message);
       this.name = "VersionFilesMissingError";
    }
@@ -3995,6 +4004,12 @@ const STORED_TABLE_SUGGESTIONS: Readonly<Record<string, string>> = {
       "a stored table it reads was taken out of serving because it no longer matches its build",
 };
 
+/** The MCP suggestions for a SOURCE_REFUSED a host's manifest must fix. */
+const HOST_MANIFEST_SUGGESTIONS: Readonly<Record<string, string>> = {
+   "load-table-key-conflict":
+      "two manifest entries claim this table's compiler key; the host must send one",
+};
+
 const UNHANDLED_LOG: LogLine = {
    summary: "Unhandled internal error",
    level: "error",
@@ -4656,6 +4671,13 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
                   error.finding.code === "load-table-unbuilt"
                      ? "Retry once the extract is built."
                      : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
+               ];
+            }
+            const hostManifest = HOST_MANIFEST_SUGGESTIONS[error.finding.code];
+            if (hostManifest) {
+               return [
+                  `The query is fine. Do not rewrite it, and do not query another source in its place: ${hostManifest}.`,
+                  "A build alone does not clear it; it answers again once the host binds a manifest in which one entry claims the key. The rest of the package still answers.",
                ];
             }
             const builtTable = STORED_TABLE_SUGGESTIONS[error.finding.code];

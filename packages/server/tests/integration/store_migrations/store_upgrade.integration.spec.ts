@@ -11,6 +11,7 @@ import * as os from "os";
 import * as path from "path";
 import { DuckDBConnection } from "../../../src/storage/duckdb/DuckDBConnection";
 import { MIGRATIONS } from "../../../src/storage/migrations/index";
+import { migrationLabel } from "../../../src/storage/migrations/migration";
 import { readLedger } from "../../../src/storage/migrations/runner";
 
 const FIXTURES = path.resolve(import.meta.dir, "../../fixtures/stores");
@@ -85,6 +86,54 @@ function migratedLine(out: string): { applied: string[]; newer: string[] } {
 
 /** Tables a migration drops on purpose: the workload log store 0.13.0–0.18.7 kept (0018). */
 const DROPPED = new Set(["workload_log"]);
+
+/**
+ * 0.24.0: a release with the ledger. It recorded 0001, 0009, 0010, 0011 and
+ * 0016 before they were rewritten to run on Postgres too, so its ledger holds
+ * their earlier checksums.
+ */
+const LEDGER_RELEASE = "0.24.0";
+
+describe("opening a store a release with the ledger wrote", () => {
+   it(`${LEDGER_RELEASE}: opens with the checksums it recorded, applies only the migrations it lacks, keeps every row, and a third process applies nothing`, async () => {
+      const before = await readAll(unpack(LEDGER_RELEASE, "before.db"));
+      const store = unpack(LEDGER_RELEASE, "publisher.db");
+      // Reached: the fixture holds what its release served.
+      expect(before.get("environments")).toHaveLength(2);
+      const recorded = new Set(
+         (before.get("schema_migrations") ?? []).map((row) =>
+            Number(row.version),
+         ),
+      );
+      expect(recorded.size).toBeGreaterThan(0);
+
+      const first = migratedLine(await child(store));
+      expect(first.applied).toEqual(
+         MIGRATIONS.filter((m) => !recorded.has(m.id)).map((m) =>
+            migrationLabel(m),
+         ),
+      );
+
+      // Every row it held is unchanged, the ledger's recorded checksums included.
+      const after = await readAll(store);
+      for (const [table, rows] of before) {
+         const now = after.get(table) ?? [];
+         expect([table, now.length >= rows.length]).toEqual([table, true]);
+         rows.forEach((row, i) => {
+            for (const [column, value] of Object.entries(row)) {
+               expect([table, column, now[i][column]]).toEqual([
+                  table,
+                  column,
+                  value,
+               ]);
+            }
+         });
+      }
+
+      const second = migratedLine(await child(store));
+      expect(second.applied).toEqual([]);
+   });
+});
 
 describe("upgrading a store a released server wrote", () => {
    for (const release of RELEASES) {
