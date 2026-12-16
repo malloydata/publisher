@@ -17292,16 +17292,16 @@ components:
         target is re-rooted on the copy. The query is built for no caller, which is stricter than a stored table's build: one whose copied query part reads a given, or passes through a gated source, through its own sources and their extend/derive chains at any depth, a joined source's gate included, is refused (`extract-caller-dependent`). A gate or a given on the target source itself, or in its extension (outside the copied `-> { … }` part), refuses nothing: it is enforced per caller over the copy, which holds the same rows, so it is as strict as it is live.
         The freshness window is the plan entry's own `freshness` window, a
         signal that a refresh is due and never a refusal: optional, resolved
-        as a stored table's is (the tag's `freshness.window=`, then the model
-        file's, then the package's), and absent when no layer sets one, so
-        the extract is never late. Its
+        as a stored table's is (the tag's `freshness.window=`, else the
+        package's; a model file's `## freshness` is not read since 0.26.0),
+        and absent when neither sets one, so the extract is never late. Its
         `freshness.max=`, read from the tag only and never inherited, is the
         plan entry's own max (v0
         `PersistSourcePlan.freshnessMaxSeconds`, v1
         `BuildPlanEntry.freshness.maxSeconds`). An extract never answers
         live, so a `freshness.fallback=` written on `#(extract)` is refused
-        (`extract-unknown-key`, failing the load), and one inherited from the
-        model file or the package is ignored. The plan entry's
+        (`extract-unknown-key`, failing the load), and one in the package
+        default is ignored. The plan entry's
         `sourceEntityId` is the extract's `address`, so its manifest and
         `failures` entries are keyed by it. docs/extracts.md is the reference, and the source of truth for
         these shapes and their wording.

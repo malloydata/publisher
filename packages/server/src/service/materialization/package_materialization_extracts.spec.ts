@@ -18,11 +18,12 @@ import {
 
 function facade(
    surface?: { modelPath: string; names: string[] }[],
+   metadata: Record<string, unknown> = {},
 ): PackageMaterialization {
    return new PackageMaterialization({
       packageName: () => "pkg",
       versionId: () => undefined,
-      metadata: () => ({}) as never,
+      metadata: () => metadata as never,
       models: () => new Map(),
       modelPolicy: () => ({ setServingResolvers: () => {} }) as never,
       packagePath: () => "/pkg",
@@ -494,5 +495,27 @@ describe("one plan, one status (materialization-architecture divergences 1 and 7
       expect(
          m.materializationSummary(undefined, live)?.items.map((i) => i.name),
       ).toEqual(["orders_extract", "geo_extract"]);
+   });
+});
+
+describe("an extract's freshness.max under the package schedule", () => {
+   it("warns freshness-max-below-schedule-gap as a stored table's does, once the extracts are planned", async () => {
+      const m = facade(undefined, {
+         materialization: { scope: "version", schedule: "0 0 * * 0" },
+      });
+      const gaps = () =>
+         m
+            .freshnessCheckFindings()
+            .filter((f) => f.code === "freshness-max-below-schedule-gap");
+      // Not planned yet: nothing to check.
+      expect(gaps()).toEqual([]);
+      await m.refreshExtractPlan(async () => [
+         { ...extract("orders"), freshnessMaxSeconds: 86_400 },
+      ]);
+      // A 1d max under a weekly schedule: the extract expires between runs.
+      const [finding] = gaps();
+      expect(finding?.subject).toBe("orders_extract");
+      expect(finding?.message).toContain('freshness.max="1d"');
+      expect(finding?.message).toContain("1w");
    });
 });

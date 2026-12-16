@@ -60,17 +60,21 @@ import type { PackageModelPolicy } from "../model_policy";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import {
    collisionGateLines,
+   freshnessGateFindings,
    invalidFindingLines,
    loadGateText,
    nearMissGateLines,
    planCollisions,
 } from "./plan/load_gate_text";
+import { indexFreshnessFactsOf } from "../annotation_facts";
+import type { FreshnessCheckFinding } from "./plan/freshness_checks";
 import { incrementalPolicyAdvisories } from "./plan/incremental_policy";
 import type { PersistNameProblem } from "./domain/package_plan";
 import type { PlannedExtract } from "./domain/extract_generation";
 import { type Snapshot } from "./domain/binding";
 import { type ServeVerdict } from "./serve/serve_verdict";
 import { withDeclaredFreshness } from "./domain/freshness";
+import type { FreshnessFacts } from "./domain/freshness_facts";
 import { tableFreshnessStatus } from "./freshness_status";
 import { getMaterializationSchedulerConfig } from "../../config";
 import * as warnings from "./package_warnings";
@@ -904,6 +908,7 @@ export class PackageMaterialization {
       let bound: FreshnessManifest;
       let materialization: ApiPackage["materialization"];
       let declared: ReturnType<typeof declaredFreshnessIndex>;
+      let facts: FreshnessFacts;
       try {
          sources = this.plan.buildPlan?.sources ?? {};
          bound = this.binding.boundDatabaseEntries() ?? {};
@@ -911,6 +916,7 @@ export class PackageMaterialization {
          // A bound entry carries only its `dataAsOf`: held to the
          // declarations serving holds it to (binding_lifecycle.ts).
          declared = declaredFreshnessIndex(this.plan.servingPlan());
+         facts = this.plan.freshnessFacts;
       } catch {
          return verdicts;
       }
@@ -920,8 +926,15 @@ export class PackageMaterialization {
          const source = sources[verdict.sourceID];
          if (!source) return verdict;
          const entry = bound[source.sourceEntityId];
+         // Where the planner resolved the window from: the table's own
+         // declaration, or the stored base a rollup follows.
+         const follows = facts.follows[verdict.sourceID];
+         const ownWindow =
+            facts.declared[verdict.sourceID]?.window ??
+            (follows ? facts.declared[follows]?.window : undefined);
          const status = tableFreshnessStatus({
             window: source.freshness?.window,
+            ownWindow,
             packageWindow: materialization?.freshness?.window,
             schedule,
             bound: entry
@@ -1613,6 +1626,70 @@ export class PackageMaterialization {
    incrementalPolicyAdvisories(): ApiPackageWarning[] {
       return incrementalPolicyAdvisories(this.plan.incrementalPolicySources);
    }
+
+   /**
+    * The freshness checks' findings (plan/freshness_checks.ts) over the
+    * plan in force, its facts, the package's `materialization` and its
+    * models' `#(index)` dimensions, as package warnings: each warns for one
+    * release before it fails the load.
+    */
+   freshnessCheckWarnings(): ApiPackageWarning[] {
+      return warnings.freshnessCheckWarnings(this.freshnessCheckFindings());
+   }
+
+   /**
+    * The findings behind {@link freshnessCheckWarnings}, each with whether
+    * it fails the load once the checks are enforced (a structural chain
+    * link never does). None while the plan is failed: a package whose plan
+    * fails is not checked. Over the stored entries and the planned
+    * extracts: the plan the memo holds changes when either does.
+    */
+   freshnessCheckFindings(): FreshnessCheckFinding[] {
+      if (this.plan.failed) return [];
+      const stored = this.plan.buildPlan;
+      // The checks read the extracts' entries too (check 9 holds an
+      // extract's freshness.max to the schedule as a stored table's), once
+      // they are planned; until then the stored entries alone.
+      const plan =
+         this.plannedExtracts().length > 0
+            ? this.plan.servedBuildPlan(stored ?? EMPTY_SERVED_PLAN)
+            : stored;
+      const facts = this.plan.freshnessFacts;
+      const models = this.owner.models();
+      const materialization = this.owner.metadata().materialization;
+      // Once per plan generation: a package read lists its warnings, and
+      // the checks walk every model's index notes and a schedule's gaps.
+      const memo = this.freshnessFindingsMemo;
+      const config = JSON.stringify(materialization ?? null);
+      if (
+         memo &&
+         memo.plan === plan &&
+         memo.facts === facts &&
+         memo.models === models &&
+         memo.config === config
+      ) {
+         return memo.findings;
+      }
+      const findings = freshnessGateFindings(
+         { plan, freshnessFacts: facts },
+         materialization,
+         indexFreshnessFactsOf(models, stored, facts),
+         warnings.scheduleGapSeconds,
+      );
+      this.freshnessFindingsMemo = { plan, facts, models, config, findings };
+      return findings;
+   }
+
+   /** {@link freshnessCheckFindings}' last answer, and what it was over. */
+   private freshnessFindingsMemo:
+      | {
+           plan: unknown;
+           facts: unknown;
+           models: unknown;
+           config: string;
+           findings: FreshnessCheckFinding[];
+        }
+      | undefined;
 
    /** See `persistencePolicyWarnings` in package_warnings.ts. */
    persistencePolicyWarnings(): string[] {
