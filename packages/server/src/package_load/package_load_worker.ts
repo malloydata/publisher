@@ -2192,25 +2192,27 @@ async function loadPackage(
       (job.extractBound?.length ?? 0) > 0,
    );
    // The package's `#(index)` dimensions for the freshness checks a
-   // compile runs on this plan: walked here, off the main thread.
-   const indexFreshness = buildPlan?.ok
-      ? indexFreshnessFactsOf(
-           models.map((m) => [
-              m.modelPath,
-              {
-                 annotationFacts: () =>
-                    modelAnnotationFactsOf(
-                       (m.sourceInfos ?? []) as Malloy.SourceInfo[],
-                       m.modelDef as
-                          | { contents?: Record<string, unknown> }
-                          | undefined,
-                    ),
-              },
-           ]),
-           buildPlan.packagePlan.plan,
-           buildPlan.packagePlan.freshnessFacts,
-        )
-      : undefined;
+   // compile runs on this plan: walked here, off the main thread, and only
+   // for a job that reads them (a compile), not every served load.
+   const indexFreshness =
+      job.withIndexFreshness && buildPlan?.ok
+         ? indexFreshnessFactsOf(
+              models.map((m) => [
+                 m.modelPath,
+                 {
+                    annotationFacts: () =>
+                       modelAnnotationFactsOf(
+                          (m.sourceInfos ?? []) as Malloy.SourceInfo[],
+                          m.modelDef as
+                             | { contents?: Record<string, unknown> }
+                             | undefined,
+                       ),
+                 },
+              ]),
+              buildPlan.packagePlan.plan,
+              buildPlan.packagePlan.freshnessFacts,
+           )
+         : undefined;
    const loadEnd = performance.now();
    const fileDigests = fileTextDigests(files);
    return {
