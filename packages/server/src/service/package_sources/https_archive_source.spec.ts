@@ -353,6 +353,10 @@ describe("an https .zip location", () => {
       expect(error.message).toBe(
          "The package location https://<unparsed> is not a valid URL.",
       );
+      // The body a client reads keeps the placeholder whole.
+      expect(internalErrorToHttpError(error, { log: false }).json.message).toBe(
+         "The package location https://<unparsed> is not a valid URL.",
+      );
       expect(error.message).not.toContain("GitHub");
       expect(error.message).not.toContain(SECRET);
       expect(logs()).not.toContain(SECRET);

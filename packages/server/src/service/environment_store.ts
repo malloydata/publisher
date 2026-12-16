@@ -42,6 +42,8 @@ import {
    PackageArchiveInvalidError,
    PackageFetchFailedError,
    PackageNotFoundError,
+   PackageVersionError,
+   PayloadTooLargeError,
    PublisherConfigError,
    withFilesystemPath,
    PackageLoadTimeoutError,
@@ -3698,7 +3700,10 @@ export class EnvironmentStore
          // means the environment does not hold the package, never this.
          if (
             error instanceof PackageFetchFailedError ||
-            error instanceof PackageArchiveInvalidError
+            error instanceof PackageArchiveInvalidError ||
+            error instanceof PayloadTooLargeError ||
+            (error instanceof PackageVersionError &&
+               error.reason === "INVALID_REQUEST")
          ) {
             throw error;
          }

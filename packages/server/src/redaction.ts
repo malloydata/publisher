@@ -638,6 +638,8 @@ function redactStorageUrls(s: string): string {
    // Sentence punctuation after a URL stays: `gs://b/p.zip;` keeps its `;`.
    return s.replace(STORAGE_URL_PATTERN, (url) => {
       if (/^https?:/i.test(url) && !isStorageHttpUrl(url)) return url;
+      // redactLocation's own placeholder for text it could not parse (the match stops before its `>`).
+      if (/^https?:\/\/<unparsed$/i.test(url)) return url;
       const trailing = /[.,;:!?]+$/.exec(url)?.[0] ?? "";
       return REDACTED_STORAGE_URL + trailing;
    });

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { PackageVersionError } from "../../errors";
+import { PackageFetchFailedError, PackageVersionError } from "../../errors";
 import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../storage/duckdb/DuckDBRepository";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
@@ -588,6 +588,26 @@ describe("a configured package's local location, absolute or relative", () => {
       writeTree(dir, FIRST);
       return dir;
    }
+
+   it("a location that fails to fetch keeps its own class, never PACKAGE_NOT_FOUND", async () => {
+      const failure = (location: string) =>
+         mount(location, path.join(root, "failed")).then(
+            () => undefined,
+            (e: Error) => e,
+         );
+      const missing = await failure(path.join(root, "no-such-folder"));
+      expect(missing).toBeInstanceOf(PackageFetchFailedError);
+      expect((missing as PackageFetchFailedError).failure).toBe("refused");
+      // A closed loopback port: the connection is refused.
+      const unreachable = await failure("https://127.0.0.1:9/pkg.zip?sig=x");
+      expect(unreachable).toBeInstanceOf(PackageFetchFailedError);
+      expect((unreachable as PackageFetchFailedError).failure).toBe(
+         "unreachable",
+      );
+      const invalid = await failure("https://[bad/pkg.zip");
+      expect(invalid).toBeInstanceOf(PackageVersionError);
+      expect((invalid as PackageVersionError).reason).toBe("INVALID_REQUEST");
+   });
 
    it("an absolute folder", async () => {
       const target = path.join(root, "mounted");
