@@ -99,7 +99,10 @@ unless it asks for the `canary` tag or names an exact prerelease version.
 Publisher versions as `0.MINOR.PATCH`. **A minor is a breaking release; everything else is a
 patch**, features included. npm's caret already reads 0.x that way: `^0.19.0` means
 `>=0.19.0 <0.20.0`, so a range, Dependabot, Renovate and the Docker tag `:0.19` all mean "no
-breaking changes" with nothing extra to configure.
+breaking changes" with nothing extra to configure. The one exception is a narrow breaking fix a
+maintainer ships in a patch because hosts need it promptly
+([below](#what-counts-as-breaking)): it is marked `[breaking]` in the release notes and has its
+own `(x.y.z)` row in the minor's upgrade guide, so read each patch's notes before taking it.
 
 1.0 is a milestone, not a schedule: it comes when the maintainers commit to Publisher's REST, MCP and
 configuration surfaces as stable. From 1.0 on, the scheme becomes standard semver, with features in
@@ -379,7 +382,8 @@ into its own PR, so it ships as a patch and is not read as part of the break.
 ### Fixes for older versions
 
 **Within a line, the fix is to upgrade.** A user on 0.19.2 when 0.19.6 is current gets the fix by
-moving to 0.19.6, which breaks nothing 0.19.2 relied on. `main` releases on a schedule, so a fix
+moving to 0.19.6, which breaks nothing 0.19.2 relied on, except a narrow breaking fix a patch
+marks `[breaking]` (see its release notes). `main` releases on a schedule, so a fix
 always ships from `main`.
 
 **Only the current line is supported.** A breaking release can follow any day, so the fix for an
