@@ -118,7 +118,7 @@
    "differs": "It runs on this model version and gives another value",
    "fails": "It does not compile or run on this model version",
    "reproduces": "It runs on this model version and gives the reading's value",
-   "runs": "It runs on this model version. The golden holds no value to compare with: the data does not cover all that was asked"
+   "runs": "It runs on this model version, and no script compared what it gives with the golden's value"
   },
   "series": {
    "changing_routes": "Right every time by changing routes",

@@ -84,7 +84,7 @@ route, and no route check or search status reads it. `golden_routes.py check` ru
 | A route's state | Means |
 |---|---|
 | `reproduces` | It runs on this model version and gives the reading's value |
-| `runs` | It runs on this model version. The golden holds no value to compare with: the data does not cover all that was asked |
+| `runs` | It runs on this model version, and no script compared what it gives with the golden's value |
 | `differs` | It runs on this model version and gives another value |
 | `fails` | It does not compile or run on this model version |
 <!-- end table -->
