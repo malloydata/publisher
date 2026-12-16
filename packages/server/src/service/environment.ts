@@ -7535,8 +7535,23 @@ export class Environment {
    private async prepareServeBindings(
       pkg: Package,
       replaces: Package | undefined,
+      /**
+       * A reload's kept `manifestLocation`, which the copy holds in memory
+       * only until the install records it: the bind's recompile re-reads
+       * the downloaded publisher.json, which may not name it, so it is put
+       * back before the rebind below judges whether a manifest binds the
+       * package (rebindFromReplaced would otherwise restore the replaced
+       * copy's tables over the manifest's).
+       */
+      keptManifestLocation?: string | null,
    ): Promise<void> {
       await this.bindManifestIfConfigured(pkg);
+      if (
+         keptManifestLocation !== undefined &&
+         (pkg.getManifestLocation() ?? null) !== keptManifestLocation
+      ) {
+         pkg.updateStoredMetadata({ manifestLocation: keptManifestLocation });
+      }
       await this.rebindServeBindingsFromLocalStore(pkg, replaces);
    }
 
@@ -8028,13 +8043,17 @@ export class Environment {
       }
 
       // A reload keeps the manifest the served copy binds now, read under
-      // this lock: a PATCH that landed after the reload began is kept.
-      const keptManifestLocation = options.reload
-         ? oldPackage?.getManifestLocation()
-         : undefined;
-      const update = keptManifestLocation
-         ? { ...options.update, manifestLocation: keptManifestLocation }
-         : options.update;
+      // this lock: a PATCH that landed after the reload began is kept, a
+      // PATCH that cleared it included (null: none). The downloaded
+      // publisher.json's `manifestLocation` is never bound.
+      const keptManifestLocation: string | null | undefined =
+         options.reload && oldPackage
+            ? oldPackage.getManifestLocation() || null
+            : undefined;
+      const update =
+         keptManifestLocation !== undefined
+            ? { ...options.update, manifestLocation: keptManifestLocation }
+            : options.update;
 
       let newPackage: Package;
       try {
@@ -8048,6 +8067,13 @@ export class Environment {
             undefined,
             { dryRun: false },
          );
+         // Set before the bind below, so the bind the load's deadline and
+         // cancel judge is the kept manifest's, not the downloaded file's.
+         if (keptManifestLocation !== undefined) {
+            newPackage.updateStoredMetadata({
+               manifestLocation: keptManifestLocation,
+            });
+         }
          // The body's listing decides what the gates judge, so a refusal
          // here rolls the swap back rather than 400ing a tree already live.
          const gateMsg = update
@@ -8062,15 +8088,17 @@ export class Environment {
          // back and the old copy serves on. An ordinary bind failure is not
          // thrown (the copy serves live), so it still installs.
          const prepared = newPackage;
-         await this.prepareServeBindings(prepared, oldPackage).catch(
-            async (error: unknown) => {
-               await Environment.releasePackageConnections(
-                  prepared,
-                  `cancelled install of ${packageName}`,
-               );
-               throw error;
-            },
-         );
+         await this.prepareServeBindings(
+            prepared,
+            oldPackage,
+            keptManifestLocation,
+         ).catch(async (error: unknown) => {
+            await Environment.releasePackageConnections(
+               prepared,
+               `cancelled install of ${packageName}`,
+            );
+            throw error;
+         });
          await this.commitOrRelease(newPackage, packageName);
          logger.debug("install.phase2.committed", {
             environmentName: this.environmentName,
@@ -8112,6 +8140,9 @@ export class Environment {
             await this._updatePackageLocked(packageName, update, {
                recordLocation: true,
                regated: true,
+               // A reload bound its kept manifest before it committed: the
+               // update records it, and binds nothing again.
+               manifestBound: keptManifestLocation !== undefined,
             });
          } catch (error) {
             logger.error(
@@ -9599,6 +9630,11 @@ export class Environment {
          recordLocation: boolean;
          /** The install already ran the gates under this body's listing, inside its swap. */
          regated?: boolean;
+         /**
+          * The install already bound the body's `manifestLocation` (or, null,
+          * none) before it committed: it is recorded, not bound again.
+          */
+         manifestBound?: boolean;
       },
    ) {
       const _package = this.packages.get(packageName);
@@ -9725,7 +9761,10 @@ export class Environment {
       // what this server's own store holds, else reverts to live.
       const clears =
          body.manifestLocation !== undefined && !body.manifestLocation;
-      if (body.manifestLocation && refusesFailedBind) {
+      if (options.manifestBound) {
+         // The surface may have changed with no file changing.
+         await _package.relintReports();
+      } else if (body.manifestLocation && refusesFailedBind) {
          // May recompile, so reported as loading; and refused, it is undone
          // within the same load, reporting the binding from before it.
          await this.refusableBind(_package, async () => {
