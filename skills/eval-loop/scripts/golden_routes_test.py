@@ -311,6 +311,41 @@ class RightWithNoRoute(unittest.TestCase):
         self.assertIn("Its query: run: s -> { aggregate: n }", item["why"])
         self.assertIn("have the golden agent write a route from what the answers read", item["fix"])
 
+    def test_a_held_out_question_s_finding_item_holds_no_route_and_no_query(self):
+        """Paid run 10: the run's page in the history app printed held-out questions' text beside the queries
+        of their right answers, from these items. What Diagnose stores of a held-out question says that it is
+        in the finding, and nothing of its routes or of an answer's query: every reader of the record then
+        holds to it (the app, R show, box.py, a query of the model)."""
+        from boxes import diagnose_answer
+        why = "route 1 (run: a -> { aggregate: secret_measure }) no longer gives the golden's value"
+        verdict = lambda q, split, **more: {"qid": q, "status": "pass", "try_outcome": "right", "split": split,  # noqa: E731
+                                            **more}
+        sc = values.Scorecard(instrument="answer", measurement_id="m-1", golden_id="ky-1", workload_id="w-1",
+                              workload_version="v1", subject_id="sb-1", search_mode="lexical",
+                              statuses=["pass", "unsure", "fail"], totals={"items": 4}, at="2026-12-15T00:00:00+00:00",
+                              items=[verdict("dev-lacks", "dev"), verdict("held-lacks", "holdout"),
+                                     verdict("dev-stale", "dev", search={"stale_routes": True, "stale_why": why}),
+                                     verdict("held-stale", "test", search={"stale_routes": True, "stale_why": why})])
+        m = values.Measurement(instrument="answer", workload_id="w-1", subject_id="sb-1", search_mode="lexical",
+                               started_at="2026-12-15T00:00:00+00:00", ended_at="2026-12-15T00:01:00+00:00",
+                               finished=True, items=[{"qid": q, "event": {"final_query": f"run: s -> {{ aggregate: {q} }}"}}
+                                                     for q in ("dev-lacks", "held-lacks")])
+        routes = values.Routes(workload_id="w-1", subject_id="sb-1", content_hash="h", items=[
+            {"qid": q, "routes": [], "missing": [{"term": "woodpecker", "why": "no family"}]}
+            for q in ("dev-lacks", "held-lacks")])
+        stale, right = diagnose_answer.diagnose(sc, m, routes=routes)
+        for f in (stale, right):
+            by = {i["qid"]: i for i in f.items}
+            (held,) = [i for q, i in by.items() if q.startswith("held-")]
+            (dev,) = [i for q, i in by.items() if q.startswith("dev-")]
+            # The working question keeps its reason; the held-out one is in the finding, flagged, with none.
+            self.assertTrue(dev["why"])
+            self.assertNotIn("held_out", dev)
+            self.assertEqual((held["why"], held["held_out"]), ("", True))
+            text = json.dumps(held)
+            for leak in ("run:", "secret_measure", "woodpecker", "aggregate"):
+                self.assertNotIn(leak, text)
+
 
 class Checked(Base):
     """Two questions whose routes were checked on the first model version; the server now serves the second."""

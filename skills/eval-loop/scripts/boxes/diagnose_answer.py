@@ -55,6 +55,22 @@ def _read(m: values.Measurement, qid: str) -> str:
     return " ".join(str(event.get("final_query") or "").split())[:300]
 
 
+def held_out(v: dict[str, Any]) -> bool:
+    """Is this verdict's question held out (a holdout or test question, ledger.HELD_OUT_SPLITS)?"""
+    import ledger
+    return v.get("split") in ledger.HELD_OUT_SPLITS
+
+
+def item(v: dict[str, Any], why: str, fix: str) -> dict[str, Any]:
+    """One question of a Finding. A held-out question is in the Finding and flagged (`held_out`), and its
+    `why` is empty: why a route is stale names the route, and a right try's query is an answer's query.
+    Neither is stored for it, so no reader of the record (the history app, R show, box.py, a query of the
+    history model) can show it. The golden agent, which holds every golden, works from the qid."""
+    held = held_out(v)
+    return {"qid": v["qid"], "status": v["status"], "try_outcome": v.get("try_outcome"),
+            "why": "" if held else why, "fix": fix, **({"held_out": True} if held else {})}
+
+
 def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",
              fields: list[dict[str, Any]] | None = None, routes: values.Routes | None = None
              ) -> list[values.Finding]:
@@ -67,8 +83,7 @@ def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",
     stale = [v for v in sc.items if (v.get("search") or {}).get("stale_routes")]
     if stale:
         code, owner = CAUSES["stale routes"]
-        items = [{"qid": v["qid"], "status": v["status"], "try_outcome": v.get("try_outcome"),
-                  "why": (v.get("search") or {}).get("stale_why") or "", "fix": FIX} for v in stale]
+        items = [item(v, (v.get("search") or {}).get("stale_why") or "", FIX) for v in stale]
         out.append(values.Finding(instrument=INSTRUMENT, scorecard_id=sc.id, measurement_id=m.id, need="",
                                   cause="stale routes", code=code, owner=owner, items=items, model={}, at=at,
                                   failure_group=finding_group(code)))
@@ -76,11 +91,11 @@ def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",
     right = [v for v in sc.items if score_rules.right_with_no_route(by_qid.get(v["qid"]), v.get("try_outcome"))]
     if right:
         code, owner = CAUSES["right with no route"]
-        items = [{"qid": v["qid"], "status": v["status"], "try_outcome": v.get("try_outcome"),
-                  "why": ("this try was right, and its routes say the model lacks a definition ("
-                          + "; ".join(score_rules.lacks(by_qid[v["qid"]])) + ")"
-                          + (f". Its query: {_read(m, v['qid'])}" if _read(m, v["qid"]) else "")),
-                  "fix": FIX_NO_ROUTE} for v in right]
+        items = [item(v, "" if held_out(v) else (
+                      "this try was right, and its routes say the model lacks a definition ("
+                      + "; ".join(score_rules.lacks(by_qid[v["qid"]])) + ")"
+                      + (f". Its query: {_read(m, v['qid'])}" if _read(m, v["qid"]) else "")), FIX_NO_ROUTE)
+                 for v in right]
         out.append(values.Finding(instrument=INSTRUMENT, scorecard_id=sc.id, measurement_id=m.id, need="",
                                   cause="right with no route", code=code, owner=owner, items=items, model={},
                                   at=at, failure_group=finding_group(code)))
@@ -90,6 +105,7 @@ def diagnose(sc: values.Scorecard, m: values.Measurement, at: str = "",
 def lines(f: values.Finding, hidden: frozenset[str] | set[str] = frozenset()) -> list[str]:
     """A Finding in plain words, for box.py and R show. A question in `hidden` (a held-out one, when the
     conductor reads this) is counted, and never named with why its route is stale: that names its route."""
+    hidden = {*hidden, *(i["qid"] for i in f.items if i.get("held_out"))}
     held = sum(1 for i in f.items if i["qid"] in hidden)
     return [f"{f.id}: {f.cause} ({len(f.items)} question(s); {f.code}, owner {f.owner}, {f.failure_group})",
             *[f"  {i['qid']}: {i.get('why') or 'a stored route is stale'}; fix: {i.get('fix') or FIX}"

@@ -132,6 +132,13 @@ package's `goldens`, `golden_history`, `answers`, `stored_golden` and
 app's page of a holdout or test question. Never pass `--show-values`. The
 judge's reasons reach you through diagnose and the repair agent.
 
+The app's other pages hold to the same rule, so you can read a run's page
+and a change's. They name a held-out question "Held-out question <qid>",
+with no text. They count the held-out questions of a finding and of the
+routes written for a change, and list none of their routes, the reasons a
+route is stale, or the query of an answer. A finding stores none of that
+for a held-out question either.
+
 **Agents that hold every golden**: the judge, the flip classifier, the golden
 deriver, diagnose's agents, the improver `improve.py` starts (it is pointed at
 the set's `cases.jsonl`, which holds held-out goldens unless the set is sealed,

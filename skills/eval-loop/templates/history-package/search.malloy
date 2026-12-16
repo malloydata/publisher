@@ -272,9 +272,9 @@ source: search_items is verdict extend {
     order_by: found, status, qid
     limit: 5000
   }
-  #(doc) Each question at one change's search check (filter by candidate_id), not found first: what a check made before the change's answer check found for the questions the change aimed at.
+  #(doc) Each working question at one change's search check (filter by candidate_id), not found first: what a check made before the change's answer check found for the questions the change aimed at. A held-out question is never listed: its causes name the fields its right answer reads.
   view: of_change is {
-    where: not is_base
+    where: not is_base and working
     select: `key`, qid, status, found, lacks, searches, first_hits, causes, run_id, candidate_id
     order_by: found, status, qid
     limit: 5000

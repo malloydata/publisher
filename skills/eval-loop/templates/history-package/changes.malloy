@@ -2,6 +2,7 @@
 // Each candidate change, where it got to and its effect, defined once; and before and after: the first and the
 // latest measurement of the model people use. Real Malloy over record.malloy, the same local and hosted.
 import "record.malloy"
+import "set.malloy"
 import "candidates.malloy"
 import "measurements.malloy"
 import "answers.malloy"
@@ -957,19 +958,26 @@ source: candidate_routes_newest is measurement extend {
 #(doc) The routes the golden agent wrote again for a change's edit: one row per route of each question in the candidate row's `routes_written`, on the change's own model version. A script checked each gives the right answer's value before it was kept (golden_routes.py). `route_source` is the source the route starts from, `fields_json` the fields it reads, `state` whether it gives the value (golden_rules.ROUTE_STATES).
 source: candidate_routes is candidate_routes_newest extend {
   join_many: r is route on r.routes_id = routes_id and r.qid = qid
+  join_one: cn is case_now on cn.target = target and cn.qid = qid
 } -> {
   where: r.routes_id is not null and (r.query ?? '') != ''
   select: target, candidate_id, qid, seq is r.seq, query is r.query, route_source is r.`source`,
     route_view is r.`view`, joins is r.joins, fields_json is r.fields_json, state is r.state,
-    why_state is r.why_state
+    why_state is r.why_state, held_out is (cn.split ?? '') = 'holdout' or (cn.split ?? '') = 'test'
 } extend {
   primary_key: route_key
   dimension: route_key is concat(candidate_id, '|', qid, '|', seq::string)
-  #(doc) One change's written routes, filtered by candidate_id, by question.
+  #(doc) One change's written routes, filtered by candidate_id, by question. A held-out question's routes are never listed: `held_out_of_candidate` counts those questions.
   view: of_candidate is {
+    where: not held_out
     select: qid, seq, query, route_source, route_view, joins, fields_json, state, why_state
     order_by: qid, seq
     limit: 500
+  }
+  #(doc) How many held-out questions had routes written again for one change, filtered by candidate_id: a count, with no question, route or query.
+  view: held_out_of_candidate is {
+    where: held_out
+    aggregate: questions is count(qid)
   }
 }
 

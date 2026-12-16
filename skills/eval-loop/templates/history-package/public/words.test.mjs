@@ -2314,16 +2314,31 @@ test('a define edit with no attested source says it is flagged, and a kept chang
 })
 
 test('a finding of the model reader and one of stale routes read in the framework’s words', async () => {
-  const { modelFinding, signerWords, awaitsSignoff } = await import('./words.js')
+  const { modelFinding, signerWords, awaitsSignoff, heldOutFindingWords, heldOutRoutesWords } = await import('./words.js')
   const read = modelFinding({ instrument: 'model_reader', code: 'AMBIGUOUS', failure_group: 'X3', cause: 'Two fields carry the label "Gross margin"', need: 'dimension:order_items:gross_margin, measure:order_items:total_margin',
     items_json: JSON.stringify([{ qid: '(model)', checked: 'not checked by a script', check_why: 'a quote: the agent\'s reading' }]) })
   assert.deepEqual(read, { group: FW.failure_groups.X3, text: 'Two fields carry the label "Gross margin".', fields: ['order_items.gross_margin', 'order_items.total_margin'],
-    checked: 'Not checked by a script: it is the agent’s reading of the model.', questions: [] })
+    checked: 'Not checked by a script: it is the agent’s reading of the model.', questions: [], held: 0 })
   assert.equal(modelFinding({ instrument: 'model_reader', failure_group: 'X10', cause: 'x.', items_json: JSON.stringify([{ checked: 'confirmed', check_why: 'both define `count()`' }]) }).checked, 'A script checked the claim, and it holds: both define `count()`.')
   const stale = modelFinding({ instrument: 'answer', code: 'STALE-ROUTES', failure_group: 'X13', cause: 'stale routes', items_json: JSON.stringify([{ qid: 'q4', why: 'route 1 fails: no field orders_per_customer' }]) })
   assert.equal(stale.group, FW.failure_groups.X13)
   assert.match(stale.text, /never a search miss\.$/)
   assert.deepEqual(stale.questions, [{ qid: 'q4', why: 'route 1 fails: no field orders_per_customer' }])
+  assert.equal(stale.held, 0)
+  // Paid run 10: the run's page printed held-out questions' text beside the queries of their right answers. A
+  // held-out question of a finding is counted, never named, and nothing of its routes or an answer's query is
+  // kept: one the item flags (as Diagnose stores it now), and one only the questions' names say is held out (a
+  // record written before, whose item still holds the query).
+  const items = [{ qid: 'q4', why: 'route 1 fails' }, { qid: 'h1', why: '', held_out: true }, { qid: 'h2', why: 'this try was right. Its query: run: s -> { aggregate: secret }' }]
+  const mixed = modelFinding({ instrument: 'answer', code: 'STALE-ROUTES', failure_group: 'X13', cause: 'right with no route', items_json: JSON.stringify(items) }, (q) => q === 'h2')
+  assert.deepEqual(mixed.questions, [{ qid: 'q4', why: 'route 1 fails' }])
+  assert.equal(mixed.held, 2)
+  assert.doesNotMatch(JSON.stringify(mixed), /secret|h1|h2|run:/)
+  assert.equal(heldOutFindingWords(2), 'and 2 held-out questions, not shown')
+  assert.equal(heldOutFindingWords(1), 'and 1 held-out question, not shown')
+  assert.equal(heldOutFindingWords(0), '')
+  assert.equal(heldOutRoutesWords(1), 'The routes of 1 held-out question were written again too. They are not shown.')
+  assert.equal(heldOutRoutesWords(0), '')
   // Who signs a repair off: the signer its repair note names, else a person.
   assert.equal(signerWords({ repair: { act: 'repair', signs: 'review_agent' } }), FW.signers.review_agent)
   assert.equal(signerWords('{}'), FW.signers.person)

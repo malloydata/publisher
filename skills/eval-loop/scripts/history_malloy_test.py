@@ -970,6 +970,41 @@ def page_later(d: pathlib.Path) -> None:
                          {"term": "summer", "source": "attested", "convention": "summer"}]})}])
 
 
+HELD_TEXT = "how many loons were counted on the held-out lake"
+
+
+def held_out_page(d: pathlib.Path) -> None:
+    """page_later, with q2 a held-out question and q4 a working one, and the findings the real Diagnose makes of
+    an answer run where a try of each was right though its routes say the model lacks a definition, and where a
+    route of each is stale (paid run 10: the run's page printed held-out questions' text beside the queries of
+    their right answers). The second change's routes were written again for q2."""
+    import csv
+    from boxes import diagnose_answer, fixtures, values
+    from boxes.store import Store
+    page_later(d)
+    w, s = history_model_test.write, fixtures.SUBJECT
+    w(d, "case", [{"qid": "q2", "revision": 1, "split": "holdout", "state": "selected", "question": HELD_TEXT},
+                  {"qid": "q4", "revision": 1, "split": "dev", "state": "selected", "question": "question q4"}])
+    ms = {r["run_id"]: r["measurement_id"] for f in d.glob(f"{record.PREFIX}measurement__*.csv")
+          for r in csv.DictReader(f.open())}
+    stale = "route 1 (run: lakes -> { aggregate: loon_count }) no longer gives the golden's value"
+    verdict = lambda q, split: {"qid": q, "status": "pass", "try_outcome": "right", "split": split,  # noqa: E731
+                                "search": {"stale_routes": True, "stale_why": stale}}
+    sc = values.Scorecard(instrument="answer", measurement_id=ms["r_a"], golden_id="ky-1", workload_id="w-1",
+                          workload_version="v1", subject_id=s.id, search_mode=s.search_mode,
+                          statuses=["pass", "unsure", "fail"], totals={"items": 2}, at="2026-12-11T01:45:00+00:00",
+                          items=[verdict("q2", "holdout"), verdict("q4", "dev")])
+    m = values.read_as(values.Measurement(
+        instrument="answer", workload_id="w-1", subject_id=s.id, search_mode=s.search_mode,
+        started_at="2026-12-11T01:00:00+00:00", ended_at="2026-12-11T01:10:00+00:00", finished=True,
+        items=[{"qid": q, "event": {"final_query": f"run: lakes -> {{ aggregate: loons_of_{q} }}"}} for q in ("q2", "q4")]),
+        ms["r_a"])
+    routes = values.Routes(workload_id="w-1", subject_id=s.id, content_hash=s.content_hash, items=[
+        {"qid": q, "routes": [], "missing": [{"term": "loon", "why": "no such family"}]} for q in ("q2", "q4")])
+    found = diagnose_answer.diagnose(sc, m, at="2026-12-11T01:45:00+00:00", routes=routes)
+    Store(d, "t", workflow_run_id="w1").write_findings(sc.id, found)
+
+
 def search_again(src: pathlib.Path, dest: pathlib.Path) -> None:
     """The search loop's finished record (out-done), with two more search checks of its run, as a run a second
     session took over leaves them: an earlier check of the base, which the loop's own base check replaces, and a
@@ -1032,7 +1067,8 @@ def guides(d: pathlib.Path) -> None:
     history_model_test.write_confirms(d)
 
 
-FIXTURES = {"answer_page": (answer_page,), "page_more": (page_more,), "page_later": (page_later,), "decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,), "void_run": (void_run,),
+FIXTURES = {"answer_page": (answer_page,), "page_more": (page_more,), "page_later": (page_later,),
+            "held_out": (held_out_page,), "decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,), "void_run": (void_run,),
             "parts": (try_in_parts,), "groups": (search_groups,), "words": (verdict_words,),
             "split": (record_test.retrieval_split,), "latency": (latency_run,), "latency_band": (latency_band,),
             "latency_kept3": (latency_kept_unreplayed,), "latency_last": (latency_rejected_last,),
@@ -1649,6 +1685,59 @@ await Promise.all([0, 1, 2, 3].map(async () => { while (todo.length) await read(
 await browser.close()
 console.log(JSON.stringify(out))
 """
+
+
+class HeldOutOnThePagesTheLoopReads(Served):
+    """The agent that runs the loop reads a run's page and each change's, and never a held-out question. What
+    those pages are drawn from says how many held-out questions a list holds, and never a held-out question's
+    text, its routes, or the query of an answer to it."""
+
+    def test_a_held_out_question_right_with_no_route_is_in_the_finding_with_no_text_and_no_query(self):
+        rows = self.run_view("held_out", "run_model_findings", "in_run", "workflow_run_id = 'w1'", "t")
+        # page_more's own stale-routes row (fd-stale) is a hand-written one of q4 alone.
+        mine = [r for r in rows if r["cause"] in ("right with no route", "stale routes") and r["finding_id"] != "fd-stale"]
+        self.assertEqual(sorted(r["cause"] for r in mine), ["right with no route", "stale routes"])
+        for r in mine:
+            by = {i["qid"]: i for i in json.loads(r["items_json"])}
+            # The working question keeps what a person fixes it from.
+            self.assertTrue(by["q4"]["why"])
+            # The held-out one is counted (it is in the finding, flagged), and that is all the row holds of it.
+            self.assertEqual((by["q2"]["why"], by["q2"]["held_out"]), ("", True))
+            for leak in ("loons_of_q2", HELD_TEXT, "loon_count }) no longer gives the golden's value\", \"fix"):
+                self.assertNotIn(leak, json.dumps(by["q2"]))
+            self.assertNotIn(HELD_TEXT, json.dumps(r))
+            self.assertNotIn("loons_of_q2", json.dumps(r))
+        (right,) = [r for r in mine if r["cause"] == "right with no route"]
+        self.assertIn("Its query: run: lakes -> { aggregate: loons_of_q4 }", json.loads(right["items_json"])[1]["why"])
+        # The same rows for the whole target (the Quality page's block).
+        every = self.run_view("held_out", "model_findings", "every", "", "t")
+        self.assertNotIn("loons_of_q2", json.dumps(every))
+
+    def test_every_page_names_a_held_out_question_with_no_text(self):
+        names = {r["id"]: r for r in self.run_view("held_out", "names", "every", "", "t") if r["what"] == "question"}
+        self.assertEqual((names["q2"]["label"], names["q2"]["kind"]), ("Held-out question q2", "held_out"))
+        self.assertEqual((names["q4"]["label"], names["q4"]["kind"]), ("question q4", None))
+        self.assertNotIn(HELD_TEXT, json.dumps(list(names.values())))
+
+    def test_a_list_of_questions_and_the_keep_rule_s_evidence_name_it_with_no_text(self):
+        # The Questions list, and what a change's page reads of each question (candidate_evidence): the same name.
+        listed = {r["qid"]: r["question"] for r in self.run_view("held_out", "questions", "by_question", "", "t")}
+        self.assertEqual((listed["q2"], listed["q4"]), ("Held-out question q2", "question q4"))
+        # Its own page, which the agent that runs the loop never opens, is where a person reads its text.
+        (own,) = self.run_view("held_out", "questions", "one", "qid = 'q2'", "t")
+        self.assertEqual(own["question"], HELD_TEXT)
+        for view in ("by_question", "story", "set_aside"):
+            rows = self.run_view("held_out", "candidate_evidence", view, "", "t")
+            self.assertNotIn(HELD_TEXT, json.dumps(rows), view)
+
+    def test_a_change_s_page_lists_no_route_written_for_a_held_out_question(self):
+        # page_later lists two routes written again for q2 under this change; here q2 is held out.
+        self.assertEqual(self.run_view("held_out", "candidate_routes", "of_candidate", "candidate_id = 'w1_c2'", "t"), [])
+        (n,) = self.run_view("held_out", "candidate_routes", "held_out_of_candidate", "candidate_id = 'w1_c2'", "t")
+        self.assertEqual(n["questions"], 1)
+        self.assertEqual(len(self.run_view("page_later", "candidate_routes", "of_candidate", "candidate_id = 'w1_c2'", "t")), 2)
+        (none,) = self.run_view("page_later", "candidate_routes", "held_out_of_candidate", "candidate_id = 'w1_c2'", "t") or [{"questions": 0}]
+        self.assertEqual(none["questions"], 0)
 
 
 def page_browser() -> tuple[str, str]:
@@ -2422,7 +2511,8 @@ class ReadersOfStoredRows(Served):
 def load_tests(loader, tests, pattern):
     """Only this module's own tests: not the record_test methods _Loop inherits."""
     suite = unittest.TestSuite()
-    for case in (SearchFamily, CheckFamily, AnswerFamily, AnswerPage, PageMore, StabilityFamily, ChangeFamily, LatencyFamily,
+    for case in (SearchFamily, CheckFamily, AnswerFamily, AnswerPage, PageMore, HeldOutOnThePagesTheLoopReads,
+                 StabilityFamily, ChangeFamily, LatencyFamily,
                  BeforeAndAfter, StoredRecord, Compiles, ReadersOfStoredRows):
         suite.addTests(loader.loadTestsFromTestCase(case))
     return suite

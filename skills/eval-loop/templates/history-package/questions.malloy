@@ -124,14 +124,17 @@ source: questions is questions_read -> {
 } extend {
   primary_key: `key`
   measure: question_count is count()
-  #(doc) What the app calls each question: its text.
+  dimension:
+    #(doc) The question's text, as a list of questions shows it: a held-out question (split holdout or test) is named with no text of its own. Its text is on its own page (view `one`), which the agent that runs the loop never opens.
+    listed_question is pick concat('Held-out question ', qid) when split = 'holdout' or split = 'test' else question
+  #(doc) What the app calls each question: its text, and for a held-out question a name with no text.
   view: labels is {
-    select: qid, question
+    select: qid, question is listed_question
     limit: 5000
   }
-  #(doc) Every question, with its golden's status and never its value.
+  #(doc) Every question, with its golden's status and never its value. A held-out question is named with no text (listed_question).
   view: by_question is {
-    select: qid, question, split, state, `source`, golden_kind, golden_status, effective_status, effective_status_label,
+    select: qid, question is listed_question, split, state, `source`, golden_kind, golden_status, effective_status, effective_status_label,
       golden_revision, golden_agree, golden_authority, golden_derived_at, answers_right, answers_scored, asks
     order_by: qid
     limit: 5000
@@ -139,7 +142,7 @@ source: questions is questions_read -> {
   #(doc) What people ask: the questions the logs hold asks for, the most asked first, with whether the set can score them and how they did.
   view: most_asked is {
     where: asks > 0
-    select: qid, question, split, state, asks, users, first_seen, last_seen, effective_status, effective_status_label,
+    select: qid, question is listed_question, split, state, asks, users, first_seen, last_seen, effective_status, effective_status_label,
       answers_right, answers_scored
     order_by: asks desc, users desc
     limit: 200

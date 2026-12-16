@@ -50,7 +50,7 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords
   workloadCard, replaysCard, optionsCard, tablesCard, queriesCard, slowCard, questionsCard, scoreCard, failuresCard, candidatesCard,
   repairMarks, placeRepairs, TERMS, storyLines, examplesLine, QUALITY_LOOP, LATENCY_LOOP, RING_HINT, ringShown, ringPhases, phaseOf, stepsWords,
   countText, triesOf, triesWords, firstAndLatest, qualityHeadWords, qualityTriesLine, rightSomeLine, rightBeforeAndWith, splitLine, latencyHeadWords, slowestLine, chartTimes, timeTick, qualityPointTip, latencyPointTip, keptMarks, runChange, runTries, qualityScoreLine, measurementScoreLine, measuredOnce, NO_QUALITY, NO_PAIR,
-  measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEEDS_HUMAN, tryOutcomeWords, setAsideWords, editKindLine, routeCheckWords, answerSearch, staleRoutes, seriesOf, seriesTriesLine, seriesReadingLine, targetTries, searchMarks, restsOn, settledLines, routesByQuestion, routesWrittenLine, unattestedWords, overfitLine, OVERFIT_NOTE_WORDS, HELD_OUT_SPLITS, modelFinding, MODEL_READER, signerWords, awaitsSignoff, routesBySource, readsLine, queryRunLine, authorityWords, notRightReason, nothingGroups, nothingCount, notCheckedCount, notCheckedLine, nothingLine, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, rubricParts, askedAgainLine, SECOND_WAY_NOT_STORED, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive, leftOutLines } from './words.js'
+  heldOutFindingWords, heldOutRoutesWords, measurementTitle, voidedWords, hitUnmatched, verdictParts, verdictKey, verdictText, humanWhy, NEEDS_HUMAN, tryOutcomeWords, setAsideWords, editKindLine, routeCheckWords, answerSearch, staleRoutes, seriesOf, seriesTriesLine, seriesReadingLine, targetTries, searchMarks, restsOn, settledLines, routesByQuestion, routesWrittenLine, unattestedWords, overfitLine, OVERFIT_NOTE_WORDS, HELD_OUT_SPLITS, modelFinding, MODEL_READER, signerWords, awaitsSignoff, routesBySource, readsLine, queryRunLine, authorityWords, notRightReason, nothingGroups, nothingCount, notCheckedCount, notCheckedLine, nothingLine, HOLDOUT_WORDS, issueWords, GAP_WORDS, neededRows, neededHeadline, unstableAtBaseWords, searchEndedBy, wrongOfTries, readableValue, measurementTries, firstMeasurement, latestMeasurement, measurementOfTry, tryPlace, numberWord, workedOutLine, rubricParts, askedAgainLine, SECOND_WAY_NOT_STORED, mdBlocks, mdInline, runLead, latencyKeepRule, setRules, rule, testWords, flipWords, plainOf, movedBy, askedSplit, changeLead, storedWords, plainReason, optionTitle, optionWords, originWords, leftLive, leftOutLines } from './words.js'
 import { GUIDES, pickQuestion, missedField, usedAddition, pickSlowQuery, allSameRows, annotationFor, qualitySteps, latencySteps, createGuide, guideChoices, navButton } from './guide.js'
 
 const MODEL = 'history.malloy'
@@ -183,6 +183,7 @@ const Q = {
   candidateSearch: (id) => one('search_checks', 'over_time', 'candidate_id', id),
   candidateSearchItems: (id) => one('search_items', 'of_change', 'candidate_id', id),
   candidateRoutes: (id) => one('candidate_routes', 'of_candidate', 'candidate_id', id),
+  candidateRoutesHeldOut: (id) => one('candidate_routes', 'held_out_of_candidate', 'candidate_id', id),
   searchMoves: (id) => one('search_moves', 'of_candidate', 'candidate_id', id),
   // What an agent's read of the model found, and what a script flagged from an answer run (stale routes): every one
   // of the target, and one run's. And the questions a decision set aside with a stored reason (awaiting sign-off).
@@ -206,7 +207,8 @@ function useNames(rows) {
   for (const r of rows) {
     if (r.what === 'run') names.run.set(r.id, { workflow_run_id: r.id, title: r.label, started_at: r.at, target: r.target })
     else if (r.what === 'measurement') names.measurement.set(r.id, { run_id: r.id, label: r.label, workflow_run_id: r.workflow_run_id, kind: r.kind, started_at: r.at })
-    else if (r.what === 'question') names.question.set(r.id, { qid: r.id, question: r.label })
+    // A held-out question's name holds no text of its own (the model's `names`), and says so (`held`).
+    else if (r.what === 'question') names.question.set(r.id, { qid: r.id, question: r.label, held: r.kind === 'held_out' })
     else if (r.what === 'candidate') names.candidate.set(r.id, { candidate_id: r.id, title: r.label, workflow_run_id: r.workflow_run_id })
   }
 }
@@ -240,6 +242,9 @@ const runName = (id) => (names.run.has(id) ? `${names.run.get(id).title} · ${wh
 const stamp = (at, label) => [when(at), label].filter(Boolean).join(' · ')
 const measurementName = (id) => { const m = names.measurement.get(id); return m ? stamp(m.started_at, m.label) : String(id) }
 const questionText = (qid) => names.question.get(qid)?.question || String(qid)
+// Whether a question is held out (a holdout or test question), as the names say. A page the agent that runs the loop
+// reads (a run's, a change's) says how many such questions a list holds, and never their text, routes or queries.
+const isHeldOut = (qid) => Boolean(names.question.get(String(qid))?.held)
 const candidateName = (id) => names.candidate.get(id)?.title || String(id)
 const answerName = (key) => questionText(answerKey(key).qid)
 
@@ -915,10 +920,12 @@ function candidateSearchBlock(id) {
 const FINDINGS_WHAT = 'Before any question is answered, an agent reads the whole model, once for each model version a run starts from, and reports what a reader of it would get wrong: two fields that could both answer, a default that is not stated, a wrong way left in reach, a description that teaches something that fails. A script checks each claim it can, and says which it could not. A script also flags a right answer’s routes as stale when one no longer gives the right value, or names a field the model no longer has: that is a finding against the set, never a search miss.'
 /** One finding as a list item: its failure group, what was found, the fields it names, what a script checked, who fixes it. */
 function findingItem(f) {
-  const x = modelFinding(f)
-  return h('li', { 'data-finding': f.code, 'data-instrument': f.instrument }, h('strong', { text: `${x.group}. ` }),
+  const x = modelFinding(f, isHeldOut)
+  return h('li', { 'data-finding': f.code, 'data-instrument': f.instrument, 'data-held-out': String(x.held) }, h('strong', { text: `${x.group}. ` }),
     // What the agent or the script wrote is quoted (data-code), so ?check=1 does not read a word in it as the page's own.
-    x.questions.length ? [x.questions.flatMap((q, i) => [i ? '; ' : '', link('question', q.qid, questionText(q.qid)), q.why ? h('span', { 'data-code': '', text: ` (${q.why})` }) : '']), ': '] : null,
+    // A held-out question is counted, never named: no text, no route, no query (words.js modelFinding).
+    x.questions.length || x.held ? [x.questions.flatMap((q, i) => [i ? '; ' : '', link('question', q.qid, questionText(q.qid)), q.why ? h('span', { 'data-code': '', text: ` (${q.why})` }) : '']),
+      x.held ? `${x.questions.length ? '; ' : ''}${x.questions.length ? heldOutFindingWords(x.held) : cap(heldOutFindingWords(x.held).replace(/^and /, ''))}` : '', ': '] : null,
     f.instrument === MODEL_READER ? h('span', { 'data-code': '', text: x.text }) : x.text,
     x.fields.length ? h('span', { class: 'needs__say', text: ` Fields: ${x.fields.join(', ')}.` }) : null,
     x.checked ? h('span', { class: 'needs__say', text: ` ${x.checked}` }) : null,
@@ -996,10 +1003,10 @@ function runSearchBlock(id) {
 function candidateLeadBlock(id) {
   return block({
     kicker: 'What it did', span: 12, period: false, allowEmpty: true, reserve: 260,
-    queries: () => [Q.candidate(id), Q.candidateEdits(id), Q.undoneEdits(id), Q.evidence(id), Q.candidatePairs(id), Q.tabled, Q.timingTags, Q.options, Q.builtTables(id), Q.candidateSetAside(id), Q.questions, Q.candidateRoutes(id)],
+    queries: () => [Q.candidate(id), Q.candidateEdits(id), Q.undoneEdits(id), Q.evidence(id), Q.candidatePairs(id), Q.tabled, Q.timingTags, Q.options, Q.builtTables(id), Q.candidateSetAside(id), Q.questions, Q.candidateRoutes(id), Q.candidateRoutesHeldOut(id)],
     what: 'This change against the model it started from. A quality change is measured twice with it and twice without (two tries each), and a question counts as right only when both tries on a side got it right. A latency change is the workload replayed with its tables built, on the same server as the model without them. Why it was kept or not is written from the keep rule’s evidence.',
     headline: ([[c], mine, , , pairs, tabled, tags, , builds]) => (c ? changeLead(c, { edit: arr(mine)[0], built: c.kind === 'latency' ? confirmBuilds(builds, c).length : null, r: c.kind === 'latency' ? resultOf(c, pairs, tabled, tags) : null }) : 'This change is not in the history.'),
-    draw: ([[c], mine, undone, evidence, pairs, tabled, tags, opts, builds, aside, qs, written], body) => {
+    draw: ([[c], mine, undone, evidence, pairs, tabled, tags, opts, builds, aside, qs, written, writtenHeld], body) => {
       if (!c) return put(body, state('This change is not in the history this version of the app reads.'))
       body.closest('.block').dataset.guide = 'change-lead'
       const st = candidateStory(id, evidence)
@@ -1012,12 +1019,15 @@ function candidateLeadBlock(id) {
         const waits = signoffRows(aside)
         const waitsBox = h('div')
         // The kind of edit and what attests it are said here, never only under More detail: a person confirms a define edit's source.
-        const wrote = routesByQuestion(written)
+        // A held-out question's routes are never listed (the model's candidate_routes): only how many there were.
+        const wrote = routesByQuestion(arr(written).filter((r) => !isHeldOut(r.qid)))
+        const wroteHeld = Number(arr(writtenHeld)[0]?.questions) || 0
         put(body, unattestedWords(c) ? h('p', { class: 'missing', 'data-unattested': 'yes', text: `${editKindLine(c)}${c.why ? ` The reason given: ${withoutMoney(c.why)}` : ''}` })
           : editKindLine(c) ? h('p', { class: 'asked', 'data-edit-kind': c.edit_kind, text: editKindLine(c) }) : null,
           wrote.length ? part(wrote.length === 1 ? 'The route written for it' : 'The routes written for it', h('p', { class: 'lead2__say', text: routesWrittenLine(wrote.length) }),
             h('ul', { class: 'needs', 'data-routes-written': String(wrote.length) }, wrote.map((q) => h('li', {}, link('question', q.qid, questionText(q.qid)),
               q.routes.map((x) => [h('div', { text: `Starting from ${x.source}, it reads ${readsLine(x)}.` }), x.stateWords ? tone(`${x.stateWords}${x.why ? ` (${x.why})` : ''}.`, 'bad') : null, more('The query', h('pre', { class: 'text', text: x.query }))]))))) : null,
+          heldOutRoutesWords(wroteHeld) ? h('p', { class: 'asked', 'data-routes-held-out': String(wroteHeld), text: heldOutRoutesWords(wroteHeld) }) : null,
           overfitLine(c, questionText, heldOutIn(qs)) ? h('p', { class: 'asked', 'data-overfit': c.overfit, text: overfitLine(c, questionText, heldOutIn(qs)) }) : null,
           waits.length ? part(waits.length === 1 ? 'The question waiting for sign-off' : `The ${waits.length} questions waiting for sign-off`, waitsBox) : null)
         if (waits.length) signoffList(waits, waitsBox)

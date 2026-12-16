@@ -78,7 +78,11 @@ source: candidate_evidence is decision_item extend {
   where: `round` = lr.last_round
   dimension:
     evidence_key is concat(candidate_id, '|', qid)
-    question is c.question
+    // A held-out question is named with no text of its own, as the app's names name it (runs.malloy, name_rows):
+    // a run's page and a change's page read these rows, and the agent that runs the loop reads those pages.
+    held_out is (c.split ?? '') = 'holdout' or (c.split ?? '') = 'test'
+    question is pick concat('Held-out question ', qid) when (c.split ?? '') = 'holdout' or (c.split ?? '') = 'test'
+      else c.question
     split is pick null when i.split = '' else i.split
     base_failed is i.base_tries - i.base_passes
     base_attempts is i.base_tries
@@ -97,7 +101,9 @@ source: candidate_evidence is decision_item extend {
     decision_triggers is k.explain_triggers
     decision_explanation is k.explanation
     failed_answer_key is f.failed_answer_key
-    failed_judge_reason is f.failed_judge_reason
+    // The judge's reason for a failing answer can quote the right answer: never said of a held-out question.
+    failed_judge_reason is pick '' when (c.split ?? '') = 'holdout' or (c.split ?? '') = 'test'
+      else f.failed_judge_reason
     #(doc) The newest golden revision stored no later than the decision: the golden the candidate's side was judged under.
     golden_revision_decided is dg.golden_revision_decided
     #(doc) When an agent's repair of the golden was stored, after the base was first measured and no later than the decision: some of the base's tries were judged under an earlier golden. Null when none was.

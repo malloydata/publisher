@@ -2188,20 +2188,28 @@ export const MODEL_READER = 'model_reader'
  * questions }. A read of the model says what the agent wrote, the fields it names, and whether a script confirmed its
  * claim. A finding of an answer run (stale routes) says the framework's words for it (score_rules.ANSWER_SEARCH_WORDS)
  * and, in `questions`, each question it names with why its routes are stale ([{ qid, why }], as Diagnose stored it).
+ * A held-out question (one the item flags `held_out`, or `heldOut(qid)` says is one) is never in `questions`: `held`
+ * counts them, and nothing of its routes or of an answer's query is kept.
  */
-export function modelFinding(f) {
+export function modelFinding(f, heldOut = () => false) {
   const items = (parse(f.items_json) || []).filter((x) => x && typeof x === 'object')
   const item = items[0] || {}
   const group = failureGroupWords(f.failure_group) || cap1(String(f.code || '').toLowerCase().replace(/[-_]/g, ' '))
   if (f.instrument !== MODEL_READER) {
     const said = RULES?.framework?.answer_search?.stale_routes
-    return { group, text: said ? `${cap1(said.words)}.` : '', fields: [], checked: '', questions: items.filter((x) => x.qid).map((x) => ({ qid: String(x.qid), why: String(x.why || '').trim() })) }
+    const named = items.filter((x) => x.qid)
+    const hidden = (x) => Boolean(x.held_out) || heldOut(String(x.qid))
+    return { group, text: said ? `${cap1(said.words)}.` : '', fields: [], checked: '', questions: named.filter((x) => !hidden(x)).map((x) => ({ qid: String(x.qid), why: String(x.why || '').trim() })), held: named.filter(hidden).length }
   }
   const text = String(f.cause || '').trim()
   const fields = String(f.need || '').split(',').map((x) => x.trim()).filter(Boolean).map(entityName)
   const checked = item.checked === 'confirmed' ? `A script checked the claim, and it holds${item.check_why ? `: ${item.check_why}` : ''}.` : 'Not checked by a script: it is the agent’s reading of the model.'
-  return { group, text: /[.!?]$/.test(text) ? text : `${text}.`, fields, checked, questions: [] }
+  return { group, text: /[.!?]$/.test(text) ? text : `${text}.`, fields, checked, questions: [], held: 0 }
 }
+/** After a finding's named questions: "and 2 held-out questions, not shown". Empty with none. */
+export const heldOutFindingWords = (n) => (n ? `and ${n} held-out question${n === 1 ? '' : 's'}, not shown` : '')
+/** Under a change's written routes: how many held-out questions had theirs written again. Empty with none. */
+export const heldOutRoutesWords = (n) => (n ? `The routes of ${n} held-out question${n === 1 ? ' were' : 's were'} written again too. They are not shown.` : '')
 /** Who signs a repair off, in words (golden_rules.SIGNERS, by name): the signer its repair note names, else a person. */
 export function signerWords(golden) {
   const g = (typeof golden === 'string' ? parse(golden) : golden) || {}

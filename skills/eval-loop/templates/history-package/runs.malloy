@@ -487,7 +487,7 @@ source: timeline is timeline_rows extend {
 
 // ---- What the app calls each run, measurement, question and candidate ----
 
-#(doc) What the app calls each run, measurement, question and candidate: one row a thing, in one answer, so the app asks once before it draws anything. Malloy has no union: each kind is joined to its own slot.
+#(doc) What the app calls each run, measurement, question and candidate: one row a thing, in one answer, so the app asks once before it draws anything. Malloy has no union: each kind is joined to its own slot. A held-out question (split holdout or test) is named with no text of its own, and its `kind` is `held_out`: every page asks for these names, the agent that runs the loop reads the run's page and each change's, and it never reads a held-out question.
 source: name_rows is slots extend {
   join_many: w is workflow on slot = 1
   join_many: t is run_title on slot = 1 and t.workflow_run_id = w.workflow_run_id
@@ -500,10 +500,13 @@ source: name_rows is slots extend {
   select:
     what is pick 'run' when slot = 1 pick 'measurement' when slot = 2 pick 'question' when slot = 3 else 'candidate'
     id is pick w.workflow_run_id when slot = 1 pick m.run_id when slot = 2 pick q.qid when slot = 3 else c.candidate_id
-    label is pick t.title ?? 'Run' when slot = 1 pick m.label when slot = 2 pick q.question when slot = 3
+    label is pick t.title ?? 'Run' when slot = 1 pick m.label when slot = 2
+      pick concat('Held-out question ', q.qid) when slot = 3 and (q.split = 'holdout' or q.split = 'test')
+      pick q.question when slot = 3
       else c.full_title
     workflow_run_id is pick m.workflow_run_id when slot = 2 pick c.workflow_run_id when slot = 4 else null
-    kind is pick m.kind when slot = 2 pick c.kind when slot = 4 else null
+    kind is pick m.kind when slot = 2 pick c.kind when slot = 4
+      pick 'held_out' when slot = 3 and (q.split = 'holdout' or q.split = 'test') else null
     `at` is pick w.started_at when slot = 1 pick m.started_at when slot = 2 else null
     target is pick w.target when slot = 1 pick m.target when slot = 2 pick q.target when slot = 3 else c.target
 }
