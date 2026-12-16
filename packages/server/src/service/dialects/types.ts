@@ -228,10 +228,11 @@ export interface DestinationDialect {
 }
 
 /**
- * The environment's release of a deleted connection's local DuckDB file,
- * by the method that runs it (connection_service.ts).
+ * The environment's retirement of a deleted connection's local DuckDB file,
+ * by the method that runs it (connection_service.ts): the file moves aside at
+ * the delete, and is removed once its generation is released.
  */
-export type FileCleanup = "deleteDuckDBConnection";
+export type FileCleanup = "retireDuckDBConnectionFile";
 
 /** How one connection type lists its schemas and the tables in one schema. */
 export interface Introspector {
