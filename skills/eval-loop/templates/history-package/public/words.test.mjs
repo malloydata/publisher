@@ -2347,6 +2347,11 @@ test('a finding of the model reader and one of stale routes read in the framewor
   assert.equal(heldOutSearchWords([]), '')
   assert.equal(heldOutRoutesRestWords(2), '2 held-out questions have such a route too. They are not shown.')
   assert.equal(heldOutRoutesRestWords(0), '')
+  // With no working question's route to list, the count is all the page says, so it is not said as "too".
+  assert.equal(heldOutRoutesRestWords(2, 0), '2 held-out questions have such a route. They are not shown.')
+  assert.equal(heldOutRoutesRestWords(1, 0), '1 held-out question has such a route. It is not shown.')
+  assert.equal(heldOutRoutesRestWords(1, 3), '1 held-out question has such a route too. It is not shown.')
+  assert.equal(heldOutRoutesRestWords(0, 0), '')
   // The search index a measurement ran on, as the measurement's own settings hold it (pin_rules.index_record).
   const { searchIndexLine } = await import('./words.js')
   const kept = JSON.stringify({ timeout: 60, index: { report: { status: 'ready' }, counts: { status: 'ready' }, line: 'the search index is ready: 281 of 281 rows hold a vector' } })

@@ -1029,6 +1029,21 @@ def held_out_page(d: pathlib.Path) -> None:
     st.write_scorecard(ssc)
 
 
+def held_out_alone_rests_on_the_judges(d: pathlib.Path) -> None:
+    """held_out_page, with a route that rests on the judges on the model version the newest search check read,
+    for the held-out question alone: the Search page has no working question's route to list, and one to count."""
+    from boxes import fixtures, values
+    from boxes.store import Store
+    held_out_page(d)
+    s = fixtures.SUBJECT
+    Store(d, "t", workflow_run_id="w1").write_routes(values.Routes(
+        workload_id="w-1", subject_id=s.id, content_hash=s.content_hash, items=[
+            {"qid": "q2", "golden_sha": "g", "state": "reproduces", "missing": [], "routes": [
+                {"query": "run: lakes -> { aggregate: judged_q2 }", "reading": 0, "source": "lakes", "view": "",
+                 "joins": [], "fields": ["judged_q2"], "needs": ["measure:lakes:judged_q2"], "state": "runs",
+                 "note": "", "attested_by": "judges", "origin": "answer", "origin_from": "r_a"}]}]))
+
+
 def search_again(src: pathlib.Path, dest: pathlib.Path) -> None:
     """The search loop's finished record (out-done), with two more search checks of its run, as a run a second
     session took over leaves them: an earlier check of the base, which the loop's own base check replaces, and a
@@ -1092,7 +1107,8 @@ def guides(d: pathlib.Path) -> None:
 
 
 FIXTURES = {"answer_page": (answer_page,), "page_more": (page_more,), "page_later": (page_later,),
-            "held_out": (held_out_page,), "decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,), "void_run": (void_run,),
+            "held_out": (held_out_page,), "held_out_alone": (held_out_alone_rests_on_the_judges,),
+            "decisions": (decisions,), "edits": (edits,), "later_runs": (later_runs,), "three_checks": (history_model_test.three_checks, a_flip), "voided": (voided_try,), "void_run": (void_run,),
             "parts": (try_in_parts,), "groups": (search_groups,), "words": (verdict_words,),
             "split": (record_test.retrieval_split,), "latency": (latency_run,), "latency_band": (latency_band,),
             "latency_kept3": (latency_kept_unreplayed,), "latency_last": (latency_rejected_last,),
@@ -1790,14 +1806,16 @@ class EveryPage(Served):
     """Each page of the app, drawn on the page_later fixture, with its folded sections opened. And the pages of
     a run that checked search first, drawn on the search loop's own record."""
 
-    def read_pages(self, module: str, exe: str, target: str, entities: list[str], name: str) -> dict:
-        """Each page's text and errors as a headless browser drew it: every page with no id, and each of
-        `entities` ("run/<id>", "question/<qid>"). HISTORY_PAGES_KEEP names a folder to keep them in, one
-        JSON file a fixture, for a person or a script to read."""
+    def read_pages(self, module: str, exe: str, target: str, entities: list[str], name: str,
+                   every: bool = True) -> dict:
+        """Each page's text and errors as a headless browser drew it: every page with no id (unless `every`
+        is off), and each of `entities` ("run/<id>", "question/<qid>", or a page with no id by its name).
+        HISTORY_PAGES_KEEP names a folder to keep them in, one JSON file a fixture, for a person or a script
+        to read."""
         base = (f"http://127.0.0.1:{SERVER.port}/environments/default/packages/history/index.html"
                 f"?target={target}&check=1")
         # The command's own reader (read_pages.draw), which a person or an agent runs on a served app.
-        pages = read_pages.draw(module, exe, base, [read_pages.EVERY_PAGE, *entities])
+        pages = read_pages.draw(module, exe, base, [*([read_pages.EVERY_PAGE] if every else []), *entities])
         if os.environ.get("HISTORY_PAGES_KEEP"):
             keep = pathlib.Path(os.environ["HISTORY_PAGES_KEEP"])
             keep.mkdir(parents=True, exist_ok=True)
@@ -1834,6 +1852,21 @@ class EveryPage(Served):
         self.assertIn("Checked search, with no answer run: the model before any change", run)
         # A question: its status at each search check.
         self.assertIn("At each search check", pages["question/q0"]["text"])
+
+    def test_the_search_page_counts_a_held_out_question_s_route_that_rests_on_the_judges(self):
+        """The Search page lists the working questions' routes that rest on the judges and counts the held-out
+        ones. Here only the held-out question has one. The count was asked for only after a working route came
+        back, so the page said nothing of it."""
+        module, exe = page_browser()
+        SERVER.use("held_out_alone")
+        (n,) = self.run_view("held_out_alone", "question_routes", "attested_held_out", "content_hash = 'c0ffee'", "t")
+        self.assertEqual(n["questions"], 1)
+        self.assertEqual(self.run_view("held_out_alone", "question_routes", "attested", "content_hash = 'c0ffee'", "t"), [])
+        pages = self.read_pages(module, exe, "t", ["quality-search"], "held_out_alone", every=False)
+        self.assertEqual({n: p["errors"] for n, p in pages.items() if p["errors"]}, {})
+        search = pages["quality-search"]["text"]
+        self.assertIn("1 held-out question has such a route. It is not shown.", search)
+        self.assertNotIn("judged_q2", search)
 
     def test_no_page_prints_an_object_where_its_words_belong(self):
         module, exe = page_browser()

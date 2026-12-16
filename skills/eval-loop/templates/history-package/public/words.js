@@ -2230,8 +2230,9 @@ export function searchIndexLine(rows) {
   }
   return null
 }
-/** Under the routes that rest on the judges: how many held-out questions have one. Empty with none. */
-export const heldOutRoutesRestWords = (n) => (n ? `${n} held-out question${n === 1 ? ' has' : 's have'} such a route too. ${n === 1 ? 'It is' : 'They are'} not shown.` : '')
+/** Under the routes that rest on the judges: how many held-out questions have one. Empty with none. `listed` is
+ *  how many working questions' routes the page lists above it: with none, the count is not said as "too". */
+export const heldOutRoutesRestWords = (n, listed = 1) => (n ? `${n} held-out question${n === 1 ? ' has' : 's have'} such a route${listed ? ' too' : ''}. ${n === 1 ? 'It is' : 'They are'} not shown.` : '')
 /** Under a change's written routes: how many held-out questions had theirs written again. Empty with none. */
 export const heldOutRoutesWords = (n) => (n ? `The routes of ${n} held-out question${n === 1 ? ' were' : 's were'} written again too. They are not shown.` : '')
 /** Who signs a repair off, in words (golden_rules.SIGNERS, by name): the signer its repair note names, else a person. */
