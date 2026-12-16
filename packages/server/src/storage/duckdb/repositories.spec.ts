@@ -3,48 +3,38 @@
 
 /// <reference types="bun-types" />
 
-// Round-trip tests for the DuckDB storage repositories against a REAL
-// DuckDBConnection (no mocks). The repositories were untested at the storage
-// layer -- existing service specs mock the repository methods -- so these run
-// their actual SQL through the connection migrated to @duckdb/node-api. They
-// guard the migration-sensitive behaviors: parameterized writes, JSON-column
+// Round-trip tests for the storage repositories against a REAL catalog (no
+// mocks): DuckDB, or Postgres under PUBLISHER_TEST_CATALOG=postgres. The
+// repositories were untested at the storage layer -- existing service specs
+// mock the repository methods -- so these run their actual SQL. They guard
+// the migration-sensitive behaviors: parameterized writes, JSON-column
 // round-trips (config/metadata via JSON.stringify -> JSON.parse), TIMESTAMP ->
 // Date mapping, and foreign-key relationships between the tables.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import fs from "fs/promises";
-import os from "os";
-import path from "path";
-import { DuckDBConnection } from "./DuckDBConnection";
-import { initializeSchema } from "./schema";
+import type { CatalogDriver } from "../catalog_driver";
+import { openSpecCatalog } from "../../test_helpers/spec_catalog";
 import { EnvironmentRepository } from "./EnvironmentRepository";
 import { PackageRepository } from "./PackageRepository";
 import { ConnectionRepository } from "./ConnectionRepository";
 
 describe("DuckDB storage repositories (real connection)", () => {
-   let dbDir: string;
-   let db: DuckDBConnection;
+   let db: CatalogDriver;
+   let closeCatalog: () => Promise<void>;
    let environments: EnvironmentRepository;
    let packages: PackageRepository;
    let connections: ConnectionRepository;
 
    beforeEach(async () => {
-      dbDir = await fs.mkdtemp(path.join(os.tmpdir(), "duckdb-repos-"));
-      db = new DuckDBConnection(path.join(dbDir, "test.db"));
-      await db.initialize();
-      await initializeSchema(db);
+      // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
+      ({ db, close: closeCatalog } = await openSpecCatalog());
       environments = new EnvironmentRepository(db);
       packages = new PackageRepository(db);
       connections = new ConnectionRepository(db);
    });
 
    afterEach(async () => {
-      try {
-         await db.close();
-      } catch {
-         // ignore
-      }
-      await fs.rm(dbDir, { recursive: true, force: true });
+      await closeCatalog().catch(() => undefined);
    });
 
    describe("EnvironmentRepository", () => {

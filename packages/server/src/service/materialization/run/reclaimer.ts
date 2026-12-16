@@ -58,6 +58,7 @@ import {
    newestServingEntries,
    readsRun,
    type ServingReader,
+   SUPERSEDED_TABLES_KEY,
    tableNamesIn,
    WRITES_TABLES_KEY,
    WRITES_TARGETS_KEY,
@@ -100,6 +101,8 @@ import { onWritableConnection } from "./managed_build";
 import {
    atTableSite,
    databaseTableSite,
+   DESTINATION_PROBE_TIMEOUT_MS,
+   destinationTableExists,
    type TableSiteContext,
 } from "./table_site";
 import { capabilitiesOf } from "../domain/dialect";
@@ -964,6 +967,11 @@ export class Reclaimer {
           * ({@link SWEPT_DROP_DEADLINE_MS}).
           */
          sweptDropDeadlineMs?: number;
+         /**
+          * How long one probe of a destination table may take
+          * ({@link DESTINATION_PROBE_TIMEOUT_MS}).
+          */
+         destinationProbeTimeoutMs?: number;
       },
    ) {}
 
@@ -1384,35 +1392,20 @@ export class Reclaimer {
 
    /**
     * A caller's drop of one database-tier table a materialization of the
-    * package built on `connection` (one the package reaches; resolved by the
-    * caller, outside every lock, since resolving may load the package). It
-    * refuses rather than skips, and says why: unlike a reclaim, nothing in
-    * Publisher's records asked for this drop.
+    * package built on `connection` (`drop-materialized-table`; one the
+    * package reaches, resolved by the caller outside every lock, since
+    * resolving may load the package). The guards are
+    * {@link dropRecordedTable}'s. Then, at the table's site:
     *
-    * Decided and dropped under the package's lock and its table lock (so no
-    * run of any version starts) and then the name's owned-name lock (so no
-    * `name=` build claims it), in the run lock order (run/README.md), from a
-    * fresh read of the package's runs:
-    *
-    * 1. No run of the package is active: `MaterializationConflictError`.
-    *    A build's staging or backup copy of a table a run records is
-    *    refused (`InvalidArgumentError`): it is dropped with its table.
-    * 2. Not in use (`TABLE_IN_USE`): no committed run of the package, of any
-    *    version, other than `materializationId`'s names a table with this
-    *    table segment in any place (a name does not say where it is); the
-    *    run `materializationId` names is not the newest any version or the
-    *    package reads; and no loaded copy of any package in the environment
-    *    is bound to a table with this identity.
-    * 3. The package's (probed at the table's site): a table marked as
-    *    another package's, or a view Publisher did not make or another
-    *    package's, is `TABLE_OWNED_ELSEWHERE`. A table with no mark is
-    *    dropped only when the terminal run `materializationId` names records
-    *    exactly this table on this connection; otherwise, or when the probe
-    *    fails or the dialect cannot be asked, `TABLE_OWNERSHIP_UNVERIFIED`.
-    * 4. No table at the name: nothing to drop. "absent" when a terminal run
-    *    of the package records the table on this connection (a retried
-    *    drop), else `TableNotFoundError`: nothing proves it was ever the
-    *    package's.
+    * - The package's: a table marked as another package's, or a view
+    *   Publisher did not make or another package's, is
+    *   `TABLE_OWNED_ELSEWHERE`. A table with no mark is dropped only when the
+    *   terminal run `materializationId` names records exactly this table on
+    *   this connection; otherwise, or when the probe fails or the dialect
+    *   cannot be asked, `TABLE_OWNERSHIP_UNVERIFIED`.
+    * - No table at the name: "absent" when a terminal run of the package
+    *   records the table on this connection (a retried drop), else
+    *   `TableNotFoundError`: nothing proves it was ever the package's.
     *
     * Then the table is dropped through the database tier, quoted as the
     * build quoted it, with the staging and backup copies a crash can leave
@@ -1429,6 +1422,160 @@ export class Reclaimer {
       physicalTableName: string;
       materializationId?: string;
    }): Promise<"dropped" | "absent"> {
+      const { connectionName, physicalTableName } = request;
+      const identity = leafKey(physicalTableName);
+      return this.dropRecordedTable(request, {
+         where: `'${physicalTableName}' on connection '${connectionName}'`,
+         // A name does not say where it is: by table segment, in any place.
+         names: (name) => leafKey(name) === identity,
+         recordsHere: (e) =>
+            !entryDestination(e) &&
+            e.connectionName === connectionName &&
+            e.physicalTableName === physicalTableName,
+         kinds: ["boundTableNames", "boundStorageTableNames"],
+         archivedRunsHold: true,
+         // A managed DuckLake connection's serve attach is read-only: its
+         // tables are probed and dropped on a read-write session, as they
+         // were built.
+         drop: (evidence) =>
+            onWritableConnection(
+               request.environment,
+               connectionName,
+               request.connection,
+               (connection) =>
+                  this.probeAndDrop(
+                     { ...request, connection },
+                     {
+                        ...evidence,
+                        recorded: evidence.recorded ?? evidence.written,
+                     },
+                  ),
+            ),
+      });
+   }
+
+   /**
+    * A caller's drop of one table a run of the package built in storage
+    * destination `destinationName` (`drop-storage-materialized-table`: an
+    * extract's generation table). The guards are {@link dropRecordedTable}'s,
+    * where a committed run of an archived or deleted version does not hold
+    * the table, so the runs of archived versions in an incremental chain do
+    * not block a host's drop (docs/extracts.md). Then the table is dropped (a drop of
+    * one already gone succeeds), with the backup copy a crash can leave,
+    * when a committed run's manifest of the package records it in this
+    * destination. A table only a failed run's recorded writes name is not
+    * proven the package's: that answers "absent" when the table is already
+    * gone (a retried drop), read on a read-only session, and
+    * `TableNotFoundError` when it is there or may be; as does a table no
+    * record names.
+    */
+   async dropDestinationTable(request: {
+      environment: MaterializationEnvironment;
+      environmentId: string;
+      packageName: string;
+      destinationName: string;
+      physicalTableName: string;
+      materializationId?: string;
+   }): Promise<"dropped" | "absent"> {
+      const { destinationName, physicalTableName, packageName } = request;
+      const where = `'${physicalTableName}' in destination '${destinationName}'`;
+      const sameTable = (name: string) =>
+         mayBeSameTable(name, physicalTableName);
+      return this.dropRecordedTable(request, {
+         where,
+         names: sameTable,
+         place: (e) => entryDestination(e) === destinationName,
+         recordsHere: (e) =>
+            entryDestination(e) === destinationName &&
+            !!e.physicalTableName &&
+            sameTable(e.physicalTableName),
+         kinds: ["boundStorageTableNames", "boundTableNames"],
+         archivedRunsHold: false,
+         drop: async ({ recorded, written }) => {
+            const notFound = () =>
+               new TableNotFoundError(
+                  `Table ${where} is not dropped (TABLE_NOT_FOUND): no run record of package ${packageName} records it there, so nothing proves it is this package's.`,
+               );
+            if (!recorded) {
+               // A failed run's recorded write proves only a retry: the
+               // table already gone answers as dropped. A table that is
+               // there, or may be, needs a committed run's record.
+               if (!written) throw notFound();
+               const exists = await destinationTableExists(
+                  {
+                     destinationFor: (name) =>
+                        destinationForCleanup(request.environment, name),
+                     get environmentPath() {
+                        return request.environment.getEnvironmentPath();
+                     },
+                  },
+                  destinationName,
+                  physicalTableName,
+                  async (site, name) =>
+                     capabilitiesOf(site.dialect).catalogHidesTables
+                        ? undefined
+                        : tableExistsAt(site, name),
+                  this.deps.destinationProbeTimeoutMs,
+               );
+               if (exists === false) return "absent";
+               throw notFound();
+            }
+            const dropped = await dropStorageTable(
+               request.environment,
+               destinationName,
+               { physicalTableName, leftoversOf: recorded.sourceEntityId },
+               "caller",
+               request.materializationId,
+            );
+            if (!dropped) {
+               throw new Error(
+                  `Table ${where} could not be dropped; retry the drop.`,
+               );
+            }
+            return "dropped";
+         },
+      });
+   }
+
+   /**
+    * The one caller drop: the guards every {@link DropSite} shares, decided
+    * and the table dropped under the package's run lock and its table lock
+    * (so no run of any version starts) and then the name's owned-name lock
+    * (so no `name=` build claims it), in the run lock order (run/README.md),
+    * from a fresh read of the package's runs. It refuses rather than skips,
+    * and says why: unlike a reclaim, nothing in Publisher's records asked
+    * for this drop.
+    *
+    * 1. No run of the package is active: `MaterializationConflictError`.
+    *    `materializationId`, when given, names a run of the package:
+    *    `MaterializationNotFoundError` otherwise.
+    * 2. Not in use (`TABLE_IN_USE`): no committed run of the package other
+    *    than `materializationId`'s names the table (of an archived or
+    *    deleted version too, where the site's `archivedRunsHold`); the run
+    *    `materializationId` names is not the newest any version or the
+    *    package reads; and no loaded copy of any package in the environment
+    *    is bound to it, in a database or a storage destination, the bound
+    *    names every reclaim keeps ({@link boundCopies}). A copy that cannot
+    *    say what it is bound to refuses every drop.
+    * 3. Not a build's staging or backup copy of a table a run records
+    *    (`InvalidArgumentError`): it is dropped with its table.
+    *
+    * Then the site drops it, handed what the records say: whether the run
+    * `materializationId` names records it here, and the entry of a terminal
+    * run that does. A table already gone that a record names answers as a
+    * drop (retry-safe); one nothing proves the package's is
+    * `TableNotFoundError`.
+    */
+   private async dropRecordedTable(
+      request: {
+         environment: MaterializationEnvironment;
+         environmentId: string;
+         packageName: string;
+         physicalTableName: string;
+         materializationId?: string;
+      },
+      site: DropSite,
+   ): Promise<"dropped" | "absent"> {
       refuseUnderSimulation("dropping a materialized table");
       const { environment, environmentId, packageName, physicalTableName } =
          request;
@@ -1458,39 +1605,39 @@ export class Reclaimer {
                         environmentId,
                         packageName,
                      )) ?? [];
-                  const evidence = this.assertDroppable(request, runs);
+                  const evidence = await this.assertDroppable(
+                     request,
+                     site,
+                     runs,
+                  );
                   // A loaded copy's binding: read after the records, under the
                   // lock no run's start or commit passes.
-                  await this.assertNotBound(request);
-                  // A managed DuckLake connection's serve attach is
-                  // read-only: its tables are probed and dropped on a
-                  // read-write session, as they were built.
-                  return onWritableConnection(
-                     environment,
-                     request.connectionName,
-                     request.connection,
-                     (connection) =>
-                        this.probeAndDrop({ ...request, connection }, evidence),
-                  );
+                  await this.assertNotBound(request, site);
+                  return site.drop(evidence);
                }),
             ),
       );
    }
 
    /**
-    * Guards 1 and 2 of {@link dropConnectionTable} on the package's runs:
-    * throws when a run is active or a committed run names the table.
-    * Returns what the records say about the table: the run
-    * `materializationId` names, if it records it here, and the entry of any
+    * Guards 1 to 3 of {@link dropRecordedTable} on the package's runs.
+    * Returns what the records say about the table: whether the run
+    * `materializationId` names records it at the site, and the entry of a
     * terminal run that does.
     */
-   private assertDroppable(
-      request: Parameters<Reclaimer["dropConnectionTable"]>[0],
+   private async assertDroppable(
+      request: {
+         environmentId: string;
+         packageName: string;
+         physicalTableName: string;
+         materializationId?: string;
+      },
+      site: DropSite,
       runs: Materialization[],
-   ): { namedRecordsIt: boolean; recorded?: ManifestEntry } {
+   ): Promise<DropEvidence> {
       const {
+         environmentId,
          packageName,
-         connectionName,
          physicalTableName,
          materializationId,
       } = request;
@@ -1513,28 +1660,42 @@ export class Reclaimer {
       const inUse = (why: string) =>
          new MaterializedTableDropRefusedError(
             "TABLE_IN_USE",
-            `Table '${physicalTableName}' on connection '${connectionName}' ` +
-               `is not dropped (TABLE_IN_USE): ${why}. Delete or replace ` +
-               `that run first.`,
+            `Table ${site.where} is not dropped (TABLE_IN_USE): ${why}. ` +
+               `Delete or replace that run first.`,
          );
-      const namesIt = (e: ManifestEntry) =>
+      const atSite = (e: { physicalTableName: string } & ManifestEntryPlace) =>
          !!e.physicalTableName &&
-         leafKey(e.physicalTableName) === leafKey(physicalTableName);
-      const committedNaming = runs.find(
+         (site.place?.(e) ?? true) &&
+         site.names(e.physicalTableName);
+      const entriesOf = (m: Materialization) =>
+         Object.values(m.manifest?.entries ?? {});
+      // The versions whose runs hold the table, when an archived or deleted
+      // version's do not. A run of no version is the package's own, and holds.
+      const loaded = site.archivedRunsHold
+         ? undefined
+         : new Set(
+              (await this.repository.listVersionsByEnvironment(environmentId))
+                 .filter((v) => v.packageName === packageName && !v.archivedAt)
+                 .map((v) => v.versionId),
+           );
+      const holding = runs.find(
          (m) =>
             m.id !== materializationId &&
             m.status === "MANIFEST_FILE_READY" &&
-            Object.values(m.manifest?.entries ?? {}).some(namesIt),
+            (loaded === undefined ||
+               m.version === null ||
+               loaded.has(m.version)) &&
+            entriesOf(m).some(atSite),
       );
-      if (committedNaming) {
+      if (holding) {
          throw inUse(
-            `committed run ${committedNaming.id} of the package names a ` +
-               `table '${physicalTableName}'`,
+            `committed run ${holding.id} of the package names a table ` +
+               `'${physicalTableName}'`,
          );
       }
       if (
          named?.status === "MANIFEST_FILE_READY" &&
-         Object.values(named.manifest?.entries ?? {}).some(namesIt) &&
+         entriesOf(named).some(atSite) &&
          servingReadersOf(runs).some(
             (reader) => newestServingRun(runs, reader)?.id === named.id,
          )
@@ -1546,18 +1707,21 @@ export class Reclaimer {
       }
       // A build's staging or backup copy goes with its table (its leftovers),
       // never alone: a backup carries its table's mark, and the next build
-      // restores it.
-      // By table segment, as the in-use check compares: a copy reached
-      // under another container or case is still the copy.
+      // restores it. Matched as the site matches the table, so a copy
+      // reached under another container or case is still the copy.
       const copyOf = runs
          .flatMap((m) => reclaimableEntries(m))
          .find(
             (e) =>
-               e.physicalTableName &&
-               [stagingNameOf, backupNameOf].some(
-                  (nameOf) =>
-                     leafKey(physicalTableName) ===
-                     leafKey(nameOf(e.physicalTableName, e.sourceEntityId)),
+               !!e.physicalTableName &&
+               [stagingNameOf, backupNameOf].some((nameOf) =>
+                  atSite({
+                     ...e,
+                     physicalTableName: nameOf(
+                        e.physicalTableName,
+                        e.sourceEntityId,
+                     ),
+                  }),
                ),
          );
       if (copyOf) {
@@ -1567,60 +1731,58 @@ export class Reclaimer {
                `'${copyOf.physicalTableName}' instead.`,
          );
       }
-      const recordsHere = (m: Materialization) =>
-         reclaimableEntries(m).find(
-            (e) =>
-               !entryDestination(e) &&
-               e.connectionName === connectionName &&
-               e.physicalTableName === physicalTableName,
-         );
-      const namedEntry = named ? recordsHere(named) : undefined;
-      let recorded = namedEntry;
-      for (const m of runs) {
-         if (recorded) break;
-         if (!isActiveRun(m.status)) recorded = recordsHere(m);
-      }
+      // Recorded by a terminal run's manifest entry (none is active here),
+      // the named run's first; else only by a run's recorded writes.
+      const ordered = named
+         ? [named, ...runs.filter((m) => m !== named)]
+         : runs;
+      const recorded = ordered
+         .flatMap((m) => Object.values(m.manifest?.entries ?? {}))
+         .find(site.recordsHere);
+      const written = recorded
+         ? undefined
+         : ordered.flatMap((m) => reclaimableEntries(m)).find(site.recordsHere);
       return {
-         namedRecordsIt: namedEntry !== undefined,
+         namedRecordsIt:
+            named !== undefined &&
+            reclaimableEntries(named).some(site.recordsHere),
          ...(recorded ? { recorded } : {}),
+         ...(written ? { written } : {}),
       };
    }
 
    /**
     * Guard 2's bindings: no loaded copy of any package in the environment
-    * (its unversioned slot or a loaded version) is bound to a table with
-    * this identity. By identity alone, whatever the connection: an
-    * over-wide match only refuses.
+    * (its unversioned slot or a loaded version) is bound to a table the
+    * site may name, in either binding kind. An over-wide match only
+    * refuses.
     */
    private async assertNotBound(
-      request: Parameters<Reclaimer["dropConnectionTable"]>[0],
+      request: {
+         environment: MaterializationEnvironment;
+         environmentId: string;
+      },
+      site: DropSite,
    ): Promise<void> {
-      const { environment, environmentId, connectionName, physicalTableName } =
-         request;
-      const identity = leafKey(physicalTableName);
-      const copies = await this.loadedCopies(
-         environment,
-         environmentId,
-         (pkg) => boundNames(pkg, "boundTableNames"),
+      const copies = await this.boundCopies(
+         request.environment,
+         request.environmentId,
+         site.kinds,
       );
-      const bound = copies.find(
-         (c) =>
-            c.names === undefined ||
-            c.names.some((name) => leafKey(name) === identity),
-      );
-      if (bound?.names === undefined && bound) {
+      const unknown = copies.find((c) => c.names === undefined);
+      if (unknown) {
          throw unknownBindings(
-            `Table '${physicalTableName}' on connection '${connectionName}'`,
-            bound.label,
-            "boundTableNames",
+            `Table ${site.where}`,
+            unknown.label,
+            unknown.kind,
          );
       }
+      const bound = copies.find((c) => c.names!.some(site.names));
       if (bound) {
          throw new MaterializedTableDropRefusedError(
             "TABLE_IN_USE",
-            `Table '${physicalTableName}' on connection '${connectionName}' ` +
-               `is not dropped (TABLE_IN_USE): ${bound.label} is bound to a ` +
-               `table by that name and may be serving it. Rebind it (build ` +
+            `Table ${site.where} is not dropped (TABLE_IN_USE): ${bound.label} ` +
+               `is bound to it and may be serving it. Rebind it (build ` +
                `again, or delete the run it serves) first.`,
          );
       }
@@ -1635,11 +1797,12 @@ export class Reclaimer {
     * - a table a run of the package other than `writer` is writing now: an
     *   active run's recorded writes and write targets, and `inFlight`;
     * - a table any loaded copy of any package in the environment is bound
-    *   to, in a database (`boundTableNames`) or a storage destination
-    *   (`boundStorageTableNames`): a host's manifest, an extract generation.
+    *   to ({@link boundCopies}).
     *
-    * `unknownCopy` instead when a loaded copy cannot say which tables it is
-    * bound to: the occasion then drops nothing.
+    * `boundOnly` holds the keys of the tables only a binding keeps (no run
+    * references or writes them), which a version's reclaim retries once
+    * nothing binds them. `unknownCopy` instead when a loaded copy cannot
+    * say which tables it is bound to: the occasion then drops nothing.
     */
    private async keepSet(
       environment: MaterializationEnvironment,
@@ -1650,7 +1813,9 @@ export class Reclaimer {
          writer?: string;
          inFlight?: readonly string[];
       },
-   ): Promise<{ keep: Set<string> } | { unknownCopy: string }> {
+   ): Promise<
+      { keep: Set<string>; boundOnly: Set<string> } | { unknownCopy: string }
+   > {
       const keep = options.references
          ? tablesStillReferenced(listed, options.references)
          : new Set<string>();
@@ -1667,20 +1832,43 @@ export class Reclaimer {
       ]) {
          keep.add(leafReferenceKey(table));
       }
-      const copies = [
-         ...(await this.loadedCopies(environment, environmentId, (pkg) =>
-            boundNames(pkg, "boundTableNames"),
-         )),
-         ...(await this.loadedCopies(environment, environmentId, (pkg) =>
-            boundNames(pkg, "boundStorageTableNames"),
-         )),
-      ];
+      const copies = await this.boundCopies(environment, environmentId);
       const unknown = copies.find((c) => c.names === undefined);
       if (unknown) return { unknownCopy: unknown.label };
+      const boundOnly = new Set<string>();
       for (const copy of copies) {
-         for (const name of copy.names!) keep.add(leafReferenceKey(name));
+         for (const name of copy.names!) {
+            const key = leafReferenceKey(name);
+            if (!keep.has(key)) boundOnly.add(key);
+         }
       }
-      return { keep };
+      for (const key of boundOnly) keep.add(key);
+      return { keep, boundOnly };
+   }
+
+   /**
+    * What every loaded copy of every package in the environment is bound
+    * to, in each binding kind (`kinds`, in that order): in a database
+    * (`boundTableNames`, a host's manifest) or a storage destination
+    * (`boundStorageTableNames`, an extract generation). The one source of
+    * bound names for every reclaim ({@link keepSet}) and caller drop.
+    */
+   private async boundCopies(
+      environment: MaterializationEnvironment,
+      environmentId: string,
+      kinds: readonly BindingKind[] = BINDING_KINDS,
+   ): Promise<BoundCopy[]> {
+      const copies: BoundCopy[] = [];
+      for (const kind of kinds) {
+         for (const copy of await this.loadedCopies(
+            environment,
+            environmentId,
+            (pkg) => boundNames(pkg, kind),
+         )) {
+            copies.push({ ...copy, kind });
+         }
+      }
+      return copies;
    }
 
    /**
@@ -1715,217 +1903,10 @@ export class Reclaimer {
       return copies;
    }
 
-   /**
-    * Drop one table a run of the package built in storage destination
-    * `destinationName` (an extract's generation table), at a caller's
-    * request (`drop-storage-materialized-table`), under the package's run
-    * lock and the table's lock. Refused while a run of the package is
-    * active (`MaterializationConflictError`); `TABLE_IN_USE` while a
-    * committed run of a loaded (not archived or deleted) version, other
-    * than `materializationId`'s, names it, while `materializationId`'s run
-    * is the one the package or a version serves, or while a loaded copy
-    * here is bound to it (an extract generation on it); 400 for a build's staging or backup copy; and
-    * `TableNotFoundError` when no run record of the package records it in
-    * this destination.
-    */
-   async dropDestinationTable(request: {
-      environment: MaterializationEnvironment;
-      environmentId: string;
-      packageName: string;
-      destinationName: string;
-      physicalTableName: string;
-      materializationId?: string;
-   }): Promise<void> {
-      refuseUnderSimulation("dropping a materialized table");
-      const { environment, environmentId, packageName, physicalTableName } =
-         request;
-      const withRunLock =
-         this.deps.withRunLock ??
-         (<T>(
-            _e: MaterializationEnvironment,
-            _i: string,
-            _p: string,
-            _v: string | undefined,
-            fn: () => Promise<T>,
-         ) => fn());
-      const withTableLock =
-         this.deps.withTableLock ??
-         (<T>(_i: string, _p: string, fn: () => Promise<T>) => fn());
-      return withRunLock(
-         environment,
-         environmentId,
-         packageName,
-         undefined,
-         () =>
-            withTableLock(environmentId, packageName, () =>
-               withOwnedNameLock(physicalTableName, async (): Promise<void> => {
-                  const runs =
-                     (await readRunHistory(
-                        this.repository,
-                        environmentId,
-                        packageName,
-                     )) ?? [];
-                  const recorded = await this.assertDestinationDroppable(
-                     request,
-                     runs,
-                  );
-                  const where = `'${physicalTableName}' in destination '${request.destinationName}'`;
-                  const bound = (
-                     await this.loadedCopies(
-                        environment,
-                        environmentId,
-                        (pkg) =>
-                           boundNames(
-                              pkg,
-                              "boundStorageTableNames",
-                              request.destinationName,
-                           ),
-                     )
-                  ).find(
-                     (c) =>
-                        c.names === undefined ||
-                        c.names.some((n) =>
-                           mayBeSameTable(n, physicalTableName),
-                        ),
-                  );
-                  if (bound?.names === undefined && bound) {
-                     throw unknownBindings(
-                        `Table ${where}`,
-                        bound.label,
-                        "boundStorageTableNames",
-                     );
-                  }
-                  if (bound) {
-                     throw new MaterializedTableDropRefusedError(
-                        "TABLE_IN_USE",
-                        `Table ${where} is not dropped (TABLE_IN_USE): ${bound.label} is bound to it and may be serving it. Rebind it (build again, or delete the run it serves) first.`,
-                     );
-                  }
-                  const dropped = await dropStorageTable(
-                     environment,
-                     request.destinationName,
-                     {
-                        physicalTableName,
-                        leftoversOf: recorded.sourceEntityId,
-                     },
-                     "caller",
-                     request.materializationId,
-                  );
-                  if (!dropped) {
-                     throw new Error(
-                        `Table ${where} could not be dropped; retry the drop.`,
-                     );
-                  }
-               }),
-            ),
-      );
-   }
-
-   /**
-    * The run-record guards of {@link dropDestinationTable}: returns the
-    * entry a run of the package records the table by.
-    */
-   private async assertDestinationDroppable(
-      request: Parameters<Reclaimer["dropDestinationTable"]>[0],
-      runs: Materialization[],
-   ): Promise<ManifestEntry> {
-      const {
-         environmentId,
-         packageName,
-         destinationName,
-         physicalTableName,
-         materializationId,
-      } = request;
-      const where = `'${physicalTableName}' in destination '${destinationName}'`;
-      const active = runs.find((m) => isActiveRun(m.status));
-      if (active) {
-         throw new MaterializationConflictError(
-            `Run ${active.id} of package ${packageName} is ${active.status}; drop the table once it settles.`,
-         );
-      }
-      const named =
-         materializationId === undefined
-            ? undefined
-            : runs.find((m) => m.id === materializationId);
-      if (materializationId !== undefined && !named) {
-         throw new MaterializationNotFoundError(
-            `Materialization ${materializationId} not found for package ${packageName}`,
-         );
-      }
-      const here = (e: ManifestEntry) =>
-         entryDestination(e) === destinationName &&
-         !!e.physicalTableName &&
-         mayBeSameTable(e.physicalTableName, physicalTableName);
-      const entriesOf = (m: Materialization) =>
-         Object.values(m.manifest?.entries ?? {});
-      const inUse = (why: string) =>
-         new MaterializedTableDropRefusedError(
-            "TABLE_IN_USE",
-            `Table ${where} is not dropped (TABLE_IN_USE): ${why}. Delete or replace that run first.`,
-         );
-      // Only a run of a loaded version holds the table: an archived or
-      // deleted version's runs (its incremental chain) do not block its
-      // drop. A run of no version is the package's own, and holds.
-      const loaded = new Set(
-         (await this.repository.listVersionsByEnvironment(environmentId))
-            .filter((v) => v.packageName === packageName && !v.archivedAt)
-            .map((v) => v.versionId),
-      );
-      const holding = runs.find(
-         (m) =>
-            m.id !== materializationId &&
-            m.status === "MANIFEST_FILE_READY" &&
-            (m.version === null || loaded.has(m.version)) &&
-            entriesOf(m).some(here),
-      );
-      if (holding) {
-         throw inUse(`committed run ${holding.id} of the package names it`);
-      }
-      if (
-         named?.status === "MANIFEST_FILE_READY" &&
-         entriesOf(named).some(here) &&
-         servingReadersOf(runs).some(
-            (reader) => newestServingRun(runs, reader)?.id === named.id,
-         )
-      ) {
-         throw inUse(
-            `run ${named.id} is the newest run the package or one of its versions serves from`,
-         );
-      }
-      const copyOf = runs
-         .flatMap((m) => entriesOf(m))
-         .find(
-            (e) =>
-               e.storageDestinationName === destinationName &&
-               e.physicalTableName &&
-               [stagingNameOf, backupNameOf].some((nameOf) =>
-                  mayBeSameTable(
-                     physicalTableName,
-                     nameOf(e.physicalTableName, e.sourceEntityId),
-                  ),
-               ),
-         );
-      if (copyOf) {
-         throw new InvalidArgumentError(
-            `Table '${physicalTableName}' is the staging or backup copy of '${copyOf.physicalTableName}', and is dropped with it: drop '${copyOf.physicalTableName}' instead.`,
-         );
-      }
-      const recorded = runs
-         .filter((m) => !isActiveRun(m.status))
-         .flatMap((m) => entriesOf(m))
-         .find(here);
-      if (!recorded) {
-         throw new TableNotFoundError(
-            `Table ${where} is not dropped (TABLE_NOT_FOUND): no run record of package ${packageName} records it there, so nothing proves it is this package's.`,
-         );
-      }
-      return recorded;
-   }
-
-   /** Guards 3 and 4 of {@link dropConnectionTable}, then the drop. */
+   /** The connection site's drop, after {@link dropRecordedTable}'s guards. */
    private async probeAndDrop(
       request: Parameters<Reclaimer["dropConnectionTable"]>[0],
-      evidence: { namedRecordsIt: boolean; recorded?: ManifestEntry },
+      evidence: DropEvidence,
    ): Promise<"dropped" | "absent"> {
       const {
          environment,
@@ -2747,7 +2728,10 @@ export class Reclaimer {
     * then deleted, whether or not every drop succeeded, so an unarchived
     * version serves live until it is built again rather than binding to
     * tables that are gone; a table that could not be dropped is named in one
-    * warning and left.
+    * warning and left. A table only a loaded copy's binding kept is the one
+    * exception: its run stays, naming only such tables, and the reclaim is
+    * tried again (retryVetoedReclaims, the startup sweep) until nothing
+    * binds them.
     *
     * Waits for the version's builds to settle (a delete stops its auto-runs), then runs
     * under the version's lock, and only while the version is still archived,
@@ -2759,6 +2743,27 @@ export class Reclaimer {
       environmentName: string,
       packageName: string,
       versionId: string,
+   ): Promise<void> {
+      return this.reclaimVersion(
+         environmentName,
+         packageName,
+         versionId,
+         false,
+      );
+   }
+
+   /**
+    * {@link reclaimVersionTables}; with `retry` (retryVetoedReclaims, a
+    * retry of tables a binding kept), decided and dropped under the
+    * package's lock as well, then the version's and the table lock, as a
+    * caller's drop holds them, so the bindings it reads are the ones at the
+    * drop.
+    */
+   private async reclaimVersion(
+      environmentName: string,
+      packageName: string,
+      versionId: string,
+      retry: boolean,
    ): Promise<void> {
       return withReclaimReport(
          "version_archived",
@@ -2775,25 +2780,55 @@ export class Reclaimer {
                const environmentId =
                   await this.resolveEnvironmentId(environmentName);
                await environment.versionBuildsSettled(packageName, versionId);
-               await versions.withVersionLock(
+               const reclaim = async () => {
+                  const row = await this.repository.getVersion(
+                     environmentId,
+                     packageName,
+                     versionId,
+                  );
+                  if (row !== null && !row.archived) return;
+                  await this.reclaimOwnedRuns(
+                     environment,
+                     environmentName,
+                     environmentId,
+                     packageName,
+                     versionId,
+                     row === null ? "deleted" : "archived",
+                     true,
+                  );
+               };
+               if (!retry) {
+                  await versions.withVersionLock(
+                     packageName,
+                     versionId,
+                     reclaim,
+                  );
+                  return;
+               }
+               // The package's lock, then the version's and the table lock,
+               // in the run lock order (run/README.md).
+               const withRunLock =
+                  this.deps.withRunLock ??
+                  (<T>(
+                     _e: MaterializationEnvironment,
+                     _i: string,
+                     _p: string,
+                     _v: string | undefined,
+                     fn: () => Promise<T>,
+                  ) => fn());
+               await withRunLock(
+                  environment,
+                  environmentId,
                   packageName,
-                  versionId,
-                  async () => {
-                     const row = await this.repository.getVersion(
-                        environmentId,
-                        packageName,
-                        versionId,
-                     );
-                     if (row !== null && !row.archived) return;
-                     await this.reclaimOwnedRuns(
+                  undefined,
+                  () =>
+                     withRunLock(
                         environment,
-                        environmentName,
                         environmentId,
                         packageName,
                         versionId,
-                        row === null ? "deleted" : "archived",
-                     );
-                  },
+                        reclaim,
+                     ),
                );
             } catch (err) {
                logger.warn("Failed to reclaim a version's tables", {
@@ -2840,6 +2875,7 @@ export class Reclaimer {
                packageName,
                versionId,
                "deleted",
+               false,
             );
          } catch (err) {
             logger.warn("Failed to reclaim what a deleted version owed", {
@@ -2850,6 +2886,185 @@ export class Reclaimer {
             });
          }
       });
+   }
+
+   /**
+    * Before an unarchive puts a version back in service, holding the
+    * version's lock while its row still says archived: probe each table its
+    * kept committed runs name in a storage destination, and mark each one
+    * found gone superseded (SUPERSEDED_TABLES_KEY) on the runs naming it, so
+    * the version treats it as not built here. An extract then answers 409
+    * `SOURCE_REFUSED` (`load-table-unbuilt`) until a build binds a
+    * generation, and a stored table follows its fallback. A destination drop
+    * does not count an archived version's runs as holders (docs/extracts.md),
+    * so a host may drop such a table after the archive and before its
+    * reclaim runs, which an unarchive then skips. A table whose existence
+    * cannot be read (an unreachable destination, a failed probe) stays as
+    * recorded. Best-effort: never throws.
+    */
+   async recheckUnarchivedVersion(
+      environment: MaterializationEnvironment,
+      packageName: string,
+      versionId: string,
+   ): Promise<void> {
+      // A simulating server makes no materialization write.
+      if (simulationActive()) return;
+      const environmentName = environment.getEnvironmentName();
+      try {
+         const environmentId = await this.resolveEnvironmentId(environmentName);
+         // A host-driven version (host-owned, or bound to a host manifest)
+         // serves its host's tables, never its runs': left alone.
+         const row = await this.repository.getVersion(
+            environmentId,
+            packageName,
+            versionId,
+         );
+         if (row && (row.hostOwned || row.manifestPath !== null)) return;
+         const kept = async () =>
+            (
+               (await readRunHistory(
+                  this.repository,
+                  environmentId,
+                  packageName,
+                  { version: versionId },
+               )) ?? []
+            ).filter(
+               (m) =>
+                  m.version === versionId && m.status === "MANIFEST_FILE_READY",
+            );
+         const placeOf = (e: ManifestEntry) =>
+            JSON.stringify([entryDestination(e), e.physicalTableName]);
+         const tables = new Map<string, ManifestEntry>();
+         for (const m of await kept()) {
+            const superseded = new Set(
+               tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY).map(leafKey),
+            );
+            for (const e of Object.values(m.manifest?.entries ?? {})) {
+               if (!entryDestination(e) || !e.physicalTableName) continue;
+               if (superseded.has(leafKey(e.physicalTableName))) continue;
+               tables.set(placeOf(e), e);
+            }
+         }
+         if (tables.size === 0) return;
+         // Destination tables only, each read on a read-only session, with a
+         // deadline: the version's lock is held meanwhile.
+         const siteContext = {
+            destinationFor: (name: string) => {
+               try {
+                  return environment.getStorageDestination(name);
+               } catch (error) {
+                  logger.warn(
+                     "An unarchived version's storage destination is not configured: its tables are left as recorded",
+                     {
+                        environmentName,
+                        packageName,
+                        versionId,
+                        storageDestinationName: name,
+                        code: errorCodeOf(error),
+                     },
+                  );
+                  return undefined;
+               }
+            },
+            get environmentPath() {
+               return environment.getEnvironmentPath();
+            },
+         };
+         // One deadline for every probe: past it, nothing is marked and the
+         // unarchive goes on, the records as they were.
+         const deadline =
+            Date.now() +
+            (this.deps.destinationProbeTimeoutMs ??
+               DESTINATION_PROBE_TIMEOUT_MS);
+         const gone = new Set<string>();
+         let unchecked = 0;
+         for (const [place, e] of tables) {
+            const exists = await destinationTableExists(
+               siteContext,
+               entryDestination(e)!,
+               e.physicalTableName,
+               async (site, name) => {
+                  if (capabilitiesOf(site.dialect).catalogHidesTables) {
+                     return undefined;
+                  }
+                  try {
+                     return await tableExistsAt(site, name);
+                  } catch (error) {
+                     logger.warn(
+                        "Could not probe an unarchived version's destination table: it is left as recorded",
+                        {
+                           environmentName,
+                           packageName,
+                           versionId,
+                           storageDestinationName: entryDestination(e),
+                           code: errorCodeOf(error),
+                        },
+                     );
+                     return undefined;
+                  }
+               },
+               Math.max(1, deadline - Date.now()),
+            );
+            if (Date.now() >= deadline) {
+               logger.warn(
+                  "Re-checking an unarchived version's destination tables timed out: none is marked",
+                  { environmentName, packageName, versionId },
+               );
+               return;
+            }
+            if (exists === undefined) unchecked++;
+            if (exists !== false) continue;
+            gone.add(place);
+            logger.warn(
+               "An unarchived version's run names a destination table that is gone: it is not built here until a build replaces it",
+               {
+                  environmentName,
+                  packageName,
+                  versionId,
+                  physicalTableName: e.physicalTableName,
+                  storageDestinationName: entryDestination(e),
+               },
+            );
+         }
+         if (unchecked > 0) {
+            logger.warn(
+               "Some of an unarchived version's destination tables could not be checked: they are left as recorded",
+               { environmentName, packageName, versionId, unchecked },
+            );
+         }
+         if (gone.size === 0) return;
+         const withTableLock =
+            this.deps.withTableLock ??
+            (<T>(_i: string, _p: string, fn: () => Promise<T>) => fn());
+         await withTableLock(environmentId, packageName, async () => {
+            for (const m of await kept()) {
+               const marked = tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY);
+               const missing = Object.values(m.manifest?.entries ?? {})
+                  .filter((e) => entryDestination(e) && gone.has(placeOf(e)))
+                  .map((e) => e.physicalTableName)
+                  .filter((t) => !marked.includes(t));
+               if (missing.length === 0) continue;
+               await this.repository.updateMaterialization(m.id, {
+                  metadata: {
+                     ...(m.metadata ?? {}),
+                     [SUPERSEDED_TABLES_KEY]: [
+                        ...new Set([...marked, ...missing]),
+                     ],
+                  },
+               });
+            }
+         });
+      } catch (err) {
+         logger.warn(
+            "Could not re-check the destination tables of an unarchived version",
+            {
+               environmentName,
+               packageName,
+               versionId,
+               code: errorCodeOf(err),
+            },
+         );
+      }
    }
 
    /**
@@ -2930,6 +3145,13 @@ export class Reclaimer {
       packageName: string,
       versionId: string,
       ended: "archived" | "deleted",
+      /**
+       * Keep a run whose tables only a binding kept, to be retried (an
+       * archive or a delete). False before a publish of a freed version id
+       * (reclaimOwedNow), which deletes every run it tried, so the new
+       * version never binds the old version's tables.
+       */
+      keepVetoed: boolean,
    ): Promise<void> {
       // Read once, the references with the runs they exclude: the version is
       // out of service, so it starts no run, and its tables carry its name,
@@ -2993,7 +3215,52 @@ export class Reclaimer {
                   !owed.includes(e),
             ),
          );
-         await this.repository.deleteMaterialization(m.id);
+         // A table only a loaded copy's binding kept stays owed: the run
+         // stays, naming only those tables, so a later reclaim of the
+         // version (retryVetoedReclaims, or the startup sweep) drops them
+         // once nothing binds them. They are marked superseded on it, so
+         // the run is a cleanup record only: an unarchived version neither
+         // serves nor extends them (newestServingEntries,
+         // newestIncrementalEntries): until a build, its stored sources
+         // follow their fallback and its extracts are refused unbuilt.
+         const vetoed = keepVetoed
+            ? skipped.filter((e) =>
+                 kept.boundOnly.has(leafReferenceKey(e.physicalTableName)),
+              )
+            : [];
+         if (vetoed.length > 0) {
+            await this.repository.updateMaterialization(m.id, {
+               manifest: {
+                  ...(m.manifest ?? {}),
+                  entries: Object.fromEntries(
+                     vetoed.map((e) => [e.sourceEntityId, e]),
+                  ),
+               } as Materialization["manifest"],
+               metadata: {
+                  ...(m.metadata ?? {}),
+                  [WRITES_TARGETS_KEY]: [],
+                  [SUPERSEDED_TABLES_KEY]: [
+                     ...new Set([
+                        ...tableNamesIn(m.metadata, SUPERSEDED_TABLES_KEY),
+                        ...vetoed.map((e) => e.physicalTableName),
+                     ]),
+                  ],
+               },
+            });
+            logger.info(
+               "Reclaiming a version kept tables a loaded copy is bound to; they are tried again once nothing binds them",
+               {
+                  environmentName,
+                  packageName,
+                  versionId,
+                  cause: ended,
+                  runId: m.id,
+                  tables: vetoed.map((e) => e.physicalTableName),
+               },
+            );
+         } else {
+            await this.repository.deleteMaterialization(m.id);
+         }
          if (owed.length > 0) {
             logger.warn(
                "Reclaiming a version left tables it could not drop; they are not tried again",
@@ -3025,13 +3292,97 @@ export class Reclaimer {
    }
 
    /**
+    * Once an auto-run of the package committed, and its loaded copies may
+    * have rebound off a table: reclaim again each archived or deleted
+    * version of the package whose own auto-runs are still recorded, which
+    * is a version whose reclaim kept tables a loaded copy was bound to
+    * (reclaimOwnedRuns), or one whose reclaim has not run yet. Started off
+    * the run's path; best-effort, never throws.
+    */
+   async retryVetoedReclaims(
+      environmentName: string,
+      packageName: string,
+   ): Promise<void> {
+      if (simulationActive()) return;
+      try {
+         const environmentId = await this.resolveEnvironmentId(environmentName);
+         const runs =
+            (await readRunHistory(
+               this.repository,
+               environmentId,
+               packageName,
+            )) ?? [];
+         for (const { versionId } of await this.versionsOwingReclaim(
+            environmentId,
+            runs,
+         )) {
+            await this.reclaimVersion(
+               environmentName,
+               packageName,
+               versionId,
+               true,
+            );
+         }
+      } catch (err) {
+         logger.warn("Failed to retry a version's kept tables", {
+            environmentName,
+            packageName,
+            code: errorCodeOf(err),
+         });
+      }
+   }
+
+   /**
+    * Each version, once, with its own auto-runs still recorded among `runs`
+    * while it is archived, or deleted (it has no row, even when its package
+    * went with it): a reclaim that has not run, or kept tables a loaded copy
+    * was bound to.
+    */
+   private async versionsOwingReclaim(
+      environmentId: string,
+      runs: Materialization[],
+   ): Promise<{ packageName: string; versionId: string }[]> {
+      const rows =
+         await this.repository.listVersionsByEnvironment(environmentId);
+      const held = new Set(
+         rows.map((row) => `${row.packageName}@${row.versionId}`),
+      );
+      const archived = new Set(
+         rows
+            .filter((row) => row.archived)
+            .map((row) => `${row.packageName}@${row.versionId}`),
+      );
+      const owing = new Map<
+         string,
+         { packageName: string; versionId: string }
+      >();
+      for (const m of runs) {
+         if (
+            !isVersionOwnedRun(m) ||
+            m.version === null ||
+            m.metadata?.mode !== "auto"
+         ) {
+            continue;
+         }
+         const key = `${m.packageName}@${m.version}`;
+         if (archived.has(key) || !held.has(key)) {
+            owing.set(key, {
+               packageName: m.packageName,
+               versionId: m.version,
+            });
+         }
+      }
+      return [...owing.values()];
+   }
+
+   /**
     * Finish, once the environments have loaded, a reclaim that a crash cut
-    * short: every archived version that still has its own auto-runs, and
-    * every deleted version whose own auto-runs are still recorded, across
-    * the environments this server holds. A reclaim deletes the runs it
-    * tried, whatever came of its drops, so this finds only reclaims that
-    * never ran, and finds nothing on a later start. Best-effort, one at a
-    * time.
+    * short, or one that kept tables a loaded copy was bound to: every
+    * archived version that still has its own auto-runs, and every deleted
+    * version whose own auto-runs are still recorded, across the
+    * environments this server holds. A reclaim deletes the runs it tried,
+    * whatever came of its drops, except a run naming a table a binding
+    * kept. Best-effort, one at a time.
     */
    async reclaimArchivedVersions(): Promise<void> {
       return withReclaimReport("startup", {}, async () => {
@@ -3041,44 +3392,13 @@ export class Reclaimer {
             try {
                const environmentId =
                   await this.resolveEnvironmentId(environmentName);
-               const rows =
-                  await this.repository.listVersionsByEnvironment(
-                     environmentId,
-                  );
-               const held = new Set(
-                  rows.map((row) => `${row.packageName}@${row.versionId}`),
-               );
-               const archived = new Set(
-                  rows
-                     .filter((row) => row.archived)
-                     .map((row) => `${row.packageName}@${row.versionId}`),
-               );
-               // Each version with its own auto-runs still recorded, once:
-               // archived (it was not reclaimed), or deleted (it has no row,
-               // even when its package went with it).
-               const toFinish = new Map<
-                  string,
-                  { packageName: string; versionId: string }
-               >();
-               for (const m of await this.repository.listEnvironmentMaterializations(
+               const toFinish = await this.versionsOwingReclaim(
                   environmentId,
-               )) {
-                  if (
-                     !isVersionOwnedRun(m) ||
-                     m.version === null ||
-                     m.metadata?.mode !== "auto"
-                  ) {
-                     continue;
-                  }
-                  const key = `${m.packageName}@${m.version}`;
-                  if (archived.has(key) || !held.has(key)) {
-                     toFinish.set(key, {
-                        packageName: m.packageName,
-                        versionId: m.version,
-                     });
-                  }
-               }
-               for (const { packageName, versionId } of toFinish.values()) {
+                  await this.repository.listEnvironmentMaterializations(
+                     environmentId,
+                  ),
+               );
+               for (const { packageName, versionId } of toFinish) {
                   await this.reclaimVersionTables(
                      environmentName,
                      packageName,
@@ -3102,6 +3422,65 @@ interface LoadedCopy {
    names: string[] | undefined;
 }
 
+/** The host methods that say what a loaded copy is bound to. */
+type BindingKind = "boundTableNames" | "boundStorageTableNames";
+
+const BINDING_KINDS: readonly BindingKind[] = [
+   "boundTableNames",
+   "boundStorageTableNames",
+];
+
+/** A {@link LoadedCopy}'s names in one binding kind. */
+interface BoundCopy extends LoadedCopy {
+   kind: BindingKind;
+}
+
+/** Where a manifest entry's table lives. */
+type ManifestEntryPlace = Pick<
+   ManifestEntry,
+   "connectionName" | "storageDestinationName"
+>;
+
+/** What the run records say about a table a caller drops. */
+interface DropEvidence {
+   /** The run `materializationId` names records it at the site. */
+   namedRecordsIt: boolean;
+   /** A terminal run's manifest entry recording it at the site. */
+   recorded?: ManifestEntry;
+   /**
+    * Else, a run's recorded write of it there (a failed build's table),
+    * which names a table the run may never have built.
+    */
+   written?: ManifestEntry;
+}
+
+/**
+ * Where a caller's drop reaches its table ({@link Reclaimer.dropRecordedTable}):
+ * a connection's table, or a storage destination's. The site says how a
+ * recorded or bound name may be the table, whose runs hold it, and how it is
+ * dropped; the guards are the drop's own.
+ */
+interface DropSite {
+   /** The table, as a refusal names it. */
+   where: string;
+   /** Whether a recorded or bound name may be the table (fails closed). */
+   names(physicalTableName: string): boolean;
+   /** Narrows a recorded entry to the site's place; absent, any place. */
+   place?(e: ManifestEntryPlace): boolean;
+   /** Whether an entry records exactly this table here: the proof it is the package's. */
+   recordsHere(e: ManifestEntry): boolean;
+   /** The binding kinds checked, the site's own first. */
+   kinds: readonly BindingKind[];
+   /**
+    * Whether a committed run of an archived or deleted version holds the
+    * table. A destination's do not (docs/extracts.md), so a host's retention of an
+    * incremental chain is not blocked by archived versions' runs.
+    */
+   archivedRunsHold: boolean;
+   /** The drop, once the guards pass. */
+   drop(evidence: DropEvidence): Promise<"dropped" | "absent">;
+}
+
 /**
  * The tables `pkg` is bound to, by host method `method`; undefined for a
  * host object without it (one built against older types, or plain JS),
@@ -3109,13 +3488,12 @@ interface LoadedCopy {
  */
 function boundNames(
    pkg: MaterializationPackage,
-   method: "boundTableNames" | "boundStorageTableNames",
-   destination?: string,
+   method: BindingKind,
 ): string[] | undefined {
    const read = (pkg as Partial<MaterializationPackage>)[method];
    if (typeof read !== "function") return undefined;
    return method === "boundStorageTableNames"
-      ? pkg.boundStorageTableNames(destination)
+      ? pkg.boundStorageTableNames()
       : pkg.boundTableNames();
 }
 

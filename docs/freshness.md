@@ -176,6 +176,28 @@ was first built; use a schedule when the time of day matters.
 Status explains each table: its window and where it came from (the table or the package default),
 its state, when it is next due, and why its last refresh was skipped.
 
+**Built in 0.26.0:** a schedule in either scope, `freshness.fallback` and `freshness.max` beside a
+schedule, the skip of a table whose stored inputs have no new data (recorded as
+`lastSkipReason: inputs_unchanged` and logged as `materialization.refresh.skipped`), and these status
+fields on each serve verdict and materialization summary item: `freshnessWindow`,
+`freshnessOrigin` (`table` or `package`), `freshnessState` (`fresh`, `stale` or `expired`),
+`nextDueAt` and `lastSkipReason`. Under a schedule, `nextDueAt` is the first fire after the table
+was last built, so a missed fire shows as past due, and it is absent when this server does not arm
+the schedule (its scheduler is off, a host owns the binding, or the policy disarms it). A
+`scope: "package"` schedule fires once, for the package's newest active version, since its versions
+share their tables; a `scope: "version"` schedule fires for each version. See
+[upgrading to 0.26.0](upgrading-to-0.26.md).
+
+**The skip in 0.26.0 is narrow.** A run checks its inputs before anything else. Every stored table
+it reads that is past the reader's window is rebuilt first, and then the reader is rebuilt too: a
+rebuilt input always counts as new data. So in windows mode a table is skipped only when none of its
+inputs is rebuilt in that run, for example the upstreams a run of named sources pulls in and
+carries. Under a schedule every input is rebuilt when the cron fires, so nothing built over them is
+skipped. A run that names a table and forces it always rebuilds that table; only what it pulls in
+can be skipped. Publisher cannot yet tell that an input's source data is unchanged without rebuilding it.
+The skip becomes useful with `freshness.check` in 0.27.0 (§3.8), which can confirm that an input has
+not changed without rebuilding it.
+
 ### 3.4 Chains
 
 A stored table that reads another stored table must have a window at least as long as its input's.
@@ -207,13 +229,20 @@ newest active version's declaration.
 | | Over a source with a stored table | Over a live source |
 | --- | --- | --- |
 | Rollup | follows the table; any freshness key fails the load | its own `window`, `max` and `fallback`, else the package default, else the package schedule |
-| Index | follows the table's builds; a window fails the load | its own window, else the package default, else the package schedule; no other key |
+| Index | follows the table's builds; a window fails the load | its own window, else the package default, else the package schedule, else every 24 hours; no other key |
 | Extension with no table | follows the table; any freshness key fails the load | does not apply |
 
 A rollup over a stored table is built from it in the same run, and skipped when the table has not
 advanced. A rollup that should refresh more slowly than its base is written as its own
 materialized source, with a longer window. An index refresh re-reads the dimension's values, and
 embeds only the new ones.
+
+The 24-hour default is the value index's alone: a stored table with no window and no schedule is
+built once, but a live-source index that declares nothing, in a package with no default window and no schedule, is
+read again every 24 hours. **Built in 0.26.0:** a read comes due on that rule, and the first request
+that reaches the index after it is answered from the index it has while the index is rebuilt
+behind it, re-reading only the dimensions that are due
+([configuration](configuration.md#dimension-value-search)).
 
 ### 3.6 Load failures
 
@@ -284,16 +313,16 @@ In order:
 | `freshness.max` in `publisher.json` | not read, and not reported | fails the load, with a message pointing to the table's annotation |
 | Any other key under `materialization`, or in `materialization.freshness` | not read, and not reported | fails the load, after one release of warnings; `queryMetadata` stays allowed, deprecated |
 | Schedule beside a window | fails a publish; a published version loads with a warning, and the scheduler skips it | fails the load; an index window counts too |
-| Schedule beside `freshness.fallback` (no window) | fails a publish | allowed |
+| Schedule beside `freshness.fallback` (no window) | fails a publish | allowed; **built in 0.26.0** |
 | `freshness.max` shorter than the window | fails the load only against the window the same declaration gives | fails the load against the resolved window, the package default included |
 | Under a schedule, `freshness.max` shorter than the gap between firings | nothing checks it | fails the load |
-| Schedule and `scope` | a schedule requires `"scope": "version"` | no longer required |
+| Schedule and `scope` | a schedule requires `"scope": "version"` | no longer required; **built in 0.26.0** |
 | Reader fresher than its input | loads; anchored at the input's age (§2.5) | fails the load on a direct link; a warning on a link through a view, a named query or a rollup's join |
-| Table built only from stored tables, inputs unchanged | rebuilt when past its window, when it declares a window and has no `dataAsOf`, when the run rebuilds an input, or on every scheduled fire | skipped |
+| Table built only from stored tables, inputs unchanged | rebuilt when past its window, when it declares a window and has no `dataAsOf`, when the run rebuilds an input, or on every scheduled fire | skipped, with the reason on status; **built in 0.26.0** |
 | `#(index)` `freshness.fallback`, `refresh` | accepted, checked, reported; Publisher acts on none of them | `fallback` fails the load; `refresh` removed |
 | `#(index)` window | reported; Publisher does not act on it | over a live source: refreshes the index; over a stored table: fails the load |
-| Live-source index values | re-read at an index build once the read is 24 hours old or its definition or bound data changed | its window, else the package default window, else the package schedule |
-| Status | `stale` on the path report; no next-due or skip reason | window and origin, state, next due, why a refresh was skipped |
+| Live-source index values | re-read at an index build once the read is 24 hours old or its definition or bound data changed | its window, else the package default window, else the package schedule, else every 24 hours; the first request after a read is due rebuilds the index behind it; **built in 0.26.0** |
+| Status | `stale` on the path report; no next-due or skip reason | `freshnessWindow`, `freshnessOrigin`, `freshnessState`, `nextDueAt` and `lastSkipReason` on each serve verdict and summary item; **built in 0.26.0** |
 
 ## 5. Open decisions
 
