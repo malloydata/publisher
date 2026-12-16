@@ -329,18 +329,21 @@ describe("the late-row check, on DuckDB", () => {
    beforeAll(async () => {
       // The source, and the table an earlier refresh stored from it: id 6
       // (stamped 09:00) and the restated id 2 landed after it was written,
-      // both below the next delta's start (10:00).
+      // both below the next delta's start (10:00). Id 8's watermark is NULL:
+      // it is in no window, so it is never late.
       await duckdb.runSQL(`CREATE TABLE ${SRC} AS SELECT * FROM (VALUES
          (1, 'a', TIMESTAMP '2026-11-18 08:00:00'),
          (2, 'b', TIMESTAMP '2026-11-18 09:30:00'),
          (5, NULL, TIMESTAMP '2026-11-18 09:45:00'),
          (6, 'c', TIMESTAMP '2026-11-18 09:00:00'),
-         (7, 'd', TIMESTAMP '2026-11-18 10:30:00')
+         (7, 'd', TIMESTAMP '2026-11-18 10:30:00'),
+         (8, 'e', NULL)
       ) AS t(id, region, loaded_at)`);
       await duckdb.runSQL(`CREATE TABLE ${TBL} AS SELECT * FROM (VALUES
          (1, 'a', TIMESTAMP '2026-11-18 08:00:00'),
          (2, 'b', TIMESTAMP '2026-11-18 08:30:00'),
-         (5, NULL, TIMESTAMP '2026-11-18 09:45:00')
+         (5, NULL, TIMESTAMP '2026-11-18 09:45:00'),
+         (8, 'e', NULL)
       ) AS t(id, region, loaded_at)`);
    });
 
