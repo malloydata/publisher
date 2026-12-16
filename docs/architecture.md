@@ -198,39 +198,44 @@ package.
 
 **The locks on `main`**, taken outermost first and never in the other direction:
 
-| Lock                                              | Keyed by                            | Held for                                                                                                         |
-| ------------------------------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Environment (`EnvironmentStore`'s per-name mutex) | the environment name, case-folded   | load, reload, create, PATCH, delete of the environment                                                           |
-| Connections (`Environment`'s `connectionMutex`)   | one per environment                 | reading and writing the environment's connections                                                                |
-| Package (`Environment.withPackageLock`)           | the package name, case-folded       | the package's directory and unversioned copy, installs and reloads, moving `latest`, a versioned package's PATCH |
-| Version, then version files (`VersionService`)    | folded package and version          | a version's row, binding, archive and delete; its folder's restore                                               |
-| Table (`TableClaims.withTableLock`)               | the package                         | which tables a run writes, drop claims, run metadata                                                             |
-| Owned name (`withOwnedNameLock`)                  | the table's leaf name, process-wide | a `name=` table's build and mark; a caller drop takes it only when free                                          |
+| Lock                                              | Keyed by                            | Held for                                                                                                                                                                                   |
+| ------------------------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Environment (`EnvironmentStore`'s per-name mutex) | the environment name, case-folded   | load, reload, create, PATCH, delete of the environment                                                                                                                                     |
+| Connections (`Environment`'s `connectionMutex`)   | one per environment                 | reading and writing the environment's connections                                                                                                                                          |
+| Package (`Environment.withPackageLock`)           | the package name, case-folded       | the package's directory and unversioned copy, installs and reloads, moving `latest`, a versioned package's PATCH                                                                           |
+| Version, then version files (`VersionService`)    | folded package and version          | a version's row, binding, archive and delete, its publish (with the promotion of `latest` on publish), a versioned run's manifest load and a version reclaim's DROPs; its folder's restore |
+| Table (`TableClaims.withTableLock`)               | the package                         | which tables a run writes, drop claims, run metadata                                                                                                                                       |
+| Owned name (`withOwnedNameLock`)                  | the table's leaf name, process-wide | a `name=` table's build and mark; a caller drop takes it only when free                                                                                                                    |
 
 Below these sit leaf locks: the catalog-admin advisory locks on Postgres (per table, and per schema since 0.26.0),
 the theme store, a DuckDB instance's open, the store connection's mutex and a connection's statement gate. Each
 takes nothing further, except the theme store's, which goes on to take the store connection's mutex. `service/materialization/run/README.md` lists which run path takes which of the package, version,
 table and owned-name locks. Two rules hold today and are kept by the design:
 
-- **Long work stays outside the package and version locks.** A download, a build's warehouse work and a reclaim's
-  DROPs run with no lock: the result is checked against the current state under the lock and installed only if it
-  is still current, and a version reclaim decides under the table lock, then drops with no lock held. The
-  exceptions are known. A run's commit loads its manifest under the package lock on purpose, so a query sent after
-  `MANIFEST_FILE_READY` reads the new tables. Two paths hold a version's locks across slow work and move out in
+- **Long work stays outside the package and version locks.** A download and a build's warehouse work run with no
+  lock: the result is checked against the current state under the lock and installed only if it is still current.
+  The exceptions are known. A version reclaim decides under the table lock and then drops under the version lock,
+  with the table lock released (the package lock as well on its retry, `retryVetoedReclaims`); the rename,
+  superseded-generation and swept-run reclaims and a caller's drop still drop under the table lock
+  (`service/materialization/run/README.md`). A run's commit loads its manifest under the version lock (the package
+  lock for an unversioned package) on purpose, so a query sent after `MANIFEST_FILE_READY` reads the new tables. Two paths hold a version's locks across slow work and move out in
   0.27.0: `PUT …/versions/{v}/manifest` on a cold version, which holds the version lock across the load, and a lazy
   load's restore, which holds the files lock.
 - **Runs settle before locks.** A package delete and a version reclaim abort and wait for the target's runs with no
   lock held, then take their locks. An environment delete does not settle its packages' runs yet; that is SD-F7,
   planned for 0.27.0.
 
-These locks are maps keyed by name, and the order is enforced by review, comments and one test-only check (the table
-lock refuses to be taken under an owned-name lock). 0.26.0 and 0.26.1 fixed the races found against them: folded
-keys, the environment lock on every environment write, `latest` moved only under the package lock, a package delete
-that takes every version's lock first, and a reclaim that no longer holds the table lock across its DROPs.
+These locks are maps keyed by name, and the order is enforced by review, comments and one check, `assertNoOwnedNameHeld`: the table lock and the
+owned-name lock refuse to be taken under an owned-name lock, throwing under test and logging an error in
+production. 0.26.0 and 0.26.1 fixed the races found against them: folded
+keys, the environment lock on every environment write, `latest` moved only under the package lock (except the
+promotion on publish, which moves it inside the publish, under the new version's lock, through the store's
+conditional move), a package delete
+that takes every version's lock first, and a version reclaim that no longer holds the table lock across its DROPs.
 
 **Planned for 0.27.0.** One object per identity for its whole life (`PackageNode` for a package, `VersionSlot` for a version,
 `TableSet` for a package's tables), each lock a field on its object, ranked by depth; one acquisition module
-(`service/locks/`) with a lint and a test-only lock-order assertion, and nothing checked in production; dead marks
+(`service/locks/`) with a lint and a test-only lock-order assertion, the owned-name order log kept as the one production check; dead marks
 and one create/delete protocol; an environment delete that reclaims its tables and fails closed; and the per-version
 state now spread over `Environment` moved onto the VersionSlot. None of it is on `main` yet;
 [the design's §5](design/server-domain.md#5-phase-plan) has the phases and their order.
