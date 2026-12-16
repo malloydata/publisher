@@ -115,18 +115,21 @@ A run's locks are taken in one order, so no two callers wait on each other:
    it and mark it, and by a caller's drop of a table; nothing else is taken
    while it is held. A table the package cannot prove its own is retired
    (`tableNotOwned`, which takes the locks above) once the lock is let go.
+   A caller's drop takes it only when it is free
+   (`withOwnedNameLockOrRefuse`), refusing at once while a build holds it,
+   so a long build never stalls the drop's package.
 
 Who takes which:
 
-| Taker                                                                        | Locks                                    |
-| ---------------------------------------------------------------------------- | ---------------------------------------- |
-| A run's start, for its active-run check                                      | 1 (unversioned), or 2 then 3 (a version) |
-| The rename reclaim (`Reclaimer.reclaimRenamedTables`)                        | as a run's start (`withRunLock`)         |
-| The superseded-generation reclaim (`Reclaimer.reclaimSupersededGenerations`) | as a run's start (`withRunLock`)         |
-| The swept-run reclaim (`Reclaimer.reclaimSweptRunTables`)                    | 1 then 3                                 |
-| A caller's drop of a connection or destination table                         | 1, then 3, then 4, even for a version    |
-| The version reclaim (`Reclaimer.reclaimVersionTables`)                       | 1, then 2, then 3                        |
-| An unarchived version's re-check (`Reclaimer.recheckUnarchivedVersion`)      | 3 only                                   |
+| Taker                                                                        | Locks                                                                                   |
+| ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| A run's start, for its active-run check                                      | 1 (unversioned), or 2 then 3 (a version)                                                |
+| The rename reclaim (`Reclaimer.reclaimRenamedTables`)                        | as a run's start (`withRunLock`)                                                        |
+| The superseded-generation reclaim (`Reclaimer.reclaimSupersededGenerations`) | as a run's start (`withRunLock`)                                                        |
+| The swept-run reclaim (`Reclaimer.reclaimSweptRunTables`)                    | 1 then 3                                                                                |
+| A caller's drop of a connection or destination table                         | 1, then 3, then 4 when free, even for a version                                         |
+| The version reclaim (`Reclaimer.reclaimVersionTables`)                       | 1, then 2, then 3 to decide only; its DROPs hold no lock (`TableClaims.withDropClaims`) |
+| An unarchived version's re-check (`Reclaimer.recheckUnarchivedVersion`)      | 3 only                                                                                  |
 
 The rename reclaim takes its locks only after its rebind, which needs 1: so
 no run starts while it decides, and it never waits on a lock while holding

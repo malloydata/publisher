@@ -1162,7 +1162,8 @@ async function listTablesForDuckLake(
 /**
  * Why a DuckLake `connection` reaches DuckLake `destination`'s tables
  * (destination_overlap.ts): it names the same catalog database and metadata
- * schema, or its data path overlaps the destination's.
+ * schema (an unset one is {@link DEFAULT_METADATA_SCHEMA}, where DuckLake
+ * keeps it), or its data path overlaps the destination's.
  */
 function ducklakeOverlap(
    connection: ApiConnection,
@@ -1175,7 +1176,8 @@ function ducklakeOverlap(
    if (
       cCatalog !== undefined &&
       cCatalog === catalogKey(d.catalog?.postgresConnection) &&
-      (c.catalog?.metadataSchema ?? "") === (d.catalog?.metadataSchema ?? "")
+      effectiveMetadataSchema(c.catalog?.metadataSchema) ===
+         effectiveMetadataSchema(d.catalog?.metadataSchema)
    ) {
       return {
          reason: "it names the same DuckLake catalog",
@@ -1191,6 +1193,21 @@ function ducklakeOverlap(
       };
    }
    return undefined;
+}
+
+/**
+ * The schema of the catalog database a DuckLake catalog keeps its metadata
+ * in when `metadataSchema` is unset: `public`, whatever the catalog role's
+ * `search_path` names (the attach's own default, not the role's; see
+ * implicit_metadata_schema_postgres.spec.ts).
+ */
+export const DEFAULT_METADATA_SCHEMA = "public";
+
+/** The metadata schema a DuckLake catalog uses: its `metadataSchema`, else {@link DEFAULT_METADATA_SCHEMA}. */
+export function effectiveMetadataSchema(
+   metadataSchema: string | null | undefined,
+): string {
+   return metadataSchema || DEFAULT_METADATA_SCHEMA;
 }
 
 /** A data path, normalized for a prefix comparison. */

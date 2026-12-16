@@ -810,6 +810,13 @@ export class MaterializationService {
          },
          withTableLock: (environmentId, packageName, fn) =>
             this.claims.withTableLock(environmentId, packageName, fn),
+         withDropClaims: (environmentId, packageName, decide, drop) =>
+            this.claims.withDropClaims(
+               environmentId,
+               packageName,
+               decide,
+               drop,
+            ),
       });
       const real = this.realCollaborators();
       this.collaborators = {

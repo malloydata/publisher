@@ -341,18 +341,37 @@ describe("a storage destination's schema", () => {
       ).toBeUndefined();
    });
 
-   it("leaves a table DELETE in it, and every other schema, alone", async () => {
+   it("is refused as the schema of a table DELETE, which would drop a build table Publisher may be serving (0.26.0), in any case; every other schema is left alone", async () => {
       const a = adminOver([
          {
             name: "prod",
             destinations: [lake("dest", "c", "materialized")],
          },
       ]);
+      for (const schema of ["materialized", "Materialized"]) {
+         expect(await refusalOf(() => a.deleteTable("c", schema, "t"))).toEqual(
+            [409, "SCHEMA_IS_DESTINATION"],
+         );
+      }
+      // Another schema, and another catalog's, pass the refusal and fail reaching the unreachable catalog database.
       expect(
-         await refusalOf(() => a.deleteTable("c", "materialized", "t")),
+         await refusalOf(() => a.deleteTable("c", "staging", "t")),
+      ).toBeUndefined();
+      expect(
+         await refusalOf(() => a.deleteTable("other", "materialized", "t")),
       ).toBeUndefined();
       expect(await put(a, "staging")).toBeUndefined();
       expect(await put(a, "main")).toBeUndefined();
+   });
+
+   it("is refused as main's, for a table DELETE, when the destination builds into main", async () => {
+      const a = adminOver([
+         { name: "prod", destinations: [lake("dest", "c")] },
+      ]);
+      expect(await refusalOf(() => a.deleteTable("c", "main", "t"))).toEqual([
+         409,
+         "SCHEMA_IS_DESTINATION",
+      ]);
    });
 
    it("is refused when the destination names the catalog's database as another role, or by its fields", async () => {
@@ -1971,7 +1990,9 @@ describe("the table lock's fence", () => {
       queries.length = 0;
       onError = undefined;
       answer = (sql) =>
-         sql.includes("pg_try_advisory_lock") ? [{ locked: true }] : [];
+         sql.includes("pg_try_advisory_lock")
+            ? [{ locked: true, schema_free: true }]
+            : [];
       connect = spyOn(pgConninfo, "connectPgClient").mockImplementation((async (
          _subject: string,
          _conninfo: string,
@@ -2093,7 +2114,7 @@ describe("the table lock's fence", () => {
    it("ends the backends carrying its tag in this database, other than its own, and waits 3 s for each", async () => {
       answer = (sql) =>
          sql.includes("pg_try_advisory_lock")
-            ? [{ locked: true }]
+            ? [{ locked: true, schema_free: true }]
             : FENCE_SQL.test(sql)
               ? [
                    { pid: 11, ended: true },
@@ -2113,7 +2134,7 @@ describe("the table lock's fence", () => {
    it("calls a backend that outlived its wait stuck, and one already gone ended", async () => {
       answer = (sql, values) =>
          sql.includes("pg_try_advisory_lock")
-            ? [{ locked: true }]
+            ? [{ locked: true, schema_free: true }]
             : FENCE_SQL.test(sql)
               ? [
                    { pid: 11, ended: true },
@@ -2133,7 +2154,7 @@ describe("the table lock's fence", () => {
    it("asks nothing more when every backend ended", async () => {
       answer = (sql) =>
          sql.includes("pg_try_advisory_lock")
-            ? [{ locked: true }]
+            ? [{ locked: true, schema_free: true }]
             : FENCE_SQL.test(sql)
               ? [{ pid: 11, ended: true }]
               : [];
@@ -2153,7 +2174,7 @@ describe("the table lock's fence", () => {
          try {
             answer = (sql) =>
                sql.includes("pg_try_advisory_lock")
-                  ? [{ locked: true }]
+                  ? [{ locked: true, schema_free: true }]
                   : FENCE_SQL.test(sql)
                     ? Object.assign(new Error("permission denied"), { code })
                     : [];
@@ -2182,7 +2203,7 @@ describe("the table lock's fence", () => {
    it("loses the lock when the fence's query gets no answer", async () => {
       answer = (sql) =>
          sql.includes("pg_try_advisory_lock")
-            ? [{ locked: true }]
+            ? [{ locked: true, schema_free: true }]
             : FENCE_SQL.test(sql)
               ? new Error("Query read timeout")
               : [];
