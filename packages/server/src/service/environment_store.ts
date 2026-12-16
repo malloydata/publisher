@@ -1947,7 +1947,7 @@ export class EnvironmentStore
       }
       connectionSaveFailureCounter().add(1, { path: syncPath });
       const error = new ConnectionSaveError(
-         `Environment "${environmentName}"'s connections and storage destinations were not saved; nothing of them changed. Retry the request.`,
+         `Environment "${environmentName}"'s connections and storage destinations were not saved. The environment serves them now, but they will be missing after a restart. Retry the request to save them.`,
          environment.listApiConnections().map((c) => c.name as string),
       );
       logger.error(
