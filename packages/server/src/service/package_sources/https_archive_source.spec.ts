@@ -25,6 +25,7 @@ import {
 } from "../../errors";
 import { logger } from "../../logger";
 import { redactLocation } from "../../redaction";
+import { slashed } from "../../test_helpers/link_text";
 import { restoredSpies } from "../../test_helpers/restored_spies";
 import {
    SIGNATURE,
@@ -110,7 +111,11 @@ function tree(dir: string): Record<string, string> {
       for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
          const full = path.join(current, entry.name);
          if (entry.isDirectory()) walk(full);
-         else files[path.relative(dir, full)] = fs.readFileSync(full, "utf-8");
+         else
+            files[slashed(path.relative(dir, full))] = fs.readFileSync(
+               full,
+               "utf-8",
+            );
       }
    };
    walk(dir);
