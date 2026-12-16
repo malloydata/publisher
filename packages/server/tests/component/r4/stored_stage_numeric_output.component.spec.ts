@@ -93,15 +93,28 @@ const CASES: Case[] = [
    },
 ];
 
-/** Every value as a string, so a served row equals a live one only as text. */
+/**
+ * Every value as a string, so a served row equals a live one only as text,
+ * and the rows as a sorted multiset: rows tied on the cases' `order_by`
+ * (`apple` and `zebra` share `c` and `l`) may come back in either order.
+ */
 const asText = (a: Answer) =>
-   a.rows.map((r) =>
-      Object.fromEntries(Object.entries(r).map(([k, v]) => [k, String(v)])),
-   );
+   a.rows
+      .map((r) =>
+         JSON.stringify(
+            Object.fromEntries(
+               Object.entries(r).map(([k, v]) => [k, String(v)]),
+            ),
+         ),
+      )
+      .sort();
 
 describe("a later stage's filter on a number a stored stage computed from a string", () => {
    let restore: (() => void) | undefined;
    let fixture: LoadedFixture | undefined;
+   // The loaded package's own disposer, kept until the bind returns one, so
+   // a setup query that throws still cleans up its connections and directory.
+   let disposeLoaded: (() => Promise<void>) | undefined;
    const live = new Map<string, Answer>();
    const served = new Map<string, Answer>();
 
@@ -109,6 +122,7 @@ describe("a later stage's filter on a number a stored stage computed from a stri
       restore = withSwitch();
       await freshLoadPool();
       const loaded = await loadFixture({ "m.malloy": MODEL });
+      disposeLoaded = loaded.dispose;
       const answer = async (c: Case, run: LoadedFixture["run"]) => {
          const outcome = await run("m.malloy", c.query);
          if ("error" in outcome) throw new Error(`${c.name}: ${outcome.error}`);
@@ -121,7 +135,8 @@ describe("a later stage's filter on a number a stored stage computed from a stri
    }, 120_000);
 
    afterAll(async () => {
-      await fixture?.dispose();
+      if (fixture) await fixture.dispose();
+      else await disposeLoaded?.();
       restore?.();
       await freshLoadPool();
    });
