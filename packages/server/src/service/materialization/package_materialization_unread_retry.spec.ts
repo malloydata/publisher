@@ -61,7 +61,7 @@ const read = (): ReadonlyMap<string, ObservedColumns> =>
  * until `readable` is set, or waits on `hold` when one is given. It fails on
  * a transient database error (a session lost), unless `permanent` is set.
  */
-async function facade() {
+async function facade(models: () => Map<string, unknown> = () => new Map()) {
    const state = {
       reads: 0,
       readable: false,
@@ -102,7 +102,7 @@ async function facade() {
       packageName: () => "pkg",
       versionId: () => undefined,
       metadata: () => ({}) as never,
-      models: () => new Map(),
+      models: models as never,
       modelPolicy: () => ({ setServingResolvers: () => {} }) as never,
       packagePath: () => "/pkg",
       malloyConfig: () => ({}) as never,
@@ -567,5 +567,57 @@ describe("the unread-table retry", () => {
       } finally {
          warn.mockRestore();
       }
+   });
+
+   it("drops a read whose commit a bind queued ahead of it overtook", async () => {
+      // A model whose served copy compiles only when `compiled` is released,
+      // holding a commit open so a bind queues behind it.
+      let compiled: Promise<void> | undefined;
+      const model = new Proxy(
+         {},
+         {
+            get: (_t, prop) =>
+               prop === "prepareServedCopyOver"
+                  ? () => compiled ?? Promise.resolve()
+                  : prop === "servedCopyStale"
+                    ? () => false
+                    : prop === "then"
+                      ? undefined
+                      : () => undefined,
+         },
+      );
+      const { m, state } = await facade(() => new Map([["m.malloy", model]]));
+      await m.bindCompiled({
+         database: entries(),
+         databaseAsGiven: true,
+         observed: unread(),
+      });
+      // The retry's read is in flight.
+      let readDone!: () => void;
+      state.hold = new Promise((r) => (readDone = r));
+      await advance(1_000);
+      expect(state.reads).toBe(1);
+      // A commit holds the chain; a bind that reads the table queues behind it.
+      let compileDone!: () => void;
+      compiled = new Promise((r) => (compileDone = r));
+      const holding = m.bindCompiled({ models: "installed" });
+      await settle();
+      const rebind = m.bindCompiled({
+         database: entries(),
+         databaseAsGiven: true,
+         observed: read(),
+      });
+      await settle();
+      // The retry's read fails, and its commit queues behind the bind.
+      readDone();
+      await settle();
+      compiled = undefined;
+      compileDone();
+      await holding;
+      await rebind;
+      await settle();
+      // The bind read the table: the retry's older failure is not kept.
+      expect(m.hasUnreadDatabaseTables()).toBe(false);
+      m.dispose();
    });
 });

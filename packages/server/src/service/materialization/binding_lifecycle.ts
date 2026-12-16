@@ -774,7 +774,14 @@ export class BindingLifecycle implements BoundTables {
             return o !== undefined && "unread" in o && o.brokerRefused === true;
          }),
       );
+      // Checked again inside the commit: a bind queued ahead of it replaces
+      // the entries these reads were for.
+      let superseded = false;
       await this.commit(() => {
+         if (observed && this.databaseEntries !== database) {
+            superseded = true;
+            return;
+         }
          if (observed) this.observedColumns = observed;
          this.readFailed = new Set(
             [...this.readFailed].filter(
@@ -782,6 +789,7 @@ export class BindingLifecycle implements BoundTables {
             ),
          );
       });
+      if (superseded) return false;
       this.logObservedOutcome();
       // A table still unread (a swap's rename window outlasting the read) is
       // read again with backoff, as a bind's are, and serves once it is.
@@ -1787,7 +1795,12 @@ export class BindingLifecycle implements BoundTables {
       const judged = [...reread]
          .filter(([, o]) => !("unread" in o && o.brokerRefused))
          .map(([id]) => id);
+      // Checked again inside the commit: a bind queued ahead of it replaces
+      // the entries this read was for, and the read is then dropped.
+      let applied = false;
       await this.retryCommit(() => {
+         if (!current()) return;
+         applied = true;
          this.observedColumns = next;
          if (judged.some((id) => this.readFailed.has(id))) {
             this.readFailed = new Set(
@@ -1795,6 +1808,7 @@ export class BindingLifecycle implements BoundTables {
             );
          }
       });
+      if (!applied) return;
       // Only what this retry read: the rest was logged and counted already.
       this.logObservedOutcome(new Set(unread));
       this.scheduleUnreadRetry(attempt + 1);
