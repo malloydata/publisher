@@ -303,7 +303,19 @@ async function moveDeletedDuckDBFiles(
 ): Promise<void> {
    await fs.promises.mkdir(retiredDir, { recursive: true });
    const marker = safeJoinUnderRoot(retiredDir, PENDING_DUCKDB_MOVE);
-   await fs.promises.writeFile(marker, JSON.stringify({ files }), "utf-8");
+   // Written aside and renamed over the record, so a stop mid-write (a
+   // retry's included) never leaves a record the next start cannot read.
+   const written = safeJoinUnderRoot(
+      retiredDir,
+      `${PENDING_DUCKDB_MOVE}.${crypto.randomUUID()}.tmp`,
+   );
+   try {
+      await fs.promises.writeFile(written, JSON.stringify({ files }), "utf-8");
+      await fs.promises.rename(written, marker);
+   } catch (error) {
+      await fs.promises.rm(written, { force: true }).catch(() => {});
+      throw error;
+   }
    for (const name of files) {
       try {
          await fs.promises.rename(

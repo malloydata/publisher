@@ -145,4 +145,49 @@ describe("a deleted DuckDB file's move a previous run did not finish", () => {
       expect(pending).toHaveLength(1);
       expect(fs.existsSync(path.join(dir, "x.duckdb"))).toBe(true);
    });
+
+   it("keeps a readable record when a retry's write of it stops part-way", async () => {
+      const dir = path.join(root, "env");
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, "x.duckdb"), "deleted");
+      const entry = path.join(dir, ".retired", "x.duckdb-previous-run");
+      fs.mkdirSync(entry, { recursive: true });
+      const marker = path.join(entry, "pending-move.json");
+      fs.writeFileSync(
+         marker,
+         JSON.stringify({ files: ["x.duckdb", "x.duckdb.wal"] }),
+      );
+      // The file cannot be moved (an open file on Windows), and the
+      // retry's write of the record stops after truncating what it writes.
+      const rename = fs.promises.rename.bind(fs.promises);
+      const writeFile = fs.promises.writeFile.bind(fs.promises);
+      const refuse = spyOn(fs.promises, "rename").mockImplementation(
+         async (from, to) => {
+            if (String(from).endsWith(`${path.sep}x.duckdb`)) {
+               throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+            }
+            return rename(from, to);
+         },
+      );
+      const stop = spyOn(fs.promises, "writeFile").mockImplementation(
+         async (file, ...rest) => {
+            if (String(file).includes("pending-move.json")) {
+               await writeFile(file, "");
+               throw Object.assign(new Error("stopped"), { code: "EIO" });
+            }
+            return writeFile(file, ...(rest as [never]));
+         },
+      );
+      let env: Environment | undefined;
+      try {
+         env = await Environment.create(ENV, dir, []);
+         created.push(env);
+      } finally {
+         stop.mockRestore();
+         refuse.mockRestore();
+      }
+      expect(JSON.parse(fs.readFileSync(marker, "utf-8"))).toEqual({
+         files: ["x.duckdb", "x.duckdb.wal"],
+      });
+   });
 });
