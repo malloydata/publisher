@@ -154,6 +154,7 @@ import {
 import { packageRelativeText } from "../../../package_relative_text";
 import { buildSource } from "./source_build";
 import { deriveHoldingCarried } from "./carried_hold";
+import type { SkipReason } from "./skip_unchanged_inputs";
 import { TableClaims } from "./table_claims";
 import { uncarryLostTables, uncarryUnownedTables } from "./table_ownership";
 import { isRollupOrigin } from "../domain/table_plans";
@@ -546,6 +547,11 @@ interface RunInstructions {
    /** The extract generations the run builds, in the extract lane. */
    extracts: ExtractBuildOrder[];
    /**
+    * Tables that came due and were carried because no stored table they
+    * are built from has new data, with why (skip_unchanged_inputs.ts).
+    */
+   skipped?: Record<string, SkipReason>;
+   /**
     * A standalone run of named sources: every entry of the most recent
     * manifest it neither builds nor carries itself (extracts included),
     * carried forward as it is, so what serves keeps serving. Empty otherwise.
@@ -563,6 +569,85 @@ interface CommittedRun {
    served: Awaited<ReturnType<RunCollaborators["commitManifest"]>>;
    failures: ReturnType<typeof packageRelativeRun>["failures"];
    sourcesFailed: number;
+}
+
+/**
+ * The skips that stood (skip_unchanged_inputs.ts): a table the ownership and
+ * sandbox checks moved back to the build is rebuilt, not skipped. Logged as
+ * `materialization.refresh.skipped` when any stood.
+ */
+function skipsThatStood(
+   skipped: Readonly<Record<string, SkipReason>>,
+   carried: Readonly<Record<string, ManifestEntry>>,
+   run: Pick<RunScope, "environmentName" | "packageName" | "id">,
+): Record<string, SkipReason> {
+   const stood = Object.fromEntries(
+      Object.entries(skipped).filter(([address]) => address in carried),
+   );
+   if (Object.keys(stood).length > 0) {
+      logger.info("materialization.refresh.skipped", {
+         environmentName: run.environmentName,
+         packageName: run.packageName,
+         runId: run.id,
+         skipped: stood,
+      });
+   }
+   return stood;
+}
+
+/**
+ * Hold a run's carried tables to what is there now: one at the author's
+ * `name=` is reused only while it is still marked as this package's
+ * (table_ownership.ts); one in the package's in-memory sandbox only while
+ * it still exists (a restart empties the sandbox). A table either check
+ * moves back to the build is rebuilt: so are its readers, and a skip that
+ * read it no longer stands. Returns the skips that stand.
+ */
+async function recheckCarried(run: {
+   recheck: Record<string, BuildInstruction>;
+   confirmExists: Record<string, BuildInstruction>;
+   carried: Record<string, ManifestEntry>;
+   instructions: BuildInstruction[];
+   skipped: Record<string, SkipReason>;
+   resettleSkips?: () => Record<string, SkipReason>;
+   owner: ReturnType<typeof packageOwner>;
+   siteContext: () => ReturnType<typeof tableSiteContext>;
+}): Promise<Record<string, SkipReason>> {
+   const before = run.instructions.length;
+   if (Object.keys(run.recheck).length > 0) {
+      await uncarryUnownedTables(
+         run.recheck,
+         run.carried,
+         run.instructions,
+         run.owner,
+         run.siteContext(),
+      );
+   }
+   if (Object.keys(run.confirmExists).length > 0) {
+      await uncarryLostTables(
+         run.confirmExists,
+         run.carried,
+         run.instructions,
+         run.siteContext(),
+      );
+   }
+   return run.instructions.length > before && run.resettleSkips
+      ? run.resettleSkips()
+      : run.skipped;
+}
+
+/**
+ * The addresses a run rebuilt: its built entries less the ones it carried
+ * (a skipped table among them) or left untouched. Only these clear a
+ * recorded failure or skip (`noteRunOutcome`); a carried table keeps its own.
+ */
+export function rebuiltAddresses(
+   entries: Readonly<Record<string, ManifestEntry>>,
+   derived: Pick<RunInstructions, "carried" | "untouched">,
+): string[] {
+   return Object.keys(entries).filter(
+      (id) => !(id in derived.carried) && !(id in (derived.untouched ?? {})),
+   );
 }
 
 /**
@@ -1540,7 +1625,11 @@ export class MaterializationService {
          await this.replanWhereRunPlans(run, target);
          const committed = await this.commitRun(run, target, derived, built);
          // The failures as the run records them: package-relative, redacted.
-         pkg.noteRunOutcome?.(Object.keys(built.entries), committed.failures);
+         pkg.noteRunOutcome?.(
+            rebuiltAddresses(built.entries, derived),
+            committed.failures,
+            derived.skipped,
+         );
          // The extensions this run rebuilt for want of a record of their
          // parent's build, which the package warns about until a run proves
          // them again.
@@ -1800,6 +1889,7 @@ export class MaterializationService {
       // reclaimed once this run commits (Reclaimer.reclaimRenamedTables).
       let renamed: RenamedTable[] = [];
       let rebuiltToVerify: ReadonlySet<string> | undefined;
+      let skipped: Record<string, SkipReason> = {};
       let carried: Record<string, ManifestEntry>;
       let derivedRefused: Record<string, RefusedSource> = {};
       let clearedTiers: ReadonlyMap<string, EligibilityTier> | undefined;
@@ -1870,6 +1960,7 @@ export class MaterializationService {
          let recheck: Record<string, BuildInstruction>;
          let confirmExists: Record<string, BuildInstruction>;
          let advanced: Record<string, ManifestEntry>;
+         let resettleSkips: (() => Record<string, SkipReason>) | undefined;
          const freshness = declaredFreshnessIndex(
             pkg.getBuildPlan({ mechanism: "stored" }),
          );
@@ -1893,6 +1984,8 @@ export class MaterializationService {
             renamed = [],
             rebuiltToVerify,
             advanced,
+            skipped = {},
+            resettleSkips,
          } = await deriveHoldingCarried(
             (incompatible) =>
                this.collaborators.deriveSelfInstructions(
@@ -1940,37 +2033,26 @@ export class MaterializationService {
          if (incremental) {
             incremental.heldAdvanced = new Map(Object.entries(advanced ?? {}));
          }
-         // A carried table at the author's `name=` is reused only while
-         // it is still marked as this package's (table_ownership.ts).
-         const siteContext = () =>
-            tableSiteContext({
-               compiled,
-               environment,
-               buildMetadata: {
-                  packageMaterialization: pkg.getMaterializationConfig(),
-                  context: runQueryContext(run),
-               },
-            });
-         if (Object.keys(recheck).length > 0) {
-            await uncarryUnownedTables(
-               recheck,
-               carried,
-               instructions,
-               packageOwner(environmentName, packageName),
-               siteContext(),
-            );
-         }
-         // A carried table in the package's in-memory sandbox is reused
-         // only while it still exists: a restart empties the sandbox.
-         if (Object.keys(confirmExists).length > 0) {
-            await uncarryLostTables(
-               confirmExists,
-               carried,
-               instructions,
-               siteContext(),
-            );
-         }
+         skipped = await recheckCarried({
+            recheck,
+            confirmExists,
+            carried,
+            instructions,
+            skipped,
+            resettleSkips,
+            owner: packageOwner(environmentName, packageName),
+            siteContext: () =>
+               tableSiteContext({
+                  compiled,
+                  environment,
+                  buildMetadata: {
+                     packageMaterialization: pkg.getMaterializationConfig(),
+                     context: runQueryContext(run),
+                  },
+               }),
+         });
       }
+      const stood = skipsThatStood(skipped, carried, run);
       return {
          instructions,
          carried,
@@ -1978,6 +2060,7 @@ export class MaterializationService {
          cleared: clearedTiers,
          renamed,
          ...(rebuiltToVerify ? { rebuiltToVerify } : {}),
+         ...(Object.keys(stood).length > 0 ? { skipped: stood } : {}),
          extracts: await this.extractOrders(run, target),
       };
    }

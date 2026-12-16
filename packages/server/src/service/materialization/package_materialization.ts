@@ -70,6 +70,9 @@ import type { PersistNameProblem } from "./domain/package_plan";
 import type { PlannedExtract } from "./domain/extract_generation";
 import { type Snapshot } from "./domain/binding";
 import { type ServeVerdict } from "./serve/serve_verdict";
+import { withDeclaredFreshness } from "./domain/freshness";
+import { tableFreshnessStatus } from "./freshness_status";
+import { getMaterializationSchedulerConfig } from "../../config";
 import * as warnings from "./package_warnings";
 import type { IncrementalCheckState } from "./package_warnings";
 import type { IncrementalCheckFinding } from "./domain/incremental";
@@ -93,6 +96,8 @@ import {
 import { type DeploymentFacts, ServeVerdicts } from "./serve_verdicts";
 import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
+import { declaredFreshnessIndex } from "./run/freshness_stamp";
+import { newestVersions, scopeOf } from "./run/schedule_eligibility";
 import type { KeptTable } from "./domain/types";
 import { type UnprovenGeneration } from "./run/incremental_upstream";
 import { splitManifestEntries } from "./run/manifest_loader";
@@ -235,6 +240,12 @@ export class PackageMaterialization {
     * failure is forgotten ({@link pruneSupersededExtractFailures}).
     */
    private extractFailureGenerations = new Map<string, number>();
+   /**
+    * Why this server's last run skipped each table's due refresh, by
+    * sourceEntityId: a run that builds a table clears it
+    * (skip_unchanged_inputs.ts).
+    */
+   private skippedRefreshes: Record<string, string> = {};
    /** {@link materializationDigest}, briefly kept for `/status` polls. */
    private digestMemo:
       | {
@@ -876,24 +887,115 @@ export class PackageMaterialization {
     */
    serveVerdicts(): ServeVerdict[] {
       return this.withExtractVerdicts(
-         this.withAsOfBuild(this.verdicts.verdicts()),
+         this.withFreshnessStatus(this.withAsOfBuild(this.verdicts.verdicts())),
          this.plannedExtracts(),
       );
+   }
+
+   /**
+    * Each planned table's verdict with its freshness status
+    * (freshness_status.ts): its window and where it came from, its state
+    * while bound, when it is next due, and why its last refresh was skipped.
+    */
+   private withFreshnessStatus(verdicts: ServeVerdict[]): ServeVerdict[] {
+      // Status only adds to the verdicts: a plan or binding that cannot be
+      // read leaves them as they are.
+      let sources: NonNullable<BuildPlan["sources"]>;
+      let bound: FreshnessManifest;
+      let materialization: ApiPackage["materialization"];
+      let declared: ReturnType<typeof declaredFreshnessIndex>;
+      try {
+         sources = this.plan.buildPlan?.sources ?? {};
+         bound = this.binding.boundDatabaseEntries() ?? {};
+         materialization = this.owner.metadata?.().materialization;
+         // A bound entry carries only its `dataAsOf`: held to the
+         // declarations serving holds it to (binding_lifecycle.ts).
+         declared = declaredFreshnessIndex(this.plan.servingPlan());
+      } catch {
+         return verdicts;
+      }
+      const schedule = this.armedSchedule(materialization?.schedule);
+      const now = new Date();
+      return verdicts.map((verdict) => {
+         const source = sources[verdict.sourceID];
+         if (!source) return verdict;
+         const entry = bound[source.sourceEntityId];
+         const status = tableFreshnessStatus({
+            window: source.freshness?.window,
+            packageWindow: materialization?.freshness?.window,
+            schedule,
+            bound: entry
+               ? withDeclaredFreshness(
+                    entry,
+                    declared.factsAt(source.sourceEntityId),
+                 )
+               : undefined,
+            skipReason: this.skippedRefreshes[source.sourceEntityId],
+            now,
+         });
+         return { ...verdict, ...status };
+      });
    }
 
    // ---- The materialization summary ---------------------------------------
 
    /**
+    * The package schedule when this server's scheduler arms it, else
+    * undefined: the scheduler is off, a host owns the binding (a manifest
+    * location, or one bound before), or the persistence policy disarms it
+    * (a schedule beside a window).
+    */
+   private armedSchedule(
+      schedule: string | null | undefined,
+   ): string | undefined {
+      if (!schedule || getMaterializationSchedulerConfig() === null) {
+         return undefined;
+      }
+      if (this.hostOwned) return undefined;
+      try {
+         const metadata = this.owner.metadata();
+         if (metadata.manifestLocation) return undefined;
+         if (this.persistencePolicyWarnings().length > 0) return undefined;
+         // A published version arms a package-scoped schedule only while it
+         // is its package's newest active version; a version-scoped one,
+         // always (schedule_eligibility.ts, as the scheduler reads it).
+         const versionId = this.owner.versionId();
+         if (versionId !== undefined) {
+            const scope = scopeOf(metadata.scope, metadata.materialization);
+            if (scope === null) return undefined;
+            const packageName = this.owner.packageName();
+            const versions = this.deploymentFacts?.versionsOf?.(packageName);
+            if (
+               scope !== "version" &&
+               versions !== undefined &&
+               newestVersions(versions.filter((v) => !v.archived)).get(
+                  packageName,
+               )?.versionId !== versionId
+            ) {
+               return undefined;
+            }
+         }
+      } catch {
+         return undefined;
+      }
+      return schedule;
+   }
+
+   /**
     * Record a run's outcome for the summary: the addresses it built clear
-    * any failure recorded for them, and its failures are recorded.
+    * any failure or skip recorded for them, and its failures and skips are
+    * recorded.
     */
    noteRunOutcome(
       built: Iterable<string>,
       failures: Readonly<Record<string, { reason: string }>>,
+      skipped: Readonly<Record<string, string>> = {},
    ): void {
       const next = { ...this.buildFailures };
+      const skips = { ...this.skippedRefreshes, ...skipped };
       for (const sourceEntityId of built) {
          delete next[sourceEntityId];
+         delete skips[sourceEntityId];
          this.extractFailureGenerations.delete(sourceEntityId);
       }
       const extracts = Object.keys(failures).length
@@ -901,6 +1003,8 @@ export class PackageMaterialization {
          : [];
       for (const [sourceEntityId, failure] of Object.entries(failures)) {
          next[sourceEntityId] = { reason: failure.reason };
+         // A table this run tried to build was not skipped.
+         delete skips[sourceEntityId];
          const extract = extracts.find(
             (p) => p.sourceEntityId === sourceEntityId,
          );
@@ -912,6 +1016,7 @@ export class PackageMaterialization {
          }
       }
       this.buildFailures = next;
+      this.skippedRefreshes = skips;
    }
 
    /**

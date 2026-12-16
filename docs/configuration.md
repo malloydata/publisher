@@ -881,7 +881,7 @@ reloads, since reading again would fail the same way. A dimension that holds no 
 
 **Reads are stored and reused.** Each read is stored in the server's database, once per dimension and per
 combination of listed givens. A later build reuses it instead of reading again, whether after a model
-edit, a reload or a restart. A stored read is reused while it is less than 24 hours old and its source's
+edit, a reload or a restart. A stored read is reused while it is not yet due (below) and its source's
 compiled definition is unchanged, apart from docs and line positions. So editing a doc reads nothing.
 Changing anything else in a source (its table, a `where:`, a join, any field, a gate) reads that source's
 `#(index)` dimensions again, and other sources keep theirs. Listing one more given value reads only
@@ -898,6 +898,16 @@ changed, while the old index keeps answering. A dimension the plan lists as `nul
 any dimension while the served plan cannot be read (during an extract-plan refresh), is keyed on every
 bound table: it is read again after any such bind, and once after upgrading if the package has bound
 tables.
+
+**A live source's values are read again on a clock.** A dimension that reads no stored table is read
+again when its read comes due: after its `#(index)` note's `freshness.window=`, else after the package
+default window (`materialization.freshness.window` in `publisher.json`), else once the package
+`materialization.schedule` has fired since the read, else after 24 hours. The 24-hour default is the
+value index's alone; a stored table with no window and no schedule is built once and never refreshed
+on a clock. The first request that reaches the index after a read is due is answered from the index it has, and the
+index is built again behind it, reading only the dimensions that are due. An index nobody uses is not
+read again until it is. A dimension that reads a stored table is read again when that table is rebuilt
+(above), and otherwise reuses its read for 24 hours. See [freshness](freshness.md).
 
 **Access.** A value is data, and a gate applies to it as it does to `execute_query`.
 

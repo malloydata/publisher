@@ -1322,6 +1322,11 @@ A `materializationSummary` is `{ mode, counts, items }`. `counts` has `bound`, `
 | `message`     | The verdict's or the failure's sentence.                                                                                                                                                                                                      |
 | `fixes`       | The verdict's fixes.                                                                                                                                                                                                                          |
 | `facts`       | `{ fact, value, basis }`: `table` and `builtAt` of a bound table, `basis: exact`.                                                                                                                                                             |
+| `freshnessWindow` | The planned table's freshness window, as declared. Absent with none. |
+| `freshnessOrigin` | Where the window came from: `table` (its own declaration) or `package` (the package default). |
+| `freshnessState` | The bound table's state now: `fresh`, `stale` or `expired` ([freshness](freshness.md)). Absent while nothing is bound. |
+| `nextDueAt` | When its next refresh is due: under the package schedule, the first fire after it was last built (a missed fire stays past due until a run builds it); else when its data's age reaches its window (in the past when it is due now). Absent with no window and no schedule (built once), or with a schedule this server does not arm: the scheduler off, a host owning the binding, or a policy that disarms it. |
+| `lastSkipReason` | Why this server's last run skipped its due refresh: `inputs_unchanged`, a table built only from the package's own stored tables, none of which had new data. Cleared once a run builds it; kept in memory. |
 
 The `/status` digest, `materializationDigest` on each loaded package's entry, is `{ mode, counts,
 hiddenNotServed, notServed }`. `counts` covers every item. `notServed` lists each item that is not
@@ -1513,8 +1518,8 @@ Publisher enforces these rules identically at **publish** (strict — rejected),
 1. **`scope` is a single package-level mode** — `package` (default) or `version`. There is no per-source scope or per-source schedule; those are declared once for the package, not on individual materialized sources. Declaring it in both homes with different values is rejected: scope decides whether an artifact is version-owned, so an ambiguous intent is never guessed.
    - `package`: persisted artifacts are reused across the package's published versions while they satisfy freshness.
    - `version`: each artifact is owned by one published version.
-2. **A `schedule` cron requires `scope: version`.** A package-scoped lineage is reused across versions, so a single per-version cadence is meaningless.
-3. **`schedule` and `freshness` are mutually exclusive.** Declare either a `schedule` (the power tier) or a `freshness` policy (the objective tier), never both.
+2. **A `schedule` holds in either scope.** When the cron fires, everything the package builds is rebuilt, inputs first, except a table built only from the package's own stored tables, none of which has new data: that one is skipped, and rebuilt when one of them next advances ([freshness](freshness.md)). Before freshness design v1 a schedule required `scope: version`.
+3. **`schedule` and a freshness window are mutually exclusive.** Declare either a `schedule` or a `freshness.window` (on the package or on a source), never both. Under a schedule, `freshness.fallback` and `freshness.max` are allowed: `max` is optional and has no default, since there is no window to double.
 4. **`schedule` must be a valid 5-field UNIX cron** (`minute hour day-of-month month day-of-week`), evaluated in **UTC**. Extensions (`L`, `W`, `#`, `?`) are rejected, so a garbage cron can't pass publish and then silently never fire.
 
 `materialization.freshness` reads `window` and `fallback`. Any other key in it, `max` included, and

@@ -214,6 +214,16 @@ export interface ServeVerdict {
     * Read off the compiled served copies and the plan, never a query.
     */
    readsThrough?: ReadThroughBase;
+   /** Its freshness window, as declared. */
+   freshnessWindow?: string;
+   /** Where the window came from. */
+   freshnessOrigin?: "table" | "package";
+   /** Its state now, while a table is bound. */
+   freshnessState?: "fresh" | "stale" | "expired";
+   /** When its next refresh is due. */
+   nextDueAt?: string;
+   /** Why its last refresh was skipped. */
+   lastSkipReason?: string;
 }
 
 /** The stored source a refused refinement is read through, and its table. */
