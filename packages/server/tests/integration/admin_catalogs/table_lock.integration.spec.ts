@@ -151,6 +151,52 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
          ).toBe("written");
       });
 
+      it("refuses with LOAD_BUSY (lost), and drops nothing, when its lock's connection dies before the DROP", async () => {
+         let release!: () => void;
+         const gate = new Promise<void>((resolve) => (release = resolve));
+         let entered!: () => void;
+         const inside = new Promise<void>((resolve) => (entered = resolve));
+         const sent: string[] = [];
+         const attach = spyOn(
+            admin as unknown as {
+               withAttached: (
+                  n: string,
+                  m: string,
+                  fn: (s: unknown) => Promise<unknown>,
+               ) => Promise<unknown>;
+            },
+            "withAttached",
+         ).mockImplementation(async (_n, _m, fn) => {
+            entered();
+            await gate;
+            return fn({
+               runSQL: async (sql: string) => {
+                  sent.push(sql);
+                  return { rows: [] };
+               },
+            });
+         });
+         try {
+            const drop = admin.deleteSchema("c", "s");
+            await inside;
+            const [{ pid }] = await superuser(
+               `SELECT l.pid FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+                WHERE l.locktype = 'advisory' AND l.granted AND d.datname = '${DB}'`,
+            );
+            await superuser(`SELECT pg_terminate_backend(${Number(pid)})`);
+            release();
+            const error = await refusal(drop);
+            expect([error.status, error.reason, error.detail]).toEqual([
+               503,
+               "LOAD_BUSY",
+               { cause: "lost" },
+            ]);
+            expect(sent).toEqual([]);
+         } finally {
+            attach.mockRestore();
+         }
+      });
+
       it("lets two writes of one schema's tables run at once: the schema's lock is shared among them", async () => {
          const result = await admin.withTableLock("c", "s", "a", () =>
             admin.withTableLock("c", "s", "b", async () => "both"),

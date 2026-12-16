@@ -65,6 +65,7 @@ import {
 } from "./materialization/run/storage_admin";
 import { parseS3Endpoint } from "./gcs_s3_utils";
 import { canonicalSha } from "./package_revision";
+import { errorCodeOf } from "../error_code";
 import { redactSecrets } from "../redaction";
 import { errMessage } from "../utils";
 import { quoteIdentifier, sqlString } from "./quoting";
@@ -776,8 +777,12 @@ export class CatalogAdmin {
       identifier(schema, "schema");
       refuseReserved(schema);
       this.refuseDestinationSchema(name, schema);
-      await this.withSchemaLock(name, schema, () =>
+      await this.withSchemaLock(name, schema, (assertHeld) =>
          this.withAttached(name, "write", async (s) => {
+            // A session lock dies with its connection: checked last, right
+            // before the statement it guards, as a load checks its table lock
+            // before its commit.
+            await assertHeld();
             await s.runSQL(
                `DROP SCHEMA IF EXISTS ${q(name)}.${q(schema)} CASCADE`,
             );
@@ -1242,31 +1247,40 @@ export class CatalogAdmin {
    private async withSchemaLock<T>(
       catalog: string,
       schema: string,
-      fn: () => Promise<T>,
+      fn: (assertHeld: () => Promise<void>) => Promise<T>,
    ): Promise<T> {
       const key = schemaLockName(catalog, schema);
+      // The lock dies with its connection: losing it, or a query on it
+      // getting no answer, is a lost lock.
+      let lost = false;
       let client: Client;
       try {
          client = await connectPgClient(
             "The catalog database",
             this.config.catalogDatabase,
-            () => undefined,
+            () => {
+               lost = true;
+            },
             this.config.lockQueryTimeoutMillis,
          );
       } catch (error) {
          throw this.redacted(error);
       }
-      let broken = false;
+      const gone = () =>
+         loadBusy(
+            "lost",
+            `The lock on schema '${schema}' was lost; retry the delete.`,
+         );
       try {
          const taken = await client
             .query(`SELECT pg_try_advisory_lock(${TABLE_LOCK_KEY}) AS locked`, [
                key,
             ])
             .catch((error: unknown) => {
-               broken = true;
+               lost = true;
                logger.warn("Could not take a schema's lock", {
                   schema: key,
-                  error: redactSecrets(errMessage(error), "operator"),
+                  code: errorCodeOf(error),
                });
                throw loadBusy(
                   "lost",
@@ -1279,11 +1293,20 @@ export class CatalogAdmin {
                `A write to a table of schema '${schema}' is running; retry the delete once it finishes.`,
             );
          }
-         return await fn();
+         return await fn(async () => {
+            if (lost) throw gone();
+            try {
+               await client.query("SELECT 1");
+            } catch {
+               lost = true;
+               throw gone();
+            }
+            if (lost) throw gone();
+         });
       } finally {
          // Ending the session frees its lock. end() on a connection that
          // stopped answering never settles: its socket is destroyed instead.
-         if (broken) destroyConnection(client);
+         if (lost) destroyConnection(client);
          else await client.end().catch(() => destroyConnection(client));
       }
    }
