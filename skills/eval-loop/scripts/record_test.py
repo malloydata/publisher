@@ -1699,6 +1699,34 @@ class ModelChangeTest(ModelRepoBase):
         # Nothing is left open, and a run with no open change ends as before.
         self.assertIsNone(record.State.load(self.out).open_candidate())
 
+    def test_files_changed_after_the_edit_was_measured_are_left_when_the_run_ends(self):
+        """R served the edit it recorded, and somebody changed the model's files after that. The run ends
+        with the change still open. R put "its edit" back because it had last served it, and wrote the
+        model before the edit over files that no recorded tree and no stored diff holds. It now puts the
+        edit back only when the files are a model this run recorded, and says where the others stand."""
+        self.candidate()
+        model = self.repo / "model" / "m.malloy"
+        model.write_text("source: s is t\n")
+        self.R("measure")
+        a = argparse.Namespace(out=self.out, set_dir=self.set)
+        st = self.state()
+        st["candidates"]["1"].update(cand_tree=record.snapshot_tree(a), serving="candidate")
+        (self.out / "state.json").write_text(json.dumps(st))
+        later = "source: s is t\n-- written after the check\n"
+        model.write_text(later)
+        self.R("end", "--status", "stopped", "--reason", "budget")
+        wf = self.state()["workflow"]
+        self.assertEqual(model.read_text(), later, "the files nobody recorded are left as they are")
+        self.assertIn(f"{wf}_c1: the model's files hold neither its recorded edit nor a model this run "
+                      f"recorded", self.err)
+        self.assertIn(f"git tree {record.snapshot_tree(a)[:12]}", self.err)
+        self.assertNotIn("its edit is put back", self.err)
+        # The change is settled all the same, with the diff of the edit that was measured.
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "undecided")
+        (row,) = self.rows("opt_model_edit__")
+        self.assertIn("\n--- a comment\n", row["diff"])
+        self.assertNotIn("written after the check", row["diff"])
+
     def test_a_kept_edit_stores_its_diff_commit_branch_and_pull_request(self):
         self.candidate()
         self.git("switch", "-qc", "edit")

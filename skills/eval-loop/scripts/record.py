@@ -4193,8 +4193,8 @@ def settle_open_change(a, st: State) -> None:
     """Before a run ends: a change still open is not left with no decision and no diff (paid run 10: c3
     ended "open" because its check could not be compared). Its diff is stored and it is recorded undecided
     for `run_ended` (leave_undecided, so it can be decided again), and its edit is put back so the model
-    served after the run is one the run decided. A run that was found void has already recorded its changes
-    undecided."""
+    served after the run is one the run decided. Files changed after the edit was measured are not written
+    over. A run that was found void has already recorded its changes undecided."""
     oc = st.open_candidate()
     if not oc:
         return
@@ -4216,6 +4216,18 @@ def settle_open_change(a, st: State) -> None:
     served = c.get("serving") == "candidate" or bool(
         on_disk and on_disk == c.get("cand_tree") and on_disk != c.get("base_tree"))
     if not served:
+        return
+    # R served the edit, and the files have been changed since: they hold no model this run recorded (no
+    # change's edit and no model a change started from). Writing the model before the edit over them would
+    # lose work that no tree and no stored diff of this run holds, so they are left, and R says where they
+    # stand. With a serve command the files are not what is served, and the command is asked as before.
+    recorded = {t for x in st.cands().values() for t in (x.get("cand_tree"), x.get("base_tree")) if t}
+    if on_disk and on_disk not in recorded and not serve_command(a):
+        print(f"# {c['id']}: the model's files hold neither its recorded edit nor a model this run recorded: "
+              f"they were changed after the edit was measured. They are left as they are, and nothing is put "
+              f"back. They stand at git tree {on_disk[:12]} of the model's repository; the change's stored "
+              f"diff is of the edit that was measured. Put the model back by hand before the next run, or "
+              f"open what the files hold as a new change", file=sys.stderr)
         return
     try:
         back = serve_before(a, st, c)
