@@ -324,15 +324,3 @@ export function releaseSpelling(
       return synonyms.defaults?.[word] === params ? word : word + params;
    });
 }
-
-/**
- * Whether `a` and `b` name one type on `dialect` though they are spelled
- * apart: a difference a release's reading makes, never the warehouse's.
- */
-export function sameTypeOnDialect(
-   a: string,
-   b: string,
-   dialect: string | undefined,
-): boolean {
-   return releaseSpelling(a, dialect) === releaseSpelling(b, dialect);
-}

@@ -456,6 +456,22 @@ describe.skipIf(!url)("Postgres conformance", () => {
       expect(CAN.stringCollation).toBe("column");
    });
 
+   it("caseSensitiveCollationNames: two collation names that differ only by case are two collations", async () => {
+      await run(
+         `CREATE COLLATION "${schema}"."Ci_Case" (provider = icu, locale = 'und')`,
+      );
+      const [named] = await rows(
+         `SELECT count(*)::int AS n FROM pg_collation c JOIN pg_namespace s ON s.oid = c.collnamespace WHERE s.nspname = '${schema}' AND lower(c.collname) = 'ci_case'`,
+      );
+      expect(named).toEqual({ n: 1 });
+      // The lower-cased name is another collation, which does not exist.
+      await expect(
+         run(`SELECT 'a' COLLATE "${schema}"."ci_case"`),
+      ).rejects.toThrow();
+      await run(`SELECT 'a' COLLATE "${schema}"."Ci_Case"`);
+      expect(CAN.caseSensitiveCollationNames).toBe(true);
+   });
+
    it("the collation reader judges columns under C, an ICU nondeterministic collation and the default", async () => {
       // The fixture from the stringCollation probe above: d default, c "C",
       // n nondeterministic ICU.
