@@ -144,6 +144,7 @@ export const retrieval = [
       description:
          "Milliseconds one bulk embedding request may take, in the package and connection-schema indexes; a search query's embedding keeps its 5 s limit.",
       notes: "Per-attempt deadline of one bulk embedding request of up to 256 rows, for the package index and the connection-schema index. Raise it for a slow or shared embedding server, such as a local model on CPU. The connection-schema index embeds inside the first `search_database_schema` call for a schema (and again after a schema change or a restart), without retries, so a higher value also lets that call wait longer before it ranks lexically. A search query's embedding keeps its 5 s limit.",
+      // malloy-text: a number shown in the settings reference, never compiled
       defaultText: `\`${EMBEDDING_BATCH_TIMEOUT_MS}\``,
    }),
    setting({
