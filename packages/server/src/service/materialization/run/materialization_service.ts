@@ -2717,8 +2717,9 @@ export class MaterializationService {
 
    /**
     * After the commit: rebind the loaded copies of the package, reclaim the
-    * tables readable names replaced, count what was carried forward, and
-    * record how the run ended.
+    * tables readable names replaced and the extract generations this run
+    * superseded, count what was carried forward, and record how the run
+    * ended.
     */
    private async finishCommittedRun(
       run: RunScope,
@@ -2786,6 +2787,17 @@ export class MaterializationService {
                : async () => false,
          );
          if (kept !== undefined) pkg.setKeptTables?.(kept);
+         // The extract generations this run superseded on its serving line:
+         // all but the one bound now and the one before it, once nothing
+         // else names them (Reclaimer.reclaimSupersededGenerations). A line
+         // the package did not bind is only reported.
+         await this.reclaimer.reclaimSupersededGenerations(
+            environmentName,
+            packageName,
+            id,
+            reader,
+            bound,
+         );
          // A version reclaim that kept tables a loaded copy was bound to is
          // tried again, now that the package's copies have rebound. Off the
          // run's path.
