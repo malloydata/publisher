@@ -5717,7 +5717,9 @@ components:
             For `provider: credential_chain`, DuckDB's CHAIN: the credential
             sources to try, semicolon-separated, from `env`,
             `workload_identity`, `managed_identity`, `cli` and `default`. Omit
-            to use Publisher's default, `env;workload_identity;managed_identity`.
+            to use Publisher's default, `env;workload_identity`. Name `managed_identity`
+            only on a host that has one: elsewhere DuckDB waits about five minutes
+            for it to fail, on every read.
             Rejected under `provider: service_principal`.
         accountName:
           type: string

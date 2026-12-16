@@ -345,11 +345,14 @@ describe("Azure storage for a DuckLake catalog", () => {
       });
    });
 
-   it("defaults to a chain that reaches an AKS pod's workload identity and no workstation sign-in", () => {
+   it("defaults to a chain that reaches an AKS pod's workload identity, and neither a workstation sign-in nor a managed identity", () => {
       const sources = DEFAULT_AZURE_CREDENTIAL_CHAIN.split(";");
       expect(sources).toContain("workload_identity");
       expect(sources).not.toContain("cli");
       expect(sources).not.toContain("default");
+      // On a host without one, DuckDB waits about five minutes for this link
+      // to fail, on every read.
+      expect(sources).not.toContain("managed_identity");
    });
 
    it("needs a service principal's three fields", () => {
@@ -375,12 +378,26 @@ describe("Azure storage for a DuckLake catalog", () => {
 
    it.each([
       ["no provider", { accountName: "acct" }],
-      ["an unknown provider", { provider: "sas_token", accountName: "acct" }],
       ["no account", { provider: "credential_chain" }],
       [
          "an account name Azure refuses",
          { provider: "credential_chain", accountName: "Credible-Dev" },
       ],
+   ])(
+      "loads %s, and refuses it as a BadRequestError when the storage is used",
+      (_label, azure) => {
+         installEnv({});
+         // An environment loads its connections through the shape check, so a
+         // throw there would fail every connection in it.
+         expect(() =>
+            validateAzureStorageShape(azure as never, "c"),
+         ).not.toThrow();
+         expect(() => resolve(azure)).toThrow(BadRequestError);
+      },
+   );
+
+   it.each([
+      ["an unknown provider", { provider: "sas_token", accountName: "acct" }],
       [
          "a chain source DuckDB does not take",
          {

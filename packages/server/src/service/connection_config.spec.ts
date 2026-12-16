@@ -1733,6 +1733,49 @@ describe("assembleEnvironmentConnections — S3 credential shape at config load"
          expect(pojo.connections["tier"]).toBeDefined();
       });
 
+      // Azure the same way: only what is wrong on its face fails the
+      // environment; a missing provider or account fails when used.
+      it.each([
+         ["no account", { provider: "credential_chain" }],
+         [
+            "an account name Azure refuses",
+            { provider: "credential_chain", accountName: "MyLake" },
+         ],
+         ["no provider", { accountName: "mylake" }],
+         [
+            "a service principal with no clientSecret",
+            {
+               provider: "service_principal",
+               accountName: "mylake",
+               tenantId: "t",
+               clientId: "c",
+            },
+         ],
+      ])("still LOADS an Azure storage root with %s", (_label, azure) => {
+         const { pojo } = assembleEnvironmentConnections([
+            {
+               name: "tier",
+               type: "ducklake",
+               ducklakeConnection: {
+                  catalog: {
+                     postgresConnection: {
+                        host: "h",
+                        port: 5432,
+                        userName: "u",
+                        password: "p",
+                        databaseName: "d",
+                     },
+                  },
+                  storage: {
+                     bucketUrl: "abfss://lake@mylake.dfs.core.windows.net/",
+                     azureConnection: azure,
+                  },
+               },
+            } as unknown as ApiConnection,
+         ]);
+         expect(pojo.connections["tier"]).toBeDefined();
+      });
+
       it("rejects a key supplied alongside chain auth at load", () => {
          expect(() =>
             assembleEnvironmentConnections([

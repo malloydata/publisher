@@ -50,10 +50,12 @@ const AZURE_CHAIN_SOURCES = [
 ];
 // The chain an Azure `credential_chain` storage names when it names none: the
 // environment's service principal first, as `env` leads the S3 default, then
-// an AKS pod's workload identity, then a managed identity. Excluded: `cli`
-// (a workstation sign-in) and `default` (which includes it).
-export const DEFAULT_AZURE_CREDENTIAL_CHAIN =
-   "env;workload_identity;managed_identity";
+// an AKS pod's workload identity. Excluded: `managed_identity`, which on a
+// host without one fails only after about five minutes, on every read, and an
+// interrupt does not end the wait (DuckDB 1.5.5's azure extension), so it is
+// named only where a managed identity exists; `cli` (a workstation sign-in);
+// and `default` (which includes both).
+export const DEFAULT_AZURE_CREDENTIAL_CHAIN = "env;workload_identity";
 
 // The providers `S3Connection.provider` admits (mirrors api-doc.yaml). Here
 // rather than in connection.ts, which imports this module, so config-load
@@ -290,19 +292,20 @@ export function validateAzureStorageShape(
    connectionName: string | undefined,
    origin: ConnectionOrigin = "connection",
 ): void {
+   // Only what is wrong on its face: an environment loads every connection
+   // through this, so a throw here fails all of them. A missing provider or
+   // account is refused when the storage is used (resolveCloudStorageCredentials),
+   // as a missing S3 key pair is.
    const provider = azure.provider as unknown;
    if (
-      typeof provider !== "string" ||
-      !AZURE_PROVIDERS.includes(provider as (typeof AZURE_PROVIDERS)[number])
+      provider !== undefined &&
+      (typeof provider !== "string" ||
+         !AZURE_PROVIDERS.includes(
+            provider as (typeof AZURE_PROVIDERS)[number],
+         ))
    ) {
       throw new BadRequestError(
          `Azure storage provider must be one of ${AZURE_PROVIDERS.join(", ")} for: ${connectionName}`,
-      );
-   }
-   const account = azure.accountName as unknown;
-   if (typeof account !== "string" || !/^[a-z0-9]{3,24}$/.test(account)) {
-      throw new BadRequestError(
-         `Azure storage accountName must be a storage account name (3 to 24 lowercase letters and digits) for: ${connectionName}`,
       );
    }
    const chain = azure.chain as unknown;
@@ -367,6 +370,17 @@ export function resolveCloudStorageCredentials(
          );
       }
       validateAzureStorageShape(azure, attachedDb.name, origin);
+      if (azure.provider === undefined) {
+         throw new BadRequestError(
+            `Azure storage provider is required (${AZURE_PROVIDERS.join(" or ")}) for: ${attachedDb.name}`,
+         );
+      }
+      const account = azure.accountName as unknown;
+      if (typeof account !== "string" || !/^[a-z0-9]{3,24}$/.test(account)) {
+         throw new BadRequestError(
+            `Azure storage accountName must be a storage account name (3 to 24 lowercase letters and digits) for: ${attachedDb.name}`,
+         );
+      }
       if (
          azure.provider === "service_principal" &&
          (!azure.tenantId || !azure.clientId || !azure.clientSecret)

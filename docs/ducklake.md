@@ -57,14 +57,17 @@ requests are signed. No account key, connection string or SAS token is taken:
   "bucketUrl": "abfss://ducklake@mylakehouse.dfs.core.windows.net/data",
   "azureConnection": {
     "provider": "credential_chain",   // the host's identity: an AKS pod's workload identity
-    "chain": "workload_identity",     // optional; default env;workload_identity;managed_identity
+    "chain": "workload_identity",     // optional; default env;workload_identity
     "accountName": "mylakehouse"
   }
 }
 ```
 
 `provider: credential_chain` is gated by `allow.azureCredentialChain`, as the S3 chain is by
-`allow.s3CredentialChain`. `provider: service_principal` signs as the Microsoft Entra application its
+`allow.s3CredentialChain`. The default chain, `env;workload_identity`, leaves out `managed_identity`:
+on a host with no managed identity, DuckDB waits about five minutes for that link to fail, on every read
+of the catalog's files, and an interrupt does not end the wait. Name it in `chain` only where the host has
+one. `provider: service_principal` signs as the Microsoft Entra application its
 `tenantId`, `clientId` and `clientSecret` name. The identity needs **Storage Blob Data Contributor** on the
 container to build, and **Storage Blob Data Reader** to serve.
 
