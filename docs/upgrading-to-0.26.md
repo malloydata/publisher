@@ -11,6 +11,7 @@ SPDX-License-Identifier: MIT
 2. [API clients and hosts](#2-api-clients-and-hosts): statuses, request shapes and response fields.
 3. [Operators](#3-operators): configuration, startup and metrics.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
+5. [0.26.1](#5-0261): the patch release's fixes, by who sees them.
 
 The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
 the full note for each change.
@@ -158,18 +159,6 @@ compares those strings as the base does.
 | Any `TABLE_IN_USE` from either drop route                                                                                                                                                                                                                                                                         | `reason` and a message                                                 | Also `heldBy`, `{packageName, versionId?, loaded, via}` (`via`: `run`, `binding` or `manifest`), naming what on this server holds the table; absent when nothing here is named (dependent objects, or a registry that could not be listed)                                                                                                                                                                                                                                                                                                      | Nothing; read `heldBy` to find the holder when it is present, and the message otherwise (#2603)                                                                                                                                        |
 | An automatic reclaim (a retired or swept run's tables, a version's archive or delete, tables a readable name replaced) of a table a registered version's build manifest names, loaded or not, archived included | Dropped when no run record or loaded copy kept it; the version's next load bound a manifest whose table was gone | **Breaking:** kept while any registered manifest names it, and dropped by a later reclaim once none does. While the registry cannot be listed or one registered manifest cannot be read, every reclaim in the environment drops nothing (logged as kept); a location that holds no usable manifest is ignored. A destination table that only an archived version's manifest names is never reclaimed automatically: the host's `drop-storage-materialized-table` releases it | Fix or rebind a version whose manifest cannot be read, or reclaims in its environment stay paused; to free such a table, delete or rebind the versions whose manifests name it |
 
-### The single-active run conflict names its run (0.26.1)
-
-| Request | 0.26.0 | 0.26.1 | What to do |
-| --- | --- | --- | --- |
-| A materialization create (or an auto run) while a run of the package or version is active: `409 MATERIALIZATION_CONFLICT` | The active run named only in the message | Also `activeMaterializationId` and, for a version's run, `activeVersion`, beside `reason` in the body and in an MCP error's `details`. Absent for the other conflicts and when the active run could not be read | Nothing; a host that adopts or stops the active run after an ambiguous create reads these instead of parsing the message |
-
-### Table drops: `heldBy.loaded` (0.26.1)
-
-| Refusal | 0.26.0 | 0.26.1 | What to do |
-| --- | --- | --- | --- |
-| `TABLE_IN_USE` with `heldBy.via: manifest` | `loaded` (and the message's "loaded" / "not loaded") read before the drop's locks, so a load or unload in between reported it wrongly | Read from the registry listing made under the drop's locks | Nothing |
-
 ### Deprecated in 0.26.0, refusal planned for 0.27.0 (#2599)
 
 Each still works in 0.26.0. Each is logged once per source or extract with its code and counted on every
@@ -233,14 +222,6 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | A published version's first load that stores its captured contract and is then refused by the deadline | `504 PACKAGE_LOAD_TIMEOUT` saying nothing was committed | The same `504`, saying the captured contract stays | Nothing | #2602 |
 | A reload from a location while a `PATCH` of `manifestLocation` lands, or while the package is deleted | The PATCH was undone; a deleted package was installed again | The reload keeps the manifest the package binds when it takes the lock, and answers `404` for a deleted package | Nothing | #2612 |
 
-### Patch fixes (0.26.x)
-
-| Situation | 0.26.0 | 0.26.x | What to do |
-| --- | --- | --- | --- |
-| A reload from a location while the package is deleted and then registered again under its name | Installed the deleted package's files under the new package and bound the new package's manifest over them | `404`, as for a package still deleted; the new package is left as it was registered | Nothing; reload the new package if that is the one meant |
-| A managed DuckLake connection or extract destination and a storage destination on one catalog, one leaving `metadataSchema` unset and the other naming `public` | Two catalogs: no pairing, so no write credentials or destination were taken from the other | One catalog, where DuckLake keeps an unnamed catalog's metadata. A config naming the schema as the other does still wins, and two that match only as `public` pair with neither, as before | Nothing |
-| `GET …/versions/{versionId}/contract` while a placement, manifest bind or reload of the version runs | Could answer the `contractLocation` that request named before it committed, one it then put back, or a stored capture under the row of a version deleted and published again meanwhile | Waits for the request and answers what it committed, judged by the version's own row | Nothing; the GET can take as long as the write it waits for |
-
 ### New routes and fields
 
 | Addition | 0.26.0 | PR |
@@ -289,16 +270,6 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 | Configured | 0.25.x | 0.26.0 | What to do | PR |
 | --- | --- | --- | --- | --- |
 | A standalone (`auto` mode) package with an `#(extract)` that builds in full on each run (any extract without `refresh="incremental"`, and since 0.25.1 every chained one), such as one on `materialization.schedule` | Every generation table, with its snapshots, kept until the version is archived or deleted; an unversioned package's never | Once a run commits and binds, each extract keeps its bound generation and the one before it. Older generation tables of the same serving line are dropped and their snapshots expired, unless a committed run off that serving line (another version's own, or an orchestrated run), an active run, a loaded copy or a registered manifest names them; an older run on the same line does not keep its generation. An incremental extract's old table goes too, once a full rebuild has superseded its chain. A host-owned version, and a slot bound to a host manifest, are unchanged: their superseded generations are logged for the host to drop | Roll back by deleting only the newest run: deleting more names a generation that may be gone, and a loaded copy keeps serving the newer one it served last until the next run builds again. When a run reclaims a generation (one superseded longer ago than the longest query timeout, at least an hour), expect `publisher_materialization_drop_tables_total{tier="extract",occasion="reclaim"}` (one per table) and the `Reclaimed a superseded extract generation` log line (one per generation); a run with nothing past that delay emits neither. A `Could not expire dropped extract generations' snapshots` warning means those snapshots stay until expired in the catalog. Run the storage file cleanup to free the files ([docs/extracts.md](extracts.md#manifest-entries)) | #2604 |
-
-### Extract storage and reclaim (0.26.1)
-
-| Configured | 0.26.0 | 0.26.1 | What to do |
-| --- | --- | --- | --- |
-| A registered version (or unversioned slot) whose manifest location holds no usable manifest (nothing there, or not a manifest) | The superseded-generation reclaim dropped nothing anywhere in the environment | That location names nothing, as for every other reclaim; a manifest that cannot be read for another reason (a timeout, a server error) still pauses it | Nothing |
-| A superseded generation whose snapshot expiry failed after its table was dropped | Its snapshots stayed until expired in the catalog | The next reclaim of that serving line expires them again | Nothing; a `Could not expire dropped extract generations' snapshots` warning now clears itself at the next run |
-| Deleting a run record while a superseded-generation reclaim of its serving line runs | The delete could land between the reclaim's decision and its drops, so a second delete (a rollback two generations deep) could name a generation just dropped | The delete waits for the reclaim, which takes the same lock | Nothing; rolling back by deleting only the newest run stays the supported path |
-| A generation superseded by a run whose bind failed (the package kept serving the older generation) | Its wait (the longest query timeout, at least an hour) counted from that run's commit, so it could be dropped as soon as the next bound run landed | The wait counts from the next run the package bound | Nothing; such a generation stays one wait longer |
-| A superseded-generation reclaim | Read every registered manifest twice, the second time under the run lock that run starts and record deletes also take | Reads them once, before the lock | Nothing |
 
 ### Configuration and startup
 
@@ -389,3 +360,38 @@ keeps accepting these on an inbound build manifest (a manifest bind, a publish t
 19. **Find hosts that store and echo manifest entries**, and make sure they keep unknown entry
     fields, `builtAddress` among them, as written, and never re-key an entry to another
     `sourceEntityId` ([section 2](#manifest-entries-builtaddress-2605), #2605).
+
+## 5. 0.26.1
+
+0.26.1 is a patch: races, locks and lifecycle fixes. Nothing in it needs a change before upgrading;
+each row says what a host or operator may now see.
+
+### API clients and hosts in 0.26.1
+
+| Situation | 0.26.0 | 0.26.1 | What to do |
+| --- | --- | --- | --- |
+| A materialization create (or an auto run) while a run of the package or version is active: `409 MATERIALIZATION_CONFLICT` | The active run named only in the message | Also `activeMaterializationId` and, for a version's run, `activeVersion`, beside `reason` in the body and in an MCP error's `details`. Absent for the other conflicts and when the active run could not be read | Nothing; a host that adopts or stops the active run after an ambiguous create reads these instead of parsing the message |
+| A drop refused `TABLE_IN_USE` with `heldBy.via: manifest` | `loaded` (and the message's "loaded" / "not loaded") read before the drop's locks, so a load or unload in between reported it wrongly | Read from the registry listing made under the drop's locks | Nothing |
+| A reload from a location while the package is deleted and then registered again under its name | Installed the deleted package's files under the new package and bound the new package's manifest over them | `404`, as for a package still deleted; the new package is left as it was registered | Nothing; reload the new package if that is the one meant |
+| `GET …/versions/{versionId}/contract` while a placement, manifest bind or reload of the version runs | Could answer the `contractLocation` that request named before it committed, one it then put back, or a stored capture under the row of a version deleted and published again meanwhile | Waits for the request and answers what it committed, judged by the version's own row | Nothing; the GET can take as long as the write it waits for |
+| Two requests that create, update or delete one environment at once, or environments whose names differ only in case (`Sales`, `sales`) | Ran side by side: an update that overlapped a delete brought the deleted environment, and its row, back | Each holds the environment's lock, keyed by its name without regard to case, as its load and reload already did; a create of `sales` while `Sales` is created answers as a create after it always has | Nothing |
+| `PUT …/packages/{packageName}/latest` while the deprecated `PATCH` of that versioned package runs | The move could land between the PATCH's read of `latest` and its bind, so the PATCH bound the version that had stopped being `latest` | Both hold the package lock, so the move waits for the PATCH or the PATCH for the move. A publish that promotes its version to `latest` is not ordered against the PATCH | Nothing |
+| Two updates of one connection at once | The second could write over the first's changes | Each reads the stored row under the connection lock, so both keep their changes | Nothing |
+| A package delete while a re-check, contract capture or manifest bind of one of its versions runs | Ran on while the delete removed the version's rows, files and copies | The delete takes every version's lock first, so each finishes before anything is removed | Nothing; such a delete can take as long as the work it waits for |
+| A reload of an unversioned package installed from another location after the reload read it | Reinstalled from the location the reload had read, undoing that install | Reads the location again under the package lock, so the newer install stays | Nothing |
+| A reload or reinstall of an unversioned package while a build runs through it | Released the replaced copy's connections under the build, which then failed | The replaced copy is kept until the build settles | Nothing |
+
+### Operators in 0.26.1
+
+| Situation | 0.26.0 | 0.26.1 | What to do |
+| --- | --- | --- | --- |
+| A registered version (or unversioned slot) whose manifest location holds no usable manifest (nothing there, or not a manifest) | The superseded-generation reclaim dropped nothing anywhere in the environment | That location names nothing, as for every other reclaim; a manifest that cannot be read for another reason (a timeout, a server error) still pauses it | Nothing |
+| A superseded generation whose snapshot expiry failed after its table was dropped | Its snapshots stayed until expired in the catalog | The next reclaim of that serving line expires them again | Nothing; a `Could not expire dropped extract generations' snapshots` warning now clears itself at the next run |
+| Deleting a run record while a superseded-generation reclaim of its serving line runs | The delete could land between the reclaim's decision and its drops, so a second delete (a rollback two generations deep) could name a generation just dropped | The delete waits for the reclaim, which takes the same lock | Nothing; rolling back by deleting only the newest run stays the supported path |
+| A generation superseded by a run whose bind failed (the package kept serving the older generation) | Its wait (the longest query timeout, at least an hour) counted from that run's commit, so it could be dropped as soon as the next bound run landed | The wait counts from the next run the package bound | Nothing; such a generation stays one wait longer |
+| A superseded-generation reclaim | Read every registered manifest twice, the second time under the run lock that run starts and record deletes also take | Reads them once, before the lock | Nothing |
+| A managed DuckLake connection or extract destination and a storage destination on one catalog, one leaving `metadataSchema` unset and the other naming `public` | Two catalogs: no pairing, so no write credentials or destination were taken from the other | One catalog, where DuckLake keeps an unnamed catalog's metadata. A config naming the schema as the other does still wins, and two that match only as `public` pair with neither, as before | Nothing |
+| A package install and a delete whose names differ only in case, on macOS or Windows (where `Sales` and `sales` are one folder) | Ran side by side over the one folder | The package, version and version-folder locks fold the name, so one waits for the other | Nothing |
+| A deleted `duckdb` connection's file that could not be moved aside (an open file on Windows) when the process stopped | The move was lost: a connection created again under the name could open the deleted database | The move is recorded in its `.retired/` entry (`pending-move.json`) and finished at the next startup, before any connection opens ([local-state.md](local-state.md)) | Nothing |
+| A deleted `duckdb` connection's file that three moves could not move aside | A connection created again under the name answered a retryable `503` on every open | An open of the path answers `503` `CONNECTION_UNRECOVERABLE`, saying to remove the file and its `.wal` or restart, which moves it; each open still tries the move first. It is not listed under `/status` `unrecoverable` and does not fail `/health/liveness?strict=true` | Remove the file and its `.wal`, or restart |
+| A connection deleted while another connection holds the same DuckDB file open | The delete could retire or move the file the other connection held, and held up that connection's opens | The delete leaves a file another connection holds where it is, and never holds up its opens | Nothing |
