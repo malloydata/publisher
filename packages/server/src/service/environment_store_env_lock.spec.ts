@@ -63,14 +63,21 @@ describe("an environment's writes are serialized", () => {
       let resume!: () => void;
       const paused = new Promise<void>((r) => (resume = r));
       const realUpdate = env.update.bind(env);
-      spyOn(env, "update").mockImplementation(async (payload) => {
+      let persisted = false;
+      spyOn(env, "update").mockImplementation(async (payload, options) => {
          await paused;
-         return realUpdate(payload);
+         return realUpdate(payload, {
+            persist: async (change) => {
+               await options?.persist?.(change);
+               persisted = true;
+            },
+         });
       });
 
+      // A readme change, which the update writes to the catalog.
       const update = store!.updateEnvironment("sales", {
          name: "sales",
-         connections: [],
+         readme: "updated",
       } as never);
       await tick(); // the update is inside Environment.update
       const deleted = store!.deleteEnvironment("sales");
@@ -79,6 +86,7 @@ describe("an environment's writes are serialized", () => {
       await update;
       await deleted;
 
+      expect(persisted).toBe(true);
       expect(store!.peekEnvironment("sales")).toBeUndefined();
       expect(await storedRow("sales")).toBeFalsy();
    });
