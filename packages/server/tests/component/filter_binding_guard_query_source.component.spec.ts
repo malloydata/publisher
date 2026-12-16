@@ -126,12 +126,13 @@ function invalid(e: unknown): Outcome {
 async function withDenialSpy(act: () => Promise<Outcome>): Promise<Outcome> {
    const debug = spyOn(logger, "debug");
    const info = spyOn(logger, "info");
+   const warn = spyOn(logger, "warn");
    try {
       return await act();
    } catch (e) {
       if (e instanceof AccessDeniedError) {
          return classifyDenial(
-            [...debug.mock.calls, ...info.mock.calls]
+            [...debug.mock.calls, ...info.mock.calls, ...warn.mock.calls]
                .filter((c) => DENY_MESSAGES.includes(String(c[0])))
                .map((c) =>
                   String(
@@ -145,6 +146,7 @@ async function withDenialSpy(act: () => Promise<Outcome>): Promise<Outcome> {
    } finally {
       debug.mockRestore();
       info.mockRestore();
+      warn.mockRestore();
    }
 }
 

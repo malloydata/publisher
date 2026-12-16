@@ -2177,12 +2177,13 @@ paths:
             `contractLocationRoots` setting (a gs:// or s3:// prefix, or an
             absolute path), matched by whole path segments. Anything else, a
             `.` or `..` segment, percent-encoding, or a symlink leading out, is
-            refused with 400. It is read now, so one that holds no contract
-            (nothing there, a directory or other
+            refused with 400 `CONTRACT_LOCATION_NOT_ALLOWED`. It is read now,
+            so one that holds no contract (nothing there, a directory or other
             non-file, over the size limit, not JSON, JSON that is not a
             contract, or a contract whose declared type the check cannot
-            declare; any other read failure, such as a permission denial or a
-            timeout, is a 500) is refused with 400 `CONTRACT_UNREADABLE`. A
+            declare; any other read failure, such as a permission denial, is a 500,
+            and a timeout, network error or object store 408, 429 or 5xx only
+            once retried with backoff within the read\'s 30 s) is refused with 400 `CONTRACT_UNREADABLE`. A
             contract this release cannot fully decode is never refused: an
             input it cannot read, or the whole contract when its
             `formatVersion` is later than this release's, compiles live with
@@ -2664,7 +2665,9 @@ paths:
         nothing is refused.
 
         A push whose `generation` is not newer than the one applied answers 409
-        `INPUTS_GENERATION_STALE` with `appliedGeneration`, and applies nothing. A handle the
+        `INPUTS_GENERATION_STALE` with `appliedGeneration`, and applies nothing, except the
+        record already applied sent again at its generation (a retry), which answers 200 and
+        changes nothing; the same generation with another record is still a 409. A handle the
         version does not read is refused with 400, and so is a binding-target change: a
         `target` other than the relation the handle resolves to now (in this release a
         `table()` handle's own path; an `.sql()` read has none) is not available in this
@@ -2705,8 +2708,11 @@ paths:
         "409":
           description: >-
             `INPUTS_GENERATION_STALE`: the push's `generation` is not newer than
-            the applied one, which the body's `appliedGeneration` gives. Nothing
-            was applied.
+            the applied one, which the body's `appliedGeneration` gives, and it
+            is not the record applied sent again. Nothing was applied.
+            `COMPILE_SUPERSEDED`: the version was not loaded, and its load was
+            superseded by newer binding records while it compiled, three times
+            in a row. Nothing was applied; send the push again.
           content:
             application/json:
               schema:
@@ -5924,10 +5930,12 @@ components:
             (docs/inputs.md, §2), holding the `contract` a publish returned:
             under this server's package storage or a root of the
             `contractLocationRoots` setting (anything else is refused with
-            400). It is read before anything is bound, so one that holds no
+            400 `CONTRACT_LOCATION_NOT_ALLOWED`). It is read before anything is
+            bound, so one that holds no
             contract (nothing there, a directory or other non-file, over the size limit, not JSON, or JSON
             that is not a contract; any other read failure, such as a
-            permission denial or a timeout, is a 500) is refused with 400
+            permission denial, is a 500, and a transient one only once retried
+            with backoff) is refused with 400
             `CONTRACT_UNREADABLE` and binds nothing. A contract this release
             cannot fully decode (an input it cannot read, or a later
             `formatVersion`) is not refused: that part compiles live with the
@@ -7308,6 +7316,11 @@ components:
             covers the query, is refused rather than answered live),
             `load-connection-unavailable` (not reported by the binding
             check in this release), `load-contract-large`,
+            `load-contract-absent` (warn: a host's version loaded with no
+            contract from its host, so it compiles live and is not checked),
+            `load-binding-record-passed-over` (warn: a placement's or bind's
+            `bindingRecord` was not applied because the version has no input
+            contract; it serves live, unchecked),
             `load-contract-unreadable` (warn: the contract, or some of its
             inputs, could not be read, a later format's say; what could not be
             read compiles live and is not checked, and every other input is),
@@ -8686,11 +8699,12 @@ components:
             request names (a `manifestLocation` included) never widens where it
             may be. The load
             reads it in place of capturing its own, so every replica checks
-            against the same capture. Anything else is refused with 400. One
-            that holds no contract (nothing there, a directory or other
-            non-file, over the size limit, not
-            JSON, or JSON that is not a contract; any other read failure, such
-            as a permission denial or a timeout, is a 500) is refused with 400
+            against the same capture. Anything else is refused with 400
+            `CONTRACT_LOCATION_NOT_ALLOWED`. One that holds no contract (nothing
+            there, a directory or other non-file, over the size limit, not JSON, or JSON that is not a
+            contract; any other read failure, such
+            as a permission denial, is a 500, and a transient one only once
+            retried with backoff) is refused with 400
             `CONTRACT_UNREADABLE`, and nothing is published. A contract this
             release cannot fully decode (an input it cannot read, or a later
             `formatVersion`) publishes: that part compiles live, with the
@@ -13789,6 +13803,12 @@ components:
             or the package-load memory governor. The request is fine; retry
             it later, here or on another server.
 
+            UNAVAILABLE, on a 503 with no `Retry-After`, means a part
+            of this server is unavailable for now, and the message says which:
+            the package-load worker pool failed, or the theme store is still
+            initializing. It is not a limit, so there is nothing to raise;
+            retry shortly, and if it persists the server's log says why.
+
             CONNECTION_POOL_EXHAUSTED, on a 503 with `Retry-After: 5`, means
             every session this server may open to one connection's database
             was busy for the whole wait. The message names the connection;
@@ -14018,14 +14038,29 @@ components:
             fully decode (an input it cannot read, or a later
             `formatVersion`) is never refused: that part compiles live with
             the warning `load-contract-unreadable`. Any other read failure (a
-            permission denial, a timeout) is a 500, and a malformed location,
-            or one outside the allowed roots, a 400 with no reason. Nothing
+            permission denial, or a timeout, network error or object store
+            408, 429 or 5xx that its retries with backoff did not clear) is a
+            500, a malformed location a 400
+            with no reason, and one outside the allowed roots 400
+            `CONTRACT_LOCATION_NOT_ALLOWED`. Nothing
             the request names is recorded, so a location recorded before
             stays in force: fix the location named (it must hold a contract a
             publish or capture load returned) and send again. When the
             recorded location can no longer be read either, run the capture
             load (`reload=true&strict=true`) and name the location of the
             contract it returns.
+
+            CONTRACT_LOCATION_NOT_ALLOWED, on a 400 from a placement
+            (publish), a dry run, a manifest bind or a reload that names a
+            `contractLocation`, means the location is not one this server may
+            read: it is outside its package storage and every
+            `contractLocationRoots` root, or it holds a `.` or `..` segment,
+            percent-encoding or a control character; the message says which.
+            Nothing is read or recorded. Name a location under an allowed
+            root. A location recorded earlier that the roots no longer admit
+            (after a `contractLocationRoots` change) is not refused: the
+            version compiles live, unchecked, with the warning
+            `load-contract-unreadable` saying so.
 
             BUILD_INSTRUCTIONS_INVALID, on a 400 from creating a
             materialization, means its body or build instructions are not a
@@ -14143,16 +14178,16 @@ components:
             CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED,
-            STORED_DATA_MISSING, ADMISSION_REFUSED,
+            STORED_DATA_MISSING, ADMISSION_REFUSED, UNAVAILABLE,
             CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY,
             PACKAGE_LOAD_TIMEOUT, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
-            SOURCE_REFUSED, INPUTS_REFUSED, INPUTS_GENERATION_STALE, MODEL_REFUSED,
+            SOURCE_REFUSED, INPUTS_REFUSED, INPUTS_GENERATION_STALE, COMPILE_SUPERSEDED, MODEL_REFUSED,
             VERSION_LOAD_REFUSED, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
-            CONTRACT_UNREADABLE, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
+            CONTRACT_UNREADABLE, CONTRACT_LOCATION_NOT_ALLOWED, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
             MANIFEST_UNAVAILABLE, PACKAGE_VERSION_MISSING, PACKAGE_VERSION_INVALID,
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
@@ -18488,8 +18523,8 @@ components:
       type: object
       description: >-
         What a 409 `SOURCE_REFUSED` for an extract's reader (whose
-        `finding` is `load-table-unbuilt` or the extract's own `extract-*`
-        code), or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
+        `finding` is `load-table-unbuilt`, `load-table-expired` or the extract's
+        own `extract-*` code), or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
         writes it and the target's declaration (a query, a view or a
         source), never a physical table. A `SOURCE_REFUSED` is not retried on
@@ -18509,7 +18544,8 @@ components:
         answer: <phrase>[ (<detail>)]. Its readers are
         answered only from its own table, never from its origin or from
         another table of <connection>.`, where `<phrase>` is "it has no built
-        table here yet", "it was refused when the package loaded", "a refinement of it cannot
+        table here yet", "it was refused when the package loaded", "its bound
+        generation is past its freshness bound", "a refinement of it cannot
         be answered from its stored copy" or "a timezone: query reads a
         stored truncation its copy holds in the build's zone"; `<what>` is `query <queryName>`,
         `view <sourceName>.<viewName>` or `source <sourceName>`; and

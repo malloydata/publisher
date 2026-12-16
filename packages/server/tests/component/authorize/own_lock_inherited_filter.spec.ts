@@ -82,7 +82,7 @@ function idsOf(result: { compactResult: unknown }): number[] {
 /**
  * Denied with a 403, and denied because the inherited filter's field resolves
  * to a different column, not for an unrelated reason. The reason's log line
- * may be the attach failure's `debug` or the inherited-filter `info`, so both
+ * may be the attach failure's `warn` or the inherited-filter `info`, so both
  * are read.
  */
 async function expectMisbindDenied(
@@ -91,17 +91,23 @@ async function expectMisbindDenied(
 ): Promise<void> {
    const debug = spyOn(logger, "debug");
    const info = spyOn(logger, "info");
+   const warn = spyOn(logger, "warn");
    try {
       await expect(run(request, givens)).rejects.toBeInstanceOf(
          AccessDeniedError,
       );
-      const logged = [...debug.mock.calls, ...info.mock.calls]
+      const logged = [
+         ...debug.mock.calls,
+         ...info.mock.calls,
+         ...warn.mock.calls,
+      ]
          .map((c) => JSON.stringify(c))
          .join("\n");
       expect(logged).toContain("resolves to a different field");
    } finally {
       debug.mockRestore();
       info.mockRestore();
+      warn.mockRestore();
    }
 }
 

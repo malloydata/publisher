@@ -193,14 +193,16 @@ ${tier.model("drift_m", "amt.sum()", "drift_m_t")}`,
          }
          // The table's types, read from its warehouse at bind. Each table
          // no longer matches the contract its build recorded: left out,
-         // never cast (the two sources may share one table).
+         // never cast (the two sources may share one table). `n`'s
+         // INTEGER to BIGINT is a lossless widening, which holds as built,
+         // so the other columns are what retype it.
          const observed = await fixture.observeDatabaseColumns();
          expect(observed.unread).toEqual([]);
          expect(observed.incompatible.length).toBeGreaterThan(0);
          for (const d of observed.incompatible) {
             expect(d.code).toBe("column_retyped");
             expect([...d.columns].sort()).toEqual(
-               ["amt", "d", "d2", "flag", "n", "ts"].sort(),
+               ["amt", "d", "d2", "flag", "ts"].sort(),
             );
          }
       }, 120_000);
