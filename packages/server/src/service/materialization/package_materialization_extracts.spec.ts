@@ -125,7 +125,7 @@ describe("a package whose only stored sources are extracts", () => {
             state: "awaiting_build",
             serves: "after_build",
             message:
-               "No generation of lake.orders serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt, legacy reason EXTRACT_AWAITING_BUILD; load-table-expired past its bound, legacy reason EXTRACT_EXPIRED) until a build binds one, and are never answered live.",
+               "No generation of lake.orders serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt; load-table-expired past its bound) until a build binds one, and are never answered live.",
          },
          {
             name: "geo_extract",
@@ -155,7 +155,7 @@ describe("a package whose only stored sources are extracts", () => {
             tier: "extract",
             verdict: "awaiting_build",
             message:
-               "No generation of lake.orders serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt, legacy reason EXTRACT_AWAITING_BUILD; load-table-expired past its bound, legacy reason EXTRACT_EXPIRED) until a build binds one, and are never answered live.",
+               "No generation of lake.orders serves yet: queries on it fail 409 SOURCE_REFUSED (load-table-unbuilt; load-table-expired past its bound) until a build binds one, and are never answered live.",
          },
       ]);
    });
@@ -326,6 +326,20 @@ describe("an extract's recorded build failure", () => {
    };
    const row = (m: PackageMaterialization) =>
       m.materializationSummary()?.items.find((i) => i.kind === "extract");
+
+   it("an entry whose host sent only extract.generation adds no package warning: it is log-only", async () => {
+      const m = facade();
+      await m.refreshExtractPlan(async () => [
+         { ...extract("orders"), destination },
+      ]);
+      const { extract: ext, ...rest } = generation(1);
+      bind(m, { ...rest, extract: ext });
+      expect(
+         m
+            .warnings([])
+            .filter((w) => w.code === "deprecated-extract-generation-entry"),
+      ).toEqual([]);
+   });
 
    it("is forgotten once a bind accepts a newer generation, and stands over the one bound when it failed", async () => {
       const m = facade();

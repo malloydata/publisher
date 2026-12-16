@@ -48,6 +48,12 @@ import { parsePackageName, VersionRef } from "./identity";
 import { QueryPrivileges } from "./model_query_request";
 import type { Package } from "./package";
 import { setTransientRetryPolicyForTesting } from "./transient_retry";
+import express from "express";
+import request from "supertest";
+import { registerVersionRoutes } from "../routes/versions";
+import { VersionController } from "../controller/version.controller";
+import { fakeOf } from "../test_helpers/store_fakes";
+import type { ConfigFreezeReader, PackageLookup } from "./environment_ports";
 import { ManifestUnusableError } from "./materialization/run/manifest_loader";
 
 const ENV = "testEnv";
@@ -553,6 +559,38 @@ describe("a version's manifestLocation is its registry row's", () => {
       expect(await total(pkg)).toBe(1);
    });
 
+   it("forgets a host's mark with its package: the same id published again binds the local store", async () => {
+      const id = await publishLive("1.0.0");
+      const host = writeManifest("host.json", id, "summary_host");
+      await versions().setManifest(PKG, "1.0.0", host);
+      const owned = await loadedVersion("1.0.0");
+      expect(env.isHostOwned(owned)).toBe(true);
+      // A re-check backoff a timed re-check carried for the version.
+      const carried = (
+         env as unknown as { refusedRecheckCarried: Map<string, number> }
+      ).refusedRecheckCarried;
+      carried.set(JSON.stringify([PKG, "1.0.0"]), 3);
+
+      await env.deletePackage(PKG, {
+         removeRecords: async () => {
+            const e = await repo.getEnvironmentByName(ENV);
+            const p = await repo.getPackageByName(e!.id, PKG);
+            return repo.deletePackage(p!.id);
+         },
+      });
+      expect(carried.size).toBe(0);
+
+      // Published again under the same id: standalone, not the host's.
+      const again = await publishLive("1.0.0");
+      expect((await versions().getVersion(PKG, "1.0.0")).hostOwned).toBe(false);
+      localStore = { [again]: entryFor(again, "summary_local") };
+      const pkg = await loadAfresh("1.0.0");
+      expect(env.isHostOwned(pkg)).toBe(false);
+      await storeTables(pkg);
+      expect(tableOf(pkg, again)).toBe('"summary_local"');
+      expect(await total(pkg)).toBe(7);
+   });
+
    it("binds the local store on a clear when no host bound it", async () => {
       const id = await publishLive("1.0.0");
       localStore = { [id]: entryFor(id, "summary_local") };
@@ -628,6 +666,108 @@ describe("a version's manifestLocation is its registry row's", () => {
       // Not unread: nothing is bound.
       await storeTables(reloaded, false);
       expect(await total(reloaded)).toBe(1);
+   });
+});
+
+describe("a host manifest that still carries retired values", () => {
+   // A host's stored entries, echoed back by a control plane that predates
+   // 0.25.0: the freshness trio with any value (a stored table's freshness is
+   // its declaration's alone, so these are neither read nor refused), and an
+   // entry under the deprecated `origin: "preaggregate"`, which still binds
+   // (tier_vocabulary.spec.ts pins that it is read as `rollup`).
+   const RETIRED: Record<string, unknown>[] = [
+      { freshnessWindowSeconds: 3600, freshnessFallback: "stale_ok" },
+      { freshnessFallback: "bogus", freshnessMaxSeconds: null },
+      { freshnessWindowSeconds: "3600", freshnessMaxSeconds: -1 },
+      { freshnessFallback: 7, freshnessWindowSeconds: null },
+   ];
+
+   function writeRetired(
+      name: string,
+      id: string,
+      table: string,
+      retired: Record<string, unknown>,
+   ): string {
+      const file = path.join(root, name);
+      fs.writeFileSync(
+         file,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            entries: {
+               [id]: { ...entryFor(id, table), ...retired },
+               "rollup-stored-by-an-older-release": {
+                  ...entryFor(
+                     "rollup-stored-by-an-older-release",
+                     "summary_rollup",
+                  ),
+                  sourceName: "summary__rollup",
+                  origin: "preaggregate",
+                  ...retired,
+               },
+            },
+         }),
+      );
+      return file;
+   }
+
+   async function bindOverHttp(location: string) {
+      const store = fakeOf<PackageLookup & ConfigFreezeReader>({
+         publisherConfigIsFrozen: false,
+         getEnvironment: async () => env,
+      });
+      const app = express();
+      app.use(express.json());
+      registerVersionRoutes(
+         app,
+         "/api/v0/environments/:environmentName/packages/:packageName",
+         new VersionController(store),
+      );
+      return request(app)
+         .put(
+            `/api/v0/environments/${ENV}/packages/${PKG}/versions/1.0.0/manifest`,
+         )
+         .send({ manifestLocation: location });
+   }
+
+   it("binds through PUT …/manifest, a publish and a load, and serves the host's table", async () => {
+      const id = await publishLive("1.0.0");
+      const duckdb = await (await loadedVersion("1.0.0"))
+         .getMalloyConfig()
+         .connections.lookupConnection("duckdb");
+      await duckdb.runSQL(
+         `CREATE OR REPLACE TABLE summary_host AS SELECT 1 AS a, 42::BIGINT AS n`,
+      );
+      await duckdb.runSQL(
+         `CREATE OR REPLACE TABLE summary_local AS SELECT 1 AS a, 7::BIGINT AS n`,
+      );
+      await duckdb.runSQL(
+         `CREATE OR REPLACE TABLE summary_rollup AS SELECT 1 AS a, 1::BIGINT AS n`,
+      );
+      for (const [i, retired] of RETIRED.entries()) {
+         const label = JSON.stringify(retired);
+         // The manifest bind route.
+         const put = writeRetired(`put-${i}.json`, id, "summary_host", retired);
+         const answer = await bindOverHttp(put);
+         expect([label, answer.status]).toEqual([label, 200]);
+         let pkg = await loadedVersion("1.0.0");
+         expect([label, tableOf(pkg, id)]).toEqual([label, '"summary_host"']);
+         expect(await total(pkg)).toBe(42);
+         // A placement: a publish that names the manifest.
+         const placed = writeRetired(
+            `publish-${i}.json`,
+            id,
+            "summary_local",
+            retired,
+         );
+         await publish("1.0.0", placed);
+         pkg = await loadedVersion("1.0.0");
+         expect([label, tableOf(pkg, id)]).toEqual([label, '"summary_local"']);
+         // A load that reads the row's manifest.
+         pkg = await loadAfresh("1.0.0");
+         expect([label, pkg.getManifestLocation()]).toEqual([label, placed]);
+         expect(await total(pkg)).toBe(7);
+      }
    });
 });
 
