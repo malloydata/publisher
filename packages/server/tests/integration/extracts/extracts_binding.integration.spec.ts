@@ -1776,7 +1776,8 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             const entries = Object.entries(built.entries ?? {}) as [
                string,
                {
-                  extract?: { target: string; generation: number };
+                  generation?: number;
+                  extract?: { target: string };
                   sourceName?: string;
                   physicalTableName?: string;
                },
@@ -1787,7 +1788,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             // target.
             expect(
                entries.flatMap(([, e]) =>
-                  e.extract ? [[e.extract.target, e.extract.generation]] : [],
+                  e.extract ? [[e.extract.target, e.generation]] : [],
                ),
             ).toEqual([["credible.md_orders", 1]]);
             const table = generationTable("mixed_db", "credible.md_orders", 2);

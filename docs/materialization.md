@@ -701,12 +701,13 @@ that source, never the run. The table still lands in the connection's `main` or 
 schema, never the destination's `destinationSchema`. See
 [connections.md](connections.md#a-managed-connection-writes-with-its-destinations-credentials).
 
-**For one release only**, a `BuildInstruction.destination` on an instruction for such a source is
-accepted and ignored, with a server warning (`Ignoring BuildInstruction.destination on a stored
-table of a managed connection`) and a `publisher_deprecated_usage_total{feature="build_instruction_destination"}`
-count, so a fleet mixing releases can send one instruction. A destination on any other stored
-table's instruction is still refused with 400 `BUILD_INSTRUCTIONS_INVALID`. The tolerance is
-removed in the release after next: omit `destination` for a stored table.
+**Deprecated in 0.26.0, refusal planned for 0.27.0:** a `BuildInstruction.destination` on an instruction for
+such a source is accepted and ignored, and the table is built in the connection. Each use counts in
+`publisher_deprecated_usage_total{feature="build_instruction_destination"}`, the server logs a warning
+once per source (code `deprecated-build-instruction-destination`), and the run records it in its
+`metadata.deprecations` (`code`, `sourceEntityId`, `message`). A destination on any other stored
+table's instruction is refused with 400 `BUILD_INSTRUCTIONS_INVALID`, and refusing this one too is
+planned for 0.27.0: omit `destination` for a stored table.
 
 **Tables an earlier release built in a destination's schema.** A release that placed a managed
 connection's stored table in a storage destination recorded the destination on the run's manifest

@@ -139,15 +139,15 @@ export function checkExtractInstructions(
    extracts: ExtractBuildOrder[];
    others: BuildInstruction[];
    problems: string[];
-   /** How many extracts' instructions named their generation by the deprecated `extract.generation` alone. */
-   generationAliases: number;
+   /** The extracts whose instructions named their generation by the deprecated `extract.generation` alone, by sourceEntityId. */
+   generationAliases: string[];
 } {
    const byEntity = new Map(planned.map((p) => [p.sourceEntityId, p]));
    const extracts: ExtractBuildOrder[] = [];
    const others: BuildInstruction[] = [];
    const problems: string[] = [];
    const seen = new Set<string>();
-   let generationAliases = 0;
+   const generationAliases: string[] = [];
    for (const instruction of instructions) {
       const p = byEntity.get(instruction.sourceEntityId);
       if (!p) {
@@ -179,7 +179,9 @@ export function checkExtractInstructions(
       }
       extracts.push(checked);
       const named = namedGeneration(instruction);
-      if (!("problem" in named) && named.viaAlias) generationAliases++;
+      if (!("problem" in named) && named.viaAlias) {
+         generationAliases.push(instruction.sourceEntityId);
+      }
    }
    return { extracts, others, problems, generationAliases };
 }
