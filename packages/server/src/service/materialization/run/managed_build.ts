@@ -45,7 +45,7 @@ import { duckdbLiteral, quoteIdentifier, TablePath } from "../../quoting";
 import { fileOutsideScope } from "../../same_catalog_tables";
 import { serializeSQL } from "../../single_select";
 import { STORAGE_DIALECT } from "../domain/dialect";
-import { isSameCatalog } from "../domain/same_catalog_build";
+import { isSameCatalog, onSameCatalog } from "../domain/same_catalog_build";
 import {
    type IsolatedSessionConnection,
    withDestinationSession,
@@ -96,8 +96,9 @@ export function managedWriteConnection(
    connection: ApiConnection,
    destinations: readonly ApiConnection[],
 ): ApiConnection {
-   const over = destinations.filter(
-      (d) => !!d.name && isSameCatalog(connection, d),
+   const over = onSameCatalog(
+      connection,
+      destinations.filter((d) => !!d.name),
    );
    const exact = over.filter((d) => dataPathOf(d) === dataPathOf(connection));
    const chosen =

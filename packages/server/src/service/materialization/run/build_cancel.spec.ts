@@ -16,6 +16,7 @@
  */
 
 import { describe, expect, it, spyOn } from "bun:test";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection, PersistSource } from "@malloydata/malloy";
 import { logger } from "../../../logger";
 import { BuildCancelledError } from "../domain/build_cancelled";
@@ -182,5 +183,67 @@ describe("P5-10: a cancelled run stops its read", () => {
       ).rejects.toBeInstanceOf(BuildCancelledError);
       expect(dropped).toEqual([]);
       expect(statements).toEqual([]);
+   });
+   it("stops before the swap when the run is aborted while its contract is read, leaving the served table alone", async () => {
+      const duckdb = new DuckDBConnection({
+         name: "duckdb",
+         databasePath: ":memory:",
+      });
+      try {
+         await duckdb.runSQL("CREATE TABLE by_station AS SELECT 'old' AS v");
+         const statements: string[] = [];
+         const run = new AbortController();
+         let built = false;
+         const connection = {
+            dialectName: "duckdb",
+            runSQL: async (sql: string, options?: unknown) => {
+               statements.push(sql);
+               // Past the CTAS and its own check, the contract capture
+               // reads the staging table: the run is stopped while it reads.
+               if (built && !run.signal.aborted) run.abort();
+               if (/^CREATE TABLE/i.test(sql.trim())) built = true;
+               return duckdb.runSQL(sql, options as never);
+            },
+         } as unknown as Connection;
+         const request = {
+            persistSource: {
+               name: "by_station",
+               connectionName: "duckdb",
+               dialectName: "duckdb",
+            } as unknown as PersistSource,
+            instruction: {
+               sourceEntityId: "00000000-0000-0000-0000-000000000001",
+               physicalTableName: "by_station",
+            },
+            connection,
+            manifest: { update: () => {} },
+            buildSQL: "SELECT 'new' AS v",
+            runOptions: {},
+            upstreamReuse: {},
+            signal: run.signal,
+         } as unknown as DatabaseBuildRequest;
+         await expect(
+            (
+               new DatabaseTier() as unknown as {
+                  buildInFull(r: DatabaseBuildRequest): Promise<unknown>;
+               }
+            ).buildInFull(request),
+         ).rejects.toBeInstanceOf(BuildCancelledError);
+         expect(built).toBe(true);
+         // The served table still holds the previous build, and the staging
+         // table is gone.
+         expect((await duckdb.runSQL("SELECT v FROM by_station")).rows).toEqual(
+            [{ v: "old" }],
+         );
+         expect(
+            (
+               await duckdb.runSQL(
+                  "SELECT table_name FROM information_schema.tables ORDER BY 1",
+               )
+            ).rows,
+         ).toEqual([{ table_name: "by_station" }]);
+      } finally {
+         await duckdb.close();
+      }
    });
 });

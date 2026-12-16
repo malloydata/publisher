@@ -8343,9 +8343,9 @@ components:
             published versions whenever they still satisfy freshness. `version`
             = version-scoped: each artifact is owned by one published version.
             There is no per-source/per-dimension scope. A
-            `materialization.schedule` cron is legal only when `scope: version`
-            (a package-scoped lineage is reused across versions, so a single
-            per-version cadence is meaningless). Emitted whenever the package is
+            `materialization.schedule` cron holds in either scope: under
+            `package` it fires once, for the newest active version, since the
+            versions share their tables. Emitted whenever the package is
             loaded; defaults to `package` when the manifest omits it.
         explores:
           type: array
@@ -9988,13 +9988,13 @@ components:
             re-materializes this package's published versions. Null = no
             scheduled re-materialization declared in the manifest (publish /
             on-demand only). A cron is the power tier of artifact-anchored
-            scheduling and is package-root-only: it is valid only when the
-            package declares `scope: version` (a package-scoped lineage is
-            reused across versions, so a single per-version cadence is
-            meaningless), and it is mutually exclusive with freshness — declare
-            either a `schedule` (power tier) or `freshness` (objective tier),
-            never both. A schedule on a `scope: package` package, or alongside
-            any freshness, is rejected at publish.
+            scheduling and is package-root-only. It holds in either scope:
+            under `scope: package` it fires once, for the newest active
+            version, since the versions share their tables. It may sit beside
+            `freshness.fallback` or `freshness.max` (under a schedule `max` is
+            optional, with no default bound), but not beside a freshness
+            window: a schedule alongside a window, the package default's or one
+            on a source, is rejected at publish.
         freshness:
           oneOf:
             - $ref: "#/components/schemas/Freshness"
@@ -13697,6 +13697,18 @@ components:
             via:
               type: string
               enum: [run, binding, manifest]
+        activeMaterializationId:
+          type: string
+          description: >-
+            With `reason: MATERIALIZATION_CONFLICT` because a run of the
+            package is already active: that run's id, so a caller can adopt
+            it (poll it) or stop it rather than parse the message. Absent for
+            the other conflicts, and when the active run could not be read.
+        activeVersion:
+          type: string
+          description: >-
+            With `activeMaterializationId`: the version that active run
+            builds. Absent for a run of the unversioned package.
         unbuiltReason:
           type: string
           description: >-
@@ -14108,7 +14120,8 @@ components:
             `buildInstructions`, or clear the binding), and a run of a version
             that is not latest touching the tables a `scope: package`
             package's versions share (name tables of its own in
-            `buildInstructions`). The message says which.
+            `buildInstructions`). The message says which. For a run already
+            active, `activeMaterializationId` and `activeVersion` name it.
 
             MANIFEST_UNAVAILABLE, from `set-package-version-manifest` or the
             deprecated `update-package` PATCH that names a `manifestLocation`
@@ -16168,9 +16181,12 @@ components:
             every existing caller. Present (even empty), it IS the ledger for
             this run: boundaries are read from here, the local store is neither
             read nor written, and an incremental source with no entry here
-            seeds. An entry that does not validate against this run is a 400,
-            while one whose own shape is malformed is dropped and its source
-            seeds (see `LedgerEntry`); an entry for a source being `reseed`-ed
+            seeds. Two entries for one table, or an entry naming a
+            `storageDestinationName` (retired: a stored table builds only in
+            its source's own connection), are a 400. Any other entry that does
+            not fit this run is dropped with a logged warning: one whose own
+            shape is malformed, or a stale one, and its source seeds where it
+            must (see `LedgerEntry`); an entry for a source being `reseed`-ed
             is ignored.
 
             For an orchestrator that dispatches one package's refreshes across

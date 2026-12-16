@@ -359,6 +359,8 @@ export interface MaterializationEnvironment {
    getLoadedVersionIds(packageName: string): string[];
    /** Hold a version's build open until the returned release is called. */
    registerVersionBuild(packageName: string, versionId: string): () => void;
+   /** As registerVersionBuild, for an unversioned package's build. */
+   registerUnversionedBuild?(packageName: string): () => void;
    versionBuildsSettled(packageName: string, versionId: string): Promise<void>;
 
    /**

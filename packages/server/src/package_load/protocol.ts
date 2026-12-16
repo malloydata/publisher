@@ -290,6 +290,13 @@ export interface LoadPackageRequest {
     */
    refuseInvalidAnnotations?: boolean;
    /**
+    * Walk the compiled models' `#(index)` dimensions for the freshness
+    * checks a package compile runs (`LoadPackageResult.indexFreshness`).
+    * Only a compile reads them, so a served load skips the walk. Needs
+    * `computeBuildPlan`.
+    */
+   withIndexFreshness?: boolean;
+   /**
     * How long into the job the worker keeps doing optional work for the main
     * thread (render-tag results, entities, build plan). Checked before each
     * render-tag target and each model's plan parts; past it, the
@@ -552,8 +559,9 @@ export interface LoadPackageResult {
     * Each `#(index)` dimension the compiled models declare, with its
     * freshness keys and whether its source has a stored table, for the
     * freshness checks a package compile runs (`indexFreshnessFactsOf`),
-    * walked here rather than on the main thread. Absent when the worker
-    * derived no build plan.
+    * walked here rather than on the main thread. Absent when the job did
+    * not ask for it (`withIndexFreshness`) or the worker derived no build
+    * plan.
     */
    indexFreshness?: IndexFreshnessFact[];
    /**
