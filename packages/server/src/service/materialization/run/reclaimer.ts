@@ -2127,8 +2127,9 @@ export class Reclaimer {
          }
       }
       // A table a registered version's build manifest names, loaded or
-      // not: what its next load or rebind binds (#2603's guard 4, here for
-      // every reclaim). One that cannot be listed or read drops nothing.
+      // not: what its next load or rebind binds (a caller drop's guard 4,
+      // here for every reclaim). One that cannot be listed or read drops
+      // nothing.
       const registered = await this.registeredManifestTables(environment);
       if ("unreadable" in registered) {
          return { unknownCopy: registered.unreadable };
