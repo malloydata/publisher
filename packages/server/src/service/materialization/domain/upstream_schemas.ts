@@ -365,4 +365,6 @@ export type UpstreamSchemaReader = (args: {
     * read's bound (`readUpstreamSchemas`).
     */
    deadline?: number;
+   /** Whether a connection is a package's extract-bound view (`readUpstreamSchemas`). */
+   extractBound?: (connectionName: string) => Promise<boolean>;
 }) => Promise<Record<string, UpstreamSchemaReading>>;

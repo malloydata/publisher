@@ -342,6 +342,43 @@ describe("MaterializationService", () => {
          expect(result.status).toBe("PENDING");
          expect(runBuild.calledOnce).toBe(true);
       });
+
+      it("holds an unversioned package's build open until it settles, so a copy replaced meanwhile is kept for it", async () => {
+         let finishBuild!: () => void;
+         const runBuild = sinon
+            .stub()
+            .callsFake(
+               () => new Promise<void>((resolve) => (finishBuild = resolve)),
+            );
+         const service = serviceWith(ctx, {
+            runBuild: runBuild as unknown as RunCollaborators["runBuild"],
+         });
+         ctx.repository.getActiveMaterialization.resolves(null);
+         ctx.repository.createMaterialization.resolves(
+            makeMaterialization({ status: "PENDING" }),
+         );
+         const release = sinon.stub();
+         const registerUnversionedBuild = sinon.stub().returns(release);
+         const environment = await (
+            ctx.environmentStore.getEnvironment as sinon.SinonStub
+         )();
+         (ctx.environmentStore.getEnvironment as sinon.SinonStub).resolves({
+            ...environment,
+            registerUnversionedBuild,
+         });
+
+         await service.createMaterialization("my-env", "pkg");
+         while (!runBuild.called) {
+            await new Promise((r) => setTimeout(r, 1));
+         }
+         expect(registerUnversionedBuild.calledOnceWith("pkg")).toBe(true);
+         expect(release.called).toBe(false);
+         finishBuild();
+         while (!release.called) {
+            await new Promise((r) => setTimeout(r, 1));
+         }
+         expect(release.calledOnce).toBe(true);
+      });
    });
 
    describe("createMaterialization (orchestrated)", () => {

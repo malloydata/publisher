@@ -190,10 +190,12 @@ async function storeTables(pkg: Package, unread = true): Promise<void> {
          subject: "summary",
       });
    if (unread) {
-      // DuckDB's DESCRIBE of a missing table fails: a fixed class.
-      expect(warning.message).toContain("(the catalog query failed)");
+      // DuckDB's DESCRIBE of a missing table fails: a fixed class, then
+      // the read's own error, redacted, for the operator.
+      expect(warning.message).toMatch(
+         /\(the catalog query failed: Catalog Error: Table with name summary_\w+ does not exist!\)/,
+      );
       expect(warning.message).toContain("A retry is pending.");
-      expect(warning.message).not.toContain("Catalog Error");
    }
    const duckdb = await pkg
       .getMalloyConfig()

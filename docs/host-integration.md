@@ -188,7 +188,11 @@ worker serves what it has bound until a time-based expiry, and then several thin
   answer from the warehouse. Always send the `manifestLocation` you mean to bind.
 - **After a worker restarts, check for `bind_failed` and re-send the manifest.**
   - A restart, a lazy load or a reload fetches each version's manifest again, with a 15 s
-    deadline.
+    deadline. The same deadline bounds every manifest read: a bind, a drop's or a reclaim's read of
+    the registered manifests, a build's seed. An object-store read (`gs://`, `s3://`) is cancelled
+    at the deadline. A local-file read on a hung mount cannot be cancelled: it is abandoned at the
+    deadline and its caller (and a drop's or reclaim's read slot) moves on, but one thread of the
+    server's I/O pool stays held until the operating system returns the read.
   - On 0.25, a fetch that fails or times out leaves the version on `manifestBindingStatus:
 bind_failed`, serving live. It is retried in the background only for a transient database
     error, so an object-store blip at restart time sticks until the host acts.

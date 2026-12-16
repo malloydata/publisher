@@ -9,7 +9,8 @@
  *
  * A real server process over a DuckLake catalog in Postgres (the managed
  * database, configured as a `managed` connection and a storage destination
- * of one name, `credible`) and a Postgres origin. Nothing builds an extract
+ * of one name, `credible`, or in one case a destination named `store`) and
+ * a Postgres origin. Nothing builds an extract
  * yet, so the spec builds a generation by hand, as the host's writer, at
  * `<address>__g<generation>` for the address the server logs when it binds
  * the target, and binds it with a manifest entry, as the host does.
@@ -420,7 +421,12 @@ describe.skipIf(!url)("extracts, bound at load", () => {
       "CREATE OR REPLACE TABLE credible.main.orders AS SELECT 666::BIGINT AS id, 1::BIGINT AS account_id, 'DECOY'::VARCHAR AS name, 999999.99::DECIMAL(12,2) AS amount",
    ];
 
-   function config(packages: string[]) {
+   /**
+    * `destination` names the storage destination over the managed
+    * connection's catalog; it is the connection's own name, `credible`,
+    * unless a case names it apart.
+    */
+   function config(packages: string[], destination = "credible") {
       const catalog = {
          postgresConnection: { ...pg, databaseName: catalogDb },
       };
@@ -456,7 +462,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
                ],
                storageDestinations: [
                   {
-                     name: "credible",
+                     name: destination,
                      type: "ducklake",
                      ducklakeConnection: {
                         catalog,
@@ -473,12 +479,13 @@ describe.skipIf(!url)("extracts, bound at load", () => {
    async function start(
       packages: string[],
       env: Record<string, string> = {},
+      destination?: string,
    ): Promise<SpawnedServer> {
       await server?.stop();
       // The cases read hidden entities over REST, which the server refuses
       // unless rest.includeHiddenFilesAndSources is on.
       server = await spawnServer({
-         config: config(packages),
+         config: config(packages, destination),
          env: {
             PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES: "true",
             ...env,
@@ -728,6 +735,9 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          edges: { "edges.malloy": EDGES },
          tagged: { "tagged.malloy": TAGGED },
          served: { "served.malloy": SERVED },
+         // The same served copy, on a server whose storage destination is
+         // named apart from the managed connection.
+         served_apart: { "served.malloy": SERVED },
          // Stored sources in a file that reads an extract's readers: one
          // joining a reader in an extension, one stored over a reader.
          stored: {
@@ -1119,13 +1129,19 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
             );
          }, 120_000);
          expect(status).toBe("MANIFEST_FILE_READY");
-         // The stored table serves.
+         // The stored table serves, from storage: the package's
+         // extract-bound view reads it at the destination's name for it,
+         // never live, and never refused as a bare name.
          const kept = await run(
             "served",
             "served.malloy",
             "run: kept -> { aggregate: c is count() }",
          );
-         expect([kept.status, rows(kept)]).toEqual([200, [{ c: 2 }]]);
+         expect([kept.status, kept.body.message ?? null]).toEqual([200, null]);
+         expect(rows(kept)).toEqual([{ c: 2 }]);
+         expect(
+            (kept.body.path as { servedBy?: unknown } | undefined)?.servedBy,
+         ).toMatchObject({ kind: "materialized", origin: "materialize" });
          // The standalone run built the extract's first generation too
          // (phase 3), so the join through the reader answers from it: never
          // from the decoy in main, nor from a row the origin gained since.
@@ -2612,6 +2628,71 @@ source: probe is credible.table('customers') extend {
             ),
          ).toBe(true);
          expect(await answered("sales")).toBe("[]");
+      });
+   });
+
+   describe("on a server whose storage destination is named apart from its managed connection", () => {
+      beforeAll(async () => {
+         await start(["served_apart"], { PUBLISHER_WATCH: ENV }, "store");
+      });
+
+      it("serves a stored table from storage, at the destination's name for it, never live", async () => {
+         const started = await fetch(
+            `${server!.baseUrl}/api/v0/environments/${ENV}/packages/served_apart/materializations`,
+            {
+               method: "POST",
+               headers: { "content-type": "application/json" },
+               body: "{}",
+            },
+         );
+         const run0 = (await started.json()) as { id?: string };
+         expect(started.status).toBeLessThan(300);
+         let status = "";
+         let failures: unknown;
+         await pollUntil(async () => {
+            const res = await fetch(
+               `${server!.baseUrl}/api/v0/environments/${ENV}/packages/served_apart/materializations/${run0.id}`,
+            );
+            const body = (await res.json()) as {
+               status?: string;
+               manifest?: { failures?: unknown };
+            };
+            status = body.status ?? "";
+            failures = body.manifest?.failures;
+            return ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"].includes(
+               status,
+            );
+         }, 120_000);
+         // The build of `kept`, compiled on the view at `store`'s name for
+         // the catalog, runs on a session that attaches it as `credible`:
+         // it builds, and the run reports no failure.
+         expect(status).toBe("MANIFEST_FILE_READY");
+         expect(Object.keys((failures ?? {}) as object)).toEqual([]);
+         // The model names the table `credible.table('customers')`; the
+         // package's extract-bound view runs on the destination's session,
+         // where the catalog is attached as `store`, so it reads the stored
+         // table only at `store`'s name for it.
+         const kept = await run(
+            "served_apart",
+            "served.malloy",
+            "run: kept -> { aggregate: c is count() }",
+         );
+         expect([kept.status, kept.body.message ?? null]).toEqual([200, null]);
+         expect(rows(kept)).toEqual([{ c: 2 }]);
+         expect(
+            (kept.body.path as { servedBy?: unknown } | undefined)?.servedBy,
+         ).toMatchObject({ kind: "materialized", origin: "materialize" });
+         // The join through the extract's reader answers from its first
+         // generation, as with a destination of the connection's own name.
+         const joined = await withOriginRowAfter(() =>
+            run(
+               "served_apart",
+               "served.malloy",
+               "run: kept_x -> { group_by: o.name; aggregate: n }",
+            ),
+         );
+         expectFromFirstGeneration(joined);
+         expect(rows(joined).map((r) => r.name)).toContain("Acme");
       });
    });
 

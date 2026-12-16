@@ -25,12 +25,62 @@ type ApiConnection = components["schemas"]["Connection"];
 export const CATALOG_CONNECTION_TYPE = "ducklake";
 
 /**
+ * The metadata schema DuckLake keeps an unnamed catalog's metadata in, whatever
+ * the catalog role's `search_path` names: an unset `metadataSchema` is this one.
+ * The rule destination_overlap.ts's DuckLake check (`ducklakeOverlap`) follows.
+ */
+const UNSET_METADATA_SCHEMA = "public";
+
+/**
+ * How a source's connection and a storage destination are the SAME DuckLake
+ * catalog, if they are: `exact` when both name the metadata schema alike
+ * (both unset included), `implicit` when one leaves it unset and the other
+ * names {@link UNSET_METADATA_SCHEMA}. See {@link isSameCatalog}.
+ */
+function catalogMatch(
+   source: ApiConnection | undefined,
+   destination: ApiConnection | undefined,
+): "exact" | "implicit" | undefined {
+   const a =
+      source?.type === CATALOG_CONNECTION_TYPE
+         ? source.ducklakeConnection
+         : undefined;
+   const b =
+      destination?.type === CATALOG_CONNECTION_TYPE
+         ? destination.ducklakeConnection
+         : undefined;
+   if (!a || !b) return undefined;
+   const pa = a.catalog?.postgresConnection;
+   const pb = b.catalog?.postgresConnection;
+   if (!pa || !pb) return undefined;
+   const path = (url: string | undefined) => (url ?? "").replace(/\/+$/, "");
+   const pathA = path(a.storage?.bucketUrl);
+   const pathB = path(b.storage?.bucketUrl);
+   const sameDatabase =
+      !!pa.host &&
+      pa.host === pb.host &&
+      (pa.port ?? 5432) === (pb.port ?? 5432) &&
+      !!pa.databaseName &&
+      pa.databaseName === pb.databaseName &&
+      (pathA === "" || pathB === "" || pathA === pathB);
+   if (!sameDatabase) return undefined;
+   const schemaA = a.catalog.metadataSchema || "";
+   const schemaB = b.catalog.metadataSchema || "";
+   if (schemaA === schemaB) return "exact";
+   return (schemaA || UNSET_METADATA_SCHEMA) ===
+      (schemaB || UNSET_METADATA_SCHEMA)
+      ? "implicit"
+      : undefined;
+}
+
+/**
  * Whether a source's connection and a storage destination are the SAME DuckLake
  * catalog, decided by what locates the catalog, never by name: a connection and
  * a destination may share a name and mean different catalogs (the namespaces are
  * separate on purpose), and two names may reach one catalog. A catalog is its
  * metadata: the catalog database (host, port, database) and the metadata schema
- * in it. The data path is recorded in the catalog, so it is compared only when
+ * in it, an unset one being {@link UNSET_METADATA_SCHEMA}, where DuckLake keeps
+ * it. The data path is recorded in the catalog, so it is compared only when
  * both configs state one: two configs that state different paths would write
  * the one catalog's files to two places, and are not treated as the same.
  * Only the discrete `host`/`port`/`databaseName` fields are compared: a
@@ -41,30 +91,27 @@ export function isSameCatalog(
    source: ApiConnection | undefined,
    destination: ApiConnection | undefined,
 ): boolean {
-   const a =
-      source?.type === CATALOG_CONNECTION_TYPE
-         ? source.ducklakeConnection
-         : undefined;
-   const b =
-      destination?.type === CATALOG_CONNECTION_TYPE
-         ? destination.ducklakeConnection
-         : undefined;
-   if (!a || !b) return false;
-   const pa = a.catalog?.postgresConnection;
-   const pb = b.catalog?.postgresConnection;
-   if (!pa || !pb) return false;
-   const path = (url: string | undefined) => (url ?? "").replace(/\/+$/, "");
-   const pathA = path(a.storage?.bucketUrl);
-   const pathB = path(b.storage?.bucketUrl);
-   return (
-      !!pa.host &&
-      pa.host === pb.host &&
-      (pa.port ?? 5432) === (pb.port ?? 5432) &&
-      !!pa.databaseName &&
-      pa.databaseName === pb.databaseName &&
-      (a.catalog.metadataSchema ?? "") === (b.catalog.metadataSchema ?? "") &&
-      (pathA === "" || pathB === "" || pathA === pathB)
+   return catalogMatch(source, destination) !== undefined;
+}
+
+/**
+ * The `candidates` over the same DuckLake catalog as `of`, for a caller that
+ * picks one of them. Those naming the metadata schema as `of` does, when any
+ * does; else the one that leaves it unset where `of` names
+ * {@link UNSET_METADATA_SCHEMA} (or the reverse), when exactly one does; else
+ * none. So a pairing that read an unset schema as its own before still picks
+ * what it picked, and an unset one never makes a pick ambiguous.
+ */
+export function onSameCatalog<T extends ApiConnection>(
+   of: ApiConnection | undefined,
+   candidates: readonly T[],
+): T[] {
+   const exact = candidates.filter((c) => catalogMatch(of, c) === "exact");
+   if (exact.length > 0) return exact;
+   const implicit = candidates.filter(
+      (c) => catalogMatch(of, c) === "implicit",
    );
+   return implicit.length === 1 ? implicit : [];
 }
 
 /** A catalog table path: dot-separated plain identifiers, nothing a reader resolves. */
