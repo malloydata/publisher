@@ -474,4 +474,98 @@ describe("the unread-table retry", () => {
       await advance(10 * 60_000);
       expect(state.reads).toBe(0);
    });
+
+   it("says a retry is pending only for a table a retry reads", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         // Two tables on two connections: `perm`'s read fails for a reason of
+         // its own, `flaky`'s transiently.
+         const failing = (message: string) => ({
+            dialectName: "postgres",
+            runSQL: async () => {
+               throw new Error(message);
+            },
+         });
+         const connections: Record<string, unknown> = {
+            perm: failing("the catalog read failed"),
+            flaky: failing("Connection terminated unexpectedly"),
+         };
+         const source = (name: string) => ({
+            name,
+            sourceID: `${name}@m.malloy`,
+            connectionName: name,
+            dialect: "postgres",
+            sourceEntityId: `build-${name}`,
+            sql: "SELECT 1",
+            columns: [],
+         });
+         const m = new PackageMaterialization({
+            packageName: () => "pkg",
+            versionId: () => undefined,
+            metadata: () => ({}) as never,
+            models: () => new Map(),
+            modelPolicy: () => ({ setServingResolvers: () => {} }) as never,
+            packagePath: () => "/pkg",
+            malloyConfig: () => ({}) as never,
+            connection: async (name: string) => connections[name] as never,
+            buildPlanPackage: {} as never,
+            publishedSurface: () => undefined,
+         });
+         await m.applyLoadBuildPlan(
+            okWorkerPlan(
+               makePlanOutcome({
+                  plan: makeBuildPlan({
+                     graphs: ["perm", "flaky"].map((name) => ({
+                        connectionName: name,
+                        nodes: [
+                           [{ sourceID: `${name}@m.malloy`, dependsOn: [] }],
+                        ],
+                     })),
+                     sources: {
+                        "perm@m.malloy": source("perm"),
+                        "flaky@m.malloy": source("flaky"),
+                     },
+                  } as never),
+               }),
+            ),
+         );
+         const entry = (name: string) => ({
+            ...entries()[ADDRESS],
+            tableName: `public.${name}_t`,
+            connectionName: name,
+         });
+         await m.bindCompiled({
+            database: {
+               "build-perm": entry("perm"),
+               "build-flaky": entry("flaky"),
+            } as unknown as FreshnessManifest,
+            databaseAsGiven: true,
+            observed: new Map([
+               ["build-perm", { unread: "catalog_query_failed" as const }],
+               [
+                  "build-flaky",
+                  { unread: "catalog_query_failed" as const, transient: true },
+               ],
+            ]),
+         });
+         // One retry read both; `perm` is then given up, `flaky` read again.
+         await advance(1_000);
+         const pendingFor = () =>
+            Object.fromEntries(
+               m
+                  .databaseTableUnreadWarnings()
+                  .map((w) => [
+                     w.sourceEntityId,
+                     (w.message ?? "").includes("A retry is pending."),
+                  ]),
+            );
+         expect(pendingFor()).toEqual({
+            "build-perm": false,
+            "build-flaky": true,
+         });
+         m.dispose();
+      } finally {
+         warn.mockRestore();
+      }
+   });
 });

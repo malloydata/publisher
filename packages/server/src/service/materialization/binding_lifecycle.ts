@@ -397,9 +397,13 @@ export class BindingLifecycle implements BoundTables {
    private disposed = false;
    /** The capability reads still running, stopped by {@link dispose}. */
    private readonly capabilityRounds = new Set<CapabilityReadRound>();
-   /** The pending re-read of the tables the last read left unread. */
+   /** The pending re-read of the tables the last read left unread: `ids`, the tables it reads. */
    private unreadRetry:
-      | { timer: ReturnType<typeof setTimeout>; attempt: number }
+      | {
+           timer: ReturnType<typeof setTimeout>;
+           attempt: number;
+           ids: ReadonlySet<string>;
+        }
       | undefined;
    /**
     * In this bind's retries, the attempt at which each table's read was
@@ -1756,7 +1760,7 @@ export class BindingLifecycle implements BoundTables {
          delay,
       );
       (timer as { unref?: () => void }).unref?.();
-      this.unreadRetry = { timer, attempt };
+      this.unreadRetry = { timer, attempt, ids: new Set(toRead) };
    }
 
    private async retryUnread(
@@ -2509,7 +2513,9 @@ export class BindingLifecycle implements BoundTables {
                };
             }),
          this.plan.servingPlan() ?? this.plan.buildPlan,
-         this.unreadRetry !== undefined,
+         // Per table: one given up, or left to the broker's retries while
+         // others gave up, has none pending.
+         (id) => this.unreadRetry?.ids.has(id) === true,
       );
    }
 }

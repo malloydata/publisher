@@ -1153,9 +1153,12 @@ export function databaseTableUnreadWarnings(
       detail?: string;
    }[],
    plan: BuildPlan | null,
-   retryPending: boolean,
+   /** Whether a retry is pending: for every table, or for the table a source entity names. */
+   retryPending: boolean | ((sourceEntityId: string) => boolean),
 ): ApiPackageWarning[] {
    const warnings: ApiPackageWarning[] = [];
+   const pending = (id: string) =>
+      typeof retryPending === "boolean" ? retryPending : retryPending(id);
    const sources = Object.values(plan?.sources ?? {});
    for (const { sourceEntityId, reason, tableName, detail } of unread) {
       const source = sources.find((s) => s.sourceEntityId === sourceEntityId);
@@ -1178,7 +1181,7 @@ export function databaseTableUnreadWarnings(
          severity: "warn",
          message:
             `${table}${name ? ` of \`${name}\`` : ""} could not be read in its database when it was bound (${UNREAD_REASON_TEXT[reason]}${unreadDetailText(detail)}), so its queries are answered live. ` +
-            (retryPending
+            (pending(sourceEntityId)
                ? "A retry is pending."
                : "It is read again at the next bind or manifest poll."),
       });
