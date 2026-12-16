@@ -79,6 +79,13 @@ class TheCommand(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("run/w1 did not draw: not read: Timeout 180000ms exceeded", err)
 
+    def test_a_page_read_before_it_finished_loading_is_printed_and_said(self):
+        code, out, err, _ = self.main(["--app", APP, "--page", "run/w1"],
+                                      {"run/w1": {"text": "half a page", "errors": [], "queries": [], "ready": False}})
+        self.assertEqual(code, 1)
+        self.assertIn("half a page", out)
+        self.assertIn("run/w1 had not finished loading when it was read", err)
+
     def test_no_browser_is_a_refusal_that_says_how_to_get_one(self):
         def none():
             raise read_pages.Refused("no headless browser in Playwright's cache", read_pages.BROWSER_FIX)

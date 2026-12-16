@@ -57,8 +57,12 @@ BROWSER_FIX = ("bun install, then `bunx playwright install chromium-headless-she
 
 # What the browser runs. argv: the Playwright module, the browser to run ("" for Playwright's own), the
 # app's address, the app's words.js, and the pages to read as JSON (EVERY_PAGE stands for every page with
-# no id). Each page is read once the app's own check has finished (the page is drawn), with every folded
-# section opened. It prints {page: {text, errors}} as JSON.
+# no id). Each page is read with every folded section opened, once the app's own check has finished (the page
+# is drawn) and its words have settled: no query on its way, and the same text three looks running. A part
+# drawn from a query of its own comes after the check, and so does the glossary's marking of a term, which
+# moves line breaks. It prints {page: {text, errors, queries, ready}} as JSON: `queries` is the text of each
+# query the page sent, in the order sent, and `ready` is false for a page still loading when the check gave
+# up on it, or one whose words never settled.
 READ_PAGES = r"""
 const [playwright, exe, base, words, names] = process.argv.slice(2)
 const { chromium } = await import(playwright)
@@ -69,16 +73,31 @@ const pages = [...new Set(JSON.parse(names).flatMap((n) => (n === '*' ? every : 
 const browser = await chromium.launch(exe ? { executablePath: exe } : {})
 const out = {}
 async function read(hash) {
-  const page = await browser.newPage({ viewport: { width: 1400, height: 2000 } })
+  // Reduced motion: the kit then draws a loading block still. Its shimmer, repainted every frame with no GPU, kept a
+  // waiting page at more than a whole processor, and four such pages starved the server they were waiting for.
+  const page = await browser.newPage({ viewport: { width: 1400, height: 2000 }, reducedMotion: 'reduce' })
   const errors = []
+  const queries = []
   page.on('pageerror', (e) => errors.push(`page error: ${e.message}`))
+  const isQuery = (r) => r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/query')
+  let asking = 0
+  page.on('request', (r) => { if (isQuery(r)) { asking += 1; try { queries.push(JSON.parse(r.postData()).query) } catch (e) { queries.push(null) } } })
+  for (const over of ['requestfinished', 'requestfailed']) page.on(over, (r) => { if (isQuery(r)) asking -= 1 })
   try {
-    await page.goto(`${base}#/${hash}`, { waitUntil: 'load', timeout: 180000 })
+    await page.goto(`${base}#/${hash}`, { waitUntil: 'load', timeout: 60000 })
     await page.waitForFunction(() => document.body.dataset.check, null, { timeout: 120000 })
     await page.evaluate(() => document.querySelectorAll('details').forEach((d) => { d.open = true }))
-    out[hash || '(how it works)'] = { text: await page.evaluate(() => document.querySelector('#main').innerText), errors }
+    let text = null, same = 0
+    for (const until = Date.now() + 30000; same < 3 && Date.now() < until;) {
+      await page.waitForTimeout(200)
+      const now = asking > 0 ? null : await page.evaluate(() => document.querySelector('#main').innerText)
+      same = now !== null && now === text ? same + 1 : 0
+      text = now
+    }
+    text = text ?? await page.evaluate(() => document.querySelector('#main').innerText)
+    out[hash || '(how it works)'] = { text, errors, queries, ready: same >= 3 && await page.evaluate(() => document.body.dataset.ready === 'true') }
   } catch (e) {
-    out[hash || '(how it works)'] = { text: '', errors: [...errors, `not read: ${String(e.message).split('\n')[0]}`] }
+    out[hash || '(how it works)'] = { text: '', errors: [...errors, `not read: ${String(e.message).split('\n')[0]}`], queries, ready: false }
   }
   await page.close()
 }
@@ -142,8 +161,8 @@ def find_browser() -> tuple[str, str]:
 
 def draw(module: str, exe: str, base: str, names: list[str], run: Callable[..., Any] = subprocess.run,
          timeout: int = 900) -> dict[str, dict[str, Any]]:
-    """Each named page as the browser drew it: {page: {"text", "errors"}}. The page with no name is keyed
-    "(how it works)"."""
+    """Each named page as the browser drew it: {page: {"text", "errors", "queries", "ready"}} (READ_PAGES
+    says each). The page with no name is keyed "(how it works)"."""
     with tempfile.TemporaryDirectory() as t:
         js = pathlib.Path(t) / "read_pages.mjs"
         js.write_text(READ_PAGES)
@@ -186,6 +205,11 @@ def main(argv: list[str] | None = None, draw: Callable[..., dict] = draw,
             failed += 1
             print(f"{name} did not draw: {'; '.join(p['errors'])}", file=sys.stderr)
             continue
+        if p.get("ready") is False:
+            # Its text is printed, and the reader is told it may be short: the page was still loading.
+            failed += 1
+            print(f"{name} had not finished loading when it was read: a part of it may be missing. Fix: read "
+                  f"it again", file=sys.stderr)
         if a.out:
             f = a.out / (re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_") + ".txt")
             f.write_text(p["text"] + "\n")

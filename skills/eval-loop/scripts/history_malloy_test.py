@@ -1682,7 +1682,11 @@ class PageMore(Served):
 # passed it: paid run 7's question pages printed "[object Object]" under "What the judge accepts" and said
 # "Check passed". argv: the Playwright module, the browser to run ("" for Playwright's own), the app's address,
 # the app's words.js, and the entity pages as JSON. Each page is read once the app's own check has finished (the
-# page is drawn). It prints {page: {text, errors}} as JSON.
+# page is drawn) and its words have settled: no query on its way, and the same text three looks running. A part
+# drawn from a query of its own comes after the check, and so does the glossary's marking of a term, which moves
+# line breaks. It prints {page: {text, errors, queries, ready}} as JSON: `queries` is the text of each query the
+# page sent, in the order sent, and `ready` is false for a page still loading when the check gave up on it, or
+# one whose words never settled (history_freeze.py reads both).
 READ_PAGES = read_pages.READ_PAGES
 
 
