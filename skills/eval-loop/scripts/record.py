@@ -6001,7 +6001,8 @@ def spend_by_step(a, st: State) -> list[tuple[str, float]]:
     diagnosing a check's runs (the `diagnoser` events in their findings); the
     golden agent's routes on an edit; a candidate's reruns; the agent calls
     `eval.py optimize` made; and any other run of this workflow (one judged
-    again for a repair, or abandoned). Each paid call is counted once: a run
+    again for a repair, or abandoned); and each run set aside unfinished and
+    run again. Each paid call is counted once: a run
     R copied (R repair --clear, a run judged again) adds only what was paid
     to make the copy (run_costs). spent_usd is the sum, so the budget and
     this list cannot disagree. A step that cost nothing is left out."""
@@ -6064,6 +6065,15 @@ def spend_by_step(a, st: State) -> list[tuple[str, float]]:
         f"paid to make it): answers ${ans:.2f}, judge ${judge:.2f}", ans + judge)
     add("the flip classifier of those runs", flips[0])
     add("diagnose of those runs", diag)
+    # A run that ended unfinished was moved out of runs/ and run again (set_aside_unfinished). What its answers
+    # and verdicts cost was paid all the same (paid run 10: an aborted run's $0.81 left the spend).
+    aside = workdir(a) / "set-aside"
+    if aside.is_dir() and st.get("workflow"):
+        gone = [d for d in sorted(aside.iterdir())
+                if d.is_dir() and (RUN_LABEL.match(d.name) or {"wf": ""})["wf"] == st["workflow"]]
+        paid = [run_costs(d) for d in gone]
+        add(f"runs set aside unfinished and run again ({len(gone)}): answers ${sum(x for x, _, _ in paid):.2f}, "
+            f"judge ${sum(j for _, j, _ in paid):.2f}", sum(x + j for x, j, _ in paid))
     add("the agent calls of eval.py optimize", float(st.get("agent_usd") or 0))
     add("the search probe", float(st.get("probe_usd") or 0))
     return out

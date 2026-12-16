@@ -7352,6 +7352,7 @@ class AbandonTest(Base):
         self.assertEqual(self.rows("opt_check__")[-1]["failed_test"], "abandoned")
 
     def test_an_incomplete_run_is_run_again_by_the_next_measure(self):
+        self.fake.attempt, self.fake.score = {"cost_usd": 0.2}, {"judge_cost_usd": 0.1}
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         wf = self.state()["workflow"]
 
@@ -7369,6 +7370,17 @@ class AbandonTest(Base):
         self.assertEqual([r["status"] for r in self.state()["pending"]["a"]], ["complete"])
         # The unfinished run's folder is kept, out of runs/.
         self.assertTrue((self.work / "set-aside" / f"q-{wf}-1a-1" / "run.json").is_file())
+        # What its answers cost is still spent (paid run 10: the spend dropped an aborted run's $0.81 when R
+        # set it aside): the run's spend holds both the run set aside and the one that replaced it.
+        st = record.State.load(self.out)
+        a = argparse.Namespace(out=self.out, set_dir=self.set, workdir=self.work)
+        aside = sum(record.run_costs(self.work / "set-aside" / f"q-{wf}-1a-1")[:2])
+        again = sum(record.run_costs(self.work / "runs" / f"q-{wf}-1a")[:2])
+        self.assertEqual((round(aside, 2), round(again, 2)), (3.0, 3.0))
+        steps = dict(record.spend_by_step(a, st))
+        (label,) = [k for k in steps if k.startswith("runs set aside unfinished and run again")]
+        self.assertAlmostEqual(steps[label], aside, places=4)
+        self.assertAlmostEqual(record.spent_usd(a, st), 6.0, places=2)
 
     def test_a_run_that_crashed_after_its_answers_were_paid_for_is_sent_to_the_free_rebuild(self):
         """Paid run 6, item 1: the run crashed writing its ledger, after every answer and verdict was paid
