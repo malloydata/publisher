@@ -5688,6 +5688,55 @@ components:
             different contexts.
       additionalProperties: false
 
+    AzureStorageConnection:
+      type: object
+      description: >-
+        Azure Blob Storage (ADLS Gen2) for a DuckLake catalog's data files,
+        reached through DuckDB's `azure` extension. The data path is written
+        `abfss://<container>@<account>.dfs.core.windows.net/<path>`. No
+        account key, connection string or SAS token is taken: an identity
+        signs every request.
+      properties:
+        provider:
+          type: string
+          enum:
+            - credential_chain
+            - service_principal
+          description: >-
+            How requests are signed. `credential_chain` uses the host's own
+            Azure identity (workload identity on AKS, a managed identity, an
+            `AZURE_*` service principal in the environment, or an `az login`
+            when `chain` names `cli`), so no secret is stored, and supplying one
+            is rejected; it is gated by the `allow.azureCredentialChain`
+            setting. `service_principal` signs as the Microsoft Entra
+            application `tenantId`, `clientId` and `clientSecret` name, which
+            are then required.
+        chain:
+          type: string
+          description: >-
+            For `provider: credential_chain`, DuckDB's CHAIN: the credential
+            sources to try, semicolon-separated, from `env`,
+            `workload_identity`, `managed_identity`, `cli` and `default`. Omit
+            to use Publisher's default, `env;workload_identity`. Name `managed_identity`
+            only on a host that has one: elsewhere DuckDB waits about five minutes
+            for it to fail, on every read.
+            Rejected under `provider: service_principal`.
+        accountName:
+          type: string
+          description: The storage account the data path is in.
+        tenantId:
+          type: string
+          description: "Microsoft Entra tenant ID (required for `provider: service_principal`)"
+        clientId:
+          type: string
+          description: "Microsoft Entra application (client) ID (required for `provider: service_principal`)"
+        clientSecret:
+          type: string
+          description: "Microsoft Entra client secret (required for `provider: service_principal`); never returned."
+      required:
+        - provider
+        - accountName
+
     DucklakeConnection:
       type: object
       description: DuckLake lakehouse connection configuration
@@ -5752,11 +5801,13 @@ components:
           enum:
             - s3
             - gcs
-          description: "The object store: `s3` (AWS S3 or an S3-compatible store) or `gcs` (Google Cloud Storage)."
+            - azure
+          description: "The object store: `s3` (AWS S3 or an S3-compatible store), `gcs` (Google Cloud Storage) or `azure`
+            (Azure Blob Storage)."
         dataPath:
           type: string
           description: "The catalog's data path, DuckLake's `DATA_PATH`: a URL of the storage location (for example
-            `s3://my-bucket/path` or `gs://my-bucket/path`). Given, it is the path every attach uses, and the first
+            `s3://my-bucket/path`, `gs://my-bucket/path` or `abfss://container@account.dfs.core.windows.net/path`). Given, it is the path every attach uses, and the first
             read-write attach of a catalog that does not exist yet creates it there. Omitted, the catalog must already
             exist, every attach uses the data path the catalog recorded at its creation, and no attach ever creates a
             catalog: the shape for a catalog created elsewhere, through the admin API (admin-api-doc.v1.yaml) or by
@@ -5769,6 +5820,9 @@ components:
         gcs:
           $ref: "#/components/schemas/GcsConnection"
           description: Google Cloud Storage settings, when `type` is `gcs`.
+        azure:
+          $ref: "#/components/schemas/AzureStorageConnection"
+          description: Azure Blob Storage settings, when `type` is `azure`.
       additionalProperties: false
 
     EmbeddedError:
@@ -8268,7 +8322,7 @@ components:
           type: string
           x-immutable: true
           description: Where the package's versions are fetched from, as a local path, a git or GitHub URL, a `gs://` or
-            `s3://` URI, or a `.zip`; for a live package, the local directory the server watches and reads in place.
+            `s3://` URI, an Azure Blob Storage `.zip` (`https://<account>.blob.core.windows.net/<container>/<path>.zip`), or a `.zip`; for a live package, the local directory the server watches and reads in place.
             Set on create; a `PATCH` that changes it answers 400 `INVALID_REQUEST`. A publish with a body `location` publishes from it and records it here, the one way
             to move it.
         latestVersionId:

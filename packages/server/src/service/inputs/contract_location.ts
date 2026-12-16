@@ -5,8 +5,8 @@
  * A version's `contractLocation` (docs/inputs.md, §2): where a host keeps the
  * contract the version's capture returned, which a placement, bind or reload
  * names, so every replica checks against the same capture. It is read as a
- * build manifest's location is: a gs:// or s3:// URI, a file:// URL or an
- * absolute path, holding the `contract` a publish answered (both forms).
+ * build manifest's location is: a gs:// or s3:// URI, an Azure Blob Storage
+ * URL, a file:// URL or an absolute path, holding the `contract` a publish answered (both forms).
  */
 
 import {
@@ -17,6 +17,12 @@ import {
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
+import {
+   isAzureBlobObject,
+   isAzureBlobURL,
+   isAzureNotFound,
+   parseAzureBlobLocation,
+} from "../azure_blob";
 import {
    LocationNotAFileError,
    LocationTooLargeError,
@@ -35,11 +41,12 @@ import {
 
 /** What a `contractLocation` that is refused is told it may be. */
 const CONTRACT_LOCATION_FORMS =
-   "a gs:// or s3:// URI, a file:// URL or an absolute path to a contract a publish returned";
+   "a gs:// or s3:// URI, an Azure Blob Storage URL (https://<account>.blob.core.windows.net/<container>/<path>), a file:// URL or an absolute path to a contract a publish returned";
 
 /** Whether `value` names a location this server reads, as a manifest's is. */
 function isReadableLocation(value: string): boolean {
    if (/^(gs|s3):\/\/[^/]+\/./.test(value)) return true;
+   if (isAzureBlobObject(value)) return true;
    if (value.startsWith("file://")) {
       try {
          return path.isAbsolute(fileURLToPath(value));
@@ -69,10 +76,13 @@ export function requestContractLocation(value: unknown): string | undefined {
    );
 }
 
-/** The bucket a gs:// or s3:// location names, with its scheme. */
+/**
+ * The bucket an object-store location names, with its scheme: a gs:// or
+ * s3:// bucket, or an Azure account's container.
+ */
 function bucketOf(location: string): string | undefined {
-   const m = /^(gs|s3):\/\/([^/]+)\//.exec(location);
-   return m ? `${m[1]}://${m[2]}` : undefined;
+   const parts = objectParts(location);
+   return parts ? `${parts.scheme}://${parts.bucket}` : undefined;
 }
 
 // eslint-disable-next-line no-control-regex
@@ -178,13 +188,33 @@ export function within(
    return rel === "" || (!up && !path.isAbsolute(rel));
 }
 
-/** An object-store location's parts: scheme, bucket and raw key. */
+/**
+ * An object-store location's parts: scheme, bucket and raw key. An Azure
+ * location's bucket is `<account>/<container>`; its key is the path as
+ * written, empty segments kept.
+ */
 function objectParts(
    location: string,
 ): { scheme: string; bucket: string; key: string } | undefined {
    const m = /^(gs|s3):\/\/([^/]+)\/(.*)$/.exec(location);
-   if (!m) return undefined;
-   return { scheme: m[1], bucket: m[2], key: m[3] };
+   if (m) return { scheme: m[1], bucket: m[2], key: m[3] };
+   if (!isAzureBlobURL(location)) return undefined;
+   let parsed;
+   try {
+      parsed = parseAzureBlobLocation(location);
+   } catch {
+      return undefined;
+   }
+   const { account, container } = parsed;
+   // The key starts after the container's `/`, which follows the host's.
+   const hostEnd = location.indexOf("/", location.indexOf("://") + 3);
+   const containerEnd = hostEnd < 0 ? -1 : location.indexOf("/", hostEnd + 1);
+   const keyStart = containerEnd < 0 ? -1 : containerEnd + 1;
+   return {
+      scheme: "azure",
+      bucket: `${account}/${container}`,
+      key: keyStart < 0 ? "" : location.slice(keyStart),
+   };
 }
 
 /**
@@ -205,8 +235,8 @@ function inObjectRoot(location: string, root: string): boolean {
 /**
  * Refuse (400 `CONTRACT_LOCATION_NOT_ALLOWED`) a `contractLocation` outside a root this server owns or was
  * configured with: its environment's package storage, and the
- * `contractLocationRoots` setting (gs://, s3:// prefixes and absolute
- * paths). A location a request names (a build manifest's included) is never
+ * `contractLocationRoots` setting (gs://, s3:// and Azure prefixes and
+ * absolute paths). A location a request names (a build manifest's included) is never
  * a root. A `..` or `.` segment is refused outright, as are percent-encoding
  * and a backslash in an object-store location, and a symlink that leads out
  * of a local root. A local path is the platform's own: on Windows
@@ -436,13 +466,15 @@ const TRANSIENT_NETWORK_CODES = new Set([
    "EHOSTUNREACH",
    "UND_ERR_SOCKET",
    "UND_ERR_CONNECT_TIMEOUT",
+   // @azure/core-rest-pipeline, when the request never got an answer
+   "REQUEST_SEND_ERROR",
 ]);
 
 /**
  * Whether a failed read may succeed if tried again: a timeout (the bounded
  * read's own, or the network's), a dropped or refused connection, or an
  * object store's 408, 429 or 5xx (GCS's numeric `code`, S3's
- * `$metadata.httpStatusCode` or `$retryable`).
+ * `$metadata.httpStatusCode` or `$retryable`, Azure's `statusCode`).
  */
 export function isTransientRead(error: unknown): boolean {
    if (error instanceof LocationTooLargeError || isNotFound(error)) {
@@ -452,12 +484,15 @@ export function isTransientRead(error: unknown): boolean {
       code?: unknown;
       name?: unknown;
       message?: unknown;
+      statusCode?: unknown;
       $retryable?: unknown;
       $metadata?: { httpStatusCode?: unknown };
    } | null;
    if (!e) return false;
    const status =
-      typeof e.code === "number" ? e.code : e.$metadata?.httpStatusCode;
+      typeof e.code === "number"
+         ? e.code
+         : (e.$metadata?.httpStatusCode ?? e.statusCode);
    if (typeof status === "number") {
       return status === 408 || status === 429 || status >= 500;
    }
@@ -491,6 +526,7 @@ function isNotFound(error: unknown): boolean {
       e?.code === 404 ||
       e?.name === "NoSuchKey" ||
       e?.name === "NoSuchBucket" ||
-      e?.$metadata?.httpStatusCode === 404
+      e?.$metadata?.httpStatusCode === 404 ||
+      isAzureNotFound(error)
    );
 }

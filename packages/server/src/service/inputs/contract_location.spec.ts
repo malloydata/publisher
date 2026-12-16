@@ -4,6 +4,7 @@
 // Where a version's contractLocation may be (docs/inputs.md, §2): under the
 // environment's package storage or a configured contractLocationRoots root,
 // matched by whole path segments of the same scheme and bucket.
+import { RestError } from "@azure/storage-blob";
 import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
@@ -31,7 +32,13 @@ for (const d of [storage, hostRoot, elsewhere]) fs.mkdirSync(d);
 
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-const ROOTS = ["gs://bucket/prefix", "gs://b/a/b", "s3://whole/", hostRoot];
+const ROOTS = [
+   "gs://bucket/prefix",
+   "gs://b/a/b",
+   "s3://whole/",
+   "https://acct.blob.core.windows.net/contracts/v1",
+   hostRoot,
+];
 const check = (location: string, roots: readonly string[] = ROOTS) =>
    assertContractLocationAllowed(location, { storageRoot: storage, roots });
 
@@ -43,6 +50,9 @@ describe("a contractLocation under a configured root", () => {
       expect(await check("s3://whole/any/contract.json")).toBe(
          "s3://whole/any/contract.json",
       );
+      const azure =
+         "https://acct.blob.core.windows.net/contracts/v1/pkg/contract.json";
+      expect(await check(azure)).toBe(azure);
       const local = path.join(hostRoot, "c.json");
       fs.writeFileSync(local, "{}");
       expect(await check(local)).toBe(local);
@@ -71,6 +81,30 @@ describe("a contractLocation under a configured root", () => {
       ["a .. segment", "gs://bucket/prefix/../secret/c.json"],
       ["an encoded .. segment", "gs://bucket/prefix/%2e%2e/secret/c.json"],
       ["a backslash", "gs://bucket/prefix/..\\secret.json"],
+      [
+         "another Azure account",
+         "https://other.blob.core.windows.net/contracts/v1/c.json",
+      ],
+      [
+         "another Azure container",
+         "https://acct.blob.core.windows.net/contracts2/v1/c.json",
+      ],
+      [
+         "an Azure prefix that only starts the same",
+         "https://acct.blob.core.windows.net/contracts/v10/c.json",
+      ],
+      [
+         "an empty segment in an Azure key",
+         "https://acct.blob.core.windows.net/contracts/v1//c.json",
+      ],
+      [
+         "a .. segment in an Azure key",
+         "https://acct.blob.core.windows.net/contracts/v1/../c.json",
+      ],
+      [
+         "the ADLS Gen2 form, which is DuckLake storage's",
+         "abfss://contracts@acct.dfs.core.windows.net/v1/pkg/contract.json",
+      ],
       ["a local path through ..", `${hostRoot}/../elsewhere/c.json`],
       ["a local path under no root", path.join(elsewhere, "c.json")],
       // A file:// URL's parse would resolve these away, inside the root.
@@ -342,6 +376,9 @@ describe("a contract read that fails for now", () => {
          { $retryable: {} },
          { code: "ETIMEDOUT" },
          { name: "TimeoutError" },
+         // @azure/storage-blob's RestError
+         { code: "ServerBusy", statusCode: 503 },
+         { code: "REQUEST_SEND_ERROR" },
       ]) {
          expect(isTransientRead(transient)).toBe(true);
       }
@@ -351,6 +388,10 @@ describe("a contract read that fails for now", () => {
          { code: "ENOENT" },
          { code: "EISDIR" },
          { $metadata: { httpStatusCode: 400 } },
+         { code: "AuthorizationPermissionMismatch", statusCode: 403 },
+         new RestError("The specified blob does not exist.", {
+            statusCode: 404,
+         }),
          new Error("x is not a regular file"),
       ]) {
          expect(isTransientRead(permanent)).toBe(false);
