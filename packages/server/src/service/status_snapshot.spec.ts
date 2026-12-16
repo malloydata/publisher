@@ -606,7 +606,12 @@ describe("/status snapshot version rows", () => {
    });
 
    it("primes a new environment's version rows without reading any", async () => {
-      await boot([{ name: "org", packages: ["anchor"] }], {});
+      // REPORT_OVERCOMMIT keeps the overcommit block present in both reads:
+      // without its ceiling, the block's presence turns on the process-wide
+      // DuckDB instance count, which another spec can move between them.
+      await boot([{ name: "org", packages: ["anchor"] }], {
+         ...REPORT_OVERCOMMIT,
+      });
       const repository = (
          store as unknown as {
             storageManager: {
