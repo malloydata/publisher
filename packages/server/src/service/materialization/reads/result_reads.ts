@@ -448,8 +448,14 @@ class ResultReadWalk {
    readonly grouped = new Reads();
    unresolved = false;
    private steps = 0;
-   /** Each join's `on` and each inner query, walked once. */
-   private readonly walked = new Set<unknown>();
+   /** Each join handled once, by the join field itself. */
+   private readonly joined = new Set<unknown>();
+   /**
+    * Each query-shaped source whose own query was judged, kept apart from
+    * {@link joined}: a joined query-shaped source is both, and its own
+    * stages are judged when it is reached through the join.
+    */
+   private readonly innerJudged = new Set<unknown>();
    /** The stored upstream a column's owner is read from. */
    private readonly upstreamOf: (owner: unknown) => string | undefined;
 
@@ -805,8 +811,8 @@ class ResultReadWalk {
       prefix: readonly string[],
       entry: boolean,
    ): void {
-      if (this.walked.has(j)) return;
-      this.walked.add(j);
+      if (this.joined.has(j)) return;
+      this.joined.add(j);
       const at: Scope = { kind: "source", source: owner, prefix, entry };
       this.inner(j);
       if (j.onExpression !== undefined) {
@@ -860,8 +866,8 @@ class ResultReadWalk {
          | { structRef?: unknown; pipeline?: unknown }
          | undefined;
       if (query === undefined || this.isStored(owner)) return;
-      if (this.walked.has(owner)) return;
-      this.walked.add(owner);
+      if (this.innerJudged.has(owner)) return;
+      this.innerJudged.add(owner);
       const base = this.baseOf(query);
       if (base === undefined) {
          this.unresolved = true;
