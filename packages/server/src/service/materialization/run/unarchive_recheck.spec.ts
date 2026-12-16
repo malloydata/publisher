@@ -19,6 +19,7 @@ import { join } from "node:path";
 import * as connection from "../../connection";
 import { storageDestinationFile } from "../../connection_config";
 import * as buildSession from "./materialization_build_session";
+import * as tableOwnership from "./table_ownership";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import {
@@ -250,6 +251,39 @@ describe("re-checking an unarchived version's destination tables", () => {
          expect(superseded(after.runs[0])).toEqual([]);
       } finally {
          absent.mockRestore();
+      }
+   });
+
+   it("leaves a table recorded when its probe throws, and says which destination", async () => {
+      const warn = spyOn(logger, "warn");
+      const probe = spyOn(tableOwnership, "tableExistsAt").mockImplementation(
+         async () => {
+            throw new Error("probe failed");
+         },
+      );
+      try {
+         const after = await recheck([run("1", "1.0.0", [generation(GONE)])]);
+         expect(probe).toHaveBeenCalled();
+         expect(superseded(after.runs[0])).toEqual([]);
+         const probeWarning = warn.mock.calls.find(
+            (c) =>
+               String(c[0]) ===
+               "Could not probe an unarchived version's destination table: it is left as recorded",
+         );
+         expect((probeWarning as unknown[] | undefined)?.[1]).toMatchObject({
+            packageName: "pkg",
+            versionId: "1.0.0",
+            storageDestinationName: "lake",
+         });
+         const summary = warn.mock.calls.find((c) =>
+            String(c[0]).startsWith("Some of an unarchived version's"),
+         );
+         expect((summary as unknown[] | undefined)?.[1]).toMatchObject({
+            unchecked: 1,
+         });
+      } finally {
+         probe.mockRestore();
+         warn.mockRestore();
       }
    });
 

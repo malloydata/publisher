@@ -416,8 +416,9 @@ stored holds its rows:
   reads gets a new generation, and does not re-address one. That is why it refuses to store one.
 - **A read by physical name is not followed.** A reader that names an extract's generation
   table by its physical name (the `physical-table-read-by-name` warning) reads that one table.
-  A refresh writes a new generation under a new name, which it does not read, and reclaiming
-  drops the old one.
+  A refresh writes a new generation under a new name, which it does not read, and once the
+  generation it names is older than the previous one, `auto` mode's retention rule drops it
+  ([Garbage collection](#manifest-entries)), as a host may.
 
 The other direction, an extract over another extract or over a stored table, is built from
 what it reads ([Chained extracts](#targets-and-running-them), [An extract over a stored
@@ -1233,9 +1234,12 @@ v0 `retryable: false`), its message
 `generation <n> of <address> committed, but its snapshot could not be confirmed: build generation
 <n+1> next, and never build <n> again`. Generation N may exist, so the host moves on to the next generation rather than retrying it. In `auto` mode the run reports that failure and moves on: the next build is generation N+1, and it is a full generation.
 
-**Retention in `auto` mode.** Every generation of a loaded (not archived) version is kept, without
-bound. Publisher drops an auto run's extract tables only when their version is archived or deleted
-and no other run, and no stored or bound manifest, names them, and it then expires the snapshots
+**Retention in `auto` mode.** A standalone run keeps each extract's bound generation and the one
+before it, and drops the older generations of the same serving line once nothing names them and the
+run that superseded them committed longer ago than the longest a query may run, and never sooner
+than an hour (the retention rule under [Manifest entries](#manifest-entries)). Publisher also drops
+an auto run's extract tables when their version is archived or deleted and no other run, and no
+stored or bound manifest, names them, and it then expires the snapshots
 of the generations it dropped, since a drop alone frees no files. Deltas superseded within a
 still-loaded version's table are kept.
 
@@ -1256,8 +1260,7 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
   address, or in `auto` mode the fallback below), or any build of an extract that is not
   incremental.
 - An **incremental generation** is the base generation's table plus one DuckLake snapshot holding
-  the delta (a range replace, or for `merge_key=` a delete and insert by key, with a rolling
-  window's trim) in one transaction. Its instruction carries `extract.mode: incremental` and
+  the delta (a range replace, or for `merge_key=` a `MERGE` by key) in one transaction. Its instruction carries `extract.mode: incremental` and
   `extract.base.generation`; `base` is the generation it extends. Its table is the table of
   `base.entry`, `<address>__g<k>`, where k is the full generation that began the chain, never
   `__g<base.generation>` when the base is itself incremental. It takes the next number of the
@@ -1272,8 +1275,11 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
 - An incremental build always extends the table's head. DuckLake commits land on a table's current
   head, so inside the commit's transaction the build checks that the base table's latest snapshot
   equals `base.entry.extract.snapshot`. A head that is not that snapshot, a base snapshot that does
-  not exist on the table, or a failed merge-key check (below) ends the incremental build. In
-  orchestrated mode the build fails in `failures`, and the host reseeds with a full generation. In `auto` mode Publisher reseeds: the run builds a full generation in the same run instead of failing. That reseed takes the same generation number N the incremental never committed; its entry is a full one, with no `base`, and the run logs a line saying the incremental build fell back to a full one, and why (a head mismatch, a missing base snapshot or a failed merge-key check). No finding code is reported for it. So the next build after a rollback is a full reseed. Two builds of one address never
+  not exist on the table, a high-water mark that moved while the delta was read, a delta column
+  whose type now differs from the table's (an origin column widened, say, which an insert would
+  cast to the table's narrower type), or a failed merge-key check (below) ends the incremental
+  build. In
+  orchestrated mode the build fails in `failures`, and the host reseeds with a full generation. In `auto` mode Publisher reseeds: the run builds a full generation in the same run instead of failing. That reseed takes the same generation number N the incremental never committed; its entry is a full one, with no `base`, and the run logs a line saying the incremental build fell back to a full one, and why (a head mismatch, a missing base snapshot, a moved mark, a changed column type or a failed merge-key check). No finding code is reported for it. So the next build after a rollback is a full reseed. Two builds of one address never
   both commit ([Building a generation](#building-a-generation)).
 - The delta is the rows at or past a mark, less `lookback=`, on every origin: the boundary the
   base generation recorded in its snapshot's tag. Every generation of an incremental extract,
@@ -1320,8 +1326,8 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
 
   Any other type, a `lookback=` that does not fit the watermark's type, a naive `timestamp` on a dialect whose zone cannot be pinned, a string on a dialect whose comparison cannot be made bytewise, and a string on a Postgres server whose `server_encoding` is not UTF8 each refuse the extract at load
   (`extract-watermark-unsupported`, a message variant each).
-- **The merge-key check.** With `merge_key=`, the build checks the staged delta before applying
-  it: every key is non-null and unique within the delta. On failure, `auto` mode builds a full
+- **The merge-key check.** With `merge_key=`, the `MERGE` itself checks the staged delta, and
+  fails before it writes a row: every key is non-null and unique within the delta. On failure, `auto` mode builds a full
   generation (above); an orchestrated build fails, reported in `failures`, never retryable (`extractFinding.code`
   `extract-merge-key-not-unique` or `extract-merge-key-null`, v0 `retryable: false`),
   and the host reseeds.
@@ -1408,12 +1414,51 @@ never byte for byte, so the same instant echoed at another precision or offset i
 
 **Garbage collection.** A host never drops a `*__head` table, which its listing of the destination shows beside the generation tables. A host may drop `<address>__g<n>` only when no stored manifest bound to a
 loaded version names it AND no serving replica's `/status` reports it as an extract's `generation`,
-any generation on that table included (an incremental generation shares its base's table). Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off, which would pin expiry for every table on a shared catalog.
-Publisher drops an extract's tables only (a) a failed build's tables it created itself, and (b) in
+any generation on that table included (an incremental generation shares its base's table). Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim and its superseded-generation reclaim, below). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off, which would pin expiry for every table on a shared catalog.
+Publisher drops an extract's tables only (a) a failed build's tables it created itself, (b) in
 `auto` mode, an auto run's tables once their version is archived or deleted and no other run and no
-stored or bound manifest names them; it then expires the snapshots of the generations it dropped.
-In `auto` mode every generation of a loaded (not archived) version is kept, without bound, deltas
-superseded within its table included. Deleting a run is record-only. Every other generation,
+stored or bound manifest names them, and (c) in `auto` mode, the generations a newer run superseded
+(the retention rule below); it then expires the snapshots of the generations it dropped.
+
+**Retention in `auto` mode.** Once a standalone run commits and its package binds it, Publisher
+keeps, for each extract, the generation that run bound and the one before it (so deleting the newest
+run rolls back one generation), and drops every older generation table of the same serving line (the
+unversioned slot and the `scope: package` versions share one; a `scope: version` version has its
+own). It keeps, whatever their age, a generation that any of these names:
+
+- a committed run off that line: another version's own runs, and any orchestrated run, so a
+  generation a host built is never dropped this way;
+- an active run, or a loaded copy of any package on this server;
+- a registered manifest, loaded or not: every unarchived version's manifest in the environment, a
+  host-owned version's included, and every unversioned slot's `manifestLocation`, loaded or not. A
+  manifest that cannot be read drops nothing, and nothing is dropped when the registered manifests
+  change while they are read. A manifest is judged by its bytes as read before the run lock: one
+  rewritten in place at the same location while the reclaim runs is not seen, as with a table drop.
+  A host that rewrites a manifest in place, rather than writing a new location and rebinding, owns
+  ordering that rewrite against this server's runs.
+
+A table holding a kept generation stays, so an incremental chain's base table stays while any
+generation on it is kept, and its superseded deltas keep their snapshots. A generation is dropped
+only once the run that first superseded it committed longer ago than the longest a query may run,
+and never sooner than an hour: the larger of `query.maxTimeoutMs`, `query.timeoutMs` and one hour,
+where a 0 (no limit) leaves the hour. With a finite `query.maxTimeoutMs`, a statement that began on
+it has ended by then. With `query.maxTimeoutMs` 0, a request may set a longer timeout of its own,
+and the hour (or `query.timeoutMs`, if longer) is only a fallback: set `query.maxTimeoutMs` to keep
+the guarantee. Each generation dropped logs `Reclaimed a superseded extract generation`; each
+generation table dropped counts once in
+`publisher_materialization_drop_tables_total{tier="extract",occasion="reclaim"}`, so an incremental
+chain whose generations share one table logs each generation and counts one drop. Its snapshots are
+then expired, and the files go at the next storage file cleanup, whose cut-off protects a read of a
+just-expired snapshot. Expiry is attempted once, after the drop: if it fails, the server logs
+`Could not expire dropped extract generations' snapshots` (with the destination) and the snapshots
+stay, and no later reclaim retries them, since the table is gone. The file cleanup keeps tagged
+snapshots, so their files stay until those snapshots are expired in the catalog
+(`ducklake_expire_snapshots`). Rolling back further than one generation, by deleting more runs,
+names a generation that may be gone: a loaded copy then keeps serving the newer generation it served
+last, while that table exists, and logs that the named one is not in the destination; the next run
+builds a new one. A full rebuild of an incremental extract supersedes its whole chain, so the old
+chain's table is dropped once its last generation is older than the previous one. A version a host owns, and a slot bound to a host manifest, is never reclaimed this way:
+its superseded generations are only logged, for the host to drop. Deleting a run is record-only. Every other generation,
 including one a host instructed and never bound, is the host's to drop, under the rule above. In
 v1, drop it with `drop-table`, which refuses `TABLE_IN_USE` while a run, a loaded copy, or a registered version's manifest (loaded or not) still names
 it. In v0, drop it with `drop-storage-materialized-table` (`DELETE
@@ -1498,7 +1543,7 @@ and `s` for a query-shaped source; `<target>` is the `into=` value.
 |---|---|---|
 | `extract-not-query` | declaration | `#(extract) on source <name>: an extract annotates a query-shaped target (a named query, a view, or a source written as a query, as source: <name> is … -> { select: … }), never a table-shaped source` |
 | `extract-unparseable` | declaration | `#(extract) on <q>: the payload does not parse (<the parser's message>), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`, on the note's own line; its other keys are not checked |
-| `extract-invalid` | declaration | `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against its own tag's window (against the package default window it is the warning `freshness-max-below-window` in 0.26.0, failing the load from 0.27.0); ``#(extract) on <q>: `query_metadata` takes properties, as `query_metadata.<name>="…"` ``, the problem `#(materialize)` reports (a property that is not a plain name with a string value is `query-metadata-invalid`); `#(extract) <where> is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one`, for a note no definition carries, `<where>` being `on a run: statement`, `on an import`, `on a join`, `on a field` (a source's dimension or measure), `on a query stage`, `on a view inside a query`, `on a view inside a join` (a view of a join's own source, which no extract targets), `on the model` or `where no definition carries it`; a file that does not parse gets none, its compile reporting why |
+| `extract-invalid` | declaration | `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against its own tag's window (against the package default window it is the warning `freshness-max-below-window` in 0.26.0, with failing the load planned for 0.28.0); ``#(extract) on <q>: `query_metadata` takes properties, as `query_metadata.<name>="…"` ``, the problem `#(materialize)` reports (a property that is not a plain name with a string value is `query-metadata-invalid`); `#(extract) <where> is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one`, for a note no definition carries, `<where>` being `on a run: statement`, `on an import`, `on a join`, `on a field` (a source's dimension or measure), `on a query stage`, `on a view inside a query`, `on a view inside a join` (a view of a join's own source, which no extract targets), `on the model` or `where no definition carries it`; a file that does not parse gets none, its compile reporting why |
 | `extract-unknown-key` | declaration | `#(extract) on <q>: <k>= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key=, lookback= and query_metadata.<name>=`; `#(extract) on <q>: freshness.<k>= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=`; `#(extract) on <q>: <key>.<k>= is not read on #(extract): <key>= takes one value, not keys of its own`, for a key written under `into=`, `refresh=`, `watermark=`, `merge_key=`, `lookback=`, `freshness.window=` or `freshness.max=` |
 | `extract-merge-key-invalid` | declaration | `merge_key= names one output column: compound keys are not supported on extracts yet, so write one, as merge_key=["order_id"]`, for a `merge_key=` list of more than one column |
 | `extract-into-invalid` | declaration | `#(extract) on <q>: into= must name a managed database's connection and a table on it, each a letter or underscore followed by letters, digits and underscores, as into="credible.orders"`: a connection that is not a managed database, or a name that is not two identifiers |

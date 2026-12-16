@@ -133,6 +133,46 @@ describe("a package's materialization summary", () => {
       expect(after?.counts.failed).toBe(1);
    });
 
+   it("names the table as the origin of a window an extension's keys fold into its base, and of a rollup that follows that base", async () => {
+      loaded = await loadTempPackage(
+         {
+            "orders.malloy": `##! experimental.persistence
+#(materialize) name="base_t"
+source: base is ${ROWS} -> { select: * } extend {
+  #(rollup) grain=["region"]
+  measure: total is amount.sum()
+}
+
+#@ freshness.window="1h"
+source: ext is base extend { dimension: z is 1 }
+`,
+         },
+         {
+            manifest: {
+               name: "pkg",
+               materialization: { freshness: { window: "24h" } },
+            },
+         },
+      );
+      const mz = loaded.pkg.materialization();
+      const items = mz.materializationSummary()?.items ?? [];
+      const base = items.find((i) => i.name === "base");
+      expect(base).toMatchObject({
+         freshnessWindow: "1h",
+         freshnessOrigin: "table",
+      });
+      const rollups = items.filter(
+         (i) => i.name !== "base" && i.freshnessWindow !== undefined,
+      );
+      expect(rollups.length).toBeGreaterThan(0);
+      for (const rollup of rollups) {
+         expect(rollup).toMatchObject({
+            freshnessWindow: "1h",
+            freshnessOrigin: "table",
+         });
+      }
+   });
+
    it("reports each table's freshness window, origin and last skip reason", async () => {
       loaded = await loadTempPackage(
          {
@@ -301,7 +341,7 @@ source: orders is ${ROWS} -> { select: * }
       const nextDue = async (
          scope: "package" | "version",
          versionId: string,
-         versions: Version[],
+         versions: Version[] | undefined,
       ) => {
          const { restore } = installSettings({
             env: { PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED: "true" },
@@ -339,6 +379,11 @@ source: orders is ${ROWS} -> { select: * }
       ).toBeDefined();
       // A version-scoped schedule fires for each version.
       expect(await nextDue("version", "1.0.0", two)).toBeDefined();
+      // Before the version rows are read, which version is newest is not
+      // known: no package-scoped due time is claimed, on any version.
+      expect(await nextDue("package", "1.0.0", undefined)).toBeUndefined();
+      expect(await nextDue("package", "2.0.0", undefined)).toBeUndefined();
+      expect(await nextDue("version", "1.0.0", undefined)).toBeDefined();
    });
 
    it("names no server path in a recorded failure", async () => {

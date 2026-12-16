@@ -571,6 +571,15 @@ describe("a version's manifestLocation is its registry row's", () => {
       ).refusedRecheckCarried;
       carried.set(JSON.stringify([PKG, "1.0.0"]), 3);
 
+      // The manifest it bound, which a lazy load of a host-owned version
+      // falls back to when the fetch fails.
+      const lastBound = (
+         env as unknown as { lastBoundVersionManifests: Map<string, unknown> }
+      ).lastBoundVersionManifests;
+      const ofPackage = () =>
+         [...lastBound.keys()].filter((k) => k.startsWith(`${PKG}@`));
+      expect(ofPackage()).not.toEqual([]);
+
       await env.deletePackage(PKG, {
          removeRecords: async () => {
             const e = await repo.getEnvironmentByName(ENV);
@@ -579,6 +588,9 @@ describe("a version's manifestLocation is its registry row's", () => {
          },
       });
       expect(carried.size).toBe(0);
+      // Gone with the mark: a version published again under the id never
+      // falls back to the deleted package's manifest.
+      expect(ofPackage()).toEqual([]);
 
       // Published again under the same id: standalone, not the host's.
       const again = await publishLive("1.0.0");

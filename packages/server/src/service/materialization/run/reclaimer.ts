@@ -3,8 +3,8 @@
 
 /**
  * Giving back what materializations built ({@link Reclaimer}): the tables of a
- * deleted run, of an archived or deleted version, the tables a readable name replaced, and at startup a
- * version reclaim a crash cut short. Each table is dropped through its own
+ * deleted run, of an archived or deleted version, the tables a readable name replaced, the extract
+ * generations a standalone run superseded, and at startup a version reclaim a crash cut short. Each table is dropped through its own
  * tier's adapter, with any `name=` view an earlier release left beside it.
  * Reached as the materialization service's `reclaimer`, by the service and
  * main_server.ts.
@@ -24,8 +24,11 @@ import {
    isTransientGuard,
    keptReasonOf,
    renameVerdict,
+   supersededGenerations,
    type RenameGuard,
 } from "../domain/table_ledger";
+import { entryGeneration } from "../domain/extract_generation";
+import { settings } from "../../../settings";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import {
    databaseAccessFailure,
@@ -83,6 +86,7 @@ import { DatabaseTier } from "./database_build_strategy";
 import {
    dropStorageTable as dropDestinationTableSql,
    expireGenerationSnapshots,
+   listStorageTables,
 } from "./storage_admin";
 import { backupNameOf, stagingNameOf } from "./build_table_names";
 import { BuildEnvironment } from "./build_upstreams";
@@ -117,6 +121,7 @@ import {
 } from "../domain/physical_table";
 import { previousDestinationOf, type RenamedTable } from "./run_instructions";
 import { hasReservedTableSuffix } from "../domain/table_name";
+import { destinationSchemaOf } from "../domain/storage_table_path";
 import { readRunHistory } from "../../versions/run_history";
 import { ManifestUnusableError } from "./manifest_loader";
 
@@ -263,11 +268,13 @@ async function expireDroppedGenerations(
    environment: BuildEnvironment,
    dropped: readonly ManifestEntry[],
    others: readonly Materialization[],
+   /** More entries whose snapshots stay readable: a registered manifest's. */
+   alsoNamed: readonly ManifestEntry[] = [],
 ): Promise<void> {
-   const { byDestination, keep } = droppedGenerationSnapshots(
-      dropped,
-      others.map((m) => Object.values(m.manifest?.entries ?? {})),
-   );
+   const { byDestination, keep } = droppedGenerationSnapshots(dropped, [
+      ...others.map((m) => Object.values(m.manifest?.entries ?? {})),
+      alsoNamed,
+   ]);
    for (const [destinationName, snapshots] of byDestination) {
       const destinationConnection = destinationForCleanup(
          environment,
@@ -295,6 +302,82 @@ async function expireDroppedGenerations(
          );
       }
    }
+}
+
+/**
+ * How long a superseded generation stays after the commit that superseded
+ * it (Reclaimer.reclaimSupersededGenerations): the longest a query may run,
+ * never less than an hour. A 0 is no limit, so it leaves the hour.
+ */
+export function supersededGraceFrom(timeouts: {
+   maxTimeoutMs: number;
+   timeoutMs: number;
+}): number {
+   return Math.max(
+      SUPERSEDED_GRACE_FLOOR_MS,
+      timeouts.maxTimeoutMs,
+      timeouts.timeoutMs,
+   );
+}
+
+/** The least a superseded generation stays (see {@link supersededGraceFrom}). */
+export const SUPERSEDED_GRACE_FLOOR_MS = 60 * 60 * 1000;
+
+/** Whether two maps hold the same keys. */
+function sameKeys(a: Map<string, unknown>, b: Map<string, unknown>): boolean {
+   return a.size === b.size && [...a.keys()].every((k) => b.has(k));
+}
+
+/**
+ * The generation tables among `tables` (each a list of the generations on
+ * one table) still in their destinations, by {@link recordedTableKey} of
+ * each list's first entry: one read-only listing per destination, so a
+ * reclaim never drops, or logs as reclaimed, a table already gone. A
+ * destination that cannot be listed, or is no longer configured, holds none.
+ */
+async function presentGenerationTables(
+   environment: BuildEnvironment,
+   tables: readonly (readonly ManifestEntry[])[],
+): Promise<Set<string>> {
+   const present = new Set<string>();
+   const byDestination = new Map<string, ManifestEntry[]>();
+   for (const [first] of tables) {
+      const destination = entryDestination(first);
+      if (!destination) continue;
+      const list = byDestination.get(destination) ?? [];
+      list.push(first);
+      byDestination.set(destination, list);
+   }
+   for (const [destinationName, entries] of byDestination) {
+      const destinationConnection = destinationForCleanup(
+         environment,
+         destinationName,
+      );
+      if (!destinationConnection) continue;
+      try {
+         const listed = new Set(
+            (
+               await listStorageTables({
+                  destinationName,
+                  destinationConnection,
+                  schemaName: destinationSchemaOf(destinationConnection),
+                  environmentPath: environment.getEnvironmentPath(),
+               })
+            ).map((t) => t.toLowerCase()),
+         );
+         for (const e of entries) {
+            if (listed.has(leafKey(e.physicalTableName))) {
+               present.add(recordedTableKey(e));
+            }
+         }
+      } catch (err) {
+         logger.warn(
+            "Not reclaiming superseded extract generations in a storage destination: its tables could not be listed",
+            { destinationName, code: errorCodeOf(err) },
+         );
+      }
+   }
+   return present;
 }
 
 /**
@@ -956,7 +1039,8 @@ type DropManifestEntries = Reclaimer["dropManifestEntries"];
 
 /**
  * Giving back what materializations built: the tables of a deleted run, and
- * of an archived or deleted version, and finishing at startup a version reclaim a crash cut short.
+ * of an archived or deleted version, a serving line's superseded extract
+ * generations, and finishing at startup a version reclaim a crash cut short.
  * Every drop is best-effort and never drops a table another committed run of
  * the package still references.
  */
@@ -1001,6 +1085,12 @@ export class Reclaimer {
           * ({@link SWEPT_DROP_DEADLINE_MS}).
           */
          sweptDropDeadlineMs?: number;
+         /**
+          * How long a superseded extract generation stays after the commit
+          * that superseded it; absent, the longest query timeout (see
+          * {@link Reclaimer.reclaimSupersededGenerations}).
+          */
+         supersededGraceMs?: number;
          /**
           * How long one probe of a destination table may take
           * ({@link DESTINATION_PROBE_TIMEOUT_MS}).
@@ -1105,7 +1195,7 @@ export class Reclaimer {
                );
                if ("unknownCopy" in kept) {
                   logger.warn(
-                     "Not dropping a retired run's tables: a loaded copy cannot say which tables it is bound to",
+                     "Not dropping a retired run's tables: a loaded copy or a registered build manifest cannot say which tables it holds",
                      { runId, packageName, copy: kept.unknownCopy },
                   );
                   return;
@@ -1296,7 +1386,7 @@ export class Reclaimer {
       });
       if ("unknownCopy" in kept) {
          logger.warn(
-            "Keeping the tables of swept runs: a loaded copy cannot say which tables it is bound to",
+            "Keeping the tables of swept runs: a loaded copy or a registered build manifest cannot say which tables it holds",
             { packageName, copy: kept.unknownCopy },
          );
          return;
@@ -1892,6 +1982,8 @@ export class Reclaimer {
    private async readRegisteredManifests(
       environment: MaterializationEnvironment,
       site: DropSite,
+      /** The registry as already listed: not listed again. */
+      listed?: readonly RegisteredManifest[],
    ): Promise<RegisteredManifestsRead> {
       const port = environment as Partial<MaterializationEnvironment>;
       if (
@@ -1904,7 +1996,7 @@ export class Reclaimer {
       let holders: RegisteredManifest[];
       try {
          holders = holdingManifests(
-            await port.registeredManifests.call(environment),
+            listed ?? (await port.registeredManifests.call(environment)),
             site,
          );
       } catch {
@@ -2126,8 +2218,68 @@ export class Reclaimer {
             if (!keep.has(key)) boundOnly.add(key);
          }
       }
+      // A table a registered version's build manifest names, loaded or
+      // not: what its next load or rebind binds (a caller drop's guard 4,
+      // here for every reclaim). One that cannot be listed or read drops
+      // nothing.
+      const registered = await this.registeredManifestTables(environment);
+      if ("unreadable" in registered) {
+         return { unknownCopy: registered.unreadable };
+      }
+      for (const name of registered.names) {
+         const key = leafReferenceKey(name);
+         if (!keep.has(key)) boundOnly.add(key);
+      }
       for (const key of boundOnly) keep.add(key);
       return { keep, boundOnly };
+   }
+
+   /**
+    * Every table a registered build manifest of the environment names, of
+    * every package and version, loaded or not, archived too (an archived
+    * version's manifest still holds a connection's table): read as guard 4
+    * of a caller drop reads them ({@link readRegisteredManifests}). An
+    * environment with no registered-manifest port names none; one that
+    * cannot list them, or a manifest that cannot be read, is `unreadable`.
+    */
+   private async registeredManifestTables(
+      environment: MaterializationEnvironment,
+   ): Promise<{ names: string[] } | { unreadable: string }> {
+      const port = environment as Partial<MaterializationEnvironment>;
+      if (typeof port.registeredManifests !== "function") return { names: [] };
+      let listed: RegisteredManifest[];
+      try {
+         listed = await port.registeredManifests.call(environment);
+      } catch (error) {
+         return {
+            unreadable: `the registered build manifests could not be listed (${errMessage(error)})`,
+         };
+      }
+      // Read from this one listing: a second one that failed would read
+      // as none listed, and drop what they name.
+      const read = await this.readRegisteredManifests(
+         environment,
+         { archivedRunsHold: true } as DropSite,
+         listed,
+      );
+      if (read.unknown) {
+         // Listed, but with no way to read them: what they name is unknown.
+         return listed.length === 0
+            ? { names: [] }
+            : { unreadable: "the registered build manifests cannot be read" };
+      }
+      const names: string[] = [];
+      for (const { holder, entries, error, permanent } of read.read) {
+         // A location that holds no usable manifest binds nothing.
+         if (permanent) continue;
+         if (error !== undefined) {
+            return {
+               unreadable: `the build manifest of ${manifestLabel(holder)} could not be read (${error})`,
+            };
+         }
+         for (const e of entries ?? []) names.push(e.physicalTableName);
+      }
+      return { names };
    }
 
    /**
@@ -2372,9 +2524,10 @@ export class Reclaimer {
       // referenced, another package's now, or in an unloaded version's
       // in-memory duckdb), for a caller that must not read them as dropped.
       skipped?: ManifestEntry[],
-      // Whether this reclaims an archived or deleted version's own auto-run
-      // tables, the only reclaim that may drop an extract's generation
-      // (generationKept; docs/extracts.md, "Garbage collection").
+      // Whether this reclaim decides extract generations: an archived or
+      // deleted version's own auto-run tables, or a serving line's superseded
+      // generations, the only two that may drop one (generationKept;
+      // docs/extracts.md, "Garbage collection").
       dropsExtracts = false,
       // Aborted: no further drop starts, and each entry not yet tried is
       // returned as owed.
@@ -2382,7 +2535,7 @@ export class Reclaimer {
    ): Promise<ManifestEntry[]> {
       const m = { id: materializationId };
       const owed: ManifestEntry[] = [];
-      if (generationKept({ versionReclaimed: dropsExtracts })) {
+      if (generationKept({ decidesGenerations: dropsExtracts })) {
          const kept = entries.filter(isExtractGeneration);
          skipped?.push(...kept);
          entries = entries.filter((e) => !isExtractGeneration(e));
@@ -2654,6 +2807,376 @@ export class Reclaimer {
    }
 
    /**
+    * The retention rule for an extract's generations on a serving line
+    * (docs/extracts.md, "Garbage collection"): once standalone run `runId`
+    * has committed and its package has bound it, drop each generation table
+    * of `reader`'s line that {@link supersededGenerations} gives back (all
+    * but the bound generation and the previous one), and expire its
+    * generations' snapshots. Each generation dropped is logged, and each
+    * table counted as a `reclaim` drop.
+    *
+    * Kept, whatever the rule says: a table a committed run off the line
+    * names (another version's own runs, an orchestrated run: a host's
+    * generation), one an active run writes, one a loaded copy of any
+    * package is bound to ({@link keepSet}), and one a registered manifest
+    * names, loaded or not: every unarchived version's `manifestPath` in the
+    * environment and each unversioned slot's `manifestLocation`. A manifest
+    * that cannot be read, or a copy that cannot say what it is bound to,
+    * drops nothing. A table no longer in its destination is not dropped
+    * again.
+    *
+    * The manifests are read before the run lock (a read can take seconds);
+    * under it the runs are read again and the decision made again, and
+    * nothing is dropped when the set of registered manifests changed in
+    * between. Decided only while `runId` is the newest run `reader` serves
+    * and no run of the line is active. A line the package did not bind
+    * (`bound` false: a host-owned version, a slot bound to a host manifest)
+    * is the host's to reclaim: its superseded generations are only logged.
+    * Best-effort: never throws.
+    */
+   async reclaimSupersededGenerations(
+      environmentName: string,
+      packageName: string,
+      runId: string,
+      reader: ServingReader,
+      bound: boolean,
+   ): Promise<void> {
+      if (this.skippedUnderSimulation("superseded_generations")) return;
+      const fields = { environmentName, packageName, runId };
+      try {
+         const environmentId = await this.resolveEnvironmentId(environmentName);
+         const environment = await this.deps.host.getEnvironment(
+            parseEnvironmentName(environmentName),
+            false,
+         );
+         // Asked before the lock: nearly always, nothing is superseded, and
+         // then no manifest is read.
+         const before = await this.decideSuperseded(
+            environmentId,
+            packageName,
+            runId,
+            reader,
+         );
+         if (!before) return;
+         const versionRow =
+            reader.versionId !== undefined
+               ? await this.repository.getVersion(
+                    environmentId,
+                    packageName,
+                    reader.versionId,
+                 )
+               : null;
+         if (!bound || versionRow?.hostOwned) {
+            logger.info(
+               "Not reclaiming superseded extract generations: the package does not serve this run's store, so they are its host's to reclaim",
+               {
+                  ...fields,
+                  ...(reader.versionId ? { versionId: reader.versionId } : {}),
+                  tables: before.superseded.map((t) => t[0].physicalTableName),
+               },
+            );
+            return;
+         }
+         const named = await this.registeredManifestEntries(environment);
+         if ("unreadable" in named) {
+            logger.warn(
+               "Not reclaiming superseded extract generations: a registered manifest could not be read, so it may name them",
+               {
+                  ...fields,
+                  holder: named.unreadable,
+                  code: errorCodeOf(named.error),
+               },
+            );
+            return;
+         }
+         const withRunLock =
+            this.deps.withRunLock ??
+            ((_e, _i, _p, _v, fn: () => Promise<void>) => fn());
+         await withRunLock(
+            environment,
+            environmentId,
+            packageName,
+            reader.versionId,
+            async () => {
+               const locations = await this.registeredManifestLocations(
+                  environment,
+               ).catch(() => undefined);
+               if (!locations || !sameKeys(locations, named.locations)) {
+                  logger.info(
+                     "Not reclaiming superseded extract generations: the registered manifests changed while they were read",
+                     fields,
+                  );
+                  return;
+               }
+               // A host may have taken the version over (bound a manifest)
+               // since it was read: then its generations are the host's.
+               if (
+                  reader.versionId !== undefined &&
+                  (
+                     await this.repository.getVersion(
+                        environmentId,
+                        packageName,
+                        reader.versionId,
+                     )
+                  )?.hostOwned
+               ) {
+                  logger.info(
+                     "Not reclaiming superseded extract generations: a host took the version over while they were read",
+                     { ...fields, versionId: reader.versionId },
+                  );
+                  return;
+               }
+               const now = await this.decideSuperseded(
+                  environmentId,
+                  packageName,
+                  runId,
+                  reader,
+               );
+               if (!now) return;
+               await this.dropSupersededGenerations(
+                  environment,
+                  environmentName,
+                  environmentId,
+                  packageName,
+                  runId,
+                  reader,
+                  now,
+                  named.entries,
+               );
+            },
+         );
+      } catch (err) {
+         logger.warn(
+            "Reclaiming superseded extract generations did not complete",
+            { ...fields, code: errorCodeOf(err) },
+         );
+      }
+   }
+
+   /**
+    * The package's runs, `reader`'s serving line (its committed auto-runs)
+    * and the generation tables {@link supersededGenerations} gives back on
+    * it, from a fresh read; undefined when there are none, `runId` is not
+    * the newest run the line serves, or a run of the line is active.
+    */
+   private async decideSuperseded(
+      environmentId: string,
+      packageName: string,
+      runId: string,
+      reader: ServingReader,
+   ): Promise<
+      | {
+           runs: Materialization[];
+           line: Materialization[];
+           superseded: ManifestEntry[][];
+        }
+      | undefined
+   > {
+      const runs =
+         (await readRunHistory(this.repository, environmentId, packageName)) ??
+         [];
+      const busy = runs.find(
+         (m) => isActiveRun(m.status) && readsRun(m, reader),
+      );
+      if (busy || newestServingRun(runs, reader)?.id !== runId)
+         return undefined;
+      const line = runs.filter(
+         (m) =>
+            m.status === "MANIFEST_FILE_READY" &&
+            m.metadata?.mode === "auto" &&
+            readsRun(m, reader),
+      );
+      if (!line.some((m) => m.id === runId)) return undefined;
+      const superseded = supersededGenerations(
+         line.map((m) => ({
+            id: m.id,
+            committedAt: committedAt(m),
+            entries: Object.values(m.manifest?.entries ?? {}),
+         })),
+         runId,
+         Date.now() - this.supersededGraceMs(),
+      );
+      return superseded.length === 0 ? undefined : { runs, line, superseded };
+   }
+
+   /** {@link reclaimSupersededGenerations}'s drops, under its lock. */
+   private async dropSupersededGenerations(
+      environment: MaterializationEnvironment,
+      environmentName: string,
+      environmentId: string,
+      packageName: string,
+      runId: string,
+      reader: ServingReader,
+      decided: {
+         runs: Materialization[];
+         line: Materialization[];
+         superseded: ManifestEntry[][];
+      },
+      named: readonly ManifestEntry[],
+   ): Promise<void> {
+      const { runs, line, superseded } = decided;
+      const lineIds = new Set(line.map((m) => m.id));
+      const kept = await this.keepSet(environment, environmentId, runs, {
+         references: (other) => !lineIds.has(other.id),
+      });
+      if ("unknownCopy" in kept) {
+         logger.warn(
+            "Not reclaiming superseded extract generations: a loaded copy cannot say which tables it is bound to",
+            { environmentName, packageName, runId, copy: kept.unknownCopy },
+         );
+         return;
+      }
+      const stillReferenced = kept.keep;
+      for (const e of named) {
+         stillReferenced.add(referencedTableKey(e));
+         stillReferenced.add(leafReferenceKey(e.physicalTableName));
+      }
+      const present = await presentGenerationTables(environment, superseded);
+      const candidates = superseded.filter((t) =>
+         present.has(recordedTableKey(t[0])),
+      );
+      if (candidates.length === 0) return;
+      const connectionFor = await this.connectionResolverFor(
+         environment,
+         packageName,
+         reader.versionId ?? null,
+      );
+      const tables = candidates.map((t) => t[0]);
+      const skipped: ManifestEntry[] = [];
+      const owed = await this.deps.dropManifestEntries(
+         environment,
+         environmentName,
+         packageName,
+         runId,
+         "reclaim",
+         tables,
+         stillReferenced,
+         connectionFor,
+         skipped,
+         // A serving line's superseded generations.
+         true,
+      );
+      const dropped = candidates
+         .filter((t) => !skipped.includes(t[0]) && !owed.includes(t[0]))
+         .flat();
+      for (const e of dropped) {
+         logger.info("Reclaimed a superseded extract generation", {
+            environmentName,
+            packageName,
+            runId,
+            destinationName: entryDestination(e),
+            physicalTableName: e.physicalTableName,
+            address: e.extract?.address,
+            generation: entryGeneration(e),
+            snapshot: e.extract?.snapshot,
+         });
+      }
+      // Every snapshot something still names stays: a run off the line's, a
+      // registered manifest's, and each generation the line keeps.
+      // Indexed once by table, so the history is scanned in one pass.
+      const droppedGenerations = new Map<string, Set<number | undefined>>();
+      for (const d of dropped) {
+         const key = recordedTableKey(d);
+         const gens = droppedGenerations.get(key) ?? new Set();
+         gens.add(entryGeneration(d));
+         droppedGenerations.set(key, gens);
+      }
+      const lineKept = line.flatMap((m) =>
+         Object.values(m.manifest?.entries ?? {}).filter(
+            (e) =>
+               isExtractGeneration(e) &&
+               !droppedGenerations
+                  .get(recordedTableKey(e))
+                  ?.has(entryGeneration(e)),
+         ),
+      );
+      await expireDroppedGenerations(
+         environment,
+         dropped,
+         runs.filter((other) => !lineIds.has(other.id)),
+         [...named, ...lineKept],
+      );
+   }
+
+   /**
+    * How long a superseded generation stays after the commit that superseded
+    * it, so a statement that began on it has ended: the longest a query may
+    * run, never less than an hour. `query.maxTimeoutMs` 0 sets no cap on a
+    * request's own timeout, and `query.timeoutMs` 0 none on the default, so
+    * either 0 leaves the hour (or the other setting, if longer).
+    */
+   private supersededGraceMs(): number {
+      if (this.deps.supersededGraceMs !== undefined) {
+         return this.deps.supersededGraceMs;
+      }
+      return supersededGraceFrom({
+         maxTimeoutMs: settings.get("query.maxTimeoutMs"),
+         timeoutMs: settings.get("query.timeoutMs"),
+      });
+   }
+
+   /**
+    * Every unarchived registered manifest's location in the environment, by
+    * its holder's label, loaded or not (Environment.registeredManifests, the
+    * port the drop guard reads): each unarchived version's `manifestPath` (a
+    * host-owned version's included) and each unversioned slot's
+    * `manifestLocation`, from its loaded copy and its publisher.json. Rejects
+    * when one cannot be told (a publisher.json that could not be read).
+    */
+   private async registeredManifestLocations(
+      environment: MaterializationEnvironment,
+   ): Promise<Map<string, string>> {
+      const locations = new Map<string, string>();
+      for (const m of await environment.registeredManifests()) {
+         const label =
+            m.versionId !== undefined
+               ? `version ${m.versionId} of package '${m.packageName}'`
+               : `package '${m.packageName}'`;
+         if (m.unreadable) throw new Error(`${label}: ${m.unreadable}`);
+         if (m.archived) continue;
+         locations.set(m.manifestLocation, label);
+      }
+      return locations;
+   }
+
+   /**
+    * The storage-destination entries (extract generations) of every
+    * unarchived registered manifest ({@link registeredManifestLocations}),
+    * with the locations read. `unreadable` names the first that could not
+    * be read, or the registry that could not be listed.
+    */
+   private async registeredManifestEntries(
+      environment: MaterializationEnvironment,
+   ): Promise<
+      | { entries: ManifestEntry[]; locations: Map<string, string> }
+      | { unreadable: string; error?: unknown }
+   > {
+      let locations: Map<string, string>;
+      try {
+         locations = await this.registeredManifestLocations(environment);
+      } catch (error) {
+         return { unreadable: "the registered manifests", error };
+      }
+      if (locations.size === 0) return { entries: [], locations };
+      const entries: ManifestEntry[] = [];
+      const results = await Promise.allSettled(
+         [...locations.keys()].map((location) =>
+            environment.readRegisteredManifest(location),
+         ),
+      );
+      for (const [index, result] of results.entries()) {
+         if (result.status === "rejected") {
+            return {
+               unreadable: [...locations.values()][index],
+               error: result.reason,
+            };
+         }
+         entries.push(...Object.values(result.value.extractEntries));
+      }
+      return { entries, locations };
+   }
+
+   /**
     * Under the run lock, act on one decision of
     * {@link reclaimRenamedTables}: set aside the tables a missing
     * destination keeps, drop the rest while the package is bound, list what
@@ -2705,7 +3228,7 @@ export class Reclaimer {
             : { keep: new Set<string>() };
       if ("unknownCopy" in keeping) {
          logger.warn(
-            "Keeping the tables readable names replaced: a loaded copy cannot say which tables it is bound to",
+            "Keeping the tables readable names replaced: a loaded copy or a registered build manifest cannot say which tables it holds",
             { packageName, copy: keeping.unknownCopy },
          );
          for (const entry of toDrop) retried.add(entryRenamedKey(entry));
@@ -3464,7 +3987,7 @@ export class Reclaimer {
       if ("unknownCopy" in kept) {
          // Which tables it serves cannot be told: nothing is reclaimed.
          logger.warn(
-            "A retired version's tables are kept: a loaded copy cannot say which tables it is bound to",
+            "A retired version's tables are kept: a loaded copy or a registered build manifest cannot say which tables it holds",
             { environmentId, packageName, copy: kept.unknownCopy },
          );
          return;

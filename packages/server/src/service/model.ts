@@ -4,7 +4,6 @@
 import { compileFacts } from "./compile_facts";
 import { surfaceOf, type SurfaceRule } from "./surface_view";
 import type { InputVerdict } from "./inputs/refusal";
-import { parseSourceID } from "./source_identity";
 import {
    EMPTY_BUILD_MANIFEST,
    GivenValue,
@@ -17,7 +16,10 @@ import {
    QueryMaterializer,
 } from "@malloydata/malloy";
 import * as Malloy from "@malloydata/malloy-interfaces";
-import { indexedFieldsOf, type ModelAnnotationFacts } from "./annotation_facts";
+import {
+   modelAnnotationFactsOf,
+   type ModelAnnotationFacts,
+} from "./annotation_facts";
 import { DataStyles } from "@malloydata/render";
 import { withSpan } from "../telemetry";
 import { recordServedCopyOutcome } from "../materialization_metrics";
@@ -1852,19 +1854,10 @@ export class Model {
     * compile, so a model read does not walk its sources again.
     */
    public annotationFacts(): ModelAnnotationFacts {
-      this.annotationFactsMemo ??= {
-         indexed: indexedFieldsOf(this.sourceInfos ?? []),
-         declarationOf: (name) => {
-            const def = this.modelDef?.contents?.[name] as
-               | { sourceID?: string; location?: { url?: string } }
-               | undefined;
-            // `<declared name>@<declaring file URL>`, whatever name an
-            // import gives the source here.
-            const id = parseSourceID(def?.sourceID);
-            if (!id) return undefined;
-            return { name: id.name, url: def?.location?.url ?? id.url };
-         },
-      };
+      this.annotationFactsMemo ??= modelAnnotationFactsOf(
+         this.sourceInfos ?? [],
+         this.modelDef,
+      );
       return this.annotationFactsMemo;
    }
 

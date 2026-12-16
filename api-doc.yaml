@@ -2177,12 +2177,13 @@ paths:
             `contractLocationRoots` setting (a gs:// or s3:// prefix, or an
             absolute path), matched by whole path segments. Anything else, a
             `.` or `..` segment, percent-encoding, or a symlink leading out, is
-            refused with 400. It is read now, so one that holds no contract
-            (nothing there, a directory or other
+            refused with 400 `CONTRACT_LOCATION_NOT_ALLOWED`. It is read now,
+            so one that holds no contract (nothing there, a directory or other
             non-file, over the size limit, not JSON, JSON that is not a
             contract, or a contract whose declared type the check cannot
-            declare; any other read failure, such as a permission denial or a
-            timeout, is a 500) is refused with 400 `CONTRACT_UNREADABLE`. A
+            declare; any other read failure, such as a permission denial, is a 500,
+            and a timeout, network error or object store 408, 429 or 5xx only
+            once retried with backoff within the read\'s 30 s) is refused with 400 `CONTRACT_UNREADABLE`. A
             contract this release cannot fully decode is never refused: an
             input it cannot read, or the whole contract when its
             `formatVersion` is later than this release's, compiles live with
@@ -2224,7 +2225,9 @@ paths:
             nothing committed: a reloaded package keeps serving the model it
             served before. A reload that timed out while it
             recompiled reports
-            the package stale in `/status` `loadErrors`; one that timed out
+            the package stale in `/status` `loadErrors`, but refuses nothing
+            (a standalone build of the package still runs, unless an earlier
+            reload refused its files); one that timed out
             before (fetching from its location, waiting for the package's
             lock) reports nothing there. The message names the phase it was
             in. A client that disconnects from
@@ -2521,7 +2524,7 @@ paths:
           package always keeps one. To take the whole package out of service, delete it;
         - a materialization of that version is running (`reason` `VERSION_BUILDING`), since the
           archive would reclaim the tables that run is writing. A run that starts after the
-          archive fails, and what it built is reclaimed when it ends.
+          archive is refused with 410 `VERSION_ARCHIVED` before it builds anything.
 
         Sending the state the version is already in changes nothing and answers 200.
       parameters:
@@ -2664,7 +2667,9 @@ paths:
         nothing is refused.
 
         A push whose `generation` is not newer than the one applied answers 409
-        `INPUTS_GENERATION_STALE` with `appliedGeneration`, and applies nothing. A handle the
+        `INPUTS_GENERATION_STALE` with `appliedGeneration`, and applies nothing, except the
+        record already applied sent again at its generation (a retry), which answers 200 and
+        changes nothing; the same generation with another record is still a 409. A handle the
         version does not read is refused with 400, and so is a binding-target change: a
         `target` other than the relation the handle resolves to now (in this release a
         `table()` handle's own path; an `.sql()` read has none) is not available in this
@@ -2705,8 +2710,11 @@ paths:
         "409":
           description: >-
             `INPUTS_GENERATION_STALE`: the push's `generation` is not newer than
-            the applied one, which the body's `appliedGeneration` gives. Nothing
-            was applied.
+            the applied one, which the body's `appliedGeneration` gives, and it
+            is not the record applied sent again. Nothing was applied.
+            `COMPILE_SUPERSEDED`: the version was not loaded, and its load was
+            superseded by newer binding records while it compiled, three times
+            in a row. Nothing was applied; send the push again.
           content:
             application/json:
               schema:
@@ -2732,9 +2740,10 @@ paths:
 
         A recorded location that holds no contract (nothing there, not a contract) or is no
         longer allowed is no contract, as for the capture load: a version no host owns
-        answers its stored capture of this content if there is one. That `captured` answer,
-        while a location is recorded, means the copy served compiles live, unchecked, until
-        the location reads again or a new one is named. A read of the location that fails
+        answers its stored capture of this content if there is one. That `captured` answer
+        describes what is stored, not a copy already loaded: a load that meets the same
+        location compiles live, unchecked, until the location reads again or a new one is
+        named, while a copy loaded before keeps the contract it loaded. A read of the location that fails
         otherwise (a timeout, the network, credentials) answers 500. A location or capture
         stored for other content (a version deleted and published again under its id), or
         a stored contract that does not decode, is none.
@@ -2925,7 +2934,8 @@ paths:
             it was not loaded, or the copy a bind naming another contract
             location loads in place of the one served, each counted from that
             load's own start; or the recompile the manifest needed of the copy
-            served, counted from when a package-load worker takes its job. The
+            served, counted from when a package-load worker takes its job (or,
+            for a rebind that compiles nothing, from its own start). The
             manifest row and the contract location are put back, and a copy
             loaded before keeps serving.
           content:
@@ -4885,12 +4895,29 @@ paths:
             BUILD_PLAN_UNAVAILABLE`: the package's build plan could not be
             derived, or it serves an older model than its files.
             `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
+            `reason: VERSION_NOT_LATEST`: a run with no `buildInstructions` of
+            a version that is not its package's `latest`, where the package's
+            materialization scope is `package`: its versions share the
+            package's tables, which `latest` serves. Build `latest`, give each
+            version tables of its own (`scope: version`), or pass
+            `buildInstructions`.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "410":
           $ref: "#/components/responses/Gone"
+        "503":
+          description: >-
+            `reason: BUILD_PLAN_REFRESHING`, with a `Retry-After` header: the
+            package's build plan is being derived again (its extracts are
+            still being planned, or a connection edit's re-derivation is
+            running), so the run is refused before it starts. Retry after
+            the header's seconds.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     get:
       tags:
         - materializations
@@ -5924,10 +5951,12 @@ components:
             (docs/inputs.md, §2), holding the `contract` a publish returned:
             under this server's package storage or a root of the
             `contractLocationRoots` setting (anything else is refused with
-            400). It is read before anything is bound, so one that holds no
+            400 `CONTRACT_LOCATION_NOT_ALLOWED`). It is read before anything is
+            bound, so one that holds no
             contract (nothing there, a directory or other non-file, over the size limit, not JSON, or JSON
             that is not a contract; any other read failure, such as a
-            permission denial or a timeout, is a 500) is refused with 400
+            permission denial, is a 500, and a transient one only once retried
+            with backoff) is refused with 400
             `CONTRACT_UNREADABLE` and binds nothing. A contract this release
             cannot fully decode (an input it cannot read, or a later
             `formatVersion`) is not refused: that part compiles live with the
@@ -6136,6 +6165,15 @@ components:
             builds queries. "viewer" shows a page that builds no query,
             and takes the Explorer out of the legacy notebook too. Absent from
             a server that predates the setting, which reads as "explorer".
+        includeHiddenFilesAndSources:
+          type: boolean
+          readOnly: true
+          description: >-
+            The `rest.includeHiddenFilesAndSources` setting this server runs
+            with. When false, a request that sends
+            `includeHiddenFilesAndSources=true` answers 400; the Console
+            offers a hidden file's Code view only when this is true. Absent
+            from a server that predates the setting, which reads as false.
         emptyReason:
           type: string
           readOnly: true
@@ -6979,9 +7017,12 @@ components:
             `bound`: a table for it is bound. `awaiting_build`: it is valid
             and planned, no table is bound yet, and a build would make one.
             `not_buildable`: it is planned, but a build skips it here for
-            `reason` (`connection_cannot_hold_table`,
-            `materialization_off` or `upstream_unread`), so it is answered
-            live until that changes.
+            `reason` (`connection_cannot_hold_table` or
+            `materialization_off`), so it is answered live until that
+            changes. A source the plan refuses for an upstream it could not
+            read (`upstream_unread`), or on a read-only dialect (SQL Server),
+            whose `connection_cannot_hold_table` is a plan refusal, is
+            `refused`.
             `refused`: it is valid and the plan or the bind does not build or
             serve it here, for `reason`. `failed`: this server's last build of
             it failed, for `reason` (an older table may still be bound and
@@ -7299,6 +7340,11 @@ components:
             covers the query, is refused rather than answered live),
             `load-connection-unavailable` (not reported by the binding
             check in this release), `load-contract-large`,
+            `load-contract-absent` (warn: a host's version loaded with no
+            contract from its host, so it compiles live and is not checked),
+            `load-binding-record-passed-over` (warn: a placement's or bind's
+            `bindingRecord` was not applied because the version has no input
+            contract; it serves live, unchecked),
             `load-contract-unreadable` (warn: the contract, or some of its
             inputs, could not be read, a later format's say; what could not be
             read compiles live and is not checked, and every other input is),
@@ -7601,10 +7647,13 @@ components:
             table unread (answered live, read again), never `incompatible`.
             Both are non-terminal and never a plan-time refusal: a rebuild
             fixes them, and a source with either counts as stale, so the next
-            build rebuilds it in full. `upstream_unread` is no longer
-            produced since 0.25.0: a table whose upstream could not be read
-            keeps serving within its freshness bound. It stays in the enum
-            for older servers. Each names the generation it judged in
+            build rebuilds it in full. `upstream_unread` is no longer a
+            serve verdict since 0.25.0, and stays in the enum for older
+            servers: a table whose upstream could not be read keeps serving
+            within its freshness bound when this process holds an earlier
+            reading of that upstream, and otherwise its source is refused
+            at plan (`RefusedSource.reason` `upstream_unread`) and answered
+            live. Each names the generation it judged in
             `table`, so a consumer drops a verdict about a table it has since
             replaced. An open set.
         table:
@@ -7626,10 +7675,9 @@ components:
           required: [code, columns]
           description: >-
             With `incompatible`: what changed (`column_gone`,
-            `column_retyped`, `collation_changed`, `declared_moved`, or
-            `upstream_altered`: a table an upstream it was built from
-            changed under, found when a reload could not recompile; an open
-            set) and the columns it changed (none for `upstream_altered`). A
+            `column_retyped`, `collation_changed` or `declared_moved`; an
+            open set. `upstream_altered` is no longer produced since 0.25.0,
+            and stays for older servers) and the columns it changed. A
             query's failed read of a table never makes it `incompatible`: it
             leaves the table unread, answered live, until the package's
             rebind reads its catalog and holds it to its contract.
@@ -8677,11 +8725,12 @@ components:
             request names (a `manifestLocation` included) never widens where it
             may be. The load
             reads it in place of capturing its own, so every replica checks
-            against the same capture. Anything else is refused with 400. One
-            that holds no contract (nothing there, a directory or other
-            non-file, over the size limit, not
-            JSON, or JSON that is not a contract; any other read failure, such
-            as a permission denial or a timeout, is a 500) is refused with 400
+            against the same capture. Anything else is refused with 400
+            `CONTRACT_LOCATION_NOT_ALLOWED`. One that holds no contract (nothing
+            there, a directory or other non-file, over the size limit, not JSON, or JSON that is not a
+            contract; any other read failure, such
+            as a permission denial, is a 500, and a transient one only once
+            retried with backoff) is refused with 400
             `CONTRACT_UNREADABLE`, and nothing is published. A contract this
             release cannot fully decode (an input it cannot read, or a later
             `formatVersion`) publishes: that part compiles live, with the
@@ -9144,10 +9193,7 @@ components:
             in `/status` `loadErrors`. A file an author edited that
             fails to compile is never kept: it answers with its compile
             error. The message carries the compile error and names the
-            file's sources, and which of them stopped serving their
-            stored tables because an upstream table they were built
-            from changed (those answer live, and read `incompatible`,
-            `upstream_altered`) (`model` the file; `reason`
+            file's sources (`model` the file; `reason`
             `compile_failed`; `warn`). Cleared by the next bind or
             reload that compiles the file.
             `row-level-gate-unexpressible`: a row-level gate an entry
@@ -13826,8 +13872,10 @@ components:
             package-load worker job stopped, a cancel sent to the database
             for each of its Postgres statements, which can fail to arrive; a
             GCS download is only no longer waited on, and a statement on a
-            database other than Postgres runs to its end) and nothing was committed: the package serves
-            what it served before. The message
+            database other than Postgres runs to its end) and nothing was committed, save what the
+            message names (a same-version publish's new manifest location, or the input contract a
+            published version's first load captured and stored before the deadline passed): the
+            package serves what it served before. The message
             names the phase the load was in and the setting, and ends
             `[package-load-timeout]`. Do not retry at once in a loop: the same
             load usually meets the same bound. A retry later can succeed when
@@ -14015,14 +14063,29 @@ components:
             fully decode (an input it cannot read, or a later
             `formatVersion`) is never refused: that part compiles live with
             the warning `load-contract-unreadable`. Any other read failure (a
-            permission denial, a timeout) is a 500, and a malformed location,
-            or one outside the allowed roots, a 400 with no reason. Nothing
+            permission denial, or a timeout, network error or object store
+            408, 429 or 5xx that its retries with backoff did not clear) is a
+            500, a malformed location a 400
+            with no reason, and one outside the allowed roots 400
+            `CONTRACT_LOCATION_NOT_ALLOWED`. Nothing
             the request names is recorded, so a location recorded before
             stays in force: fix the location named (it must hold a contract a
             publish or capture load returned) and send again. When the
             recorded location can no longer be read either, run the capture
             load (`reload=true&strict=true`) and name the location of the
             contract it returns.
+
+            CONTRACT_LOCATION_NOT_ALLOWED, on a 400 from a placement
+            (publish), a dry run, a manifest bind or a reload that names a
+            `contractLocation`, means the location is not one this server may
+            read: it is outside its package storage and every
+            `contractLocationRoots` root, or it holds a `.` or `..` segment,
+            percent-encoding or a control character; the message says which.
+            Nothing is read or recorded. Name a location under an allowed
+            root. A location recorded earlier that the roots no longer admit
+            (after a `contractLocationRoots` change) is not refused: the
+            version compiles live, unchecked, with the warning
+            `load-contract-unreadable` saying so.
 
             BUILD_INSTRUCTIONS_INVALID, on a 400 from creating a
             materialization, means its body or build instructions are not a
@@ -14144,12 +14207,12 @@ components:
             CONNECTION_POOL_EXHAUSTED, QUERY_RESOURCES_EXHAUSTED, DATABASE_BUSY,
             PACKAGE_LOAD_TIMEOUT, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
-            SOURCE_REFUSED, INPUTS_REFUSED, INPUTS_GENERATION_STALE, MODEL_REFUSED,
+            SOURCE_REFUSED, INPUTS_REFUSED, INPUTS_GENERATION_STALE, COMPILE_SUPERSEDED, MODEL_REFUSED,
             VERSION_LOAD_REFUSED, EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED,
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
-            CONTRACT_UNREADABLE, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
+            CONTRACT_UNREADABLE, CONTRACT_LOCATION_NOT_ALLOWED, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
             MANIFEST_UNAVAILABLE, PACKAGE_VERSION_MISSING, PACKAGE_VERSION_INVALID,
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
@@ -16169,6 +16232,21 @@ components:
             The upstream entry's `builtAt`, sent back as it came, so a
             downstream's `builtFrom` names which build of the table it read.
             Optional and additive.
+        builtAddress:
+          type: [string, "null"]
+          description: >-
+            From 0.26.0: the upstream entry's `builtAddress`, sent back as
+            it came: the content address its table was built at. A reference whose
+            `builtAddress` is not its `sourceEntityId` names a table built for
+            another definition, so it neither seeds this run's builds nor is
+            carried onto its manifest, and nothing else (the bound manifest,
+            this worker's own store) stands in for it; it is logged with
+            reason `address_moved`, and a build that reads it fails as one
+            whose upstream is missing. A bound manifest entry whose
+            `builtAddress` is not its key is not read as a build's upstream
+            either. A reference without it (or with `null`) behaves as
+            before; any other value that is not a string is a 400. Optional
+            and additive.
         contract:
           allOf:
             - $ref: "#/components/schemas/ColumnContract"
@@ -17170,6 +17248,23 @@ components:
             A host that stores entries keeps it as written, so a downstream's
             `builtFrom` can name the build of each table it read. Absent on an
             entry written before 0.17.2, and on a reference.
+        builtAddress:
+          type: string
+          description: >-
+            From 0.26.0: the content address (`sourceEntityId`) the table
+            was built at, written by every build of a stored table, a persisted view or
+            query, and a rollup. A host stores it and echoes it unchanged,
+            never computing or editing it, and never re-files an entry under
+            another `sourceEntityId`. A bind declines an entry whose
+            `builtAddress` is not its `sourceEntityId`: its table was built
+            for another definition (a source's pre-edit table filed under the
+            source's new address), so the source is unbound and follows
+            its declared fallback (live, or `409 SOURCE_REFUSED` under
+            `freshness.fallback=refuse`), and the decline is logged and counted on
+            `publisher_served_copy_bind_total` with reason `address_moved`.
+            An entry without it (one written before 0.26.0) binds as before.
+            Absent on an extract's entry, whose generation is matched to its
+            address by `extract.address`.
         builtFrom:
           type: array
           description: >-
@@ -17679,12 +17774,9 @@ components:
         manifest bound to a loaded version names it AND no serving replica's
         `/status` reports it as an extract's `generation`, any generation on
         that table included: an incremental generation shares its base's
-        table. Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off. Publisher drops an extract's tables only (a) a failed
-        build's tables it created itself, and (b) in `auto` mode, an auto
-        run's tables once their version is archived or deleted and no other
-        run and no stored or bound manifest names them; it then expires the
-        snapshots of the generations it dropped. In `auto` mode every
-        generation of a loaded (not archived) version is kept, without bound.
+        table. Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim and its superseded-generation reclaim, below). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off. Publisher drops an extract's tables only (a) a failed
+        build's tables it created itself, (b) in `auto` mode, an auto run's tables once their version is archived or deleted and no other run and no stored or bound manifest names them, and (c) in `auto` mode, the generations a newer run superseded (the retention rule below); it then expires the
+        snapshots of the generations it dropped. In `auto` mode, once a standalone run commits and its package binds it, each extract keeps the generation that run bound and the one before it; an older generation of the same serving line is dropped once no committed run off that line, active run, loaded copy or registered manifest names it, and only once the run that superseded it committed longer ago than the longest a query may run (the larger of `query.maxTimeoutMs`, `query.timeoutMs` and one hour). With `query.maxTimeoutMs` 0, a request may set a longer timeout of its own, and the hour (or `query.timeoutMs`, if longer) is only a fallback; set `query.maxTimeoutMs` to keep the guarantee.
         Deleting a run is record-only. Every other generation, including one
         a host instructed and never bound, is the host's to drop, under the
         rule above. In v1, drop it with `drop-table`, which refuses
@@ -18589,19 +18681,26 @@ components:
         file does not publish. That text can include `#(authorize)`
         expressions, `given:` defaults, connection names and raw SQL.
 
-        Only the models list, the model GET and the query route read it, plus
-        the MCP `execute_query` tool's argument of the same name, which runs a
-        query the way this route does. MCP offers that argument only when
+        Only the models list, the model GET, the entities GET and the query
+        route read it. The server accepts `true` only when it runs with the
+        `rest.includeHiddenFilesAndSources` setting
+        (`PUBLISHER_REST_INCLUDE_HIDDEN_FILES_AND_SOURCES=true`), off by
+        default; otherwise `true` is refused with 400 naming the setting, and
+        `false` or no value is answered from the surface. `/status` reports the
+        setting as `includeHiddenFilesAndSources`.
+
+        The MCP `execute_query` tool's argument of the same name runs a query
+        the way this route does. MCP offers that argument only when
         `publisher.config.json` sets `"mcp": { "includeHiddenFilesAndSources":
         true }`, which is for authoring servers. Without it the argument is not
         in the tool's schema and is ignored if sent, so an agent answering
-        questions stays on the curated surface.
-        This route is not affected by that setting. The other MCP tools and the
-        legacy `/projects/...` aliases of these routes ignore it.
+        questions stays on the curated surface. Each switch governs only its
+        own surface. The other MCP tools and the legacy `/projects/...` aliases
+        of these routes ignore the parameter.
 
         Like every route on this server, it is unauthenticated. A deployment
-        that authenticates in front of Publisher decides who may send it, and
-        should pass it only for callers allowed to work with a package's hidden
+        that turns the setting on and authenticates in front of Publisher
+        decides who may send it, and should pass it only for callers allowed to work with a package's hidden
         files, such as its authors. A deployment that exposes the MCP port has
         to make the same decision for the `execute_query` argument.
 

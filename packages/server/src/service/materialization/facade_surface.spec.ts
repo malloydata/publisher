@@ -135,6 +135,7 @@ const FACADE_SURFACE = [
    "verdictWarnings",
    "verdicts",
    "warnings",
+   "widenedTables",
    "whenBuildPlanCurrent",
    "wireServingResolvers",
    "withIndexUpstreams",
@@ -211,6 +212,7 @@ function entryExportsOf(code: string): string[] {
  * module, so it is a reviewed change, as for the facade's surface.
  */
 const ENTRY_EXPORTS = [
+   "./domain/binding:addressMoved",
    "./domain/collation:unfinalizedPostgresSQL",
    "./host:*",
    "./host:OriginDescribe",

@@ -4,7 +4,7 @@
 import { logger } from "../logger";
 import type { components } from "../api";
 import { BuildInstructionsInvalidError, PackageVersionError } from "../errors";
-import { Materialization } from "../storage/DatabaseInterface";
+import { toApiRun } from "../storage/mappers/run";
 import {
    BuildInstruction,
    LedgerEntry,
@@ -23,25 +23,6 @@ import {
 type RunContext = components["schemas"]["RunContext"];
 
 const RUN_TRIGGERS = ["publish", "on_demand", "scheduler"] as const;
-
-/**
- * A run as the API answers it. The record keeps the version a run built for
- * the server's own use, but the wire Materialization has no `version` field:
- * the version goes out in `metadata.versionId`. So it is left off here, for
- * every package, with versioning on or off.
- */
-function toWire(
-   run: Materialization,
-): Omit<Materialization, "version" | "leaseOwner" | "leaseExpiresAt"> {
-   // The lease is the server's own bookkeeping, not a field of the resource.
-   const {
-      version: _version,
-      leaseOwner: _leaseOwner,
-      leaseExpiresAt: _leaseExpiresAt,
-      ...wire
-   } = run;
-   return wire;
-}
 
 export class MaterializationController {
    constructor(
@@ -62,7 +43,7 @@ export class MaterializationController {
       body: Record<string, unknown>,
    ) {
       await this.refuseBuiltin(environmentName, "starting a materialization");
-      return toWire(
+      return toApiRun(
          await this.materializationService.createMaterialization(
             environmentName,
             packageName,
@@ -390,6 +371,12 @@ export class MaterializationController {
          ...(ref.builtAt !== undefined
             ? { builtAt: referenceInstant(ref.builtAt, "builtAt") }
             : {}),
+         // The address its table was built at: a reference filed under
+         // another seeds nothing (`address_moved`, manifest_committer.ts).
+         ...referenceBuiltAddress(
+            ref.builtAddress,
+            ref.sourceEntityId as string,
+         ),
          // Carried unparsed, as a host stores it: a contract that does not
          // read is none (domain/column_contract.ts).
          ...(ref.contract !== undefined && ref.contract !== null
@@ -636,7 +623,7 @@ export class MaterializationController {
       versionId: VersionRef = VersionRef.LATEST,
    ) {
       await this.refuseBuiltin(environmentName, "stopping a materialization");
-      return toWire(
+      return toApiRun(
          await this.materializationService.stopMaterialization(
             environmentName,
             packageName,
@@ -657,7 +644,7 @@ export class MaterializationController {
             packageName,
             options,
          )
-      ).map(toWire);
+      ).map(toApiRun);
    }
 
    async getMaterialization(
@@ -666,7 +653,7 @@ export class MaterializationController {
       materializationId: string,
       versionId: VersionRef = VersionRef.LATEST,
    ) {
-      return toWire(
+      return toApiRun(
          await this.materializationService.getMaterialization(
             environmentName,
             packageName,
@@ -796,6 +783,24 @@ function referenceInstant(raw: unknown, field: string): string {
       );
    }
    return raw;
+}
+
+/**
+ * A reference's `builtAddress`: absent (null reads as absent), or a string
+ * (refused otherwise, 400). Whether it is the reference's own address is the
+ * service's check, which declines one that is not.
+ */
+function referenceBuiltAddress(
+   raw: unknown,
+   sourceEntityId: string,
+): { builtAddress?: string } {
+   if (raw === undefined || raw === null) return {};
+   if (typeof raw !== "string") {
+      throw new BuildInstructionsInvalidError(
+         `Manifest reference for '${sourceEntityId}': 'builtAddress' must be a string when present`,
+      );
+   }
+   return { builtAddress: raw };
 }
 
 /**

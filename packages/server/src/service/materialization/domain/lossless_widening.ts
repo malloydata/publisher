@@ -174,6 +174,16 @@ export function losslessWidening(built: string, now: string): boolean {
    return widens(parsedType(built), parsedType(now));
 }
 
+/**
+ * Whether `built` is an integer type and `now` a floating-point one: each
+ * value holds, but a sum over the float column rounds once it passes 2^53,
+ * where the integer column's is exact, so a table served over it can answer
+ * an aggregate differently from live.
+ */
+export function integerReadAsFloat(built: string, now: string): boolean {
+   return parsedType(built).kind === "int" && parsedType(now).kind === "float";
+}
+
 /** {@link losslessWidening} over parsed types. */
 function widens(from: ParsedType, to: ParsedType): boolean {
    if (from.kind === "int") {

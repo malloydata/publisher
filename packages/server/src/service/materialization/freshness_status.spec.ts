@@ -43,6 +43,31 @@ describe("a stored table's freshness status", () => {
       expect(status.nextDueAt).toBe("2026-12-13T11:30:00.000Z");
    });
 
+   it("is due now when bound with no dataAsOf, or one that does not parse, as serving reads it expired", () => {
+      for (const dataAsOf of [undefined, "not a time"]) {
+         const entry = {
+            tableName: "t",
+            freshnessWindowSeconds: 3600,
+            ...(dataAsOf !== undefined ? { dataAsOf } : {}),
+         };
+         const status = tableFreshnessStatus({
+            window: "1h",
+            bound: entry,
+            now: NOW,
+         });
+         expect(status.freshnessState).toBe("expired");
+         expect(status.nextDueAt).toBe(NOW.toISOString());
+         // Under a schedule, too: a table never built here is due now.
+         expect(
+            tableFreshnessStatus({
+               schedule: "0 6 * * *",
+               bound: entry,
+               now: NOW,
+            }).nextDueAt,
+         ).toBe(NOW.toISOString());
+      }
+   });
+
    it("is expired past its bound", () => {
       expect(
          tableFreshnessStatus({ window: "1h", bound: bound(3), now: NOW })
@@ -59,6 +84,12 @@ describe("a stored table's freshness status", () => {
             now: NOW,
          }),
       ).toEqual({ freshnessWindow: "24h", freshnessOrigin: "table" });
+   });
+
+   it("names the table as its window's origin when no declaration writes it and it is not the package default's (an extension's folded keys)", () => {
+      expect(
+         tableFreshnessStatus({ window: "1h", packageWindow: "24h", now: NOW }),
+      ).toEqual({ freshnessWindow: "1h", freshnessOrigin: "table" });
    });
 
    it("names the package default as its window's origin", () => {

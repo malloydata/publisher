@@ -30,6 +30,7 @@
 
 import { UPSTREAM_CHECK_INCOMPLETE } from "./domain/omitted_sources";
 import { mkSourceID, parseSourceID } from "../source_identity";
+import type { WidenedTable } from "./serve/bind";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
 import * as path from "path";
@@ -595,6 +596,11 @@ export class PackageMaterialization {
       return this.binding;
    }
 
+   /** See {@link BindingLifecycle.widenedTables}. */
+   widenedTables(): readonly WidenedTable[] {
+      return this.binding.widenedTables();
+   }
+
    /** See {@link BindingLifecycle.reportIncompatible}. */
    reportIncompatible(handles: readonly string[]): void {
       this.binding.reportIncompatible(handles);
@@ -972,6 +978,8 @@ export class PackageMaterialization {
          // A published version arms a package-scoped schedule only while it
          // is its package's newest active version; a version-scoped one,
          // always (schedule_eligibility.ts, as the scheduler reads it).
+         // Until the version rows are read, which version is newest is not
+         // known, so no package-scoped due time is claimed.
          const versionId = this.owner.versionId();
          if (versionId !== undefined) {
             const scope = scopeOf(metadata.scope, metadata.materialization);
@@ -980,10 +988,10 @@ export class PackageMaterialization {
             const versions = this.deploymentFacts?.versionsOf?.(packageName);
             if (
                scope !== "version" &&
-               versions !== undefined &&
-               newestVersions(versions.filter((v) => !v.archived)).get(
-                  packageName,
-               )?.versionId !== versionId
+               (versions === undefined ||
+                  newestVersions(versions.filter((v) => !v.archived)).get(
+                     packageName,
+                  )?.versionId !== versionId)
             ) {
                return undefined;
             }

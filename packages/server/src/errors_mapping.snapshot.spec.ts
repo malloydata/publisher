@@ -63,6 +63,7 @@ import {
    SourceRefusedError,
    InputsRefusedError,
    InputsGenerationStaleError,
+   CompileSupersededError,
    ModelRefusedError,
    VersionLoadRefusedError,
    MaterializationEligibilityError,
@@ -70,6 +71,7 @@ import {
    TableOwnershipError,
    BuildInstructionsInvalidError,
    ContractLocationUnreadableError,
+   ContractLocationNotAllowedError,
    ExtractCatalogUnreadableError,
    ExtractDeclarationsUnreadableError,
    ExtractDeclarationsRefusedError,
@@ -562,6 +564,13 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "ContractLocationNotAllowedError",
+      () =>
+         new ContractLocationNotAllowedError(
+            "`contractLocation` is in no configured object-store root: it must be under this server's package storage or a configured contractLocationRoots root.",
+         ),
+   ],
+   [
       "ExtractDescribeOriginRefusedError",
       () =>
          new ExtractDescribeOriginRefusedError(
@@ -744,6 +753,13 @@ const CASES: Array<[string, () => unknown]> = [
          ]),
    ],
    ["InputsGenerationStaleError", () => new InputsGenerationStaleError(7, 6)],
+   [
+      "CompileSupersededError",
+      () =>
+         new CompileSupersededError(
+            "Version 1.0.0 of package p was sent newer binding records while it compiled, 3 times; send the request again.",
+         ),
+   ],
    [
       "SourceRefusedError",
       () =>
