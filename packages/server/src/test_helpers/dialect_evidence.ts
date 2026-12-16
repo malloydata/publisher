@@ -66,6 +66,7 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    unprovenKeyGrouping: undefined,
    binary64Types: undefined,
    containerCatalog: undefined,
+   caseSensitiveCollationNames: false,
 });
 
 const POSTGRES_SPEC = "tests/conformance/postgres.conformance.spec.ts";
@@ -169,6 +170,9 @@ export const EVIDENCE: Readonly<
       },
       stringCollation: pg(
          "stringCollation: pg_collation_for reads each column's collation",
+      ),
+      caseSensitiveCollationNames: pg(
+         "caseSensitiveCollationNames: two collation names that differ only by case are two collations",
       ),
       describesWithoutRunning: {
          unverified:

@@ -9,7 +9,10 @@ import {
    ExtractTimezoneRefusedError,
    extractUnavailable,
 } from "../errors";
-import { extractUnavailableFinding } from "./inputs/binding_check";
+import {
+   extractUnavailableFinding,
+   tableExpiredFinding,
+} from "./inputs/binding_check";
 import { resetMaterializationTelemetryForTesting } from "../materialization_metrics";
 import {
    type MetricsHarness,
@@ -70,6 +73,15 @@ describe("a query an extract refuses at serve time", () => {
                where,
                new Date(),
             ),
+         ),
+      ],
+      [
+         "expired",
+         extractUnavailable(
+            "EXTRACT_EXPIRED",
+            "duckdb.orders",
+            { modelPath: "m.malloy" },
+            tableExpiredFinding("duckdb.orders", where, new Date()),
          ),
       ],
       ["refinement", new ExtractRefinementRefusedError("x", declaredBy)],
