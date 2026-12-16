@@ -105,8 +105,8 @@
                "size": 1870
             },
             "scripts/ledger.py": {
-               "digest": "sha256:203dca8e35d89ab895a2e49391d93852038f71c5f999cef06b4b28a9bbf5278c",
-               "size": 49035
+               "digest": "sha256:6f7068e9dda3de6392fd92d8e49dd6b5697744e99265700d187d1c3f6d3270ee",
+               "size": 49274
             },
             "scripts/mcp_payload.py": {
                "digest": "sha256:306578d2f94fca375210a5b49e944631068e59ed84cc23910ec6e9051bed6af9",
