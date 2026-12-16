@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { getDialect } from "@malloydata/malloy";
 import { z } from "zod/v3";
 import type { ConnectionController } from "../../controller/connection.controller";

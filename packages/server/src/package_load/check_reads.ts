@@ -9,6 +9,7 @@
  */
 
 import { databaseBusyMarker } from "../errors";
+import { within } from "../service/deadline";
 import {
    affirmativeUnreadCode,
    checkIncomplete,
@@ -37,19 +38,7 @@ export async function beforeDeadline<T>(
 ): Promise<T | typeof LATE> {
    const left = deadline - performance.now();
    if (left <= 0) return LATE;
-   const promise = start();
-   let timer: ReturnType<typeof setTimeout> | undefined;
-   try {
-      return await Promise.race([
-         promise,
-         new Promise<typeof LATE>((resolve) => {
-            timer = setTimeout(() => resolve(LATE), left);
-         }),
-      ]);
-   } finally {
-      if (timer) clearTimeout(timer);
-      promise.catch(() => undefined);
-   }
+   return within(start(), left, () => LATE);
 }
 
 /**

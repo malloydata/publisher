@@ -270,7 +270,7 @@ export function rewriteDimensions(
    if (!tokens) return undefined;
    const dropped = new Set<string>();
    const rewritten = new Set<string>();
-   const cuts: { start: number; end: number; insert?: string }[] = [];
+   const cuts: TextEdit[] = [];
    // A block's statements are its depth-1 tokens; its closing brace is not one.
    const level = tokens.filter((t) => t.depth === 1 && t.kind !== "close");
    const closes = tokens.filter((t) => t.kind === "close" && t.depth === 0);
@@ -348,6 +348,7 @@ export function rewriteDimensions(
          cuts.push({
             start: from,
             end: defs[defs.length - 1].exprEnd as number,
+            insert: "",
          });
          continue;
       }
@@ -364,15 +365,12 @@ export function rewriteDimensions(
             continue;
          }
          const end = keptBefore ? exprEnd : (def.afterComma ?? exprEnd);
-         cuts.push({ start: anchor, end });
+         cuts.push({ start: anchor, end, insert: "" });
          anchor = end;
       }
    }
-   let out = text;
-   for (const c of cuts.sort((a, b) => b.start - a.start)) {
-      out = out.slice(0, c.start) + (c.insert ?? "") + out.slice(c.end);
-   }
-   return { text: out, dropped, rewritten };
+   const out = applyEdits(text, cuts);
+   return out === undefined ? undefined : { text: out, dropped, rewritten };
 }
 
 /**

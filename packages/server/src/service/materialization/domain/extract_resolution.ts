@@ -96,7 +96,17 @@ export interface ExtractRefusalLike {
 export type ExtractResolution<
    R extends ExtractRefusalLike = ExtractRefusalLike,
 > =
-   | { state: "bound"; served: ServedGeneration; problem?: string }
+   | {
+        state: "bound";
+        served: ServedGeneration;
+        problem?: string;
+        /**
+         * Past its bound at the pin's instant ({@link
+         * ResolveExtractsContext.expiresAt}): its readers are refused with
+         * `load-table-expired`, since an extract never answers live.
+         */
+        expired?: true;
+     }
    | { state: "refused"; refusal: R }
    | { state: "awaiting_build"; problem?: string }
    /** The destination's catalog could not be read, and nothing was bound here before. */
@@ -375,12 +385,19 @@ export interface ExtractHandleInput<R extends ExtractRefusalLike> {
    gateReadersUnreadable?: boolean;
    /** The digest of the decision its text makes now. */
    decisionDigest?: string;
+   /** Its declared freshness window and max, in seconds, which its expiry is judged by. */
+   freshness?: { windowSeconds?: number; maxSeconds?: number };
 }
 
 /** What {@link resolveExtracts} reads besides the handles. */
 export interface ResolveExtractsContext<R extends ExtractRefusalLike> {
    /** The instant each entry's `dataAsOf` is judged at, which the caller reads. */
    now: number;
+   /**
+    * The instant a bound generation's expiry is judged at: the query's pin
+    * (or the instant a status reports). Absent: {@link now}.
+    */
+   expiresAt?: number;
    /** The manifest entries the store binds: the pin's, or the bound ones. */
    entries: readonly ExtractManifestEntry[];
    /** The destination's name; undefined when none is configured. */
@@ -412,13 +429,36 @@ export interface ResolveExtractsContext<R extends ExtractRefusalLike> {
  * the destination holds it as a base table at its tagged snapshot; else
  * the one it last served here, while the destination still holds it (a
  * replica that has not yet found a newer generation keeps serving the one
- * it has); else not built.
+ * it has); else not built. A bound generation past its bound at the pin is
+ * marked expired.
  */
 export async function resolveExtracts<R extends ExtractRefusalLike>(
    handles: readonly ExtractHandleInput<R>[],
    ctx: ResolveExtractsContext<R>,
 ): Promise<Map<string, ExtractResolution<R>>> {
    const states = new Map<string, ExtractResolution<R>>();
+   const expiresAt = new Date(ctx.expiresAt ?? ctx.now);
+   // Bound to `served`: expired past its bound at the pin, by the one rule
+   // every stored table follows (domain/freshness.ts).
+   const bound = (
+      handle: ExtractHandleInput<R>,
+      served: ServedGeneration,
+      problem?: string,
+   ): ExtractResolution<R> => {
+      const facts = extractFreshnessFactsOf(
+         handle.freshness?.windowSeconds,
+         handle.freshness?.maxSeconds,
+         served.dataAsOf,
+      );
+      return {
+         state: "bound",
+         served,
+         ...(problem !== undefined ? { problem } : {}),
+         ...(freshnessOf(facts, expiresAt) === "expired"
+            ? { expired: true as const }
+            : {}),
+      };
+   };
    const d = ctx.destination;
    const entries = d ? ctx.entries : [];
    const wanted: {
@@ -488,11 +528,11 @@ export async function resolveExtracts<R extends ExtractRefusalLike>(
          states.set(
             handle.address,
             last
-               ? {
-                    state: "bound",
-                    served: last,
-                    problem: `${problem}; generation ${last.generation} serves until it can`,
-                 }
+               ? bound(
+                    handle,
+                    last,
+                    `${problem}; generation ${last.generation} serves until it can`,
+                 )
                : { state: "catalog_unreadable", problem },
          );
       }
@@ -544,13 +584,13 @@ export async function resolveExtracts<R extends ExtractRefusalLike>(
       ctx.outlasted(handle.address, outlasted);
       if (holds(named, handle.address)) {
          ctx.served.set(handle.address, named!);
-         states.set(handle.address, { state: "bound", served: named! });
+         states.set(handle.address, bound(handle, named!));
       } else if (holds(last, handle.address)) {
          ctx.problem(
             handle.address,
             `the generation its manifest entry names, ${named!.generation}, is not in the destination yet; generation ${last!.generation} serves until it is`,
          );
-         states.set(handle.address, { state: "bound", served: last! });
+         states.set(handle.address, bound(handle, last!));
       } else {
          ctx.problem(
             handle.address,

@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * `QueryGovernor`: the authorization half of a {@link Model}, moved out of
- * `../model.ts` verbatim. It owns every gate a query passes through after the
+ * `QueryGovernor`: the authorization half of a {@link Model}. It owns every gate a query passes through after the
  * query boundary admits it — locks, caller joins, the row-level graft and its
  * proof, the bind guards and the `#(carries)` ceiling — and is the only code
  * that mints a {@link CallerRunnable}.
@@ -236,7 +235,7 @@ export function sameGateSet(a: EnforcedGates, b: EnforcedGates): boolean {
  * Budget for a walk over a request's own derivation declarations. Exceeding it
  * fails the proof (and so denies), so it only has to exceed any real chain.
  *
- * {@link Model.requestChainProvesUngated} counts total names visited, while
+ * {@link QueryGovernor.requestChainProvesUngated} counts total names visited, while
  * {@link Model.derivesFromCurated} counts stack depth (its every-base proof
  * recurses). Both deny on exhaustion, so the divergence can only over-deny.
  * Bounding depth leaves O(edges x depth) work, which is not a DoS lever:

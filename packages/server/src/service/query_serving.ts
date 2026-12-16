@@ -34,7 +34,6 @@ import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 import { SourceMap, sourceChain } from "./materialization/text/source_map";
 import { type Binding, type Pinned } from "./materialization/domain/binding";
-import { freshnessOf } from "./materialization/domain/freshness";
 import type { ServedCopyServe } from "./materialization/serve/served_copy_serve";
 import {
    explanationOfDecline,
@@ -405,7 +404,7 @@ export async function queryPathFor(
          freshDatabase: pinned.hasEntries
             ? new Set(Object.keys(pinned.compilerManifest.entries))
             : undefined,
-         staleTables: staleTablesAt(pinned),
+         staleTables: pinned.store.stale,
          // The `#(materialize)` tables the served copy reads, so a table on
          // the chain is named whichever candidate answered.
          storage: {
@@ -461,21 +460,6 @@ export async function queryPathFor(
       });
       return undefined;
    }
-}
-
-/**
- * The tables read at `pinned`'s instant past their window and within their
- * bound, by content address: bindings and database entries alike.
- */
-function staleTablesAt(pinned: Pinned): ReadonlySet<string> {
-   const stale = new Set<string>();
-   for (const b of pinned.snapshot.bindings) {
-      if (pinned.isStale(b)) stale.add(b.virtualHandle);
-   }
-   for (const [id, entry] of Object.entries(pinned.snapshot.entries)) {
-      if (freshnessOf(entry, pinned.asOf) === "stale") stale.add(id);
-   }
-   return stale;
 }
 
 /**

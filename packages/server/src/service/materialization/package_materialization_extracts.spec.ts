@@ -72,7 +72,7 @@ const extract = (name: string, refused?: boolean): PlannedExtract =>
 describe("an extract refused at load, on the package's warnings", () => {
    it("R3-C-03: warns extract-refused for each refused extract, and none for one that is not", async () => {
       const m = facade();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          extract("orders"),
          extract("geo", true),
       ]);
@@ -95,7 +95,7 @@ describe("an extract refused at load, on the package's warnings", () => {
 describe("a package whose only stored sources are extracts", () => {
    const planned = async () => {
       const m = facade();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          extract("orders"),
          extract("geo", true),
       ]);
@@ -163,7 +163,7 @@ describe("a package whose only stored sources are extracts", () => {
    it("M-15: reads an extract as bound only when its readers accept the generation bound now: one with no snapshot, or past its freshness.max, awaits its build", async () => {
       const m = facade();
       const destination = { name: "lake_dest", schema: "extracts" };
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          { ...extract("orders"), destination },
          { ...extract("items"), destination },
          // Bound, but past its freshness.max: its readers answer EXTRACT_EXPIRED.
@@ -214,7 +214,7 @@ describe("a package whose only stored sources are extracts", () => {
       // Each generation is a day old.
       const now = Date.now();
       const dayAgo = new Date(now - 86_400_000).toISOString();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          // A one-hour window and no max: its bound is two hours.
          {
             ...extract("windowed"),
@@ -329,7 +329,7 @@ describe("an extract's recorded build failure", () => {
 
    it("an entry whose host sent only extract.generation adds no package warning: it is log-only", async () => {
       const m = facade();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          { ...extract("orders"), destination },
       ]);
       const { extract: ext, ...rest } = generation(1);
@@ -343,7 +343,7 @@ describe("an extract's recorded build failure", () => {
 
    it("is forgotten once a bind accepts a newer generation, and stands over the one bound when it failed", async () => {
       const m = facade();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          { ...extract("orders"), destination },
       ]);
       bind(m, generation(1));
@@ -362,7 +362,7 @@ describe("an extract's recorded build failure", () => {
 
    it("is forgotten once a first generation is bound after a build with none failed", async () => {
       const m = facade();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          { ...extract("orders"), destination },
       ]);
       m.noteRunOutcome([], {
@@ -375,7 +375,7 @@ describe("an extract's recorded build failure", () => {
 
    it("stands when a manifest also holds an older address's entry, which its readers refuse as a whole", async () => {
       const m = facade();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          { ...extract("orders"), destination },
       ]);
       bind(m, generation(1));
@@ -401,7 +401,7 @@ describe("an extract's recorded build failure", () => {
 
    it("stands when a bind goes back to an older generation than the one bound when it failed", async () => {
       const m = facade();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          { ...extract("orders"), destination },
       ]);
       bind(m, generation(2));
@@ -418,7 +418,7 @@ describe("an extract-refused warning's message", () => {
    it("names no place the server keeps files: the package's own package-relative, any other path hidden", async () => {
       const m = facade();
       const planned = extract("geo", true);
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          {
             ...planned,
             refusal: {
@@ -438,7 +438,7 @@ describe("an extract-refused warning's message", () => {
 describe("an extract on a curated surface", () => {
    it("names a view extract on /status when its source is exported", async () => {
       const m = facade([{ modelPath: "a.malloy", names: ["orders"] }]);
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          {
             ...extract("ov"),
             queryName: "orders.v",
@@ -458,7 +458,7 @@ describe("an extract on a curated surface", () => {
 describe("one plan, one status (materialization-architecture divergences 1 and 7)", () => {
    it("the one build plan holds every kind; the stored form, an explicit skip, holds none of the extracts", async () => {
       const m = facade();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          extract("orders"),
          extract("geo", true),
       ]);
@@ -482,7 +482,7 @@ describe("one plan, one status (materialization-architecture divergences 1 and 7
 
    it("the live serveVerdicts has a row for each extract its load did not refuse, as the preview and the summary do", async () => {
       const m = facade();
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          extract("orders"),
          extract("geo", true),
       ]);
@@ -509,7 +509,7 @@ describe("an extract's freshness.max under the package schedule", () => {
             .filter((f) => f.code === "freshness-max-below-schedule-gap");
       // Not planned yet: nothing to check.
       expect(gaps()).toEqual([]);
-      await m.refreshExtractPlan(async () => [
+      await m.plan.refreshExtractPlan(async () => [
          { ...extract("orders"), freshnessMaxSeconds: 86_400 },
       ]);
       // A 1d max under a weekly schedule: the extract expires between runs.
