@@ -5,28 +5,30 @@ SPDX-License-Identifier: MIT
 
 # Upgrading to 0.26.0
 
-This guide lists, by who has to act, each change in 0.26.0 that a package author, an API client or
-an operator can observe. It grows as changes merge.
+0.26.0 is a breaking minor. This guide lists every change by who has to act:
+
+1. [Package authors](#1-package-authors-models): what a model now builds, refuses or warns.
+2. [API clients and hosts](#2-api-clients-and-hosts): statuses and response fields.
+3. [Operators](#3-operators): configuration, startup and metrics.
 
 The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
 the full note for each change.
 
-## What 0.26.0 includes
-
-Every row below cites the pull request that made it: #2540.
-
 ## 1. Package authors (models)
 
-### Two stored sources of one build that a query reads in conflict are refused (#2540)
+Nothing yet.
 
-Two sources that compile to the same SQL share one Malloy build key. Publisher files one table
-under that key. When the two are bound to different tables (placed apart by `name=`, for example),
-or one is bound and the other is refused, there is no single table to file. In 0.25.0 the first
-source in plan order filled the key, so a query that reached the other one by its build key read
-that first source's table.
+## 2. API clients and hosts
 
-| Written | 0.25.0 | 0.26.0 | What to do |
+### `/status` per version
+
+| Reads | 0.25.x | 0.26.0 | What to do |
 | --- | --- | --- | --- |
-| A query that reaches, by the shared build key, a stored source whose twin of the same build is bound to another table, or is refused, and whose answer is not that table itself | Read the table of the first source in plan order | **Stricter:** refused with 409 `SOURCE_REFUSED`, with the new finding code `load-table-key-conflict` (two manifest entries claim the table's compiler key; the host must send one), before any statement runs. A build alone does not clear it | Give the two sources one `name=`, so they share one table, or query the source whose table answers. A query answered from a source's own table, and one that never reads the shared key, is answered as before |
-| Two stored sources of one build, one bound and one not built, with the unbuilt one's `freshness.fallback` left at `live` | Answered | Answered as before: a stored table equals live | Nothing |
-| Two stored sources of one build where one keeps the build's own address (no `name=`) and the other is placed apart | A query reached by the build key read the address-keeper's table | The same: the address-keeper's own query, and a twin reached by the key, read its table | Nothing |
+| A version entry with `loaded: false` | Said nothing more: a version whose load failed read like one not loaded yet | Carries `notLoadedReason` (`not_requested`, `memory_unloaded`, `load_failed`, `bind_failed`, `archived`) and `notLoadedMessage`; so does `GET …/packages/{packageName}/status` | `not_requested`, `memory_unloaded`: loads on its next request. `load_failed`, `bind_failed`: the last attempt failed (`notLoadedMessage` says why); send requests with backoff, and the reason clears when one succeeds. `archived`: does not load. Read an unknown value as `load_failed` |
+| A version entry's `status.loading` | **Breaking:** `true` on every version of a package while any of them published or loaded | `true` only for a load of that version, or of the whole package | Read `loading` per version |
+| `loadErrors` for a version's rebind or manifest bind a transient error stopped | Merged into the package's one stale entry; the version named only in `message`; dropped once the version's copy was gone | **Breaking:** one entry per version, with `versionId`; kept without `stale` after the version stops serving, until it loads or binds again | Join on `versionId`, not on `message` |
+| A held version missing from `environments` | Could mean its rows were not read yet, or that describing it threw | `versionsUnread` names the environment or package whose rows are not read; an entry that threw is listed with `describeError` | Treat a version missing where `versionsUnread` names it as unknown, not deleted |
+
+## 3. Operators
+
+Nothing yet.

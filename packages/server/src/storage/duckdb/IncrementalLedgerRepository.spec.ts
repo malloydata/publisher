@@ -3,10 +3,15 @@
 
 import { afterEach, describe, expect, it } from "bun:test";
 import type { IncrementalLedgerEntry } from "../DatabaseInterface";
-import { DuckDBConnection } from "./DuckDBConnection";
 import { IncrementalLedgerRepository } from "./IncrementalLedgerRepository";
 import { initializeSchema } from "./schema";
+import type { CatalogDriver } from "../catalog_driver";
+import { openSpecCatalog, SPEC_BACKEND } from "../../test_helpers/spec_catalog";
 import { forgetMigrationLedger } from "../../test_helpers/pre_ledger_store";
+
+// The embedded store's own cases, skipped when the run's catalog is Postgres.
+const describeDuckdbOnly =
+   SPEC_BACKEND === "postgres" ? describe.skip : describe;
 
 /**
  * Against a real in-memory DuckDB rather than a stubbed connection: the parts of
@@ -20,7 +25,7 @@ describe("IncrementalLedgerRepository", () => {
    const SOURCE = "sha-daily-revenue";
    const CONN = "warehouse";
    const TABLE = "analytics.daily_revenue";
-   const dbs: DuckDBConnection[] = [];
+   const dbs: { close: () => Promise<void> }[] = [];
 
    afterEach(async () => {
       while (dbs.length) await dbs.pop()!.close();
@@ -28,12 +33,12 @@ describe("IncrementalLedgerRepository", () => {
 
    async function freshRepo(): Promise<{
       repo: IncrementalLedgerRepository;
-      db: DuckDBConnection;
+      db: CatalogDriver;
    }> {
-      const db = new DuckDBConnection(":memory:");
-      dbs.push(db);
-      await db.initialize();
-      await initializeSchema(db);
+      // On this run's backend (PUBLISHER_TEST_CATALOG): DuckDB, or Postgres.
+      const catalog = await openSpecCatalog();
+      dbs.push(catalog);
+      const db = catalog.db;
       return { repo: new IncrementalLedgerRepository(db), db };
    }
 
@@ -296,7 +301,8 @@ describe("IncrementalLedgerRepository", () => {
       ).not.toBeNull();
    });
 
-   describe("re-keying an existing database", () => {
+   // A ledger an older release left in publisher.db: no Postgres catalog held one.
+   describeDuckdbOnly("re-keying an existing database", () => {
       // The schema pass runs on every boot, so both halves matter: it has to
       // replace a table keyed on anything older, and it must not touch one already
       // keyed on the store — otherwise every restart would silently discard every
@@ -327,7 +333,7 @@ describe("IncrementalLedgerRepository", () => {
        * swallowed warning), and every incremental source would seed forever.
        */
       async function insertLegacyRow(
-         db: DuckDBConnection,
+         db: CatalogDriver,
          packageName: string,
       ): Promise<void> {
          const now = new Date().toISOString();
