@@ -257,7 +257,7 @@ read a value you do not know as the status's generic case. Every value the serve
 | `MATERIALIZATION_REFUSED`         | 422                | A valid materialization declaration this server will not build; `refusalReason` says why. |
 | `TABLE_OWNED_ELSEWHERE`           | 409                | A build's `name=`, or a table drop, names a table this package does not own. |
 | `TABLE_OWNERSHIP_UNVERIFIED`      | 409                | Who holds that table could not be read, so nothing proves it is this package's. |
-| `TABLE_IN_USE`                    | 409                | A table drop refused: a committed run or a loaded package's binding names the table. |
+| `TABLE_IN_USE`                    | 409                | A table drop refused: a committed run, a loaded package's binding, or a registered version's build manifest (loaded or not) names the table; `heldBy` names the holder when one is named, and otherwise the message says what to do. |
 | `BUILD_INSTRUCTIONS_INVALID`      | 400                | A materialization create's body or build instructions are not a run this package can take. |
 | `MATERIALIZATION_CONFLICT`        | 409                | A materialization run conflicts with another run or the package's binding. |
 | `BUILD_PLAN_UNAVAILABLE`          | 409                | The package's build plan could not be derived at load. Reload the package. |
