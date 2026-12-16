@@ -24,6 +24,7 @@ import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../../../storage/DatabaseInterface";
 import { Environment } from "../../environment";
 import type { EnvironmentStore } from "../../environment_store";
+import { manifestFromBytes } from "./manifest_loader";
 import { MaterializationScheduler } from "./materialization_scheduler";
 import {
    MaterializationService,
@@ -1531,6 +1532,10 @@ describe('scope "package": the versions share the package\'s tables', () => {
    });
 });
 
+/** What a read of `location` makes: parsed from bytes, which are what a version keeps. */
+const manifestRead = (location: string) =>
+   manifestFromBytes(Buffer.from(JSON.stringify({ entries: {} })), location);
+
 describe("memory pressure's unload of an idle version", () => {
    it("pins a version a registered build holds, extract-only and before its first write included", async () => {
       await publish("1.0.0", 1, "version");
@@ -1602,11 +1607,7 @@ describe("memory pressure's unload of an idle version", () => {
                location: manifestLocation,
                read: async () => {
                   reads++;
-                  return {
-                     tableNameManifest: {},
-                     extractEntries: {},
-                     digest: "d1",
-                  };
+                  return manifestRead(manifestLocation);
                },
             },
          },
@@ -1638,11 +1639,7 @@ describe("memory pressure's unload of an idle version", () => {
                manifestLocation,
                manifestPreread: {
                   location: manifestLocation,
-                  read: async () => ({
-                     tableNameManifest: {},
-                     extractEntries: {},
-                     digest: "d1",
-                  }),
+                  read: async () => manifestRead(manifestLocation),
                },
                validate: () => {
                   throw new Error("refused");
@@ -1651,9 +1648,10 @@ describe("memory pressure's unload of an idle version", () => {
          ),
       ).rejects.toThrow("refused");
       expect(
-         (env as unknown as { keptManifests: Map<string, unknown> })
-            .keptManifests.size,
-      ).toBe(0);
+         fs.existsSync(
+            path.join(env.getEnvironmentPath(), ".kept", PKG, "1.0.0"),
+         ),
+      ).toBe(false);
    });
 
    it("forgets the manifest it kept when the version is deleted", async () => {
@@ -1671,21 +1669,19 @@ describe("memory pressure's unload of an idle version", () => {
             manifestLocation,
             manifestPreread: {
                location: manifestLocation,
-               read: async () => ({
-                  tableNameManifest: {},
-                  extractEntries: {},
-                  digest: "d1",
-               }),
+               read: async () => manifestRead(manifestLocation),
             },
          },
       );
+      // Kept in a folder of the server's beside the version's, which goes with it.
       const kept = () =>
-         (env as unknown as { keptManifests: Map<string, unknown> })
-            .keptManifests.size;
-      expect(kept()).toBe(1);
+         fs.existsSync(
+            path.join(env.getEnvironmentPath(), ".kept", PKG, "1.0.0"),
+         );
+      expect(kept()).toBe(true);
       await publish("2.0.0", 2, "version");
       await versions.deleteVersion(PKG, "1.0.0");
-      expect(kept()).toBe(0);
+      expect(kept()).toBe(false);
    });
 
    it("keeps every version a write named latest since the last registry read unloadable", async () => {

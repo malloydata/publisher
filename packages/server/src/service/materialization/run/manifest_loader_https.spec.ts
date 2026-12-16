@@ -3,6 +3,7 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import * as path from "path";
+import { classifyFetchFailure } from "../../package_sources/https_fetch";
 import { logger } from "../../../logger";
 import { restoredSpies } from "../../../test_helpers/restored_spies";
 import {
@@ -82,24 +83,25 @@ describe("fetchManifestEntries over https", () => {
       expect(logs()).not.toContain(SIGNATURE);
    });
 
-   it("reads a refusal as a 404 is read: nothing this request may read is there, whatever the status", async () => {
-      // An expired signature answers 403, which a host resends with a fresh URL, as it does for a 404.
+   it("keeps a refusal's status for the bind to classify, a 404 alone being nothing there", async () => {
+      // An expired signature answers 403: the bind's classifier answers it 400, as it does a 404.
       const refused = await failure(
          fetchManifestEntries(`${SIGNED_ORIGIN}/denied.zip?sig=${SIGNATURE}`),
       );
+      expect(refused).not.toBeInstanceOf(ManifestUnusableError);
+      expect(refused).toMatchObject({ status: 403, httpStatus: 403 });
+      expect(classifyFetchFailure(refused)).toBe("refused");
       const absent = await failure(
          fetchManifestEntries(`${SIGNED_ORIGIN}/absent.json?sig=${SIGNATURE}`),
       );
+      expect(absent).toBeInstanceOf(ManifestUnusableError);
+      expect((absent as ManifestUnusableError).problem).toBe("not_found");
       for (const error of [refused, absent]) {
-         expect(error).toBeInstanceOf(ManifestUnusableError);
-         expect((error as ManifestUnusableError).problem).toBe("not_found");
          expect(JSON.stringify([error.message, error.cause])).not.toContain(
             SIGNATURE,
          );
       }
-      expect(refused.message).toBe(
-         `No build manifest at ${SIGNED_ORIGIN}/denied.zip (HTTP 403)`,
-      );
+      expect(refused.message).toContain(`${SIGNED_ORIGIN}/denied.zip`);
    });
 
    it("fails a transport error as a plain error naming the location without its query, which a bind answers MANIFEST_UNAVAILABLE", async () => {
@@ -183,8 +185,9 @@ describe("fetchManifestEntries over https", () => {
 
       const error = await failure(fetchManifestEntries(NAMED));
 
-      // A refusal reads as nothing being there, as a 404 does.
-      expect(error.message).toBe(`No build manifest at ${NAMED} (HTTP 403)`);
+      // The unsigned location is refused: its status stays for the bind to classify.
+      expect(error).toMatchObject({ status: 403 });
+      expect(error.message).toContain(NAMED);
       expect(server.requested).toEqual(["/manifest.json"]);
    });
 
