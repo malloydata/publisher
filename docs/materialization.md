@@ -827,8 +827,9 @@ mechanism. A column the table holds as a naive timestamp declared `date`, or as 
 truncation and a `boolean` flag, recorded in its contract. A table
 whose columns cannot be read at the bind (missing, unreadable, or slower than the bound) is answered
 live, with a `database-table-unreadable` package warning that names the table, a fixed reason (an
-`UnreadReason`; the
-driver's own text, secrets redacted, is in the log alone) and whether a retry is pending, and read
+`UnreadReason`), the
+first line of the read's own error, secrets redacted (the log carries it whole, with whether this
+server's session broker turned the read away) and whether a retry is pending, and read
 again with backoff (after 1 second, doubling to at most a
 minute, ten times), and by any later poll of an unchanged manifest, until a read succeeds, when the
 warning clears. A change made after a bind is read at the next bind that reads (a changed

@@ -236,6 +236,13 @@ describe("the unread-table retry", () => {
                   tier: "database",
                   attempts: 10,
                   tableCount: 1,
+                  // What the last read said, redacted, for the operator.
+                  tables: [
+                     {
+                        sourceEntityId: ADDRESS,
+                        detail: "the catalog read failed",
+                     },
+                  ],
                },
             ],
          ]);

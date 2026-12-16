@@ -1113,6 +1113,16 @@ function servedCopyProblemMessage(problem: ServedCopyProblem): string {
 /** The code of the warning for a bound database table the bind could not read. */
 const DATABASE_TABLE_UNREADABLE_CODE = "database-table-unreadable";
 
+/** The longest read error a `database-table-unreadable` warning quotes. */
+const UNREAD_DETAIL_MAX = 300;
+
+/** `detail`'s first line, bounded, as a warning quotes it after its reason. */
+function unreadDetailText(detail: string | undefined): string {
+   const line = detail?.split("\n")[0]?.trim();
+   if (!line) return "";
+   return `: ${line.length > UNREAD_DETAIL_MAX ? `${line.slice(0, UNREAD_DETAIL_MAX - 3)}...` : line}`;
+}
+
 /** What a `database-table-unreadable` warning says of each reason. */
 const UNREAD_REASON_TEXT: Readonly<Record<UnreadReason, string>> = {
    connection_failed: "its connection could not be opened",
@@ -1127,23 +1137,27 @@ const UNREAD_REASON_TEXT: Readonly<Record<UnreadReason, string>> = {
 /**
  * One warning per bound table whose columns the bind could not read
  * (`database-table-unreadable`): its sources answer live until a read succeeds.
- * The reason is a fixed class, never the driver's text (the log has that).
- * Named by the table, and by the source a query names (a rollup's base), in
- * the model that declares it; `sourceEntityId` and `sourceName` name the
- * unread table's own source (a rollup's, not its base).
+ * The reason is a fixed class; the message also quotes the read's own
+ * error (`detail`), its connection's secrets already redacted, first line
+ * only and bounded. Named by the table, and by the source a query names (a
+ * rollup's base), in the model that declares it; `sourceEntityId` and
+ * `sourceName` name the unread table's own source (a rollup's, not its
+ * base).
  */
 export function databaseTableUnreadWarnings(
    unread: readonly {
       sourceEntityId: string;
       reason: UnreadReason;
       tableName?: string;
+      /** The read's own error, its connection's secrets redacted. */
+      detail?: string;
    }[],
    plan: BuildPlan | null,
    retryPending: boolean,
 ): ApiPackageWarning[] {
    const warnings: ApiPackageWarning[] = [];
    const sources = Object.values(plan?.sources ?? {});
-   for (const { sourceEntityId, reason, tableName } of unread) {
+   for (const { sourceEntityId, reason, tableName, detail } of unread) {
       const source = sources.find((s) => s.sourceEntityId === sourceEntityId);
       const name = source?.preaggregate?.baseSourceName ?? source?.name;
       const table = source?.preaggregate
@@ -1163,7 +1177,7 @@ export function databaseTableUnreadWarnings(
          ...(source ? { sourceName: source.name } : {}),
          severity: "warn",
          message:
-            `${table}${name ? ` of \`${name}\`` : ""} could not be read in its database when it was bound (${UNREAD_REASON_TEXT[reason]}), so its queries are answered live. ` +
+            `${table}${name ? ` of \`${name}\`` : ""} could not be read in its database when it was bound (${UNREAD_REASON_TEXT[reason]}${unreadDetailText(detail)}), so its queries are answered live. ` +
             (retryPending
                ? "A retry is pending."
                : "It is read again at the next bind or manifest poll."),

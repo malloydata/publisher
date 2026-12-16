@@ -9300,8 +9300,9 @@ components:
             rollup, one fixed reason (its connection could not be
             opened, the catalog read timed out, the catalog query
             failed, not found, a name matching more than one table, a
-            name the catalog cannot read; never the driver's text) and
-            whether a retry is pending, and the warning clears once the
+            name the catalog cannot read), then, when the read failed, the
+            first line of its own error, its connection's secrets redacted,
+            and whether a retry is pending, and the warning clears once the
             table is read (only for a table a source of the package
             reads; one per table, `model` the model declaring
             its source, `subject` the source, or a rollup's base, when
