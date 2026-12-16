@@ -253,14 +253,17 @@ import { assertTestSeam } from "../test_seam";
  *  - `.staging/<pkg>-<uuid>/` — a download in progress, renamed to the
  *    canonical path under the lock once complete.
  *  - `.retired/<pkg>-<uuid>/` — the previous canonical tree, renamed aside
- *    during a swap or delete and removed after the lock is released.
- *  - `.restoring/<uuid>/` — a previous tree an install's rollback is
- *    putting back: its `package` file names the package, and the tree is
- *    renamed to its `tree/` before anything else moves, so a crash before it
- *    lands at the canonical path is finished at the next boot
- *    ({@link Environment.sweepStaleInstallDirs}). A namespace of its own, so
- *    no ordinary retirement reads as a restore, and a name that does not
- *    grow with the package's.
+ *    during a delete, or once a swap commits, and removed after the lock is
+ *    released.
+ *  - `.restoring/<uuid>/` — a previous tree an install has not committed
+ *    past: its `package` file names the package, and the tree is renamed to
+ *    its `tree/` before the candidate moves in, and stays there through the
+ *    candidate's load, gates and bind and any rollback, so a crash before
+ *    the install commits, or before a rollback's tree lands at the canonical
+ *    path, is finished at the next boot
+ *    ({@link Environment.sweepStaleInstallDirs}), which puts it back. A
+ *    namespace of its own, so no ordinary retirement reads as a restore, and
+ *    a name that does not grow with the package's.
  *
  * Dot-prefixed so anything that walks an environment for packages never finds
  * a half-downloaded or superseded copy.
@@ -8355,11 +8358,15 @@ export class Environment {
          .catch(() => false);
 
       if (oldExistsOnDisk) {
-         retiredPath = this.allocateRetiredPath(packageName);
-         await fs.promises.mkdir(path.dirname(retiredPath), {
-            recursive: true,
-         });
-         await fs.promises.rename(canonicalPath, retiredPath);
+         // The previous tree waits in a `.restoring/` entry until the
+         // install commits, not in `.retired/`: a crash during the
+         // candidate's load, gates or bind is then finished at the next boot,
+         // which puts the previous tree back, rather than sweeping it and
+         // serving the candidate that never committed.
+         retiredPath = await this.setPreviousTreeAside(
+            packageName,
+            canonicalPath,
+         );
          logger.debug("install.phase2.retired_old", {
             environmentName: this.environmentName,
             packageName,
@@ -8448,8 +8455,12 @@ export class Environment {
          replaces: oldPackage,
       });
 
-      // A restore an earlier boot could not finish must not replay over the
+      // The previous tree is retired now the install has committed; and a
+      // restore an earlier boot could not finish must not replay over the
       // tree this install committed.
+      if (retiredPath) {
+         retiredPath = await this.retirePreviousTree(packageName, retiredPath);
+      }
       await this.discardPendingRestores(packageName);
       if (retiredPath) {
          this.scheduleRetiredTreeCleanup(packageName, retiredPath);
@@ -8486,6 +8497,71 @@ export class Environment {
    }
 
    /**
+    * Move a package's canonical tree into a new `.restoring/<uuid>/` entry
+    * naming it, and return where the tree now is. Until
+    * {@link retirePreviousTree} moves it on, the next boot puts it back.
+    */
+   private async setPreviousTreeAside(
+      packageName: string,
+      canonicalPath: string,
+   ): Promise<string> {
+      const restoreEntry = safeJoinUnderRoot(
+         this.environmentPath,
+         RESTORING_DIR_NAME,
+         crypto.randomUUID(),
+      );
+      await fs.promises.mkdir(restoreEntry, { recursive: true });
+      const tree = safeJoinUnderRoot(restoreEntry, RESTORING_TREE_DIR);
+      try {
+         await fs.promises.writeFile(
+            safeJoinUnderRoot(restoreEntry, RESTORING_PACKAGE_FILE),
+            packageName,
+         );
+         await fs.promises.rename(canonicalPath, tree);
+      } catch (error) {
+         await fs.promises
+            .rm(restoreEntry, { recursive: true, force: true })
+            .catch(() => {});
+         throw error;
+      }
+      return tree;
+   }
+
+   /**
+    * Once an install has committed, move the previous tree out of its
+    * `.restoring/` entry into `.retired/`, for the cleanup after the lock,
+    * and remove the entry. Returns the retired path, or undefined when the
+    * move failed: the entry then holds the tree, and
+    * {@link discardPendingRestores}, which runs next, removes it.
+    */
+   private async retirePreviousTree(
+      packageName: string,
+      tree: string,
+   ): Promise<string | undefined> {
+      const retiredPath = this.allocateRetiredPath(packageName);
+      try {
+         await fs.promises.mkdir(path.dirname(retiredPath), {
+            recursive: true,
+         });
+         await fs.promises.rename(tree, retiredPath);
+      } catch (error) {
+         logger.warn(
+            "Could not move a replaced package tree to .retired/; it is removed in place",
+            {
+               environmentName: this.environmentName,
+               packageName,
+               error: errMessage(error),
+            },
+         );
+         return undefined;
+      }
+      await fs.promises
+         .rm(path.dirname(tree), { recursive: true, force: true })
+         .catch(() => {});
+      return retiredPath;
+   }
+
+   /**
     * Undo a failed Phase 2 swap: wipe the canonical path, put the retired tree
     * back if one was moved aside, and leave the package maps agreeing with
     * what is now on disk. The caller rethrows `err`.
@@ -8505,31 +8581,16 @@ export class Environment {
          oldPackage: Package | undefined;
       },
    ): Promise<void> {
-      // The previous tree moves into a `.restoring/` entry first, so a crash from here
-      // on is finished at the next boot (finishInterruptedRestores); the
-      // rolled-back tree is then moved aside rather than removed in place,
-      // and the previous tree renamed back. No step leaves the package with
-      // no tree at all.
+      // The previous tree already waits in its `.restoring/` entry
+      // (setPreviousTreeAside), so a crash from here on is finished at the
+      // next boot (finishInterruptedRestores); the rolled-back tree is moved
+      // aside rather than removed in place, and the previous tree renamed
+      // back. No step leaves the package with no tree at all.
       let restored = false;
       let aside: string | undefined;
       if (retiredPath) {
-         let restoreEntry: string | undefined;
+         const restoreEntry = path.dirname(retiredPath);
          try {
-            restoreEntry = safeJoinUnderRoot(
-               this.environmentPath,
-               RESTORING_DIR_NAME,
-               crypto.randomUUID(),
-            );
-            await fs.promises.mkdir(restoreEntry, { recursive: true });
-            await fs.promises.writeFile(
-               safeJoinUnderRoot(restoreEntry, RESTORING_PACKAGE_FILE),
-               packageName,
-            );
-            const restoring = safeJoinUnderRoot(
-               restoreEntry,
-               RESTORING_TREE_DIR,
-            );
-            await fs.promises.rename(retiredPath, restoring);
             aside = safeJoinUnderRoot(
                this.environmentPath,
                STAGING_DIR_NAME,
@@ -8540,7 +8601,7 @@ export class Environment {
                if (errorCodeOf(error) !== "ENOENT") throw error;
                aside = undefined;
             });
-            await fs.promises.rename(restoring, canonicalPath);
+            await fs.promises.rename(retiredPath, canonicalPath);
             restored = true;
             await fs.promises
                .rm(restoreEntry, { recursive: true, force: true })

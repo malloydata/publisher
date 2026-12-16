@@ -138,6 +138,58 @@ describe("a boot after an interrupted install rollback", () => {
       ).toBe("previous");
    });
 
+   it("puts the previous tree back after a crash during the install's bind, before it committed", async () => {
+      // The disk as a crash during the candidate's bind leaves it, copied
+      // at that moment; the next boot is the sweep over that copy.
+      const crashed = path.join(path.dirname(envPath), "crashed");
+      const env = await Environment.create("testEnv", envPath, []);
+      try {
+         await env.installPackage("pkg", async (stagingPath) =>
+            writePackageFiles(stagingPath, {
+               "model.malloy": `source: x is duckdb.sql("SELECT 1 AS previous")\n`,
+            }),
+         );
+         const internals = Environment.prototype as unknown as {
+            prepareServeBindings: (...args: unknown[]) => Promise<unknown>;
+         };
+         const bind = internals.prepareServeBindings;
+         const snapshot = spyOn(
+            internals,
+            "prepareServeBindings",
+         ).mockImplementation(async function (
+            this: unknown,
+            ...args: unknown[]
+         ) {
+            await fs.cp(envPath, crashed, { recursive: true });
+            return bind.apply(this, args);
+         });
+         try {
+            await env.installPackage("pkg", async (stagingPath) =>
+               writePackageFiles(stagingPath, {
+                  "model.malloy": `source: x is duckdb.sql("SELECT 2 AS candidate")\n`,
+               }),
+            );
+            expect(snapshot).toHaveBeenCalled();
+         } finally {
+            snapshot.mockRestore();
+         }
+         // The install committed: the candidate serves, and nothing is left
+         // for a later boot to put back over it.
+         expect(await model("pkg")).toContain("candidate");
+         expect(
+            await fs.readdir(path.join(envPath, ".restoring")).catch(() => []),
+         ).toEqual([]);
+      } finally {
+         await env.closeAllConnections();
+      }
+      await Environment.sweepStaleInstallDirs(crashed);
+      expect(
+         await fs.readFile(path.join(crashed, "pkg", "model.malloy"), "utf-8"),
+      ).toContain("previous");
+      await Environment.sweepStaleInstallDirs(envPath);
+      expect(await model("pkg")).toContain("candidate");
+   });
+
    it("drops an unfinished restore once a later install commits, so the next boot keeps the new tree", async () => {
       const env = await Environment.create("testEnv", envPath, []);
       try {
