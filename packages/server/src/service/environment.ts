@@ -8130,6 +8130,28 @@ export class Environment {
          await this.removeStagedTree(packageName, stagingPath);
          throw err;
       }
+      // A reload fetched the location it read with no lock. Read again
+      // here: a package installed from another location since then serves
+      // the newer tree, which the reload's fetch of the old one must not
+      // replace, nor its recorded location be written back over.
+      const served = this.packages.get(packageName);
+      const servedLocation = served?.getPackageMetadata().location;
+      if (
+         options.reload &&
+         served !== undefined &&
+         options.update?.location !== undefined &&
+         servedLocation !== options.update.location
+      ) {
+         logger.info(
+            "A reload's package was installed from another location meanwhile; serving that install",
+            {
+               environmentName: this.environmentName,
+               packageName,
+            },
+         );
+         await this.removeStagedTree(packageName, stagingPath);
+         return served;
+      }
       logger.debug("install.phase2.swap.started", {
          environmentName: this.environmentName,
          packageName,

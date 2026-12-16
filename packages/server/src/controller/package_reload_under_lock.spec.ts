@@ -125,6 +125,29 @@ describe("a reload racing a change to the package", () => {
       ).toBe(manifestB);
    });
 
+   it("keeps an install from another location that lands between the reload's read and its swap", async () => {
+      const elsewhere = path.join(root, "elsewhere");
+      writePackageFiles(elsewhere, { "m.malloy": MODEL }, { name: "pkg" });
+      const hold = holdLock();
+      // What a reinstall from another location leaves, under the lock.
+      const moved = env.withPackageLock("pkg", async () => {
+         const served = env.peekPackage("pkg")!;
+         served.setPackageMetadata({
+            ...served.getPackageMetadata(),
+            location: elsewhere,
+         });
+      });
+      await tick(); // the move is queued on the lock
+      const reload = controller.reloadPackage("testEnv", "pkg");
+      await Promise.all([hold, moved]);
+      const reloaded = await reload;
+
+      expect(reloaded.metadata.location).toBe(elsewhere);
+      expect(env.peekPackage("pkg")?.getPackageMetadata().location).toBe(
+         elsewhere,
+      );
+   });
+
    it("answers 404 for a package deleted between the reload's read and its swap, never installing it again", async () => {
       const hold = holdLock();
       const deleted = env.deletePackage("pkg");
