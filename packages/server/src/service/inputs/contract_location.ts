@@ -9,7 +9,11 @@
  * absolute path, holding the `contract` a publish answered (both forms).
  */
 
-import { BadRequestError, ContractLocationUnreadableError } from "../../errors";
+import {
+   BadRequestError,
+   ContractLocationNotAllowedError,
+   ContractLocationUnreadableError,
+} from "../../errors";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
@@ -18,6 +22,9 @@ import {
    LocationTooLargeError,
    readLocationBounded,
 } from "../materialization";
+import { errorCodeOf } from "../../error_code";
+import { logger } from "../../logger";
+import { assertTestSeam } from "../../test_seam";
 import {
    ContractFormatNewerError,
    ContractUnreadableError,
@@ -196,7 +203,7 @@ function inObjectRoot(location: string, root: string): boolean {
 }
 
 /**
- * Refuse (400) a `contractLocation` outside a root this server owns or was
+ * Refuse (400 `CONTRACT_LOCATION_NOT_ALLOWED`) a `contractLocation` outside a root this server owns or was
  * configured with: its environment's package storage, and the
  * `contractLocationRoots` setting (gs://, s3:// prefixes and absolute
  * paths). A location a request names (a build manifest's included) is never
@@ -212,7 +219,7 @@ export async function assertContractLocationAllowed(
    allowed: { storageRoot: string; roots?: readonly string[] },
 ): Promise<string> {
    const refuse = (why: string): never => {
-      throw new BadRequestError(
+      throw new ContractLocationNotAllowedError(
          `\`contractLocation\` ${why}: it must be under this server's package storage or a configured contractLocationRoots root.`,
       );
    };
@@ -281,10 +288,7 @@ export async function readContractLocation(
 ): Promise<LocationContract> {
    let bytes: Uint8Array;
    try {
-      bytes = await readLocationBounded(location, {
-         maxBytes: CONTRACT_MAX_BYTES,
-         timeoutMs: CONTRACT_READ_TIMEOUT_MS,
-      });
+      bytes = await readRetryingTransient(location);
    } catch (error) {
       if (error instanceof LocationTooLargeError) {
          throw new ContractLocationUnreadableError(
@@ -368,6 +372,104 @@ export function contractLoadInputs(read: LocationContract): PackageLoadInputs {
       };
    }
    return { capture: false, unreadable: read.undecodable };
+}
+
+/**
+ * The waits before a transient contract read is tried again: one per retry,
+ * each jittered over its upper half so replicas placed together do not
+ * retry in step.
+ */
+let retryDelaysMs: readonly number[] = [250, 1000];
+
+/** Replace {@link retryDelaysMs}; undefined restores the default. */
+export function setContractReadRetryDelaysForTests(
+   delays: readonly number[] | undefined,
+): void {
+   assertTestSeam("setContractReadRetryDelaysForTests");
+   retryDelaysMs = delays ?? [250, 1000];
+}
+
+/**
+ * `location`'s bytes, a read that failed for now (a timeout, a network
+ * error, an object store's 408, 429 or 5xx) tried again with backoff
+ * (docs/inputs.md, §2). Every attempt shares one deadline,
+ * {@link CONTRACT_READ_TIMEOUT_MS}, so a placement waits no longer than one
+ * read could. Anything else (nothing there, over the size limit, a
+ * permission denial) is thrown at once.
+ */
+async function readRetryingTransient(location: string): Promise<Uint8Array> {
+   const deadline = Date.now() + CONTRACT_READ_TIMEOUT_MS;
+   for (let attempt = 0; ; attempt++) {
+      try {
+         return await readLocationBounded(location, {
+            maxBytes: CONTRACT_MAX_BYTES,
+            timeoutMs: Math.max(1, deadline - Date.now()),
+         });
+      } catch (error) {
+         const base = retryDelaysMs[attempt];
+         const wait =
+            base === undefined ? 0 : base / 2 + Math.random() * (base / 2);
+         if (
+            base === undefined ||
+            !isTransientRead(error) ||
+            Date.now() + wait >= deadline
+         ) {
+            throw error;
+         }
+         logger.warn("A contract read failed for now; it is read again", {
+            attempt: attempt + 1,
+            code: errorCodeOf(error),
+         });
+         await new Promise((resolve) => setTimeout(resolve, wait));
+      }
+   }
+}
+
+/** Network failures a read may clear by trying again. */
+const TRANSIENT_NETWORK_CODES = new Set([
+   "ECONNRESET",
+   "ECONNREFUSED",
+   "ETIMEDOUT",
+   "EPIPE",
+   "EAI_AGAIN",
+   "ENETUNREACH",
+   "EHOSTUNREACH",
+   "UND_ERR_SOCKET",
+   "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+/**
+ * Whether a failed read may succeed if tried again: a timeout (the bounded
+ * read's own, or the network's), a dropped or refused connection, or an
+ * object store's 408, 429 or 5xx (GCS's numeric `code`, S3's
+ * `$metadata.httpStatusCode` or `$retryable`).
+ */
+export function isTransientRead(error: unknown): boolean {
+   if (error instanceof LocationTooLargeError || isNotFound(error)) {
+      return false;
+   }
+   const e = error as {
+      code?: unknown;
+      name?: unknown;
+      message?: unknown;
+      $retryable?: unknown;
+      $metadata?: { httpStatusCode?: unknown };
+   } | null;
+   if (!e) return false;
+   const status =
+      typeof e.code === "number" ? e.code : e.$metadata?.httpStatusCode;
+   if (typeof status === "number") {
+      return status === 408 || status === 429 || status >= 500;
+   }
+   if (e.$retryable !== undefined) return true;
+   if (typeof e.code === "string" && TRANSIENT_NETWORK_CODES.has(e.code)) {
+      return true;
+   }
+   return (
+      e.name === "TimeoutError" ||
+      (typeof e.message === "string" &&
+         /^Timed out after \d+ms reading /.test(e.message))
+   );
 }
 
 /** How long a contract read may take: as long as a build manifest's. */
