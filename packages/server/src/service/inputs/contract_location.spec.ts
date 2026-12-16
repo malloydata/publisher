@@ -50,14 +50,9 @@ describe("a contractLocation under a configured root", () => {
       expect(await check("s3://whole/any/contract.json")).toBe(
          "s3://whole/any/contract.json",
       );
-      // An Azure root admits a location in either form, by account and
-      // container.
-      for (const azure of [
-         "https://acct.blob.core.windows.net/contracts/v1/pkg/contract.json",
-         "abfss://contracts@acct.dfs.core.windows.net/v1/pkg/contract.json",
-      ]) {
-         expect(await check(azure)).toBe(azure);
-      }
+      const azure =
+         "https://acct.blob.core.windows.net/contracts/v1/pkg/contract.json";
+      expect(await check(azure)).toBe(azure);
       const local = path.join(hostRoot, "c.json");
       fs.writeFileSync(local, "{}");
       expect(await check(local)).toBe(local);
@@ -92,7 +87,7 @@ describe("a contractLocation under a configured root", () => {
       ],
       [
          "another Azure container",
-         "abfss://contracts2@acct.dfs.core.windows.net/v1/c.json",
+         "https://acct.blob.core.windows.net/contracts2/v1/c.json",
       ],
       [
          "an Azure prefix that only starts the same",
@@ -104,7 +99,11 @@ describe("a contractLocation under a configured root", () => {
       ],
       [
          "a .. segment in an Azure key",
-         "abfss://contracts@acct.dfs.core.windows.net/v1/../c.json",
+         "https://acct.blob.core.windows.net/contracts/v1/../c.json",
+      ],
+      [
+         "the ADLS Gen2 form, which is DuckLake storage's",
+         "abfss://contracts@acct.dfs.core.windows.net/v1/pkg/contract.json",
       ],
       ["a local path through ..", `${hostRoot}/../elsewhere/c.json`],
       ["a local path under no root", path.join(elsewhere, "c.json")],

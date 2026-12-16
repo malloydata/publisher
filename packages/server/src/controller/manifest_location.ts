@@ -8,7 +8,7 @@ import { isAzureBlobObject } from "../service/azure_blob";
 
 /** What a `manifestLocation` that is refused is told it may be. */
 export const MANIFEST_LOCATION_FORMS =
-   "a gs:// or s3:// URI, an Azure Blob Storage URL (https://<account>.blob.core.windows.net/<container>/<path> or abfss://<container>@<account>.dfs.core.windows.net/<path>), a file:// URL or an absolute path to a build manifest";
+   "a gs:// or s3:// URI, an Azure Blob Storage URL (https://<account>.blob.core.windows.net/<container>/<path>), a file:// URL or an absolute path to a build manifest";
 
 /**
  * Whether `value` names a build manifest this server can read: a gs:// or

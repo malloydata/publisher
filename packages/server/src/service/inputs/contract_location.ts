@@ -41,7 +41,7 @@ import {
 
 /** What a `contractLocation` that is refused is told it may be. */
 const CONTRACT_LOCATION_FORMS =
-   "a gs:// or s3:// URI, an Azure Blob Storage URL (https://<account>.blob.core.windows.net/<container>/<path> or abfss://<container>@<account>.dfs.core.windows.net/<path>), a file:// URL or an absolute path to a contract a publish returned";
+   "a gs:// or s3:// URI, an Azure Blob Storage URL (https://<account>.blob.core.windows.net/<container>/<path>), a file:// URL or an absolute path to a contract a publish returned";
 
 /** Whether `value` names a location this server reads, as a manifest's is. */
 function isReadableLocation(value: string): boolean {
@@ -190,9 +190,8 @@ export function within(
 
 /**
  * An object-store location's parts: scheme, bucket and raw key. An Azure
- * location's bucket is `<account>/<container>`, the same for either form, so
- * a root written one way admits a location written the other; its key is the
- * path as written, empty segments kept.
+ * location's bucket is `<account>/<container>`; its key is the path as
+ * written, empty segments kept.
  */
 function objectParts(
    location: string,
@@ -207,14 +206,10 @@ function objectParts(
       return undefined;
    }
    const { account, container } = parsed;
-   // The key starts after the host's `/`, and in the https form after the
-   // container's too (the abfss form names the container before the host).
+   // The key starts after the container's `/`, which follows the host's.
    const hostEnd = location.indexOf("/", location.indexOf("://") + 3);
-   let keyStart = hostEnd < 0 ? -1 : hostEnd + 1;
-   if (keyStart >= 0 && !location.startsWith("abfss://")) {
-      const containerEnd = location.indexOf("/", keyStart);
-      keyStart = containerEnd < 0 ? -1 : containerEnd + 1;
-   }
+   const containerEnd = hostEnd < 0 ? -1 : location.indexOf("/", hostEnd + 1);
+   const keyStart = containerEnd < 0 ? -1 : containerEnd + 1;
    return {
       scheme: "azure",
       bucket: `${account}/${container}`,

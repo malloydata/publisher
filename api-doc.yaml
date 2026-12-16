@@ -5938,8 +5938,7 @@ components:
           description: >-
             Where the build manifest to bind is: a gs:// or s3:// URI, an Azure
             Blob Storage URL naming a blob
-            (`https://<account>.blob.core.windows.net/<container>/<path>` or
-            `abfss://<container>@<account>.dfs.core.windows.net/<path>`, no
+            (`https://<account>.blob.core.windows.net/<container>/<path>`, no
             query), a file:// URL, or an absolute path on this server (a
             mounted volume).
             Once one binds, the version is the host's from then on, as it is

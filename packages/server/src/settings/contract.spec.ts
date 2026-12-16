@@ -328,14 +328,14 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(["C:\\host\\contracts", "d:/kept/"]),
       },
       {
-         name: "an Azure container, in either form",
+         name: "an Azure container and a prefix in it",
          env: {
             PUBLISHER_CONTRACT_LOCATION_ROOTS:
-               "https://acct.blob.core.windows.net/contracts/, abfss://contracts@acct.dfs.core.windows.net/v1",
+               "https://acct.blob.core.windows.net/contracts/, https://acct.blob.core.windows.net/contracts/v1",
          },
          expect: value([
             "https://acct.blob.core.windows.net/contracts/",
-            "abfss://contracts@acct.dfs.core.windows.net/v1",
+            "https://acct.blob.core.windows.net/contracts/v1",
          ]),
       },
       {
@@ -367,6 +367,8 @@ export const CONTRACT: Record<string, Case[]> = {
          "https://acct.blob.core.windows.net/contracts/?sig=x",
          "https://example.com/contracts/",
          "abfss://Contracts@acct.dfs.core.windows.net/",
+         // The ADLS Gen2 form is DuckLake storage's, not a contract's.
+         "abfss://contracts@acct.dfs.core.windows.net/v1",
          "/",
          "//srv",
          "/srv?x",

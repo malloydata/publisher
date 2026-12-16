@@ -623,7 +623,7 @@ describe("an Azure Blob Storage manifest", () => {
       }
    });
 
-   it("reads a manifest in either form, its digest the bytes', and a missing blob as not found", async () => {
+   it("reads a manifest, its digest the bytes', and a missing blob as not found", async () => {
       const { PassThrough } = await import("stream");
       const body = JSON.stringify({ entries: {} });
       const names: string[] = [];
@@ -649,7 +649,6 @@ describe("an Azure Blob Storage manifest", () => {
       try {
          for (const uri of [
             "https://acct.blob.core.windows.net/packages/pkg/m.json",
-            "abfss://packages@acct.dfs.core.windows.net/pkg/m.json",
          ]) {
             const fetched = await fetchManifestEntries(uri, {
                timeoutMs: 5_000,
@@ -659,10 +658,7 @@ describe("an Azure Blob Storage manifest", () => {
                createHash("sha256").update(body).digest("hex"),
             );
          }
-         expect(names).toEqual([
-            "acct/packages/pkg/m.json",
-            "acct/packages/pkg/m.json",
-         ]);
+         expect(names).toEqual(["acct/packages/pkg/m.json"]);
          const missing = await fetchManifestEntries(
             "https://acct.blob.core.windows.net/packages/missing.json",
             { timeoutMs: 5_000 },

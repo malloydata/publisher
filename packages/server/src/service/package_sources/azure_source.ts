@@ -87,7 +87,7 @@ export class AzureBlobPackageSource implements PackageSource {
       } = parseAzureBlobLocation(location);
       if (!blobPath.endsWith(".zip")) {
          throw new BadRequestError(
-            "An Azure package location names one .zip archive: https://<account>.blob.core.windows.net/<container>/<path>.zip or abfss://<container>@<account>.dfs.core.windows.net/<path>.zip.",
+            "An Azure package location names one .zip archive: https://<account>.blob.core.windows.net/<container>/<path>.zip.",
          );
       }
       const containerClient =

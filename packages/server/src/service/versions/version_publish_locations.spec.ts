@@ -189,10 +189,9 @@ const fakeAzure = () => ({
    }),
 });
 
-/** The fake bucket's `zips/<name>` as each Azure location form names it. */
+/** The fake bucket's `zips/<name>` as an Azure location names it. */
 const AZURE_ZIP_FORMS = [
    (name: string) => `https://acct.blob.core.windows.net/bucket/zips/${name}`,
-   (name: string) => `abfss://bucket@acct.dfs.core.windows.net/zips/${name}`,
 ];
 
 function host(): VersionHost<Loaded> {

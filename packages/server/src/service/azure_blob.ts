@@ -30,11 +30,13 @@ export function defaultAzureBlobService(accountUrl: string): BlobServiceClient {
 }
 
 /**
- * An Azure Blob Storage location: either
- * `https://<account>.blob.core.windows.net/<container>[/<path>]` or
- * `abfss://<container>@<account>.dfs.core.windows.net[/<path>]`. Claimed by
- * its host, so a malformed one is refused by {@link parseAzureBlobLocation}
- * with a reason rather than read as some other kind of location.
+ * An Azure Blob Storage location for a package, build manifest or input
+ * contract: `https://<account>.blob.core.windows.net/<container>[/<path>]`.
+ * Each is one blob, read whole, so the Blob endpoint is the form; the ADLS
+ * Gen2 `abfss://` form belongs to DuckLake storage, whose engine writes
+ * through it. Both are claimed here, by scheme or host, so an `abfss://` one
+ * or a malformed one is refused by {@link parseAzureBlobLocation} with a
+ * reason rather than read as some other kind of location.
  */
 export function isAzureBlobURL(location: string): boolean {
    return (
@@ -58,13 +60,10 @@ const CONTAINER = "[a-z0-9][a-z0-9-]{1,61}[a-z0-9]";
 const HTTPS_FORM = new RegExp(
    `^https://(${ACCOUNT})\\.blob\\.core\\.windows\\.net/(${CONTAINER})(?:/(.*))?$`,
 );
-const ABFSS_FORM = new RegExp(
-   `^abfss://(${CONTAINER})@(${ACCOUNT})\\.dfs\\.core\\.windows\\.net(?:/(.*))?$`,
-);
 
-/** The forms an Azure location takes, for an error that names them. */
+/** The form an Azure location takes, for an error that names it. */
 export const AZURE_LOCATION_FORMS =
-   "https://<account>.blob.core.windows.net/<container>/<path> or abfss://<container>@<account>.dfs.core.windows.net/<path>";
+   "https://<account>.blob.core.windows.net/<container>/<path>";
 
 /**
  * Parse an Azure location. A query is refused, and not quoted back: a
@@ -78,16 +77,18 @@ export function parseAzureBlobLocation(location: string): AzureBlobLocation {
          "An Azure location carries no query or fragment (such as a SAS token): Publisher reads it as its own Azure identity, which needs Storage Blob Data Reader on the container.",
       );
    }
+   if (location.startsWith("abfss://")) {
+      throw new BadRequestError(
+         `An abfss:// location is the form DuckLake storage takes; a package, build manifest or input contract in Azure is one blob, written ${AZURE_LOCATION_FORMS}.`,
+      );
+   }
    const https = HTTPS_FORM.exec(location);
-   const abfss = https ? null : ABFSS_FORM.exec(location);
-   if (!https && !abfss) {
+   if (!https) {
       throw new BadRequestError(
          `Invalid Azure location "${location}": use ${AZURE_LOCATION_FORMS}.`,
       );
    }
-   const [account, container, rest] = https
-      ? [https[1], https[2], https[3]]
-      : [abfss![2], abfss![1], abfss![3]];
+   const [, account, container, rest] = https;
    // The path is URL text, as the portal and a browser copy it: `sales%20data`
    // names the folder `sales data`. A blob whose name holds a literal `%` is
    // written `%25`.

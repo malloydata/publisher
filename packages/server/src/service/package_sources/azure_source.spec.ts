@@ -112,7 +112,7 @@ describe("Azure package locations", () => {
       }
    });
 
-   it("reads both forms as the same account, container and path", () => {
+   it("reads the Blob form's account, container and path, and refuses the ADLS Gen2 form, which is DuckLake storage's", () => {
       const expected = {
          accountUrl: "https://acct.blob.core.windows.net",
          account: "acct",
@@ -124,11 +124,16 @@ describe("Azure package locations", () => {
             "https://acct.blob.core.windows.net/packages/team/sales",
          ),
       ).toEqual(expected);
-      expect(
+      expect(() =>
          parseAzureBlobLocation(
             "abfss://packages@acct.dfs.core.windows.net/team/sales",
          ),
-      ).toEqual(expected);
+      ).toThrow(BadRequestError);
+      expect(() =>
+         parseAzureBlobLocation(
+            "abfss://packages@acct.dfs.core.windows.net/team/sales",
+         ),
+      ).toThrow("https://<account>.blob.core.windows.net/<container>/<path>");
       expect(
          parseAzureBlobLocation("https://acct.blob.core.windows.net/packages"),
       ).toEqual({ ...expected, path: "" });
@@ -148,12 +153,11 @@ describe("Azure package locations", () => {
    });
 
    it("reads the path as URL text: percent-encoding is decoded, a malformed one refused", () => {
-      for (const location of [
-         "https://acct.blob.core.windows.net/packages/sales%20data/q%2B1",
-         "abfss://packages@acct.dfs.core.windows.net/sales%20data/q%2B1",
-      ]) {
-         expect(parseAzureBlobLocation(location).path).toBe("sales data/q+1");
-      }
+      expect(
+         parseAzureBlobLocation(
+            "https://acct.blob.core.windows.net/packages/sales%20data/q%2B1",
+         ).path,
+      ).toBe("sales data/q+1");
       expect(() =>
          parseAzureBlobLocation(
             "https://acct.blob.core.windows.net/packages/sales%zz",
@@ -225,21 +229,20 @@ describe("Azure package locations", () => {
 });
 
 describe("AzureBlobPackageSource", () => {
-   it("downloads one archive from either form and extracts it, leaving nothing beside the target", async () => {
+   it("downloads one archive and extracts it, leaving nothing beside the target", async () => {
       const source = new AzureBlobPackageSource(
          fakeService({ "packages/team/sales.zip": { content: SALES_ZIP } }),
       );
-      for (const location of [
-         "https://acct.blob.core.windows.net/packages/team/sales.zip",
-         "abfss://packages@acct.dfs.core.windows.net/team/sales.zip",
-      ]) {
-         await withDir(async (dir) => {
-            const target = path.join(dir, "pkg");
-            await source.fetch(location, target, OPTS);
-            expect(filesUnder(target)).toEqual(SALES_FILES);
-            expect(fs.readdirSync(dir)).toEqual(["pkg"]);
-         });
-      }
+      await withDir(async (dir) => {
+         const target = path.join(dir, "pkg");
+         await source.fetch(
+            "https://acct.blob.core.windows.net/packages/team/sales.zip",
+            target,
+            OPTS,
+         );
+         expect(filesUnder(target)).toEqual(SALES_FILES);
+         expect(fs.readdirSync(dir)).toEqual(["pkg"]);
+      });
    });
 
    it("refuses a location that is not one .zip archive, before any request", async () => {
