@@ -1989,6 +1989,16 @@ export class VersionService<P = unknown> {
          if (resident === undefined && contractLocation !== undefined) {
             this.cache.evict(packageName, versionId);
          }
+         // A copy loaded under another contract location loads again, off
+         // the cache, while it serves on. Loaded before the binding record's
+         // check, under the manifest it serves now and the contract location
+         // just recorded, so the record is checked against the contract the
+         // bind will serve, not the one it replaces; the new manifest is
+         // bound to it below.
+         if (reload) {
+            fresh = await this.loadOffCache(packageName, versionId);
+            loaded = fresh;
+         }
          // A binding record the bind would refuse binds nothing: checked
          // against the version's contract, on a copy loaded under the
          // manifest it serves now, before the new one is written, so no
@@ -2015,13 +2025,8 @@ export class VersionService<P = unknown> {
          // that may have read the contract location before this bind's was
          // overtaken above, so this load reads the new one.
          //
-         // One that must load again loads off the cache, reading the row and
-         // the location just written, while the copy loaded serves on until
-         // the new one takes its place.
-         if (reload) {
-            fresh = await this.loadOffCache(packageName, versionId);
-            loaded = fresh;
-         }
+         // One that had to load again did so above, under the manifest it
+         // serves now; it binds the new one below.
          loaded ??= await this.loadOrRefuse(packageName, versionId);
          // A memory unload may have released `resident` since it was read:
          // never bind a released copy.
