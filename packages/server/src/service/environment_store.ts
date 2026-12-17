@@ -2544,7 +2544,7 @@ export class EnvironmentStore
                path: aside,
                kind: "environment delete folder",
                reason: `the delete of environment '${name}' set its folder aside here; its row is gone, but publisher.db opened with no write-ahead log, so it may be a row it lost rather than the delete's commit`,
-               recovery: `${restore} if that delete had answered success, remove ${aside}; if it had not, move ${aside} out of ${data_}, start, create '${name}', and publish its packages again from the moved copy; then start again.`,
+               recovery: `${restore} if that delete had answered success, remove ${aside}; if it had not, remove ${aside}, start, and, to keep '${name}', create it again and publish its packages from their source location (the delete removed each package before it set the folder aside, so it holds none).`,
             });
          }
       }
