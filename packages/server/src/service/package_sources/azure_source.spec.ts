@@ -13,6 +13,7 @@ import {
    PackageFetchFailedError,
 } from "../../errors";
 import {
+   isAzureBlobObject,
    isAzureBlobURL,
    isAzureIdentityURL,
    parseAzureBlobLocation,
@@ -171,6 +172,33 @@ describe("Azure package locations", () => {
       ).toBe(false);
    });
 
+   it("reads an upper-case host as the account it names, and refuses a path that smuggles a query in as %3F", () => {
+      expect(
+         parseAzureBlobLocation(
+            "https://ACCT.Blob.Core.Windows.NET/packages/sales.zip",
+         ),
+      ).toMatchObject({
+         accountUrl: "https://acct.blob.core.windows.net",
+         container: "packages",
+         path: "sales.zip",
+      });
+      for (const location of [
+         "https://acct.blob.core.windows.net/packages/m.json%3Fsv=1%26sig=SECRET",
+         "https://acct.blob.core.windows.net/packages/m.json%3fsig=SECRET",
+      ]) {
+         const error = (() => {
+            try {
+               parseAzureBlobLocation(location);
+            } catch (e) {
+               return e as Error;
+            }
+         })();
+         expect(error, location).toBeInstanceOf(BadRequestError);
+         expect(error?.message).not.toContain("SECRET");
+         expect(isAzureBlobObject(location)).toBe(false);
+      }
+   });
+
    it("reads a blob URL that carries a query as a signed https link, and one with none, or an abfss:// one, as the server's Azure identity", () => {
       for (const location of [
          "https://acct.blob.core.windows.net/packages/sales.zip?sv=2024&sig=SECRET",
@@ -269,7 +297,6 @@ describe("Azure package locations", () => {
 
    it("refuses a malformed account or container with the forms it takes", () => {
       for (const location of [
-         "https://ACCT.blob.core.windows.net/packages/sales",
          "https://acct.blob.core.windows.net/Packages/sales",
          "https://acct.blob.core.windows.net/",
          "abfss://packages@acct.blob.core.windows.net/sales",

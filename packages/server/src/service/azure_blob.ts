@@ -50,10 +50,12 @@ export function isAzureBlobURL(location: string): boolean {
 }
 
 /**
- * Whether the server reads `location` as its own Azure identity: an Azure
+ * Whether the server claims `location` as its own Azure identity's: an Azure
  * location ({@link isAzureBlobURL}) bar a Blob URL that carries a query, which
  * is a SAS link, a signed https location read as any other is (the `?` is
  * looked for as the URL parser sees the text, which drops tabs and newlines).
+ * Every `abfss://` string is claimed, so that {@link parseAzureBlobLocation}
+ * refuses it with its reason rather than it being read as some other location.
  */
 export function isAzureIdentityURL(location: string): boolean {
    return (
@@ -100,13 +102,22 @@ export function parseAzureBlobLocation(location: string): AzureBlobLocation {
          `An abfss:// location is the form DuckLake storage takes; a package, build manifest or input contract in Azure is one blob, written ${AZURE_LOCATION_FORMS}.`,
       );
    }
-   const https = HTTPS_FORM.exec(location);
+   // The scheme and host are case-insensitive; a container and a blob name are not.
+   const https = HTTPS_FORM.exec(
+      location.replace(/^https:\/\/[^/?#]+/i, (head) => head.toLowerCase()),
+   );
    if (!https) {
       throw new BadRequestError(
          `Invalid Azure location "${redactLocation(location)}": use ${AZURE_LOCATION_FORMS}.`,
       );
    }
    const [, account, container, rest] = https;
+   // A `?` written %3F would put a SAS query in the blob's name, which is stored and answered.
+   if (/%3f/i.test(rest ?? "")) {
+      throw new BadRequestError(
+         "An Azure location's path may not hold an encoded query (%3F): Publisher reads a location without a query as its own Azure identity.",
+      );
+   }
    // The path is URL text, as the portal and a browser copy it: `sales%20data`
    // names the folder `sales data`. A blob whose name holds a literal `%` is
    // written `%25`.
