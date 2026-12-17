@@ -15,7 +15,7 @@ import { writePackageFiles } from "../test_helpers/temp_package";
 import { Environment } from "./environment";
 import { parsePackageName, VersionRef } from "./identity";
 import { declaredPackageScope, readPackageManifest } from "./package_manifest";
-import type { ServingReader } from "./versions/materialization_scope";
+import type { ServingReader } from "./materialization/domain/serving_line";
 import { readManifestVersion } from "./versions/version_store";
 
 /**

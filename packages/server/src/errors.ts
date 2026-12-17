@@ -108,6 +108,9 @@ export type ErrorReason =
    // 404: no table holds the name a table route was given (a resource that is
    // absent, not a server that does not host it).
    | "TABLE_NOT_FOUND"
+   // 404: the environment, or the package, the request names is not served.
+   | "ENVIRONMENT_NOT_FOUND"
+   | "PACKAGE_NOT_FOUND"
    // 502: the database could not be reached; the query and model are fine.
    | "CONNECTION_FAILED"
    // 424: the database rejected the connection's credentials.
@@ -244,6 +247,10 @@ export type ErrorReason =
    // binding (a run already active, a table another run is writing, an
    // auto-run of a package a host manifest serves).
    | "MATERIALIZATION_CONFLICT"
+   // 409: a publish, an unarchive or a move of `latest` to a version whose
+   // materialization scope differs from the package's (SD-K-D5);
+   // `packageScope` and `requestedScope` name the two.
+   | "PACKAGE_SCOPE_CONFLICT"
    // 409: the package's build plan could not be derived at load; a reload
    // derives it again, a retry does not.
    | "BUILD_PLAN_UNAVAILABLE"
@@ -340,7 +347,14 @@ export type PackageVersionErrorReason =
    | "VERSION_IS_LAST_ACTIVE"
    | "VERSION_BUILDING"
    | "VERSION_NOT_LATEST"
-   | "VERSION_ARCHIVED";
+   | "VERSION_ARCHIVED"
+   // 400: the manifest bind's request is malformed (a body or a location no
+   // manifest can be at); resending it unchanged fails the same way.
+   | "INVALID_REQUEST"
+   // A publish whose package name differs only in letter case from a
+   // package the environment holds (SD-A6): the two would share a folder on
+   // a case-insensitive file system.
+   | "PACKAGE_NAME_CASE_CONFLICT";
 
 const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
    {
@@ -356,6 +370,8 @@ const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
       VERSION_BUILDING: 409,
       VERSION_NOT_LATEST: 409,
       VERSION_ARCHIVED: 410,
+      INVALID_REQUEST: 400,
+      PACKAGE_NAME_CASE_CONFLICT: 409,
    };
 
 /** A package-version request refused for `reason`, which decides its status. */
@@ -502,6 +518,42 @@ const POSTGRES_STATEMENT_SQLSTATES = new Set([
 const POSTGRES_UNDEFINED_TABLE = "42P01";
 
 /**
+ * SQLSTATEs outside class 42 that only the statement raises (#1405): the rows
+ * it reads refuse an operation it asks for (class 22: a cast of a value the
+ * type does not take, a division by zero, a number or a date out of range),
+ * a scalar subquery returns more than one row (21000), or the statement is
+ * too complex to run (54001). Rows that arrive later fail a model that
+ * compiled, as a dropped column does. None is the connection's fault: the
+ * only setup SQL a Postgres session runs is Publisher's own (its statement
+ * timeout and lane settings), and a Snowflake session runs none.
+ *
+ * Not tagged by phase: a session-setup failure carrying one of these codes
+ * would answer 400 too. No dialect read here runs author setup SQL, so none
+ * can; tag setup errors 502 before extending this to one that does (DuckDB,
+ * SQL Server).
+ *
+ * Read from Postgres's `code` and from Snowflake's `sqlState` (its `code` is
+ * its own error number). Left out: 0A000 (feature_not_supported), which a
+ * setting such as a serializable isolation level on a hot standby raises on
+ * the caller's statement, and the generic 22000 and 42000, which Snowflake
+ * also answers for a session with no current database and for compilation
+ * errors at large.
+ */
+const STATEMENT_DATA_SQLSTATES = new Set([
+   "22P02", // invalid_text_representation: Postgres's cast of a bad value
+   "22018", // invalid_character_value_for_cast: Snowflake's and Postgres's
+   "22012", // division_by_zero
+   "22003", // numeric_value_out_of_range
+   "22007", // invalid_datetime_format
+   "22008", // datetime_field_overflow
+   "21000", // cardinality_violation: a scalar subquery's second row
+   "54001", // statement_too_complex
+]);
+
+/** snowflake-sdk's error for a statement the warehouse failed: `sqlState` is the SQLSTATE. */
+const SNOWFLAKE_STATEMENT_FAILED = "OperationFailedError";
+
+/**
  * The one wording of 42P01 that means a table is physically absent. Postgres
  * raises the same code for `missing FROM-clause entry for table "x"` -- an
  * alias the statement never declared, with every real table present -- and
@@ -513,14 +565,17 @@ const POSTGRES_RELATION_MISSING = /^relation ".*" does not exist$/;
  * The error to answer with when Postgres rejected the caller's statement:
  * 404 TABLE_NOT_FOUND for a missing table (so the router does not retry it
  * elsewhere), otherwise 400 with the driver's message, which names only the
- * caller's own identifiers. Undefined for anything else.
+ * caller's own identifiers, or, for a value the statement read that a cast
+ * refused, that value. Undefined for anything else.
  *
  * Code and message come from the same error in the `cause` chain, since a
  * wrapper's text was never vetted. FATAL/PANIC is skipped: it ends the
  * session and is never raised by the caller's SELECT.
  *
- * Postgres by SQLSTATE; other drivers carry it elsewhere (Snowflake's
- * `sqlState`, whose 42S02 also means "not authorized") or lose it (MySQL).
+ * Postgres by SQLSTATE; Snowflake by its `sqlState`, for the codes in
+ * {@link STATEMENT_DATA_SQLSTATES} only (its 42S02 also means "not
+ * authorized", and its 42000 is any compilation error); MySQL's driver loses
+ * it.
  * BigQuery by its job error's `reason`: `invalidQuery` is a statement it
  * could not parse or resolve (a syntax error, a reserved word as an alias,
  * an unknown name), answered 400 with its message; every other reason
@@ -540,16 +595,62 @@ export function statementRejection(
       if (isBigQueryInvalidQuery(current)) {
          return new InvalidArgumentError(current.message);
       }
-      if (typeof code !== "string" || !POSTGRES_STATEMENT_SQLSTATES.has(code)) {
+      if (snowflakeStatementData(current)) {
+         return statementDataRejection(current.message);
+      }
+      if (
+         typeof code !== "string" ||
+         !(
+            POSTGRES_STATEMENT_SQLSTATES.has(code) ||
+            STATEMENT_DATA_SQLSTATES.has(code)
+         )
+      ) {
          continue;
       }
       const message = current.message;
+      if (STATEMENT_DATA_SQLSTATES.has(code)) {
+         return statementDataRejection(message);
+      }
       return code === POSTGRES_UNDEFINED_TABLE &&
          POSTGRES_RELATION_MISSING.test(message)
          ? new TableNotFoundError(message)
          : new InvalidArgumentError(message);
    }
    return undefined;
+}
+
+/**
+ * The 400s {@link statementRejection} answered for a statement the database
+ * refused over the rows it read. Their message can quote the value a cast
+ * refused, and a given's value is a literal in the statement, so the access
+ * record keeps {@link STATEMENT_DATA_RECORDED_TEXT} for them, as it keeps a
+ * connection error's generic text; the caller is answered the message.
+ */
+const statementDataRejections = new WeakSet<Error>();
+
+/** What the access record says for an error {@link isStatementDataRejection} names. */
+export const STATEMENT_DATA_RECORDED_TEXT =
+   "The database refused a value the statement read.";
+
+function statementDataRejection(message: string): InvalidArgumentError {
+   const error = new InvalidArgumentError(message);
+   statementDataRejections.add(error);
+   return error;
+}
+
+/** Whether `error` is a 400 for a statement the rows it read refused (#1405). */
+export function isStatementDataRejection(error: unknown): boolean {
+   return error instanceof Error && statementDataRejections.has(error);
+}
+
+/** Whether `error` is Snowflake failing the statement over the data it read. */
+function snowflakeStatementData(error: Error): boolean {
+   const { sqlState } = error as Error & { sqlState?: unknown };
+   return (
+      error.name === SNOWFLAKE_STATEMENT_FAILED &&
+      typeof sqlState === "string" &&
+      STATEMENT_DATA_SQLSTATES.has(sqlState)
+   );
 }
 
 /** Whether `error` is BigQuery's rejection of the statement itself. */
@@ -771,6 +872,10 @@ export interface ErrorDetailFields {
    activeMaterializationId?: string;
    /** With `activeMaterializationId`: the version that run builds, if any. */
    activeVersion?: string;
+   /** With `PACKAGE_SCOPE_CONFLICT`: the scope of the package's `latest`. */
+   packageScope?: "package" | "version";
+   /** With `PACKAGE_SCOPE_CONFLICT`: the scope the refused version declares. */
+   requestedScope?: "package" | "version";
 }
 
 /** What {@link internalErrorToHttpError} answers with. */
@@ -946,6 +1051,11 @@ export function errorDetailFields(
    if (cause !== undefined) fields.cause = cause;
    const heldBy = row.heldBy?.(e);
    if (heldBy !== undefined) fields.heldBy = { ...heldBy };
+   const scopes = row.scopes?.(e);
+   if (scopes !== undefined) {
+      fields.packageScope = scopes.packageScope;
+      fields.requestedScope = scopes.requestedScope;
+   }
    const active = row.active?.(e);
    if (active !== undefined) {
       fields.activeMaterializationId = active.materializationId;
@@ -3000,6 +3110,29 @@ export class VersionLoadRefusedError extends Error {
    }
 }
 
+/**
+ * A version whose materialization scope differs from the package's (SD-K-D5):
+ * `scope` is one package attribute, the scope of its `latest`, so a publish,
+ * an unarchive or a move of `latest` to a version declaring the other scope
+ * is refused (with no `latest`, a publish is compared with the unarchived
+ * versions). 409 `PACKAGE_SCOPE_CONFLICT`, with
+ * `packageScope` and `requestedScope`.
+ */
+export class PackageScopeConflictError extends Error {
+   get kind(): "package_scope_conflict" {
+      return "package_scope_conflict";
+   }
+
+   constructor(
+      message: string,
+      readonly packageScope: "package" | "version",
+      readonly requestedScope: "package" | "version",
+   ) {
+      super(message);
+      this.name = "PackageScopeConflictError";
+   }
+}
+
 export class MaterializationConflictError extends Error {
    get kind(): "materialization_conflict" {
       return "materialization_conflict";
@@ -3882,6 +4015,7 @@ interface ErrorByKind {
    off_surface: OffSurfaceError;
    materialization_not_found: MaterializationNotFoundError;
    materialization_conflict: MaterializationConflictError;
+   package_scope_conflict: PackageScopeConflictError;
    index_source_unbuilt: IndexSourceUnbuiltError;
    source_refused: SourceRefusedError;
    inputs_refused: InputsRefusedError;
@@ -4018,6 +4152,7 @@ const ERROR_CLASSES: {
    off_surface: OffSurfaceError,
    materialization_not_found: MaterializationNotFoundError,
    materialization_conflict: MaterializationConflictError,
+   package_scope_conflict: PackageScopeConflictError,
    index_source_unbuilt: IndexSourceUnbuiltError,
    source_refused: SourceRefusedError,
    inputs_refused: InputsRefusedError,
@@ -4156,6 +4291,13 @@ export interface ErrorMapping<E> {
    active?: (
       error: E,
    ) => { materializationId: string; version?: string } | undefined;
+   /** The HTTP body's `packageScope` and `requestedScope`, beside `reason: PACKAGE_SCOPE_CONFLICT`. */
+   scopes?: (error: E) =>
+      | {
+           packageScope: "package" | "version";
+           requestedScope: "package" | "version";
+        }
+      | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
    log?: LogLine | ((error: E) => LogLine | undefined);
    /** The HTTP body also carries the compile problems. */
@@ -4255,8 +4397,9 @@ const CONNECTION = {
    status: 502,
    // It can name an internal host, echo SQL, or act as a failure-mode oracle.
    // This also hides a statement the warehouse rejected (for every dialect but
-   // Postgres and BigQuery, see statementRejection), because ConnectionError does not
-   // distinguish a rejected statement from a transport failure.
+   // Postgres and BigQuery, and Snowflake's data exceptions, see
+   // statementRejection), because ConnectionError does not distinguish a
+   // rejected statement from a transport failure.
    message: (error: ConnectionError) =>
       error.callerSafe ? error.message : GENERIC_UPSTREAM_MESSAGE,
    log: (error: ConnectionError): LogLine | undefined =>
@@ -4472,10 +4615,15 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    environment_not_found: {
       status: 404,
+      reason: "ENVIRONMENT_NOT_FOUND",
       mcp: { advice: "environment_not_found" },
       mcpSetup: "environment",
    },
-   package_not_found: { ...NOT_FOUND, mcpSetup: "package" },
+   package_not_found: {
+      ...NOT_FOUND,
+      reason: "PACKAGE_NOT_FOUND",
+      mcpSetup: "package",
+   },
    model_not_found: { ...NOT_FOUND, mcpSetup: "model" },
    report_not_found: { status: 404, mcp: { advice: "internal" } },
    skill_not_found: { status: 404, mcp: { advice: "internal" } },
@@ -4826,6 +4974,20 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    materialization_not_found: { status: 404, mcp: { advice: "internal" } },
+   package_scope_conflict: {
+      status: 409,
+      reason: "PACKAGE_SCOPE_CONFLICT",
+      scopes: (error) => ({
+         packageScope: error.packageScope,
+         requestedScope: error.requestedScope,
+      }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: the version's materialization scope differs from the package's latest version, and a retry fails the same way.",
+         ],
+      },
+   },
    materialization_conflict: {
       status: 409,
       reason: "MATERIALIZATION_CONFLICT",

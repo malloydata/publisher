@@ -298,8 +298,8 @@ requires the targeted queries to be answered by your table.
 Which annotation to write, for each `[performance] serving` mode, is one rule:
 the eval-loop skill's `reference/latency-concepts.md`, "Which table to propose".
 Read each query's `shape` (its path report: `groupedBy`, `filteredBy`,
-`measures`) against it. In every mode: never `storage=`, never `#@ persist` on a
-source, never `#@ preaggregate` (write `#(rollup)`). Improve mode and
+`measures`) against it. In every mode: never `storage=`, never `#@ persist`
+(deprecated: `#(materialize)` in its place), never `#@ preaggregate` (write `#(rollup)`). Improve mode and
 `simulate --candidate` refuse an edit that adds one.
 
 **Annotations first.** A change to the model's shape (a new, split or extracted

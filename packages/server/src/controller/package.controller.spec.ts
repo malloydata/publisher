@@ -85,6 +85,8 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
       const deletePackage = sinon.stub().resolves(undefined);
       const addPackage = addPackageChecking(mockPackage);
       const environment = {
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
          addPackage,
          unloadPackage,
@@ -129,6 +131,8 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
       const unloadPackage = sinon.stub().resolves(undefined);
       const deletePackage = sinon.stub().resolves(undefined);
       const environment = {
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () => versions,
          unloadPackage,
          deletePackage,
@@ -168,9 +172,12 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          formatLoadGateText: () => "",
       };
       const addPackage = sinon.stub().resolves(mockPackage);
-      const getEnvironment = sinon
-         .stub()
-         .resolves({ addPackage, getVersionService: () => null });
+      const getEnvironment = sinon.stub().resolves({
+         addPackage,
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
+         getVersionService: () => null,
+      });
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment,
@@ -212,6 +219,8 @@ describe("PackageController.addPackage persistence policy validation", () => {
       const unloadPackage = sinon.stub().resolves(undefined);
       const addPackage = addPackageChecking(mockPackage);
       const environment = {
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
          addPackage,
          unloadPackage,
@@ -245,6 +254,8 @@ describe("PackageController.addPackage persistence policy validation", () => {
          formatLoadGateText: () => "",
       };
       const environment = {
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () => versionsPublishing(mockPackage),
       };
       const getEnvironment = sinon.stub().resolves(environment);
@@ -293,6 +304,8 @@ describe("PackageController.addPackage incremental policy validation", () => {
       const getEnvironment = sinon.stub().resolves({
          addPackage,
          unloadPackage,
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
       });
       const environmentStore = fakeOf<PackageAdmin>({
@@ -324,9 +337,12 @@ describe("PackageController.addPackage incremental policy validation", () => {
          formatLoadGateText: () => "",
       };
       const addPackage = sinon.stub().resolves(mockPackage);
-      const getEnvironment = sinon
-         .stub()
-         .resolves({ addPackage, getVersionService: () => null });
+      const getEnvironment = sinon.stub().resolves({
+         addPackage,
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
+         getVersionService: () => null,
+      });
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment,
@@ -380,6 +396,8 @@ describe("PackageController.getPackage embeddingIndex", () => {
       };
       const getPackage = sinon.stub().resolves(_package);
       const environment = {
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
          getPackage,
          describePackageStatus: () => ({ serving: true, loading: false }),
@@ -457,9 +475,12 @@ describe("PackageController.updatePackage reinstall decision", () => {
    };
 
    function controllerWith(environment: object) {
-      const getEnvironment = sinon
-         .stub()
-         .resolves({ getVersionService: () => null, ...environment });
+      const getEnvironment = sinon.stub().resolves({
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
+         getVersionService: () => null,
+         ...environment,
+      });
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment,
@@ -939,6 +960,8 @@ describe("PackageController.reloadPackage", () => {
       const installPackage = sinon.stub().resolves(reinstalled);
       const environmentStore = fakeOf<PackageAdmin>({
          getEnvironment: sinon.stub().resolves({
+            assertPackageSpelling: async () => {},
+            assertNoPackageCaseConflict: async () => {},
             getVersionService: () => null,
             peekPackage: () => cached,
             packageDeletionCount: () => 3,
@@ -990,9 +1013,12 @@ describe("PackageController.addPackage manifestLocation", () => {
    function addPackageController(environment: object) {
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
-         getEnvironment: sinon
-            .stub()
-            .resolves({ getVersionService: () => null, ...environment }),
+         getEnvironment: sinon.stub().resolves({
+            assertPackageSpelling: async () => {},
+            assertNoPackageCaseConflict: async () => {},
+            getVersionService: () => null,
+            ...environment,
+         }),
       });
       return new PackageController(
          environmentStore,
@@ -1007,6 +1033,8 @@ describe("PackageController.addPackage manifestLocation", () => {
       versioningOn();
       const versions = versionsPublishing(installedPackage);
       const controller = addPackageController({
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () => versions,
       });
 
@@ -1040,6 +1068,8 @@ describe("PackageController.addPackage manifestLocation", () => {
       versioningOn();
       const recordPackageAddFailure = sinon.stub();
       const refusing = addPackageController({
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () =>
             versionsPublishing(
                installedPackage,
@@ -1059,6 +1089,8 @@ describe("PackageController.addPackage manifestLocation", () => {
       // a worker-pool failure that is also a ServiceUnavailableError: its
       // message carries the cause (an errno) an operator has to fix.
       const failing = addPackageController({
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () =>
             versionsPublishing(
                installedPackage,
@@ -1075,6 +1107,8 @@ describe("PackageController.addPackage manifestLocation", () => {
       expect(recordPackageAddFailure.calledOnce).toBe(true);
 
       const workerPool = addPackageController({
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () =>
             versionsPublishing(
                installedPackage,
@@ -1113,6 +1147,8 @@ describe("PackageController.updatePackage on a versioned package", () => {
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment: sinon.stub().resolves({
+            assertPackageSpelling: async () => {},
+            assertNoPackageCaseConflict: async () => {},
             getVersionService: () => versions,
             getPackage: sinon.stub().resolves(loaded),
             describePackage: sinon
@@ -1175,6 +1211,8 @@ describe("PackageController.addPackage from a location", () => {
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment: sinon.stub().resolves({
+            assertPackageSpelling: async () => {},
+            assertNoPackageCaseConflict: async () => {},
             getVersionService: () => versions,
             installPackage,
          }),
@@ -1459,6 +1497,8 @@ describe("PackageController.dryRunPackage", () => {
    ) {
       const seen: DryRunOptions[] = [];
       const environment = {
+         assertPackageSpelling: async () => {},
+         assertNoPackageCaseConflict: async () => {},
          getVersionService: () => (versioned ? {} : null),
          dryRunInstall: (
             _name: string,
@@ -1829,6 +1869,8 @@ describe("PackageController.dryRunPackage", () => {
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
          getEnvironment: sinon.stub().resolves({
+            assertPackageSpelling: async () => {},
+            assertNoPackageCaseConflict: async () => {},
             getVersionService: () => versions,
          }),
       });

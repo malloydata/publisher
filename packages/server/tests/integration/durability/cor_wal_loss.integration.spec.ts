@@ -14,11 +14,13 @@
  * "unclean"}`).
  *
  * A crash whose WAL is then lost (a copy or restore that takes publisher.db
- * alone) still loses what only the WAL held. That boot is not silent (#2345):
- * it finds package folders under publisher_data/ with no rows, logs
- * `store_rows_missing` at error level, names each in `/status` `loadErrors`
- * (code `store-rows-missing`) and in PUBLISHER_READY's count, and keeps the
- * folders, which the crash cleanup would otherwise remove. It still boots.
+ * alone) still loses what only the WAL held. That boot is refused (#2345,
+ * 0.27.0): it finds package folders under publisher_data/ with no rows, logs
+ * `store_rows_missing` at error level, prints PUBLISHER_INIT_FAILED naming
+ * the folders and the fix, and exits non-zero, before the crash cleanup could
+ * remove them. It closes the store as it goes, so the next boot is refused
+ * again rather than read as one after a crash. Moving the folders aside, the
+ * documented fix, lets the server start.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -29,7 +31,6 @@ import {
    boot,
    crash,
    get,
-   loadErrors,
    post,
    settle,
    stopCleanly,
@@ -100,18 +101,29 @@ describe.skipIf(process.platform === "win32")(
    },
 );
 
-/** The `/status` entries that name a store's lost rows. */
-async function rowsMissing(server: Parameters<typeof get>[0]) {
-   const status = await get(server, "/api/v0/status");
-   expect(status.status).toBe(200);
-   return (
-      (status.body.loadErrors ?? []) as {
-         environment: string;
-         package?: string;
-         codes?: string[];
-         message?: string;
-      }[]
-   ).filter((e) => e.codes?.includes("store-rows-missing"));
+/**
+ * Boot `root` and expect the refusal: PUBLISHER_INIT_FAILED naming each of
+ * `folders` (`<env>/<pkg>`) and the fix, the error-level log code, and a
+ * non-zero exit.
+ */
+async function expectRefused(root: string, folders: string[]): Promise<void> {
+   const server = await boot(root);
+   try {
+      const settled = await settle(server);
+      expect(settled.state).toBe("init-failed");
+      if (settled.state !== "init-failed") return;
+      for (const folder of folders) {
+         expect(settled.line).toContain(`publisher_data/${folder}`);
+      }
+      expect(settled.line).toContain("startup is refused");
+      expect(settled.line).toContain("publisher.db.wal");
+      expect(settled.line).toContain("--initialize-storage");
+      expect(server.output()).toContain("store_rows_missing");
+      expect(server.output()).not.toContain("PUBLISHER_READY");
+      expect(await server.waitForExit(60_000)).toBe(1);
+   } finally {
+      await server.stop();
+   }
 }
 
 describe.skipIf(process.platform === "win32")(
@@ -128,7 +140,7 @@ describe.skipIf(process.platform === "win32")(
       });
       afterAll(() => scratch.cleanup());
 
-      it("boots, says the store lost the environment and package it held, and keeps their files", async () => {
+      it("refuses the boot when the store lost the environment and package it held, and keeps their files", async () => {
          const root = path.join(scratch.dir, "lost-all");
          fs.mkdirSync(root);
          const first = await boot(root, { init: true });
@@ -155,33 +167,26 @@ describe.skipIf(process.platform === "win32")(
          expect(fs.existsSync(`${db}.wal`)).toBe(true);
          fs.rmSync(`${db}.wal`);
 
-         const second = await boot(root);
-         try {
-            const settled = await settle(second);
-            // Not refused: the server serves what the store holds.
-            expect(settled.state).toBe("ready");
-            if (settled.state !== "ready") return;
-            expect(loadErrors(settled.line)).toBeGreaterThanOrEqual(1);
-            const entries = await rowsMissing(second);
-            expect(entries).toEqual([
-               expect.objectContaining({ environment: ENV, package: PKG }),
-            ]);
-            expect(entries[0].message).toContain("publisher.db.wal");
-            expect(second.output()).toContain("store_rows_missing");
-            // The package's files are still there to publish again.
-            expect(
-               fs.existsSync(
-                  path.join(root, "publisher_data", ENV, PKG, "1.0.0"),
-               ) ||
-                  fs.readdirSync(path.join(root, "publisher_data", ENV, PKG))
-                     .length > 0,
-            ).toBe(true);
-         } finally {
-            await second.stop();
-         }
+         const versionDir = path.join(
+            root,
+            "publisher_data",
+            ENV,
+            PKG,
+            "1.0.0",
+         );
+         expect(fs.existsSync(versionDir)).toBe(true);
+
+         await expectRefused(root, [`${ENV}/${PKG}`]);
+         // The package's files are still there to publish again.
+         expect(fs.existsSync(versionDir)).toBe(true);
+         // The refusal closed the store: no log for the next boot to read as
+         // a crash, and that boot is refused again.
+         expect(fs.existsSync(`${db}.wal`)).toBe(false);
+         await expectRefused(root, [`${ENV}/${PKG}`]);
+         expect(fs.existsSync(versionDir)).toBe(true);
       }, 200_000);
 
-      it("keeps a lost package's folder in an environment the store still has, which the crash cleanup used to remove", async () => {
+      it("refuses the boot when the store lost a package of an environment it still has, and boots once the folder is moved aside", async () => {
          const root = path.join(scratch.dir, "lost-package");
          fs.mkdirSync(root);
          // The environment's row reaches the main file with a clean stop.
@@ -219,24 +224,33 @@ describe.skipIf(process.platform === "win32")(
          const before = fs.readdirSync(packageDir);
          expect(before.length).toBeGreaterThan(0);
 
-         const third = await boot(root);
+         await expectRefused(root, [`${ENV}/${PKG}`]);
+         expect(fs.readdirSync(packageDir)).toEqual(before);
+
+         // The documented fix: move the folder out, start, publish again.
+         const moved = path.join(scratch.dir, "moved-aside");
+         fs.renameSync(packageDir, moved);
+         const fourth = await boot(root);
          try {
-            expect((await settle(third)).state).toBe("ready");
-            // The environment came back; the package did not.
-            const envs = await get(third, "/api/v0/environments");
+            expect((await settle(fourth)).state).toBe("ready");
+            const envs = await get(fourth, "/api/v0/environments");
             expect(
                (envs.body as { name: string }[]).map((e) => e.name),
             ).toContain(ENV);
-            expect(await rowsMissing(third)).toEqual([
-               expect.objectContaining({ environment: ENV, package: PKG }),
-            ]);
-            expect(fs.readdirSync(packageDir)).toEqual(before);
+            expect(
+               (
+                  await post(fourth, packageApi, {
+                     name: PKG,
+                     location: path.join(moved, "1.0.0"),
+                  })
+               ).status,
+            ).toBeLessThan(300);
          } finally {
-            await third.stop();
+            await fourth.stop();
          }
       }, 200_000);
 
-      it("reports nothing for the folder a deleted package that failed to load leaves, after a clean stop", async () => {
+      it("boots past the folder a deleted package that failed to load leaves, after a clean stop", async () => {
          const root = path.join(scratch.dir, "kept-by-delete");
          fs.mkdirSync(root);
          const first = await boot(root, { init: true });
@@ -267,7 +281,6 @@ describe.skipIf(process.platform === "win32")(
          try {
             const settled = await settle(second);
             expect(settled.state).toBe("ready");
-            expect(await rowsMissing(second)).toEqual([]);
             expect(second.output()).not.toContain("store_rows_missing");
          } finally {
             await second.stop();

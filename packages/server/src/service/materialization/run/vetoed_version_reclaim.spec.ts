@@ -14,7 +14,7 @@ import type { Materialization } from "../../../storage/DatabaseInterface";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import type { ManifestEntry } from "../domain/types";
 import { Reclaimer } from "./reclaimer";
-import { newestServingEntries } from "../../versions/materialization_scope";
+import { newestServingEntries } from "../domain/serving_line";
 
 const BOUND = "orders__x0123456789abcdef";
 const FREE = "events__x0123456789abcdef";
