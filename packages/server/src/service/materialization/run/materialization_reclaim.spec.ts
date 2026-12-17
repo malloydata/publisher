@@ -1204,7 +1204,7 @@ describe("reclaiming an archived version's tables", () => {
       expect(await repo.listMaterializations(ENV_ID, PKG)).toEqual([]);
    });
 
-   it("tries a table it could not drop once: it is named in a warning and left, and the startup pass tries nothing", async () => {
+   it("keeps a table it could not drop owed: it is named in a warning, its run stays naming it, and the startup pass drops it", async () => {
       await publish("1.0.0", 1, "version");
       await publish("2.0.0", 2, "version");
       const v1 = await build({ versionId: VersionRef.parse("1.0.0") });
@@ -1234,14 +1234,15 @@ describe("reclaiming an archived version's tables", () => {
          warn.mockRestore();
       }
       expect(await repo.getVersion(ENV_ID, PKG, "1.0.0")).toBeNull();
-      // Its record goes all the same, so nothing comes back to it.
-      expect(await statusOf(v1.id)).toBeNull();
+      // Its record stays, naming the table it still owes, so a retry finds it.
+      expect(await statusOf(v1.id)).toBe("MANIFEST_FILE_READY");
       expect((await tablesIn(env)).sort()).toEqual([TABLE_V1, TABLE_V2].sort());
 
       await restart();
       await service.reclaimer.reclaimArchivedVersions();
 
-      expect((await tablesIn(env)).sort()).toEqual([TABLE_V1, TABLE_V2].sort());
+      expect(await tablesIn(env)).toEqual([TABLE_V2]);
+      expect(await statusOf(v1.id)).toBeNull();
       expect(await statusOf(v2.id)).toBe("MANIFEST_FILE_READY");
    });
 

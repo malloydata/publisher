@@ -686,7 +686,9 @@ function tablesStillReferenced(
  * run still references its table, or another package has marked the table as
  * its own since this run built it (it holds that package's `name=` now), so
  * it is no longer this package's to drop: retired, not owed
- * (table_ownership.ts). Logged either way.
+ * (table_ownership.ts). `"unread"` when the mark could not be read (a
+ * refused session, a failed probe): left in place too, but owed, since it
+ * may still be this package's. Logged each way.
  */
 async function keptInPlace(
    entry: ManifestEntry,
@@ -695,7 +697,7 @@ async function keptInPlace(
    stillReferenced: Set<string>,
    { siteContext, owner }: ReturnType<typeof dropReach>,
    materializationId: string,
-): Promise<boolean> {
+): Promise<boolean | "unread"> {
    const destForKey = entryDestination(entry) ?? connectionName;
    const verdict = dropVerdict({
       referencedThere: stillReferenced.has(
@@ -725,16 +727,32 @@ async function keptInPlace(
       });
       return true;
    }
-   const markedBy = await atTableSite(
-      {
-         connectionName,
-         ...(entryDestination(entry)
-            ? { storageDestinationName: entryDestination(entry) }
-            : {}),
-      },
-      siteContext,
-      (site) => ownedElsewhere(site, physicalTableName, owner),
-   ).catch(() => undefined);
+   let markedBy: string | undefined;
+   try {
+      markedBy = await atTableSite(
+         {
+            connectionName,
+            ...(entryDestination(entry)
+               ? { storageDestinationName: entryDestination(entry) }
+               : {}),
+         },
+         siteContext,
+         (site) => ownedElsewhere(site, physicalTableName, owner),
+      );
+   } catch (err) {
+      // Not "no competing mark": another package may have built and marked
+      // the table since, so it is not dropped, and stays owed for a retry.
+      logger.warn(
+         "Skipping drop: whether another package has marked this table since could not be read; it is tried again",
+         {
+            runId: materializationId,
+            physicalTableName,
+            destinationName: destForKey,
+            code: errorCodeOf(err),
+         },
+      );
+      return "unread";
+   }
    if (markedBy !== undefined) {
       logger.warn(
          "Skipping drop: another package has built and marked this table since",
@@ -2680,16 +2698,19 @@ export class Reclaimer {
             continue;
          }
 
-         if (
-            await keptInPlace(
-               entry,
-               connectionName,
-               physicalTableName,
-               stillReferenced,
-               reach,
-               materializationId,
-            )
-         ) {
+         const kept = await keptInPlace(
+            entry,
+            connectionName,
+            physicalTableName,
+            stillReferenced,
+            reach,
+            materializationId,
+         );
+         if (kept === "unread") {
+            owed.push(entry);
+            continue;
+         }
+         if (kept) {
             skipped?.push(entry);
             continue;
          }
@@ -4250,11 +4271,16 @@ export class Reclaimer {
          // serves nor extends them (newestServingEntries,
          // newestIncrementalEntries): until a build, its stored sources
          // follow their fallback and its extracts are refused unbuilt.
-         const vetoed = keepVetoed
+         //
+         // So does a table whose drop failed or whose ownership mark could
+         // not be read (`owed`): the run stays naming it, so the same retry
+         // tries it again rather than leaving it named by no run.
+         const bound = keepVetoed
             ? skipped.filter((e) =>
                  kept.boundOnly.has(leafReferenceKey(e.physicalTableName)),
               )
             : [];
+         const vetoed = keepVetoed ? [...bound, ...owed] : [];
          if (vetoed.length > 0) {
             await this.repository.updateMaterialization(m.id, {
                manifest: {
@@ -4274,23 +4300,27 @@ export class Reclaimer {
                   ],
                },
             });
-            logger.info(
-               "Reclaiming a version kept tables a loaded copy is bound to; they are tried again once nothing binds them",
-               {
-                  environmentName,
-                  packageName,
-                  versionId,
-                  cause: ended,
-                  runId: m.id,
-                  tables: vetoed.map((e) => e.physicalTableName),
-               },
-            );
+            if (bound.length > 0) {
+               logger.info(
+                  "Reclaiming a version kept tables a loaded copy is bound to; they are tried again once nothing binds them",
+                  {
+                     environmentName,
+                     packageName,
+                     versionId,
+                     cause: ended,
+                     runId: m.id,
+                     tables: bound.map((e) => e.physicalTableName),
+                  },
+               );
+            }
          } else {
             await this.repository.deleteMaterialization(m.id);
          }
          if (owed.length > 0) {
             logger.warn(
-               "Reclaiming a version left tables it could not drop; they are not tried again",
+               keepVetoed
+                  ? "Reclaiming a version left tables it could not drop; they are tried again"
+                  : "Reclaiming a version left tables it could not drop; they are not tried again",
                {
                   environmentName,
                   packageName,

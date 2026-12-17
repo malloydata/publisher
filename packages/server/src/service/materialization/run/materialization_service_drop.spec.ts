@@ -407,8 +407,13 @@ describe("table drop telemetry", () => {
    });
 
    it("meters a failed drop as outcome=failure", async () => {
-      // The drop is best-effort: a failure is metered but never surfaces.
-      await dropOrders(sinon.stub().rejects(new Error("drop boom")));
+      // A failed drop is metered and owed, never thrown. Only the DROP
+      // fails: a failed ownership read skips the drop altogether.
+      await dropOrders(
+         sinon.stub().callsFake(async (sql: string) => {
+            if (/^\s*DROP\b/i.test(sql)) throw new Error("drop boom");
+         }),
+      );
 
       expect(
          await harness.collectCounter(DROP_COUNTER, { outcome: "failed" }),

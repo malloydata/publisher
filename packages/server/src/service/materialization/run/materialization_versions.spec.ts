@@ -699,7 +699,7 @@ describe('scope "version": each version builds and serves its own tables', () =>
       expect(await repo.listMaterializations(ENV_ID, PKG)).toEqual([]);
    });
 
-   it("tries a table it could not drop once: the record goes, the table stays, and the next sweep tries nothing", async () => {
+   it("keeps a table it could not drop owed: its record stays naming it, and the next sweep drops it", async () => {
       await publish("1.0.0", 1, "version");
       await publish("2.0.0", 2, "version");
       const v1 = await build({ versionId: VersionRef.parse("1.0.0") });
@@ -715,12 +715,13 @@ describe('scope "version": each version builds and serves its own tables', () =>
       await Promise.all(reclaims);
       failing.mockRestore();
 
-      // Best-effort, once: no record is kept for a retry at every start.
-      expect(await repo.getMaterializationById(v1.id)).toBeNull();
+      // Owed, not forgotten: the record stays, so the table is retried.
+      expect(await repo.getMaterializationById(v1.id)).not.toBeNull();
       expect(await warehouseTables()).toContain(TABLE_V1);
 
       await service.reclaimer.reclaimArchivedVersions();
-      expect(await warehouseTables()).toContain(TABLE_V1);
+      expect(await warehouseTables()).not.toContain(TABLE_V1);
+      expect(await repo.getMaterializationById(v1.id)).toBeNull();
    });
 });
 

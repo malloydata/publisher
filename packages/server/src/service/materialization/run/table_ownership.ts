@@ -57,7 +57,8 @@
  * A drop (deleting a run's tables, reclaiming a version's) skips a table
  * marked as another package's (see ownedElsewhere): a table this package
  * once wrote that another package has built since is no longer this
- * package's to drop.
+ * package's to drop. A drop whose mark could not be read skips it too, and
+ * keeps it owed for a retry.
  *
  * The SQL of the ownership probe and mark is in warehouse_sql.ts.
  *
@@ -476,11 +477,22 @@ export async function markOwnedTable(
       // the mark names it however the name resolved. Unread (an unsupported
       // dialect, a failed probe): the mark names no place, and proves
       // nothing to a caller's drop.
+      // A location read that failed (a refused session, a transient error)
+      // writes no mark at all: a mark without a location would replace one
+      // that has it, and the table stays this package's by its records.
       let location: string | undefined;
       if (tableOwnershipDialectSupported(site.dialect)) {
-         location = await site
-            .run(ownedTableProbeSql(segments, site.dialect))
-            .then(tableLocationOf, () => undefined);
+         let read: Record<string, unknown>[];
+         try {
+            read = await site.run(ownedTableProbeSql(segments, site.dialect));
+         } catch (err) {
+            logger.warn(
+               "Could not read where a built table is, so it is not marked; its run's records say it is this package's",
+               { physicalTableName, owner, code: errorCodeOf(err) },
+            );
+            return;
+         }
+         location = tableLocationOf(read);
       }
       await site.run(
          ownedTableMarkSql(segments, owner, site.dialect, location),
@@ -495,9 +507,11 @@ export async function markOwnedTable(
 
 /**
  * The package other than `owner` whose mark the table `physicalTableName`
- * names at `site` carries, or undefined (no such mark, no table, or the
- * probe cannot run). Never throws: a drop that cannot tell goes ahead as
- * before, since the table is in this package's records.
+ * names at `site` carries, or undefined (no such mark, no table, or a
+ * dialect the probe cannot ask, which no read would ever answer). Throws
+ * when the probe fails (a refused session, a transient error): an unread
+ * mark is not "no competing mark", so a drop that cannot tell leaves the
+ * table and keeps it owed for a retry.
  */
 export async function ownedElsewhere(
    site: Pick<TableSite, "dialect" | "segments" | "run">,
@@ -505,19 +519,15 @@ export async function ownedElsewhere(
    owner: string,
 ): Promise<string | undefined> {
    if (!tableOwnershipDialectSupported(site.dialect)) return undefined;
-   try {
-      const rows = await site.run(
-         ownedTableProbeSql(site.segments(physicalTableName), site.dialect),
-      );
-      for (const row of rows) {
-         if (String(field(row, "kind") ?? "").toUpperCase() === "VIEW") {
-            continue;
-         }
-         const marked = parseOwnedTableComment(field(row, "comment"));
-         if (marked !== undefined && marked !== owner) return marked;
+   const rows = await site.run(
+      ownedTableProbeSql(site.segments(physicalTableName), site.dialect),
+   );
+   for (const row of rows) {
+      if (String(field(row, "kind") ?? "").toUpperCase() === "VIEW") {
+         continue;
       }
-   } catch {
-      // Unknown: the caller drops.
+      const marked = parseOwnedTableComment(field(row, "comment"));
+      if (marked !== undefined && marked !== owner) return marked;
    }
    return undefined;
 }
