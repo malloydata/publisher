@@ -2073,6 +2073,40 @@ def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str |
     return changed
 
 
+def written_count(out: pathlib.Path) -> int:
+    """How many batches R has written in `out` (WRITTEN): grows with every write."""
+    try:
+        return len((out / WRITTEN).read_text().splitlines())
+    except OSError:
+        return 0
+
+
+def write_facts(a) -> None:
+    """Write the facts the rows a command just stored changed, each on the row that owns it, by its owner's
+    rule (boxes/facts.py; fill_facts). Every R command that stores a row calls this before it returns (main),
+    so a fact is written when its owner decides it: a candidate's status when R decide stores the decision,
+    a check's questions when R check stores it, a step's reading when the step ends. A page read while the
+    run goes reads them; it is not left for `R end`. The same for a local record and a hosted one: on a
+    hosted one each batch written again is printed as a load, as any batch is. A record stored before this
+    is filled with fill_facts.py.
+
+    What the facts are worked out from is the rows this out folder holds. A fact that spans runs (the kept
+    changes numbered across a target, the first and latest compared search check, the recently asked window)
+    is right when the folder holds the target's earlier runs, as a local workdir does; a hosted run made on a
+    machine that holds only its own run's rows is filled again with fill_facts.py over an export."""
+    out = pathlib.Path(a.out)
+    if not any(out.glob(f"{PREFIX}*.csv")):
+        return
+    try:
+        local = (read_rows(out, "workflow") or [{}])[-1].get("origin") == "local" and not (out / BATCHING).exists()
+        # A local record's batches are loaded by nobody: their load lines are not printed.
+        with contextlib.redirect_stdout(io.StringIO()) if local else contextlib.nullcontext():
+            fill_facts(out)
+    except (KeyError, ValueError, TypeError, OSError) as exc:
+        print(f"# The stored facts were not filled ({type(exc).__name__}: {exc}). Fix: python3 "
+              f"{HERE / 'fill_facts.py'} {shlex.quote(str(out))}", file=sys.stderr)
+
+
 def need_dir(path: pathlib.Path, what: str) -> pathlib.Path:
     if not (path / "run.json").is_file():
         raise Refused(f"{what} {path.name} is not here ({path}): it was on another machine, or "
@@ -4339,19 +4373,8 @@ def cmd_end(a) -> int:
     st["after_end"] = []
     st["ended"] = {"status": status, "reason": reason, "why": (st.get("void") or {}).get("found", "") if strong else ""}
     st.save()
-    # The run's facts, each on the row that owns it (boxes/facts.py), worked out from what the run stored.
-    # What the run did is stored already: a fact that cannot be worked out is said, and does not undo it.
-    # Only for a local record, whose batches nobody loads: a hosted record's tables do not hold these
-    # columns yet, and each batch written again is a load. Its facts are filled from a copy of the record
-    # (fill_facts.py --to).
-    try:
-        if (read_rows(a.out, "workflow", workflow_run_id=st.wf) or [{}])[-1].get("origin") == "local" \
-                and not (a.out / BATCHING).exists():
-            with contextlib.redirect_stdout(io.StringIO()):
-                fill_facts(a.out)
-    except (KeyError, ValueError, TypeError, OSError) as exc:
-        print(f"# The stored facts were not filled ({type(exc).__name__}: {exc}). Fix: python3 "
-              f"{HERE / 'fill_facts.py'} {shlex.quote(str(a.out))}", file=sys.stderr)
+    # The run's facts as it ends (write_facts): before the lock is released, so the next run reads them.
+    write_facts(a)
     record_commits(a, st)
     release_lock(a)
     if held:
@@ -15199,7 +15222,13 @@ def main(argv: list[str]) -> int:
         check_lock(a)
     if a.command in AUDIT_FIRST:
         audit_first(a)
-    rc = VERBS[a.command](a)
+    before = written_count(pathlib.Path(a.out))
+    try:
+        rc = VERBS[a.command](a)
+    finally:
+        # A command that stored rows writes the facts they changed (write_facts), even when it then refused.
+        if a.command != "end" and written_count(pathlib.Path(a.out)) > before:
+            write_facts(a)
     if a.command in LATENCY_NEXT_VERBS:
         print_latency_next(a)
     if a.command in AFTER_END_VERBS and not rc:

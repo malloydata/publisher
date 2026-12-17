@@ -654,7 +654,7 @@ class ImproveQualityTest(Base):
         checks = {r["check_n"]: r for r in read("check")}
         items = read("check_item")
         for n in ("1", "2"):
-            mine = [i for i in items if i["check_n"] == n]
+            mine = [i for i in items if i["check_key"] == f"{wf}|{n}"]
             self.assertEqual(sum(1 for i in mine if i["reading"] == "every"), int(checks[n]["right_every"]))
             self.assertEqual(len(mine), int(checks[n]["cases"]))
         (w,) = read("workflow")
@@ -662,6 +662,48 @@ class ImproveQualityTest(Base):
                          ("2", checks["1"]["right_every"] if int(checks["1"]["right_every"]) < int(checks["2"]["right_every"])
                           else checks["2"]["right_every"], "1"))
         self.assertEqual({s["reading"] for s in read("step") if s["event"] == "started"}, {"done"})
+
+    def decided_mid_run(self):
+        """A run walked to its decision and not ended: what a page reads while it goes."""
+        self.baseline()
+        wf = self.state()["workflow"]
+        self.R("candidate", "--targets", "q1,q2", "--title", "Say which year", "--what", "doc line")
+        self.R("measure")
+        self.R("measure")
+        self.R("check")
+        self.R("decide")
+        return wf
+
+    def test_a_run_read_mid_way_holds_the_facts_each_owner_decided(self):
+        """The coordinator's ruling (2026-12-17): a fact is written when its owner decides it, not only at R end,
+        so a page read while the run goes shows it. No `R end` here."""
+        wf = self.decided_mid_run()
+        self.assertIsNotNone(self.state()["step"])   # the run is still going
+        read = lambda t: record.read_rows(self.out, t)
+        (c,) = read("candidate")
+        self.assertEqual((c["status"], c["kept"], c["change_n"], c["last_event"]), ("kept", "true", "1", "kept"))
+        self.assertIn("decide_rules.standing=", c["fact_rules"])
+        m = {r["run_id"]: r for r in read("measurement")}
+        self.assertEqual({r["made_by"] for r in m.values()}, {"run"})
+        self.assertTrue(all(m[f"q-{wf}-{x}"]["scorecard_id"].startswith("sc-") for x in ("1a", "1b", "2a", "2b")))
+        checks = {r["check_n"]: r for r in read("check")}
+        items = read("check_item")
+        for n in ("1", "2"):
+            mine = [i for i in items if i["check_key"] == f"{wf}|{n}"]
+            self.assertEqual(sum(1 for i in mine if i["reading"] == "every"), int(checks[n]["right_every"]))
+        # The run has not ended, so it has no end and no step reads as lost.
+        (w,) = read("workflow")
+        self.assertEqual(w["ended_at"], "")
+        self.assertEqual(w["checks_valid"], "2")
+        self.assertNotIn("lost", {s["reading"] for s in read("step") if s["event"] == "started"})
+
+    def test_a_run_read_mid_way_through_the_model(self):
+        """The same run, mid-way, through the history model a page reads."""
+        wf = self.decided_mid_run()
+        (row,) = history_server.model_rows(self.out, "run: candidates -> candidate_row")
+        self.assertEqual((row["candidate_id"], row["status"]), (f"{wf}_c1", "kept"))
+        (run,) = history_server.model_rows(self.out, f"run: workflows -> run_row + {{ where: workflow_run_id = '{wf}' }}")
+        self.assertEqual(run["checks_valid"], 2)
 
     def overfit_run(self, kind, sibling_rests=True):
         """A run whose one edit, of `kind`, aims at q1 and is kept. The edit attests the set's convention
@@ -6998,8 +7040,9 @@ class BatchedLoadTest(Base):
               f"{sorted(t.split('__')[0] for t in batched)}",
               file=sys.stderr)
         self.assertEqual(len(set(per_batch)), len(per_batch))
-        # Each new table adds one load to every turn that writes it, so the share grows with the schema.
-        self.assertLessEqual(len(batched), len(per_batch) * 0.65)
+        # Each new table adds one load to every turn that writes it, so the share grows with the schema. Since the
+        # facts are written as the run goes (write_facts), a turn that changed a fact also loads its owner's table.
+        self.assertLessEqual(len(batched), len(per_batch) * 0.75)
         # Every row reached a loaded table, with its key, once.
         def keys(names, where):
             got = set()
