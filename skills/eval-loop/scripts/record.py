@@ -5899,6 +5899,7 @@ def index_whole(a, st: State) -> None:
 
     def none_kept() -> None:
         st.pop("index", None)
+        st.pop("index_load", None)
         f.unlink(missing_ok=True)
         st.save()
     try:
@@ -5928,9 +5929,66 @@ def index_whole(a, st: State) -> None:
         kept = {**kept, "as_is": as_is}
         print(f"# measured on the index as it is: {as_is}", file=sys.stderr)
     st["index"] = kept
+    # The load the index was read on, so moved_during can tell whether the server loaded again while the
+    # measurement ran (a watching server rebuilds its index on every save).
+    load = publisher_rest.package_identity(base, env, target)
+    if load:
+        st["index_load"] = load
+    else:
+        st.pop("index_load", None)
     f.write_text(json.dumps(kept))
     st.save()
     print(f"# {target}: {kept['line']}", file=sys.stderr)
+
+
+def moved_during(a, st: State) -> str | None:
+    """After a measurement ran: why the model it was recorded with is not the one it ran on, or None. The
+    index R read before it (index_whole) is tied to the load it was read on; a server that loaded again
+    since, or whose index now reads otherwise, served some of the answers from another model or index.
+    None as well when nothing was kept to compare, or the server cannot be read now (said)."""
+    from boxes import pin_rules
+    was, then = st.get("index_load"), (st.get("index") or {}).get("line")
+    if not was or not then:
+        return None
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+        base, env = cfg.model_publisher(), cfg.get("model", "environment")
+        target = st.get("target") or cfg.get("model", "package")
+        now = publisher_rest.package_identity(base, env, target)
+        index = pin_rules.index_record(index_state(base, env, target))
+    except Exception as exc:  # noqa: BLE001
+        print(f"# what the server serves could not be read after the measurement ({exc}): not compared",
+              file=sys.stderr)
+        return None
+    if now and now != was:
+        what = ("another model" if now.get("sourceContentSha") != was.get("sourceContentSha")
+                else "the same model, loaded again, which rebuilt its index")
+        return (f"the server loaded {target} again while it ran ({what}: load {str(was.get('servedRevision'))[:12]} "
+                f"became {str(now.get('servedRevision'))[:12]})")
+    if index and index.get("line") != then:
+        return f"{target}'s search index changed while it ran: it read \"{then}\" before, and \"{index['line']}\" now"
+    return None
+
+
+def set_aside_moved(a, st: State, run: pathlib.Path, seq: int, task: str, label: str, words_: str,
+                    why: str, again: str) -> None:
+    """A measurement the server moved under (moved_during): its step is stopped, its run set aside in
+    <workdir>/set-aside/ (so the next R measure runs it again under the same label, and nothing of it is
+    recorded or compared), and R refuses with why."""
+    write_step(a, st, seq, "ended", task, command=True, status="stopped", reason="served_model_moved",
+               run_id=label, label=words_)
+    aside = workdir(a) / "set-aside"
+    aside.mkdir(parents=True, exist_ok=True)
+    k = 1
+    while (aside / f"{run.name}-{k}").exists():
+        k += 1
+    run.rename(aside / f"{run.name}-{k}")
+    st.save()
+    raise Refused(f"{label} is not recorded: {why}. Its answers were paid for but came from more than one model "
+                  f"or index, so they are not counted; the run is kept in {aside / f'{run.name}-{k}'}.",
+                  f"stop whatever saved the model's files or reloaded the server during the run, then {again}: "
+                  f"it runs again on the model served then")
 
 
 def wait_for_index(a, st: State) -> bool:
@@ -6420,6 +6478,9 @@ def measure_quality(a, st: State, role: str, cand: int | None, cid: str, extra: 
             write_step(a, st, seq, "ended", task, command=True, status="stopped", reason=f"exit {rc}",
                        run_id=label, label=words_)
             return rc
+        moved = moved_during(a, st)
+        if moved:
+            set_aside_moved(a, st, run, seq, task, label, words_, moved, "R measure again")
         write_step(a, st, seq, "ended", task, command=True, status="done" if rc == 0 else "stopped",
                    reason="" if rc == 0 else f"exit {rc}", run_id=label, label=words_)
     else:
@@ -8444,6 +8505,9 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
             write_step(a, st, seq, "ended", task, command=True, status="stopped", reason=f"exit {rc}",
                        run_id=label, label=words_)
             return rc
+        moved = moved_during(a, st)
+        if moved:
+            set_aside_moved(a, st, run, seq, task, label, words_, moved, "R measure --rerun again")
         write_step(a, st, seq, "ended", task, command=True, status="done" if rc == 0 else "stopped",
                    reason="" if rc == 0 else f"exit {rc}", run_id=label, label=words_)
     else:

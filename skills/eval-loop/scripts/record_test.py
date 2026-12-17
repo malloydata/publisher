@@ -7749,6 +7749,30 @@ class ServedGuardTest(Base):
         self.assertNotIn("measurement ran on", shown)
         self.assertNotIn("last measurement started", shown)
 
+    def test_a_measurement_the_server_reloaded_under_is_set_aside_not_recorded(self):
+        """R read the index, then the measurement ran. A watching server that took up a save while it ran
+        rebuilt its index, and the measurement was recorded with the index R read before, though some of its
+        answers came from the new load. Now R reads what is served after the run, and a run that the server
+        loaded again under is set aside, its step stopped, and nothing of it recorded."""
+        from boxes import pin_rules_test
+        self.index = [pin_rules_test.built()]
+        before = {"sourceContentSha": "c1", "servedRevision": "r1"}
+        self.loads = [before]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.after_run = lambda: setattr(self, "loads", [{"sourceContentSha": "c2", "servedRevision": "r2"}])
+        msg = self.refused("measure")
+        self.assertIn(f"q-{wf}-1a is not recorded: the server loaded {TARGET} again while it ran (another model", msg)
+        self.assertFalse((self.work / "runs" / f"q-{wf}-1a").exists())
+        self.assertTrue((self.work / "set-aside" / f"q-{wf}-1a-1" / "run.json").is_file())
+        self.assertFalse([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+        ended = [r for r in self.rows("opt_step__") if r.get("run_id") == f"q-{wf}-1a" and r.get("status")]
+        self.assertEqual(ended[-1]["reason"], "served_model_moved")
+        # The same load after the run: recorded as before.
+        self.fake.after_run = None
+        self.assertEqual(self.R("measure")[0], 0)
+        self.assertTrue([r for r in self.rows("opt_measurement__") if r.get("run_id") == f"q-{wf}-1a"])
+
     def test_an_index_that_cannot_be_read_is_not_kept_from_the_measurement_before(self):
         """R read the index before one measurement, and the server did not answer the read before the next.
         The earlier report is not the next measurement's: it is taken out of the state and of the file the
