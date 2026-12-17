@@ -414,11 +414,12 @@ lifted as `generation` was, with v0's `extract.snapshot` kept as an extract's al
   string at 128 KiB, `DLT_SECRET_<n>=` included;
 - secrets over 1 MiB in all for one sync, counted on the merged record;
 - any `settings` value that is a URL with a query string, userinfo or fragment, a string a redaction pass would mask,
-  a string under a key that contains a secret's name (`stripe_api_key`), or a value under a key that is one, since
-  `settings` is returned on a read and `secrets` is not. A number or a flag under a containing key (`bypass_cache: true`)
-  is allowed. A URL that needs a token goes in `secrets`.
+  a string of 8 characters or more under a key that has a secret's name as a word (`stripe_api_key`; words split on
+  `_`, `-`, `.` and a camelCase hump), or a value under a key that is one, since `settings` is returned on a read and
+  `secrets` is not. A shorter string (`token_type: "bearer"`), a number or a flag under such a key (`bypass_cache: true`),
+  and a key that merely contains the letters (`max_tokens`) are allowed. A URL that needs a token goes in `secrets`.
 
-An empty `secrets` clears them, as connections' rule says.
+`secrets: {}` keeps the stored secrets and `secrets: null` clears them, as connections' rule says.
 
 **The commit's load record** gains `pipeline {generation, run}`; the table's name gives its handle. **The run's status entry** for a stream carries `dlt.previousOwner: "<env>/<pkg>"` only on the build that took the mark.
 

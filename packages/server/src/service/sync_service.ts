@@ -5,11 +5,7 @@ import type { components } from "../api";
 import { BadRequestError } from "../errors";
 import { assertSafePackageName } from "../path_safety";
 import { logger } from "../logger";
-import {
-   isSecretFieldName,
-   namesSecretConfigValue,
-   redactSecrets,
-} from "../redaction";
+import { isSecretFieldName, redactSecrets } from "../redaction";
 import { settings } from "../settings";
 import type {
    ResourceRepository,
@@ -145,11 +141,27 @@ function isUrlWithCredential(value: string): boolean {
    }
 }
 
-// A string under a key that merely contains a secret name is refused too (`stripe_api_key`); a number or a flag under one (`bypass_cache: true`) is not a credential.
+/** Whether a run of the key's words (split on `_`, `-`, `.` and a camelCase hump) is a secret's name: `stripe_api_key` is, `compass_mode` and `max_tokens` are not. */
+function keyHasSecretWord(key: string): boolean {
+   const words = key
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .split(/[\s_.-]+/)
+      .filter((word) => word !== "");
+   for (let from = 0; from < words.length; from++) {
+      for (let to = from + 1; to <= words.length; to++) {
+         if (isSecretFieldName(words.slice(from, to).join(""))) return true;
+      }
+   }
+   return false;
+}
+
+// A secret is at least MIN_SECRET_CHARS, so a shorter string under a key that has a secret's name as a word (`token_type: "bearer"`) is no credential and `secrets` would refuse it; a number or a flag under one is not either.
 const namesCredential = (key: string | undefined, inner: unknown) =>
    key !== undefined &&
    (isSecretFieldName(key) ||
-      (typeof inner === "string" && namesSecretConfigValue(key)));
+      (typeof inner === "string" &&
+         inner.length >= MIN_SECRET_CHARS &&
+         keyHasSecretWord(key)));
 const isCredentialUrl = (_key: string | undefined, inner: unknown) =>
    typeof inner === "string" && isUrlWithCredential(inner);
 // The operator audience, which leaves a storage location alone.

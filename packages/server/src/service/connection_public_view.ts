@@ -200,8 +200,6 @@ const SYNC: PublicShape = {
    package: "scalar",
    // Documented as non-secret and round-tripped verbatim.
    settings: "any",
-   // The host's tag, returned verbatim so a writer can tell what a runner holds.
-   configEtag: "scalar",
 };
 
 const SYNCS: PublicShape = { syncs: listOf(SYNC) };

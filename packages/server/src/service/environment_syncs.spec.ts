@@ -417,6 +417,38 @@ describe("syncs on an environment push", () => {
          expect(await syncNames(current)).toEqual(["twilio"]);
       });
 
+      it("allows a short plain value under a key that contains a secret's name as a word, which a secret could not hold either", async () => {
+         const current = await openStore();
+         await add(current, [
+            {
+               ...twilio(),
+               settings: {
+                  auth: { token_type: "bearer" },
+                  sasl_mechanism: "PLAIN",
+                  max_tokens: "100",
+                  cookie_domain: "a.io",
+                  compass_mode: "north-east",
+                  bypass: "yes",
+                  passthrough: "yes",
+                  tokenizer: "bpe",
+                  keypass_db: "x",
+               },
+            },
+         ]);
+         expect(await syncNames(current)).toEqual(["twilio"]);
+      });
+
+      it("matches a secret's name on a word of the key, in snake, kebab, dotted and camel case", async () => {
+         await refused({ "stripe-api-key": SECRET }, "stripe-api-key", "kebab");
+         await refused({ "stripe.token": SECRET }, "stripe.token", "dotted");
+         await refused({ stripeApiKey: SECRET }, "stripeApiKey", "camel");
+         await refused(
+            { stripe_api_key: "sk_live_long_enough" },
+            "stripe_api_key",
+            "long",
+         );
+      });
+
       it("refuses a string that redaction would change, under any key", async () => {
          await refused(
             { header: `Authorization: Bearer ${SECRET}0123456789abcdef` },

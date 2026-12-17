@@ -6103,8 +6103,6 @@ components:
           description: "The source's credentials, by the key the source reads (any name). Never returned and never logged. A
             key the entry leaves out keeps its stored value, a key sent replaces it, and a key sent as `null` or an
             empty string is removed; `secrets` sent `null` removes them all. A write is refused with a 400 when a value is shorter than 8 characters (use the source's API token or a longer secret), holds a NUL byte or is over 128 KiB less 64 bytes, or when the values, merged with the stored ones, total over 1 MiB."
-        configStamp:
-          $ref: "#/components/schemas/ConfigStamp"
         withheldFields:
           $ref: "#/components/schemas/WithheldFields"
           readOnly: true
