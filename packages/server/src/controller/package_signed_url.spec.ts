@@ -16,6 +16,7 @@ import { pathToFileURL } from "url";
 import {
    internalErrorToHttpError,
    PackageFetchFailedError,
+   PackageReloadUnavailableError,
    VersionFilesMissingError,
 } from "../errors";
 import { logger, redactSensitive } from "../logger";
@@ -629,7 +630,13 @@ describe("a package published from a signed https .zip", () => {
          .getPackage(ENV_NAME, PKG, true)
          .catch((err: unknown) => err);
 
-      expect(error).toBeInstanceOf(VersionFilesMissingError);
+      expect(error).toBeInstanceOf(PackageReloadUnavailableError);
+      expect(
+         internalErrorToHttpError(error as Error, { log: false }),
+      ).toMatchObject({
+         status: 424,
+         json: { reason: "PACKAGE_RELOAD_UNAVAILABLE" },
+      });
       expect((error as Error).message).toContain(
          "installed from an https URL: publish it again",
       );

@@ -110,6 +110,7 @@ import {
    UnconfiguredConnectionError,
    UnparseableTextError,
    UnsupportedCatalogFormatError,
+   PackageReloadUnavailableError,
    VersionFilesMissingError,
    WriteConflictError,
    InstalledFromLocationError,
@@ -486,6 +487,10 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "VersionFilesMissingError",
       () => new VersionFilesMissingError("version files are missing"),
+   ],
+   [
+      "PackageReloadUnavailableError",
+      () => new PackageReloadUnavailableError("publish it again"),
    ],
    [
       "PackageManifestError",

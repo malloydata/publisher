@@ -41,6 +41,7 @@ import {
    PackageAdmissionRefusedError,
    PackageVersionError,
    BuildPlanUnavailableError,
+   PackageReloadUnavailableError,
    VersionFilesMissingError,
    VersionRegistryUnboundError,
 } from "../errors";
@@ -661,7 +662,7 @@ export class PackageController {
       if (resident && location) {
          // Recorded without its signature, so there is nothing to fetch it with.
          if (isHttpsArchiveURL(location)) {
-            throw new VersionFilesMissingError(
+            throw new PackageReloadUnavailableError(
                `Package ${packageName} was installed from an https URL: publish it again.`,
             );
          }
