@@ -2329,6 +2329,7 @@ async function crossFileParents(
             entryID,
             pathBelow,
             via,
+            synonym,
          );
          if (found && "refuse" in found) {
             if (!synonym) refused.push(found.refuse);
@@ -2424,6 +2425,11 @@ function chainOver(
    entryID: string,
    below: TermUse[],
    via: CrossFileParent["via"],
+   /**
+    * A query over a `#@ persist` source: the walk goes on through that
+    * file's unstored query-shaped sources ({@link chainWithinFile}).
+    */
+   throughQueries = false,
 ):
    | { plan: MaterializePlan; parent: CrossFileParent }
    | { refuse: MaterializeRefusal }
@@ -2434,7 +2440,9 @@ function chainOver(
       sourceRegistry?: unknown;
    };
    const parentMap = SourceMap.of(parentDef);
-   for (const candidate of chainWithinFile(parentDef, entryID)) {
+   for (const candidate of chainWithinFile(parentDef, entryID, {
+      throughQueries,
+   })) {
       const parent = generated?.plans.find(
          (p: MaterializePlan) => p.sourceID === candidate.sourceID,
       );

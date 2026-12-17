@@ -27,7 +27,9 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "deals@<hammer>/frpw/frpw.malloy": [],
-          "w@<hammer>/frpw/frpw.malloy": []
+          "w@<hammer>/frpw/frpw.malloy": [
+            "deals@<hammer>/frpw/frpw.malloy"
+          ]
         },
         "order": [
           "deals@<hammer>/frpw/frpw.malloy",
@@ -92,6 +94,39 @@
       },
       "w@<hammer>/frpw/frpw.malloy": {
         "buildSourceName": "w__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 7
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/frpw/frpw.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 44,
+                  "line": 9
+                },
+                "start": {
+                  "character": 8,
+                  "line": 9
+                }
+              },
+              "url": "<hammer>/frpw/frpw.malloy"
+            }
+          ],
+          "sourceID": "deals@<hammer>/frpw/frpw.malloy",
+          "sourceName": "deals"
+        },
         "columns": [
           {
             "column": "total",
@@ -142,7 +177,9 @@
               "sourceID": "deals@<hammer>/frpw/frpw.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "deals@<hammer>/frpw/frpw.malloy"
+              ],
               "sourceID": "w@<hammer>/frpw/frpw.malloy"
             }
           ]

@@ -18,9 +18,9 @@ is_open }`), `y` through a rename (`deals_alias is deals`), and `z` directly.
 Each must count only the deals the parent's own filter admits — and `x` only
 the open ones among them. A chain that rebinds the parent's table without its
 filter counts deleted deals and reports `reused`. The fourth reading, through
-a `select: *` wrapper, is
-`a-reading-through-an-intermediate-applies-the-filtered-parents-filter`, kept
-apart because it is known-red (#2635) and would hide a regression here.
+a `select: *` wrapper, has a scenario of its own,
+`a-reading-through-an-intermediate-applies-the-filtered-parents-filter`, split
+out while it was known-red (#2635).
 
 Open, not deleted: 100 + 200 = 300. Not deleted: 100 + 200 + 50 = 350. All
 rows: 1350.

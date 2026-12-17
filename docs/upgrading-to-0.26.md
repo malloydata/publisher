@@ -458,6 +458,11 @@ opens the store again. Caveats:
     there now refuses the sources that read it with `409 SOURCE_REFUSED`, where each query failed
     with the warehouse's `400`. Handle it as for any input ([section 5](#api-clients-and-hosts-in-0261),
     #2621).
+26. **Before taking 0.26.2, find hosts that run an orchestrated build of a stored source that reads
+    a stored parent's join to another stored source, from a file that imports the parent's file**,
+    and supply only the parent: the build is now refused unless the joined source is built in the
+    same run or supplied in `referenceManifest`. Supply every upstream the build plan's `dependsOn`
+    lists for it ([section 6](#api-clients-and-hosts-in-0262), #2637).
 
 ## 5. 0.26.1
 

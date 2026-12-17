@@ -27,7 +27,9 @@
         "connectionName": "orders_pg",
         "dependsOn": {
           "daily@<hammer>/cti/cti.malloy": [],
-          "rollup@<hammer>/cti/cti.malloy": []
+          "rollup@<hammer>/cti/cti.malloy": [
+            "daily@<hammer>/cti/cti.malloy"
+          ]
         },
         "order": [
           "daily@<hammer>/cti/cti.malloy",
@@ -74,6 +76,39 @@
       },
       "rollup@<hammer>/cti/cti.malloy": {
         "buildSourceName": "rollup__mat",
+        "buildsOver": {
+          "declaration": {
+            "range": {
+              "end": {
+                "character": 1,
+                "line": 8
+              },
+              "start": {
+                "character": 8,
+                "line": 5
+              }
+            },
+            "url": "<hammer>/cti/cti.malloy"
+          },
+          "mode": {},
+          "path": [
+            {
+              "range": {
+                "end": {
+                  "character": 1,
+                  "line": 12
+                },
+                "start": {
+                  "character": 8,
+                  "line": 10
+                }
+              },
+              "url": "<hammer>/cti/cti.malloy"
+            }
+          ],
+          "sourceID": "daily@<hammer>/cti/cti.malloy",
+          "sourceName": "daily"
+        },
         "columns": [
           {
             "column": "grand_total",
@@ -124,7 +159,9 @@
               "sourceID": "daily@<hammer>/cti/cti.malloy"
             },
             {
-              "dependsOn": [],
+              "dependsOn": [
+                "daily@<hammer>/cti/cti.malloy"
+              ],
               "sourceID": "rollup@<hammer>/cti/cti.malloy"
             }
           ]
