@@ -30,6 +30,11 @@ on:
         description: "Tags to point at the signed digest once it verifies, space-separated; empty for none"
         required: false
         type: string
+      update_description:
+        description: "Copy README.md at `ref` to the Docker Hub page once the image verifies; a release sets it, a canary does not"
+        required: false
+        type: boolean
+        default: false
     outputs:
       digest:
         description: "The signed manifest list's digest"
@@ -258,3 +263,22 @@ jobs:
         run: |
           read -ra tags <<<"$TAGS"
           scripts/release/tag-image.sh "$REGISTRY_IMAGE" "$DIGEST" "${tags[@]}"
+
+      # The Docker Hub page is the README of the commit a release is built from,
+      # written with its image, so the page says what the released code says.
+      # A canary leaves it alone: it is ahead of what `latest` ships. It needs
+      # the token's Read, Write, Delete scope, and a failure here leaves the
+      # signed image as it is.
+      - name: Update the Docker Hub description
+        if: inputs.update_description
+        continue-on-error: true
+        uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5.0.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ env.REGISTRY_IMAGE }}
+          short-description: "Open-source semantic model server for Malloy, maintained by Credible."
+          readme-filepath: ./README.md
+          # The README links its docs and images by relative path; this makes
+          # them absolute, pointing at the repository on GitHub.
+          enable-url-completion: true
