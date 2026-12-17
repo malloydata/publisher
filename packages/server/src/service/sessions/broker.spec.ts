@@ -1510,6 +1510,51 @@ describe("per-connection pools", () => {
       await pg.close();
    });
 
+   it("waits for a resetting session rather than open a build's attach past the pools", async () => {
+      const f = fakeDriver();
+      // Resets are held until the test lets them finish.
+      const pending: (() => void)[] = [];
+      f.driver.reset = () =>
+         new Promise<void>((resolve) => pending.push(() => resolve()));
+      const broker = new SessionBroker(
+         limits({ queryPoolSize: 1, buildPoolSize: 2, waitMs: 2_000 }),
+      );
+      const pg = member(broker, f.driver, { environment: "e" });
+      const q = await pg.acquire("query", "q");
+      const builds = [
+         await withSessionScope({ lane: "build" }, () =>
+            pg.acquire("build", "b"),
+         ),
+         await withSessionScope({ lane: "build" }, () =>
+            pg.acquire("build", "b"),
+         ),
+      ];
+      // Given back, the two build sessions are resetting: open, not idle.
+      for (const b of builds) b.release();
+      await tick();
+      expect(pending).toHaveLength(2);
+      expect(broker.connectionStatus()[0].sessions.query.open).toBe(3);
+      const attach = attachMember(broker, f.driver, "build", "pg", "e");
+      let reserved: { release(): void } | undefined;
+      const reserving = attach.reserve("build", 1, "attach").then((r) => {
+         reserved = r;
+         return r;
+      });
+      await tick();
+      // Not admitted while it would make 4 sessions of a 1 + 2 connection.
+      expect(reserved).toBeUndefined();
+      expect(broker.connectionStatus()[0].sessions.query.open).toBe(3);
+      // A reset finishes: its session is idle, closed for the attach's.
+      pending.shift()!();
+      await reserving;
+      expect(broker.connectionStatus()[0].sessions.query.open).toBe(3);
+      for (const done of pending) done();
+      reserved!.release();
+      q.release();
+      await attach.close();
+      await pg.close();
+   });
+
    it("refuses a federated build at once at build 1, with a pool-size finding (i)", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(

@@ -520,7 +520,8 @@ connection, per replica, Publisher holds at most:
 query + build + catalog query        (4 + 2 + 4 = 10 at the defaults)
 ```
 
-A build's attach is inside its connection's `build` pool: its session closes an idle one first.
+A build's attach is inside its connection's `build` pool: its session closes an idle one first, or
+waits for one (a session still resetting is not yet idle).
 Connection tests are not: each is a fresh login outside every pool, so count those that may run at
 once (bounded only by `sessions.total`, §4).
 

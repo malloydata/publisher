@@ -1437,6 +1437,20 @@ export class SessionBroker {
          return "breaker";
       }
       if (waiter.reservation) {
+         // A build's attach is inside its connection's pools: it waits
+         // while closing this generation's idle sessions could not keep
+         // the connection within query + build (sessions resetting or in
+         // use), and is served when one comes back idle.
+         const poolCapacity =
+            waiter.member.spec.attach === "build" && gen.pooled
+               ? this.sizeOf(gen, "query") + this.sizeOf(gen, "build")
+               : undefined;
+         if (
+            poolCapacity !== undefined &&
+            gen.open + gen.opening + k - gen.idle.length > poolCapacity
+         ) {
+            return "cap";
+         }
          // Sessions the attach opens itself: room for k under the total.
          const idleAll = [...this.conns.values()].reduce(
             (sum, c) => sum + this.idleCount(c as Conn<unknown>),
@@ -1448,13 +1462,10 @@ export class SessionBroker {
          while (this.totalOpen + this.totalOpening + k > limits.total) {
             if (!this.evictIdleAnywhere(conn)) return "total";
          }
-         if (waiter.member.spec.attach === "build" && gen.pooled) {
-            // A build's attach is inside its connection's pools: its
-            // sessions close idle ones first, so the connection's sessions
-            // stay within query + build.
-            const capacity =
-               this.sizeOf(gen, "query") + this.sizeOf(gen, "build");
-            while (gen.open + gen.opening + k > capacity) {
+         if (poolCapacity !== undefined) {
+            // Its sessions close idle ones first, so the connection's
+            // sessions stay within query + build.
+            while (gen.open + gen.opening + k > poolCapacity) {
                const entry = gen.idle.shift();
                if (!entry) break;
                this.closeEntry(entry, "evicted");
