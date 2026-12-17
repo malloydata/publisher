@@ -276,44 +276,6 @@ export class VersionStore {
       }
    }
 
-   /**
-    * Remove each version folder of `packageName` that neither `owned` (the
-    * dir names that still have a row) nor a pending marker accounts for,
-    * then the package folder once it is empty. For a package delete: a
-    * version published while the delete ran is placed in a fresh `<pkg>/`
-    * after the old one went aside, and its row goes with the delete's.
-    */
-   async removeVersionsWithoutRows(
-      packageName: string,
-      /** The dir names that still have a row, read when called. */
-      owned: () => Promise<ReadonlySet<string>>,
-   ): Promise<void> {
-      assertSafePackageName(packageName);
-      const packageDir = safeJoinUnderRoot(this.environmentPath, packageName);
-      // Read folders, markers, then rows: a marker goes only once its row is in.
-      const entries = await fs.promises
-         .readdir(packageDir, { withFileTypes: true })
-         .catch(() => [] as fs.Dirent[]);
-      const pending = new Set(
-         await fs.promises
-            .readdir(
-               safeJoinUnderRoot(
-                  this.environmentPath,
-                  PENDING_PLACEMENTS_DIR,
-                  packageName,
-               ),
-            )
-            .catch(() => [] as string[]),
-      );
-      const rows = await owned();
-      for (const entry of entries) {
-         if (!entry.isDirectory() || !DIR_NAME_RE.test(entry.name)) continue;
-         if (rows.has(entry.name) || pending.has(entry.name)) continue;
-         await removeQuietly(safeJoinUnderRoot(packageDir, entry.name));
-      }
-      await fs.promises.rmdir(packageDir).catch(() => {});
-   }
-
    private pendingMarker(packageName: string, dirName: string): string {
       assertSafePackageName(packageName);
       assertSafeDirName(dirName);

@@ -1482,8 +1482,8 @@ export class EnvironmentStore
          }
 
          // A package delete the process stopped part way: its folder went
-         // aside and its rows stayed, so the folder comes back (#2345).
-         await Environment.putBackRetiredPackages(
+         // aside, and its rows say whether it comes back (#2345).
+         await Environment.settlePackageDeletes(
             dbEnvironment.path,
             new Set(
                (await repository.listPackages(dbEnvironment.id)).map(

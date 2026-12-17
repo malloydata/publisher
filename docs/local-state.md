@@ -172,8 +172,11 @@ An environment created through the API mounts its packages under `publisher_data
 its row is written. A delete of an environment or a versioned package moves its folder aside
 (`publisher_data/.deleting/`, `<env>/.retired/`) before its rows go. If the rows' delete fails, the
 folder is put back at once. A delete cut by a crash before its rows went is put back at the next boot,
-and so is the package of an environment create cut after its row was written. A package delete that
-a further version's publish raced also removes that version's folder.
+and so is the package of an environment create cut after its row was written. A package delete
+writes its intent (`<env>/.staging/.deleting/<pkg>`, naming its `.retired/` entry) before its folder
+goes aside, and removes it once its rows' delete commits or the folder is back; a boot settles each
+intent left by the rows, and the sweep keeps it and its entry until then. From the move aside to the
+rows' delete, a further version's publish cannot place a folder in a fresh `<pkg>/`.
 
 On Windows a folder with an open handle cannot be renamed. There the move aside falls back to the
 remove in place, after the rows, that earlier releases did. That keeps these crash windows open:

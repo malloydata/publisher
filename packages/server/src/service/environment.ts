@@ -289,6 +289,15 @@ const MAX_LAST_BOUND_MANIFESTS = 256;
 const CONNECTION_CHANGES_KEPT = 64;
 const RETIRED_DIR_NAME = ".retired";
 /**
+ * Under `.staging/`: one file per package delete under way, at
+ * `.deleting/<pkg>`, holding the name of the `.retired/` entry its folder
+ * goes to. Written before the folder goes aside and removed once its rows'
+ * delete committed or the folder is back (#2345): the boot settles each one
+ * left (settlePackageDeletes), and the sweep keeps it and its entry until
+ * then. A `.retired/` entry no intent names is no delete's.
+ */
+const PACKAGE_DELETES_DIR = path.join(STAGING_DIR_NAME, ".deleting");
+/**
  * In a `.retired/<name>.duckdb-<uuid>/` entry: the deleted DuckDB files not
  * yet moved into it, written before the move and removed once it is done,
  * so a restart finishes a move the process did not (resumePendingDuckDBMoves).
@@ -926,6 +935,14 @@ export class Environment {
    // refresh an edit starts runs under neither); the order is what any path
    // that holds both must follow.
    private packageMutexes = new Map<string, Mutex>();
+   /**
+    * One per package name (folded): held by a placement of a new version's
+    * folder, and by a package delete from moving the package's folder aside
+    * until its rows' delete settles, so no placement lands in a fresh
+    * `<pkg>/` between the two (#2345). Last in the lock order, after a
+    * version's locks: nothing is taken while holding it.
+    */
+   private packagePlacementMutexes = new Map<string, Mutex>();
    /**
     * Each package's phase and the problems it carries (load and mount
     * failures, staleness), changed only through {@link transition}.
@@ -2575,6 +2592,25 @@ export class Environment {
       );
    }
 
+   /**
+    * Run `fn` holding the package's placement lock (see
+    * `packagePlacementMutexes`): a placement of a new version's folder, or a
+    * package delete's move aside through its rows' delete.
+    */
+   public async withPackagePlacement<T>(
+      packageName: string,
+      fn: () => Promise<T>,
+   ): Promise<T> {
+      assertSafePackageName(packageName);
+      const key = lockKeyOf(packageName);
+      let mutex = this.packagePlacementMutexes.get(key);
+      if (mutex === undefined) {
+         mutex = new Mutex();
+         this.packagePlacementMutexes.set(key, mutex);
+      }
+      return mutex.runExclusive(fn);
+   }
+
    /** Every copy of the package in memory: its single slot and its versions. */
    private residentCopiesOf(packageName: string): Package[] {
       const copies: Package[] = [];
@@ -2955,10 +2991,20 @@ export class Environment {
             // removed its folder or found its row, so a boot cut before that
             // leaves the next boot what tells such a placement from a lost
             // row (#2345).
+            // A package delete's intent, and the `.retired/` entry it names,
+            // stay too until the boot settles them (settlePackageDeletes).
             const kept =
                dirName === RETIRED_DIR_NAME
-                  ? await Environment.pendingDuckDBMoveEntries(dir)
-                  : [path.basename(PENDING_PLACEMENTS_DIR)];
+                  ? [
+                       ...(await Environment.pendingDuckDBMoveEntries(dir)),
+                       ...(
+                          await Environment.readPackageDeletes(environmentPath)
+                       ).values(),
+                    ]
+                  : [
+                       path.basename(PENDING_PLACEMENTS_DIR),
+                       path.basename(PACKAGE_DELETES_DIR),
+                    ];
             if (kept.length === 0) {
                await fs.promises.rm(dir, { recursive: true, force: true });
                continue;
@@ -2979,46 +3025,151 @@ export class Environment {
    }
 
    /**
-    * At boot, before {@link sweepStaleInstallDirs}: each package folder a
-    * delete moved to `.retired/<pkg>-<uuid>` whose package still has rows
-    * (the process stopped before the rows' delete, #2345) is put back at
-    * `<pkg>/`, unless something is there already. The rest are swept.
+    * The package deletes under way in `environmentPath`: each package's
+    * intent, with the `.retired/` entry it names.
     */
-   public static async putBackRetiredPackages(
+   public static async readPackageDeletes(
+      environmentPath: string,
+   ): Promise<Map<string, string>> {
+      assertSafeEnvironmentPath(environmentPath);
+      const root = safeJoinUnderRoot(environmentPath, PACKAGE_DELETES_DIR);
+      const deletes = new Map<string, string>();
+      for (const packageName of await fs.promises
+         .readdir(root)
+         .catch(() => [] as string[])) {
+         const entry = await fs.promises
+            .readFile(safeJoinUnderRoot(root, packageName), "utf8")
+            .catch(() => "");
+         // A torn write names no entry: the tree, if it went aside, is
+         // still recognisable as `<pkg>-<uuid>`.
+         deletes.set(packageName, entry.trim());
+      }
+      return deletes;
+   }
+
+   /**
+    * At boot, before {@link sweepStaleInstallDirs}: settle each package
+    * delete a process stopped part way (#2345). One whose package still has
+    * rows did not commit: its folder is put back at `<pkg>/`, unless
+    * something is there already, when both are kept. One whose rows are gone
+    * committed: its folder is removed. Each intent settled goes.
+    */
+   public static async settlePackageDeletes(
       environmentPath: string,
       packagesWithRows: ReadonlySet<string>,
    ): Promise<void> {
       assertSafeEnvironmentPath(environmentPath);
       const retiredRoot = safeJoinUnderRoot(environmentPath, RETIRED_DIR_NAME);
-      const entries = await fs.promises
-         .readdir(retiredRoot, { withFileTypes: true })
-         .catch(() => [] as fs.Dirent[]);
-      for (const entry of entries) {
-         if (!entry.isDirectory()) continue;
-         // `<pkg>-<uuid>`: a UUID is 36 characters.
-         const packageName = entry.name.slice(0, -37);
-         if (!packageName || !packagesWithRows.has(packageName)) continue;
-         const from = safeJoinUnderRoot(retiredRoot, entry.name);
-         // A deleted DuckDB file's pending move is not a package.
-         if (await pathExists(safeJoinUnderRoot(from, PENDING_DUCKDB_MOVE))) {
-            continue;
-         }
+      for (const [packageName, entry] of await Environment.readPackageDeletes(
+         environmentPath,
+      )) {
          try {
             assertSafePackageName(packageName);
-            const to = safeJoinUnderRoot(environmentPath, packageName);
-            if (await pathExists(to)) continue;
-            await fs.promises.rename(from, to);
-            logger.warn(
-               "Put back a package directory whose delete did not finish",
-               { packageName },
-            );
+            const from = await Environment.deletedTree(retiredRoot, entry);
+            if (packagesWithRows.has(packageName)) {
+               if (from) {
+                  const to = safeJoinUnderRoot(environmentPath, packageName);
+                  if (await pathExists(to)) {
+                     logger.error(
+                        "A package delete that did not finish left its folder aside, and another stands in its place; both are kept",
+                        { packageName, retired: from },
+                     );
+                     continue;
+                  }
+                  await fs.promises.rename(from, to);
+                  logger.warn(
+                     "Put back a package directory whose delete did not finish",
+                     { packageName },
+                  );
+               }
+            } else if (from) {
+               await fs.promises.rm(from, { recursive: true, force: true });
+            }
+            await Environment.clearPackageDelete(environmentPath, packageName);
          } catch (err) {
-            logger.error("Could not put back a package directory", {
+            logger.error("Could not settle a package delete", {
                packageName,
                error: err,
             });
          }
       }
+   }
+
+   /** The `.retired/` entry a package delete's intent names, or null when it is not there. */
+   private static async deletedTree(
+      retiredRoot: string,
+      entry: string,
+   ): Promise<string | null> {
+      if (!entry || entry.includes("/") || entry.includes(path.sep)) {
+         return null;
+      }
+      const tree = safeJoinUnderRoot(retiredRoot, entry);
+      return (await pathExists(tree)) ? tree : null;
+   }
+
+   /**
+    * Record a package delete's intent (see PACKAGE_DELETES_DIR), naming the
+    * `.retired/` entry its folder goes to. Written whole or not at all: a
+    * temporary file renamed into place.
+    */
+   private async writePackageDelete(
+      packageName: string,
+      retiredEntry: string,
+   ): Promise<void> {
+      const root = safeJoinUnderRoot(this.environmentPath, PACKAGE_DELETES_DIR);
+      await fs.promises.mkdir(root, { recursive: true });
+      const temporary = safeJoinUnderRoot(
+         this.environmentPath,
+         STAGING_DIR_NAME,
+         `.deleting-${crypto.randomUUID()}`,
+      );
+      await fs.promises.writeFile(temporary, retiredEntry);
+      await fs.promises.rename(temporary, safeJoinUnderRoot(root, packageName));
+   }
+
+   /**
+    * A package delete's rows' delete committed, or its folder is back: its
+    * intent goes. A failure is logged; the boot settles what is left.
+    */
+   private async settledPackageDelete(packageName: string): Promise<void> {
+      await Environment.clearPackageDelete(
+         this.environmentPath,
+         packageName,
+      ).catch((error: unknown) =>
+         logger.warn("Could not remove a settled package delete's intent", {
+            packageName,
+            code: errorCodeOf(error),
+         }),
+      );
+   }
+
+   /**
+    * Write a package delete's intent, then move the package's folder aside
+    * (retirePackageDirectory). Null, with the intent gone, when there was
+    * nothing to move.
+    */
+   private async retirePackageForDelete(
+      packageName: string,
+   ): Promise<string | null> {
+      const retiredPath = this.allocateRetiredPath(packageName);
+      await this.writePackageDelete(packageName, path.basename(retiredPath));
+      const retired = await this.retirePackageDirectory(
+         packageName,
+         retiredPath,
+      );
+      if (!retired) await this.settledPackageDelete(packageName);
+      return retired;
+   }
+
+   private static async clearPackageDelete(
+      environmentPath: string,
+      packageName: string,
+   ): Promise<void> {
+      const root = safeJoinUnderRoot(environmentPath, PACKAGE_DELETES_DIR);
+      await fs.promises.rm(safeJoinUnderRoot(root, packageName), {
+         force: true,
+      });
+      await fs.promises.rmdir(root).catch(() => {});
    }
 
    /** The `.retired/` entries that still record a deleted DuckDB file's move. */
@@ -4571,6 +4722,8 @@ export class Environment {
                this.assertCanAdmitNewPackage(packageName, reason, false),
             withPackageLock: (packageName, fn) =>
                this.withPackageLock(packageName, fn),
+            withPackagePlacement: (packageName, fn) =>
+               this.withPackagePlacement(packageName, fn),
             holdingUnversionedReads: async (packageName, fn) => {
                this.unversionedReadsHeld.add(packageName);
                try {
@@ -11076,27 +11229,45 @@ export class Environment {
                // failed remove after the rows must not leave version folders
                // no row names, which the next boot reads as rows the store
                // lost. Put back when the rows' delete fails.
+               // Its intent is written first, so a boot finds the folder
+               // aside and settles it by the rows. The placement lock is held
+               // from the move to the rows' delete: a further version, which
+               // publishes without this package's lock, is not placed in a
+               // fresh `<pkg>/` in between.
                let retiredPath: string | null = null;
                if (versioned && !options.versioned) {
                   deletedVersions = (
                      await versions!.listVersions(packageName)
                   ).versions.map((version) => version.versionId);
-                  retiredPath = await this.retirePackageDirectory(packageName);
                   // What the delete's transaction removed, when it says: a
                   // further version publishes without this lock, so one can
                   // commit after the read above, and its reclaim must run too.
-                  let removed: unknown;
-                  try {
-                     removed = await options.removeRecords?.();
-                  } catch (error) {
-                     if (retiredPath) {
-                        await this.unretirePackageDirectory(
-                           packageName,
-                           retiredPath,
-                        );
-                     }
-                     throw error;
-                  }
+                  const removed = await this.withPackagePlacement(
+                     packageName,
+                     async () => {
+                        retiredPath =
+                           await this.retirePackageForDelete(packageName);
+                        let removed: unknown;
+                        try {
+                           removed = await options.removeRecords?.();
+                        } catch (error) {
+                           if (
+                              retiredPath &&
+                              (await this.unretirePackageDirectory(
+                                 packageName,
+                                 retiredPath,
+                              ))
+                           ) {
+                              await this.settledPackageDelete(packageName);
+                           }
+                           throw error;
+                        }
+                        if (retiredPath) {
+                           await this.settledPackageDelete(packageName);
+                        }
+                        return removed;
+                     },
+                  );
                   if (Array.isArray(removed)) deletedVersions = removed;
                }
                if (versioned && this.versionService) {
@@ -11118,31 +11289,6 @@ export class Environment {
                   await this.refreshStatusVersions(packageName);
                   if (retiredPath) {
                      this.removeRetiredInBackground(retiredPath);
-                     // A further version publishes without this lock: one
-                     // placed after the folder went aside sits in a new
-                     // `<pkg>/`, and its row may have gone with the delete's.
-                     // Best effort: the rows are gone, so the delete stands.
-                     // A folder kept because its owner could not be read
-                     // is the next boot's to reconcile.
-                     const versionService = this.versionService;
-                     await new VersionStore(this.environmentPath)
-                        .removeVersionsWithoutRows(
-                           packageName,
-                           async () =>
-                              new Set(
-                                 (
-                                    await versionService.listVersions(
-                                       packageName,
-                                    )
-                                 ).versions.map((version) => version.dirName),
-                              ),
-                        )
-                        .catch((error: unknown) =>
-                           logger.warn(
-                              "A deleted package's version folders were kept: which still have a row could not be read",
-                              { packageName, code: errorCodeOf(error) },
-                           ),
-                        );
                   } else {
                      await new VersionStore(this.environmentPath).removePackage(
                         packageName,
@@ -11159,7 +11305,7 @@ export class Environment {
                   let retiredPath: string | null = null;
                   if (this.lifecycle.phaseOf(packageName) === "configured") {
                      retiredPath =
-                        await this.retirePackageDirectory(packageName);
+                        await this.retirePackageForDelete(packageName);
                      this.transition(packageName, { type: "unregister" });
                      await fs.promises
                         .rm(this.installRecordPath(packageName), {
@@ -11170,7 +11316,10 @@ export class Environment {
                   // Not loaded, and no versions: its rows go under the lock too,
                   // so a first versioned publish cannot land between.
                   await options.removeRecords?.();
-                  if (retiredPath) this.removeRetiredInBackground(retiredPath);
+                  if (retiredPath) {
+                     await this.settledPackageDelete(packageName);
+                     this.removeRetiredInBackground(retiredPath);
+                  }
                }
                return;
             }
@@ -11194,7 +11343,7 @@ export class Environment {
                _package.releaseConnections(),
             );
 
-            const retiredPath = await this.retirePackageDirectory(packageName);
+            const retiredPath = await this.retirePackageForDelete(packageName);
 
             this.packages.delete(packageName);
             this.packageDeletions.set(
@@ -11209,7 +11358,10 @@ export class Environment {
             // waited for it must find the package gone, rows and all.
             await options.removeRecords?.();
 
-            if (retiredPath) this.removeRetiredInBackground(retiredPath);
+            if (retiredPath) {
+               await this.settledPackageDelete(packageName);
+               this.removeRetiredInBackground(retiredPath);
+            }
          }),
       );
       // The delete is committed; cleaning up must not turn it into a failure.
@@ -11266,12 +11418,12 @@ export class Environment {
     */
    private async retirePackageDirectory(
       packageName: string,
+      retiredPath: string = this.allocateRetiredPath(packageName),
    ): Promise<string | null> {
       const canonicalPath = safeJoinUnderRoot(
          this.environmentPath,
          packageName,
       );
-      const retiredPath = this.allocateRetiredPath(packageName);
       try {
          await fs.promises.mkdir(path.dirname(retiredPath), {
             recursive: true,
@@ -11301,12 +11453,13 @@ export class Environment {
    private async unretirePackageDirectory(
       packageName: string,
       retiredPath: string,
-   ): Promise<void> {
+   ): Promise<boolean> {
       try {
          await fs.promises.rename(
             retiredPath,
             safeJoinUnderRoot(this.environmentPath, packageName),
          );
+         return true;
       } catch (err) {
          logger.error(
             "Could not put back a package directory after its delete failed",
@@ -11316,6 +11469,7 @@ export class Environment {
                packageName,
             },
          );
+         return false;
       }
    }
 

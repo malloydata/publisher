@@ -15,7 +15,7 @@ import { VersionRepository } from "../storage/duckdb/VersionRepository";
 import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
 import { writePackageFiles } from "../test_helpers/temp_package";
-import type { Environment } from "./environment";
+import { Environment } from "./environment";
 
 /**
  * The crash windows of ordinary writes must not read, at the next boot, as a
@@ -431,45 +431,80 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       ).toContain(ENV);
    }, 60_000);
 
-   it("a package delete that a further version's publish raced, with no crash", async () => {
+   it("a package delete that further versions' publishes raced, cut after its rows went", async () => {
       const { s, environment } = await firstBoot();
       await publish(environment, "sales", "1.0.0");
-      // A further version publishes without the package lock: this one is
-      // placed after the folder went aside, and committed before the rows'
-      // delete, which takes its row too.
-      await environment.deletePackage("sales", {
-         removeRecords: async () => {
-            await publish(environment, "sales", "2.0.0");
-            return s.deletePackageFromDatabase(ENV, "sales");
-         },
-      });
-      expect(fs.existsSync(path.join(environmentDir(), "sales", "2.0.0"))).toBe(
-         false,
+      const place = spy(spyOn(VersionStore.prototype, "place"));
+      // The delete stops between moving the folder aside and its rows'
+      // delete, until the publishes below have had their chance to place.
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      let entered = false;
+      // The crash: after the rows' delete, nothing else of the delete runs.
+      // Its next step is this read, which only the delete makes then.
+      let cut = false;
+      const refresh = (
+         Environment.prototype as unknown as {
+            refreshStatusVersions(name: string): Promise<void>;
+         }
+      ).refreshStatusVersions;
+      spy(
+         spyOn(
+            Environment.prototype as unknown as {
+               refreshStatusVersions(name: string): Promise<void>;
+            },
+            "refreshStatusVersions",
+         ).mockImplementation(function (this: unknown, name: string) {
+            if (cut) {
+               cut = false;
+               return Promise.reject(new Error("the process died here"));
+            }
+            return refresh.call(this, name);
+         }),
       );
-
-      await expectNextBootServes();
-   }, 60_000);
-
-   it("a package delete stands when its cleanup cannot read which folders still have a row", async () => {
-      const { s, environment } = await firstBoot();
-      await publish(environment, "sales", "1.0.0");
-      const versions = environment.getVersionService()!;
-      await environment.deletePackage("sales", {
+      const deleting = environment.deletePackage("sales", {
          removeRecords: async () => {
-            await publish(environment, "sales", "2.0.0");
+            entered = true;
+            await released;
             const removed = await s.deletePackageFromDatabase(ENV, "sales");
-            // The rows are gone; the cleanup's read of them then fails.
-            spy(
-               spyOn(versions, "listVersions").mockRejectedValue(
-                  new Error("the store did not answer"),
-               ),
-            );
+            cut = true;
             return removed;
          },
       });
-      // The delete answered; the folder it could not account for is kept.
+      for (let i = 0; i < 200 && !entered; i++) {
+         await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(entered).toBe(true);
+      // Further versions publish without the package's lock.
+      const publishing = ["2.0.0", "3.0.0"].map((version) =>
+         publish(environment, "sales", version).then(
+            () => "published",
+            () => "refused",
+         ),
+      );
+      // Until both have settled, which they can only by placing and
+      // committing in the window; or long enough that they would have.
+      let settled = 0;
+      for (const p of publishing) void p.then(() => settled++);
+      for (let i = 0; i < 200 && settled < 2; i++) {
+         await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      // Neither was placed while the delete held the folder aside.
+      expect(
+         place.mock.calls.filter(([staged]) =>
+            ["2.0.0", "3.0.0"].includes(
+               (staged as { dirName: string }).dirName,
+            ),
+         ),
+      ).toEqual([]);
+      release();
+      await expect(deleting).rejects.toThrow("the process died here");
+      // So neither committed under a package its delete then took away.
+      expect(await Promise.all(publishing)).toEqual(["refused", "refused"]);
+
+      await expectNextBootServes();
       expect(fs.existsSync(path.join(environmentDir(), "sales", "2.0.0"))).toBe(
-         true,
+         false,
       );
    }, 60_000);
 
