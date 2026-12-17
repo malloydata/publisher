@@ -1340,6 +1340,37 @@ describe("the environment's public view of its syncs", () => {
    });
 });
 
+describe("the legacy /projects alias answers an environment's syncs as the environment routes do", () => {
+   it("on a create, a read and a push, without their secrets", async () => {
+      const current = await openStore();
+      const app = routes(current);
+      const shown = [
+         {
+            name: "twilio",
+            source: "builtin:twilio",
+            package: "shop",
+            settings: { start_date: "2024-01-01" },
+            withheldFields: ["secrets.account_sid"],
+         },
+      ];
+      const created = await request(app)
+         .post("/api/v0/projects")
+         .send({ name: ENV, connections: [lake()], syncs: [twilio()] });
+      expect(created.status).toBe(200);
+      expect(created.body.syncs).toEqual(shown);
+      const read = await request(app).get(`/api/v0/projects/${ENV}`);
+      expect(read.body.syncs).toEqual(shown);
+      const patched = await request(app)
+         .patch(`/api/v0/projects/${ENV}`)
+         .send({ name: ENV, syncs: [{ name: "twilio" }] });
+      expect(patched.status).toBe(200);
+      expect(patched.body.syncs).toEqual(shown);
+      expect(
+         JSON.stringify([created.body, read.body, patched.body]),
+      ).not.toContain(SECRET);
+   });
+});
+
 describe("a sync's secret never reaches a log or a response", () => {
    const levels = ["debug", "info", "warn", "error"] as const;
 
