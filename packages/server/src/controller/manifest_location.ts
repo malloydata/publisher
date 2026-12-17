@@ -117,8 +117,19 @@ export function isUnreadableEcho(location: string, error: unknown): boolean {
    return (
       error.fetchFailure === "refused" ||
       error.problem === "not_found" ||
-      (isAzureBlobURL(location) &&
-         (error.cause as Error | undefined)?.name ===
-            "CredentialUnavailableError")
+      (isAzureBlobURL(location) && noServerIdentity(error.cause))
    );
+}
+
+/** DefaultAzureCredential is a chain: with no identity at all it throws an aggregate of its members' unavailable errors. */
+function noServerIdentity(cause: unknown): boolean {
+   const error = cause as { name?: string; errors?: unknown[] } | undefined;
+   if (error?.name === "AggregateAuthenticationError") {
+      return (
+         Array.isArray(error.errors) &&
+         error.errors.length > 0 &&
+         error.errors.every(noServerIdentity)
+      );
+   }
+   return error?.name === "CredentialUnavailableError";
 }

@@ -1,6 +1,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   AggregateAuthenticationError,
+   AuthenticationError,
+   ChainedTokenCredential,
+   CredentialUnavailableError,
+   type TokenCredential,
+} from "@azure/identity";
 import { describe, expect, it } from "bun:test";
 import * as path from "path";
 import { pathToFileURL } from "url";
@@ -200,6 +207,23 @@ describe("a signed https manifest location", () => {
    });
 });
 
+/** What DefaultAzureCredential throws, built by a real chain from the errors its members raise. */
+async function chainError(...errors: Error[]): Promise<Error> {
+   const member = (error: Error): TokenCredential => ({
+      getToken: async () => {
+         throw error;
+      },
+   });
+   return new ChainedTokenCredential(...errors.map(member))
+      .getToken("https://storage.azure.com/.default")
+      .then(
+         () => {
+            throw new Error("the chain answered a token");
+         },
+         (error: Error) => error,
+      );
+}
+
 describe("isUnreadableEcho", () => {
    const BARE = "https://h.example.com/m.json";
    const AZURE = "https://acct.blob.core.windows.net/c/m.json";
@@ -232,14 +256,43 @@ describe("isUnreadableEcho", () => {
       [
          "an Azure location with no server identity",
          AZURE,
-         failed(
-            Object.assign(new Error("no identity"), {
-               name: "CredentialUnavailableError",
-            }),
-         ),
+         failed(new CredentialUnavailableError("no identity")),
       ],
    ])("is one for %s", (_label, location, error) => {
       expect(isUnreadableEcho(location, error)).toBe(true);
+   });
+
+   it("is one for an Azure location whose whole identity chain is unavailable, as DefaultAzureCredential throws it", async () => {
+      const aggregate = await chainError(
+         new CredentialUnavailableError("no environment"),
+         new CredentialUnavailableError("no managed identity"),
+      );
+      expect(aggregate.name).toBe("AggregateAuthenticationError");
+      expect(isUnreadableEcho(AZURE, failed(aggregate))).toBe(true);
+   });
+
+   it("is not one when a member of the chain was available and failed, or off Azure", async () => {
+      // A chain stops at the first member that was available and failed.
+      const failedMember = await chainError(
+         new CredentialUnavailableError("no environment"),
+         new AuthenticationError(401, { error: "invalid_client" }),
+      );
+      expect(isUnreadableEcho(AZURE, failed(failedMember))).toBe(false);
+      expect(
+         isUnreadableEcho(
+            AZURE,
+            failed(
+               new AggregateAuthenticationError(
+                  [new CredentialUnavailableError("a"), new Error("b")],
+                  "mixed",
+               ),
+            ),
+         ),
+      ).toBe(false);
+      const unavailable = await chainError(
+         new CredentialUnavailableError("no environment"),
+      );
+      expect(isUnreadableEcho(BARE, failed(unavailable))).toBe(false);
    });
 
    it.each([
