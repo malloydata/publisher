@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Ingest: dlt streams into one table each
 
-> **Status: proposed. Nothing here ships yet,** except D2's admin fixes (#2459, 0.25.0). dlt ingest is planned for
+> **Status: proposed. Nothing here ships yet,** except D2's admin fixes (#2459, 0.25.0) and D1's `role` setting (#2583, 0.26.3). dlt ingest is planned for
 > 0.28.0; its first PRs, the skill's `run` (#2685) and `syncs` (#2687), are open. Routes, fields and codes are
 > sketches until they are built, and a name in [Names](#names) is unconfirmed. This page owns what an ingest adds: the
 > `#(pipeline) dlt=` declaration, a stream's table and its commit, progress, the stop signal, the `syncs` field, what
