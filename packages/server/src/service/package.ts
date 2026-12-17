@@ -3995,7 +3995,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * recompile stays off the main thread, at background priority.
     * `retryFailed` re-derives a plan a failed re-derivation left unavailable.
     * `refreshSchemas` refetches every schema the load reads, as a reload
-    * does. Resolves true when it was derived.
+    * does. `install` installs the plan derived, under the caller's lock and
+    * only if it is still current (see {@link PlanLifecycle.refresh}).
+    * Resolves true when it was derived and installed.
     */
    public refreshBuildPlan(
       options: {
@@ -4003,6 +4005,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          isStale?: () => boolean;
          keepOnFailure?: boolean;
          refreshSchemas?: boolean;
+         install?: (apply: () => void) => Promise<boolean>;
       } = {},
    ): Promise<boolean> {
       const { refreshSchemas = false, ...refresh } = options;
