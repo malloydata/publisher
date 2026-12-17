@@ -34,12 +34,11 @@ import type {
 import { runKeyCheck } from "./inline_uniqueness";
 import { buildDatabaseDelta } from "./incremental_delta_strategy";
 import {
-   advanceLedgerAfterSeed,
+   boundaryAfterSeed,
    ledgerExtensionKeys,
    ledgerFields,
    mergeKeyNotUniqueFields,
    refreshFields,
-   resetLedger,
 } from "./incremental_build";
 import { backupNameOf, stagingNameOf } from "./build_table_names";
 import { transactionalSwapSql } from "./warehouse_sql";
@@ -180,10 +179,9 @@ export class DatabaseTier {
          dialect,
       );
 
-      // Before any statement, and before the boundary is dropped: a
-      // container the warehouse does not hold fails every attempt the same
-      // way, and a precheck that fails writes nothing, so the next refresh
-      // keeps its delta.
+      // Before any statement: a container the warehouse does not hold fails
+      // every attempt the same way, and a precheck that fails writes
+      // nothing, so the next refresh keeps its delta.
       await assertContainerExists({
          connection,
          physicalTableName,
@@ -192,17 +190,15 @@ export class DatabaseTier {
          runOptions,
       });
 
-      // Before the boundary is dropped: a run stopped here keeps its delta.
       if (signal?.aborted) throw new BuildCancelledError();
 
-      // Drop the boundary BEFORE the rebuild: a crash mid-rebuild must not leave
-      // a boundary for data that no longer exists for the next delta to trust.
-      if (incrementalRefresh) {
-         await resetLedger(
-            incrementalRefresh.context,
-            incrementalRefresh.lineage,
-         );
-      }
+      // An incremental source's old boundary stays in force through the
+      // rebuild: it is on the manifest entry in force, and only the
+      // manifest this run commits replaces it. That is safe only because a
+      // rebuild never writes the served name until the swap below, so a
+      // crash leaves either the old table or the new full one under it, and
+      // the old boundary lags either (a delta re-reads, never skips). Every
+      // full rebuild must stay staging + swap.
 
       // A build that stops before the swap drops its staging table and
       // leaves the previous table serving.
@@ -303,7 +299,7 @@ export class DatabaseTier {
       // The table now holds a full snapshot; its boundary turns the NEXT
       // refresh into a delta.
       const seededThrough = incrementalRefresh
-         ? await advanceLedgerAfterSeed({
+         ? await boundaryAfterSeed({
               context: incrementalRefresh.context,
               lineage: incrementalRefresh.lineage,
               quotedTablePath: quotedPhysical,

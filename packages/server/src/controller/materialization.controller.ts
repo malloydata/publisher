@@ -273,7 +273,7 @@ export class MaterializationController {
                "warehouse, so there is nothing for it to choose",
          );
       }
-      // Null is read as absent ("use the local store"), not as an empty ledger:
+      // Null is read as absent ("read the bound manifest"), not as an empty ledger:
       // the two mean opposite things, and a caller that means "I own the ledger
       // and it is empty" says so with `[]`.
       if (obj.ledger !== undefined && obj.ledger !== null) {
@@ -425,7 +425,7 @@ export class MaterializationController {
          return { ledger: checked.entry };
       }
       logger.warn(
-         "Dropped a referenceManifest entry's ledger; extensions over it fall back to the bound or local ledger",
+         "Dropped a referenceManifest entry's ledger; extensions over it fall back to the bound ledger",
          {
             ...context,
             table: ref.physicalTableName,

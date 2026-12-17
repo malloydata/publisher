@@ -106,6 +106,7 @@ import type {
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import { MAIN_ONLY, managedSchemasOf } from "../../connection_type";
 import {
+   indexBoundLedger,
    incrementalRunContext,
    type IncrementalRunContext,
 } from "./incremental_build";
@@ -198,7 +199,7 @@ export interface RunCollaborators {
    ): Promise<void>;
    /** An auto-run's instructions (run_instructions.ts). */
    deriveSelfInstructions: typeof deriveSelfInstructions;
-   /** The run's incremental context, over the service's ledger store. */
+   /** The run's incremental context. */
    incrementalRunContext(
       compiled: RunPlan,
       run: Parameters<typeof incrementalRunContext>[1],
@@ -240,7 +241,8 @@ interface CreateMaterializationOptions {
    /**
     * The caller-supplied incremental ledger (each entry a
     * `ManifestEntry.ledger` an earlier run reported). When present, even
-    * empty, it replaces the local store for the whole run.
+    * empty, it is the whole ledger for the run; absent, each boundary is
+    * read off the bound manifest.
     * Orchestrated-only; validated at create time.
     */
    ledger?: LedgerEntry[];
@@ -857,7 +859,7 @@ export class MaterializationService {
          runBuild: (...args) => this.runBuild(...args),
          deriveSelfInstructions,
          incrementalRunContext: (compiled, run) =>
-            incrementalRunContext(compiled, run, this.repository),
+            incrementalRunContext(compiled, run),
          executeInstructedBuild: (...args) =>
             new InstructedBuild({
                buildOneSource: (...a) =>
@@ -1549,8 +1551,8 @@ export class MaterializationService {
                         forceRefresh,
                         reseed,
                         buildInstructions,
-                        // Orchestrated-only: an auto-run depends on the
-                        // local store, which a supplied ledger would replace.
+                        // Orchestrated-only: an auto-run reads its
+                        // boundaries off its own committed manifests.
                         ledger: orchestrated ? options.ledger : undefined,
                         ...(orchestrated && options.malformedLedger?.length
                            ? { malformedLedger: options.malformedLedger }
@@ -1655,7 +1657,10 @@ export class MaterializationService {
             },
          );
          if (incremental) {
-            withBoundTables(incremental, pkg, opts.ledger === undefined);
+            withBoundTables(incremental, pkg, {
+               echoed: opts.ledger !== undefined,
+               orchestrated,
+            });
          }
 
          const derived = await this.withUntouchedCarried(
@@ -2035,10 +2040,16 @@ export class MaterializationService {
                ...(incremental.boundEntries ?? []),
                ...incrementalEntriesOf(newest),
             ]);
+            // Each source's boundary is its newest entry's, read through
+            // supersession: never the package binding's, which may name a
+            // table another version has since rebuilt under another
+            // definition (a delta onto it would mix the two).
+            incremental.boundLedger = indexBoundLedger(
+               Object.values(incrementalPriors),
+            );
          }
          let recheck: Record<string, BuildInstruction>;
          let confirmExists: Record<string, BuildInstruction>;
-         let advanced: Record<string, ManifestEntry>;
          let resettleSkips: (() => Record<string, SkipReason>) | undefined;
          const freshness = declaredFreshnessIndex(
             pkg.getBuildPlan({ mechanism: "stored" }),
@@ -2062,7 +2073,6 @@ export class MaterializationService {
             confirmExists = {},
             renamed = [],
             rebuiltToVerify,
-            advanced,
             skipped = {},
             resettleSkips,
          } = await deriveHoldingCarried(
@@ -2106,12 +2116,6 @@ export class MaterializationService {
             hold,
             packageName,
          ));
-         // A delta advances only a table that read held: one whose ledger
-         // names any other (a seed whose run never committed, a destination
-         // it left) is reseeded (`ledger_unheld`).
-         if (incremental) {
-            incremental.heldAdvanced = new Map(Object.entries(advanced ?? {}));
-         }
          skipped = await recheckCarried({
             recheck,
             confirmExists,
@@ -3324,15 +3328,17 @@ function priorMergeKeysOf(
  * its checks: what earlier deltas found missing (a delta or skip carries it
  * until a rebuild), each bound entry's build, each repeated merge key with
  * the build it is of (from this one snapshot: `boundEntries` is later
- * merged with newer store entries) and, for a standalone run, which build
- * of its parent's table each incremental extension last read, when the
- * local ledger store cannot say (a caller's ledger carries it,
- * incremental_build.ts).
+ * merged with newer store entries) and, when the caller echoed no ledger,
+ * which build of its parent's table each incremental extension last read
+ * (an echoed entry carries it, incremental_build.ts). A host's run that
+ * echoed no ledger reads its boundaries off what the host bound
+ * (`boundLedger`); a standalone run reads them later, off the store
+ * (deriveRunInstructions).
  */
 function withBoundTables(
    incremental: IncrementalRunContext,
    pkg: Pick<MaterializationPackage, "boundTables" | "noteIncrementalCheck">,
-   standalone: boolean,
+   run: { echoed: boolean; orchestrated: boolean },
 ): void {
    const bound = pkg.boundTables?.();
    incremental.priorLateRows = bound?.boundLateRows();
@@ -3343,7 +3349,12 @@ function withBoundTables(
       bound?.boundMergeKeysNotUnique(),
       incremental.boundEntries,
    );
-   if (standalone) incremental.boundParentReads = bound?.boundParentReads();
+   if (!run.echoed) incremental.boundParentReads = bound?.boundParentReads();
+   if (!run.echoed && run.orchestrated && incremental.boundEntries) {
+      incremental.boundLedger = indexBoundLedger(
+         incremental.boundEntries.values(),
+      );
+   }
 }
 
 /**
