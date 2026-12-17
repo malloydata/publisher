@@ -309,6 +309,9 @@ export type ErrorReason =
    // 409: simulated materialization is on (`materialize.simulate`), so the
    // server makes no materialization write; a restart without it does.
    | "SIMULATION_ACTIVE"
+   // 403: this process runs as a `build` process (`role`), which serves only the
+   // routes a host drives; the request belongs on a serving process.
+   | "ROLE_NOT_SERVING"
    // 502: the database answered with fewer rows than it reported, and no row
    // limit cut them (a BigQuery results page cut at its byte size).
    | "RESULT_TRUNCATED"
@@ -2444,6 +2447,24 @@ export class SimulationActiveError extends Error {
 }
 
 /**
+ * A main-API request refused because this process's `role` is `build`, which
+ * answers only the routes a host drives (routes/role_guard.ts): 403
+ * `ROLE_NOT_SERVING`.
+ */
+export class RoleNotServingError extends Error {
+   get kind(): "role_not_serving" {
+      return "role_not_serving";
+   }
+
+   constructor(method: string, path: string) {
+      super(
+         `${method} ${path} is refused: this process runs with role "build", which serves no queries and only the routes a host drives. Send it to a process with role "serve".`,
+      );
+      this.name = "RoleNotServingError";
+   }
+}
+
+/**
  * A request refused access to a source (403, `reason: ACCESS_DENIED`): an
  * unsatisfied `#(authorize)`, or a gate that could not apply at all. An
  * `#(access_filter)` matching no row is not this; that is a 200 with empty
@@ -3854,6 +3875,7 @@ interface ErrorByKind {
    frozen_config: FrozenConfigError;
    builtin_environment: BuiltinEnvironmentError;
    simulation_active: SimulationActiveError;
+   role_not_serving: RoleNotServingError;
    access_denied: AccessDeniedError;
    query_compile: QueryCompileError;
    not_queryable: NotQueryableError;
@@ -3989,6 +4011,7 @@ const ERROR_CLASSES: {
    frozen_config: FrozenConfigError,
    builtin_environment: BuiltinEnvironmentError,
    simulation_active: SimulationActiveError,
+   role_not_serving: RoleNotServingError,
    access_denied: AccessDeniedError,
    query_compile: QueryCompileError,
    not_queryable: NotQueryableError,
@@ -4419,6 +4442,17 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          suggestions: [
             "This is not transient: the server runs simulated materialization, which makes no materialization write, so retrying fails the same way.",
             "Simulation is for authoring; a real build, drop or manifest binding needs a server started without it (--no-materialize-simulate).",
+         ],
+      },
+   },
+   role_not_serving: {
+      status: 403,
+      reason: "ROLE_NOT_SERVING",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: this process is a build process and serves no queries, so retrying fails the same way.",
+            "Send the request to a process started with role serve.",
          ],
       },
    },

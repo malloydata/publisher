@@ -19,6 +19,7 @@ import {
    hiddenAccess,
    modelDefIfAny,
    modelDefOf,
+   modelDefOfModel,
 } from "../../governance/ir/compiled_model";
 import {
    type Runtime,
@@ -2648,8 +2649,10 @@ async function crossFileJoined(
          (p: MaterializePlan) => p.sourceID === sourceID,
       );
       if (!plan) continue;
+      // Read through modelDefOfModel, whose parameter keeps the model's
+      // type (K-1): only its definition is read here.
       const buildSourceID = (
-         modelDefOf(companion.generated.model).contents?.[
+         modelDefOfModel(companion.generated.model).contents?.[
             plan.buildSourceName
          ] as { sourceID?: unknown } | undefined
       )?.sourceID;

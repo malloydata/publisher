@@ -395,7 +395,11 @@ was staged).
   builds and checks the packages (`build-packages.sh`, with the scaffolder's smoke test), and packs
   them (`pack-npm.mjs`). It holds no key at all.
 - **`stage-docker`** calls `docker-image.yml` with a `stage-<version>` staging tag and no other
-  tags: it builds, pushes, signs and verifies the image, and returns the signed digest.
+  tags: it builds, pushes, signs and verifies the image, and returns the signed digest. With
+  `update_description` it then copies the commit's `README.md` to the `ms2data/malloy-publisher`
+  page on Docker Hub, with a one-line description naming Credible, so the page is written with the
+  image and says what that commit's README says. A canary leaves the page alone; a failed write
+  leaves the image as it is.
 - **`stage-draft`** creates the draft GitHub Release with the tarballs, the plan and the notes as
   assets, and outputs its id.
 - **`tag`** reads the commit's gate marks again before a fresh release tags; a resumed release is
@@ -474,7 +478,8 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
   `ci-evidence` environment) posts the marks. It needs Commit statuses, read and write, and nothing
   else. Both Apps are installed on this repository only.
 - **The `release` environment** holds the release App's key and `DOCKERHUB_TOKEN`
-  (`docker-image.yml`'s jobs run in it); **`ci-evidence`** holds the CI evidence App's key. Both
+  (`docker-image.yml`'s jobs run in it; their Docker Hub description step needs the token's
+  Read, Write, Delete scope); **`ci-evidence`** holds the CI evidence App's key. Both
   admit only `main`, so no other branch's copy of a workflow can read them, and no other branch can
   post a mark that counts.
 - The "Next release" issue is written with `GITHUB_TOKEN`, which reads the gate runs (`actions: read`) and

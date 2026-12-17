@@ -159,10 +159,18 @@ function installPacked(dir: string) {
   const modules = path.join(dir, "node_modules");
   const target = path.join(modules, ...NAME.split("/"));
   mkdirSync(target, { recursive: true });
+  // Relative paths from `dir`: GNU tar on Windows reads the "D:" of an
+  // absolute path as a remote host and fails ("Cannot connect to D").
   const untar = spawnSync(
     "tar",
-    ["-xzf", path.join(dir, filename), "-C", target, "--strip-components=1"],
-    { encoding: "utf8" },
+    [
+      "-xzf",
+      filename,
+      "-C",
+      path.relative(dir, target),
+      "--strip-components=1",
+    ],
+    { cwd: dir, encoding: "utf8" },
   );
   if (untar.status !== 0) throw new Error(`tar failed: ${untar.stderr}`);
   // The SDK's own node_modules first, so its pinned versions win.

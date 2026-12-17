@@ -109,6 +109,7 @@ async function startServerAndClient(
    // It reads them when first booted; later suites share that one server.
    const { bootMainServer } = await import("./main_server");
    const { mcp: mcpApp } = await bootMainServer();
+   if (!mcpApp) throw new Error("the MCP app is not mounted");
 
    // An OS-assigned port: suites set up one after another under the mutex,
    // and a fixed port could be held by anything else on the machine.
