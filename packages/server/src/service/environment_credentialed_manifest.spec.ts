@@ -194,6 +194,31 @@ describe("an unversioned package bound from a credentialed read", () => {
       }
    });
 
+   it("is read fresh by a PATCH that names the bare location, never bound from the record", async () => {
+      await credentialedBind();
+      const fetches = spyOn(
+         env as unknown as {
+            fetchManifestEntriesWithTimeout(location: string): Promise<unknown>;
+         },
+         "fetchManifestEntriesWithTimeout",
+      ).mockResolvedValue({
+         tableNameManifest: {},
+         extractEntries: {},
+         digest: "rebuilt",
+      });
+      try {
+         await env.updatePackage(
+            "pkg",
+            { name: "pkg", manifestLocation: SIGNED_LOCATION },
+            {},
+         );
+         expect(fetches).toHaveBeenCalledWith(SIGNED_LOCATION);
+         expect(env.boundManifestEntries(pkg)?.digest).toBe("rebuilt");
+      } finally {
+         fetches.mockRestore();
+      }
+   });
+
    it("keeps what it kept when a clear fails, which leaves the location bound", async () => {
       await credentialedBind();
       const manifestFile = path.join(rootDir, "env", "pkg", "publisher.json");
@@ -374,6 +399,7 @@ describe("an unversioned package bound from a credentialed read", () => {
          } as never,
          extractEntries: { b: {} as never },
          digest: "d2",
+         credentialed: true,
       };
       const transient = Object.assign(new Error("too many clients"), {
          code: "53300",
@@ -534,7 +560,8 @@ describe("an unversioned package bound from a credentialed read", () => {
          );
       const credentialedKeys = () =>
          [...internals().lastBoundManifests.values()].filter(
-            (bound) => (bound as { manifest: FetchedManifest }).manifest.credentialed,
+            (bound) =>
+               (bound as { manifest: FetchedManifest }).manifest.credentialed,
          ).length;
       for (let i = 0; i < 300; i++) remember(`ordinary-${i}`, false);
       expect(credentialedKeys()).toBe(1);

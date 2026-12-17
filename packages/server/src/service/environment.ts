@@ -9225,6 +9225,9 @@ export class Environment {
       // and what was fetched, which such a rebind records as bound.
       let rebindingBound = false;
       let fetchedManifest: FetchedManifest | undefined;
+      // What a retry binds again: only a read with a credential, which the location no longer holds; any other is read afresh, so a manifest fixed in place binds.
+      const readWithCredential = () =>
+         fetchedManifest?.credentialed ? fetchedManifest : undefined;
       // Simulation binds no host manifest and never fetches one: the package
       // serves live, and its warning says why.
       if (simulationActive()) {
@@ -9437,7 +9440,7 @@ export class Environment {
                options.fromRetry === true,
                false,
                false,
-               fetchedManifest,
+               readWithCredential(),
             );
             return;
          }
@@ -9529,7 +9532,7 @@ export class Environment {
             options.fromRetry === true,
             !applying,
             false,
-            fetchedManifest,
+            readWithCredential(),
          );
       }
    }
@@ -10495,15 +10498,21 @@ export class Environment {
          // within the same load, reporting the binding from before it.
          await this.refusableBind(_package, async () => {
             try {
-               await this.bindManifest(
-                  _package,
-                  body.manifestLocation as string,
-                  "always",
-                  this.prereadOf(
-                     body.manifestLocation,
-                     options.manifestPreread,
-                  ),
-                  "refuse",
+               // Named by the request: read afresh, never bound from a kept credentialed record.
+               await this.shareManifestFetches(
+                  () =>
+                     this.bindManifest(
+                        _package,
+                        body.manifestLocation as string,
+                        "always",
+                        this.prereadOf(
+                           body.manifestLocation,
+                           options.manifestPreread,
+                        ),
+                        "refuse",
+                     ),
+                  undefined,
+                  body.manifestLocation,
                );
             } catch (error) {
                if (!(error instanceof ManifestBindFailedError)) throw error;
@@ -10520,12 +10529,20 @@ export class Environment {
       } else if (body.manifestLocation) {
          // May recompile, so reported as loading.
          await this.trackPackageLoad(packageName, () =>
-            this.bindManifest(
-               _package,
-               body.manifestLocation as string,
-               "always",
-               this.prereadOf(body.manifestLocation, options.manifestPreread),
-               "serve-live",
+            this.shareManifestFetches(
+               () =>
+                  this.bindManifest(
+                     _package,
+                     body.manifestLocation as string,
+                     "always",
+                     this.prereadOf(
+                        body.manifestLocation,
+                        options.manifestPreread,
+                     ),
+                     "serve-live",
+                  ),
+               undefined,
+               body.manifestLocation,
             ),
          );
       } else if (clears) {
