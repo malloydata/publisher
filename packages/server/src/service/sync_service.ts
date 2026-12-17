@@ -413,11 +413,9 @@ function toSync(record: SyncRecord): Sync {
 /**
  * The environment's `syncs` as a push sent them, checked before anything is
  * written. `decide` merges them against the list the writing transaction
- * reads, in an environment change or standalone, and `written` says an
- * environment change carried it.
+ * reads, in an environment change or in `SyncService.apply`.
  */
 export class SyncPlan {
-   written = false;
    private before = new Set<string>();
    private next: SyncInput[] = [];
 
@@ -473,18 +471,16 @@ export class SyncService {
       return new SyncPlan(incoming);
    }
 
-   /** Writes a plan's syncs, unless an environment change already carried them (the environment's row is bound before); answers the names it added. */
+   /** Writes a plan's syncs on their own, as a create does (an update's go in its environment change); the environment's row is bound before. Answers the names it added. */
    async apply(environment: string, plan: SyncPlan): Promise<string[]> {
-      if (!plan.written) {
-         const written = await this.repository().updateSyncs(
-            environment,
-            plan.decide,
+      const written = await this.repository().updateSyncs(
+         environment,
+         plan.decide,
+      );
+      if (!written) {
+         logger.warn(
+            `Syncs of environment "${environment}" were not stored: it has no row`,
          );
-         if (!written) {
-            logger.warn(
-               `Syncs of environment "${environment}" were not stored: it has no row`,
-            );
-         }
       }
       return plan.added;
    }

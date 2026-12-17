@@ -7,7 +7,9 @@ import * as os from "os";
 import * as path from "path";
 import request from "supertest";
 import { ConnectionController } from "../controller/connection.controller";
+import { ConnectionSaveError } from "../errors";
 import { logger } from "../logger";
+import type { ResourceRepository } from "../storage/DatabaseInterface";
 import { installSettings } from "../test_helpers/settings_env";
 import { mentions } from "../test_helpers/log_lines";
 import { buildRouteApp } from "../test_helpers/route_app";
@@ -131,6 +133,22 @@ function routes(current: EnvironmentStore) {
 
 const syncNames = async (current: EnvironmentStore) =>
    (await current.syncs.list(ENV)).map((s) => s.name);
+
+/** Fails the syncs step of the next environment changes, as a store failure in the transaction would; a change that carries none is left as it is. */
+function failSyncsStep(repository: ResourceRepository) {
+   const write = repository.applyEnvironmentChange.bind(repository);
+   return spyOn(repository, "applyEnvironmentChange").mockImplementation(
+      (id, change) =>
+         write(id, {
+            ...change,
+            syncs:
+               change.syncs &&
+               (() => {
+                  throw new Error("injected");
+               }),
+         }),
+   );
+}
 
 describe("syncs on an environment push", () => {
    it("stores an environment's syncs, apart from every connection", async () => {
@@ -902,21 +920,7 @@ describe("syncs on an environment push", () => {
          syncs: [twilio({ account_sid: "ROTATED-1" })],
       } as never;
       const repository = current.storageManager.getRepository();
-      const write = repository.applyEnvironmentChange.bind(repository);
-      const inject = spyOn(
-         repository,
-         "applyEnvironmentChange",
-      ).mockImplementation((id, change) =>
-         write(id, {
-            ...change,
-            // Only a store that carried the syncs step: one that did not has none to fail.
-            syncs:
-               change.syncs &&
-               (() => {
-                  throw new Error("injected");
-               }),
-         }),
-      );
+      const inject = failSyncsStep(repository);
       try {
          await expect(current.updateEnvironment(ENV, body)).rejects.toThrow();
       } finally {
@@ -938,6 +942,23 @@ describe("syncs on an environment push", () => {
          "lake",
          "second",
       ]);
+      expect(await secretsOf(current)).toEqual({ account_sid: "ROTATED-1" });
+   });
+
+   it("a push of syncs alone whose store write fails answers a ConnectionSaveError and changes nothing, and the same push then lands", async () => {
+      const current = await openStore();
+      await add(current, [twilio()]);
+      const repository = current.storageManager.getRepository();
+      const inject = failSyncsStep(repository);
+      try {
+         await expect(
+            push(current, [twilio({ account_sid: "ROTATED-1" })]),
+         ).rejects.toBeInstanceOf(ConnectionSaveError);
+      } finally {
+         inject.mockRestore();
+      }
+      expect(await secretsOf(current)).toEqual({ account_sid: SECRET });
+      await push(current, [twilio({ account_sid: "ROTATED-1" })]);
       expect(await secretsOf(current)).toEqual({ account_sid: "ROTATED-1" });
    });
 

@@ -2200,6 +2200,7 @@ export class EnvironmentStore
       await this.settleSyncs(environment, syncPlan, {
          read: true,
          land: syncPath !== "request" || landingPushed,
+         write: true,
       });
       await this.writePackageRows(environment, dbEnvironment.id);
 
@@ -3386,7 +3387,8 @@ export class EnvironmentStore
 
    /**
     * The tail of every write that may carry syncs, before any package loads:
-    * stores the plan, hands the environment its syncs, and lands their
+    * stores the plan when `write` (a create; an update's plan went with its
+    * environment change), hands the environment its syncs, and lands their
     * schemas. The stored syncs are read back when `read` (the request carried
     * some, or the environment is just loaded); otherwise the environment's own
     * are used, so a request that carried none reads nothing else. Lands when the
@@ -3397,27 +3399,23 @@ export class EnvironmentStore
    private async settleSyncs(
       environment: Environment,
       plan: SyncPlan | undefined,
-      { read, land }: { read: boolean; land: boolean },
+      {
+         read,
+         land,
+         write = false,
+      }: { read: boolean; land: boolean; write?: boolean },
    ): Promise<void> {
-      const added = await this.applySyncs(
-         environment.getEnvironmentName(),
-         plan,
-      );
+      const added = plan
+         ? write
+            ? await this.syncs.apply(environment.getEnvironmentName(), plan)
+            : plan.added
+         : [];
       const names = read
          ? await this.publishSyncs(environment)
          : [...environment.syncs()];
       if (land || plan !== undefined) {
          await environment.landSyncs(names, { reopen: added.length > 0 });
       }
-   }
-
-   /** The names of the syncs the plan added. */
-   private async applySyncs(
-      environmentName: string,
-      plan: SyncPlan | undefined,
-   ): Promise<string[]> {
-      if (!plan) return [];
-      return this.syncs.apply(environmentName, plan);
    }
 
    /** Hands the environment the names of its stored syncs, and returns them. */
@@ -3486,7 +3484,6 @@ export class EnvironmentStore
                   : {}),
                ...(syncs ? { syncs: syncs.decide } : {}),
             });
-         if (syncs) syncs.written = true;
       } catch (error) {
          connectionSaveFailureCounter().add(1, { path: "request" });
          logger.error(

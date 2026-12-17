@@ -1213,10 +1213,10 @@ export class Environment {
    }
 
    /**
-    * Apply a create-or-PATCH body. `persist`, when given, writes what the
-    * body changed (the readme, and each list it carries as the list's new
-    * state), under the connection lock and after every check that can
-    * refuse. The README file is written first and put back if that write
+    * Apply a create-or-PATCH body. `persist`, when given, is called once and
+    * writes what the body changed (the readme, and each list it carries as
+    * the list's new state, with nothing at all for a body that carries
+    * none), under the connection lock and after every check that can refuse. The README file is written first and put back if that write
     * fails; memory changes last, so a write that fails leaves the
     * environment as it was.
     */
@@ -1331,15 +1331,17 @@ export class Environment {
                );
             }
          });
-      } else if (payload.readme !== undefined) {
+      } else if (payload.readme !== undefined || options.persist) {
          const readme = payload.readme;
          // Under the same lock as a PATCH that carries lists, so two PATCHes
          // cannot leave the file, the store and memory with different readmes.
+         // A body that carries neither still persists, since the store's
+         // request may carry syncs.
          await this.runConnectionUpdateExclusive(async () => {
             await this.writeReadmeThenPersist(readme, async () => {
-               await options.persist?.({ readme });
+               await options.persist?.(readme === undefined ? {} : { readme });
             });
-            this.metadata.readme = readme;
+            if (readme !== undefined) this.metadata.readme = readme;
          });
       }
 
