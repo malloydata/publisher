@@ -6865,8 +6865,7 @@ components:
           type: string
           minLength: 1
           description: >
-            The package that owns the sync: its declarations are the ones that
-            may read it. Required on a new sync; an entry that leaves it out
+            The package that owns the sync; nothing reads it yet. Required on a new sync; an entry that leaves it out
             keeps the stored one. Not a secret, and returned on a read.
         settings:
           type: object

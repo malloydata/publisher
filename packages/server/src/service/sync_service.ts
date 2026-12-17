@@ -26,7 +26,7 @@ type ApiSync = components["schemas"]["Sync"];
 export interface Sync {
    name: string;
    source: string;
-   /** The package that owns the sync: its declarations are the ones that may read it. */
+   /** The package that owns the sync; nothing reads it yet. */
    package: string;
    settings: Record<string, unknown>;
    secrets: Record<string, string>;
