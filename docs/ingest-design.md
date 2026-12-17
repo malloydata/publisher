@@ -5,10 +5,11 @@ SPDX-License-Identifier: MIT
 
 # Ingest: dlt streams into one table each
 
-> **Status: proposed. Nothing here ships yet.** Routes, fields and codes are sketches until they are built, and a
-> name in [Names](#names) is unconfirmed. This page owns what an ingest adds: the `#(pipeline) dlt=` declaration,
-> a stream's table and its commit, progress, the stop signal, the `syncs` field, what is dlt's own in the child, and
-> the `dlt-sync` skill as dlt's external-run path. It cites, and does not restate,
+> **Status: proposed. Nothing here ships yet,** except D2's admin fixes (#2459, 0.25.0). dlt ingest is planned for
+> 0.28.0; its first PRs, the skill's `run` (#2685) and `syncs` (#2687), are open. Routes, fields and codes are
+> sketches until they are built, and a name in [Names](#names) is unconfirmed. This page owns what an ingest adds: the
+> `#(pipeline) dlt=` declaration, a stream's table and its commit, progress, the stop signal, the `syncs` field, what
+> is dlt's own in the child, and the `dlt-sync` skill as dlt's external-run path. It cites, and does not restate,
 > [external pipelines](external-pipelines.md) for the child contract and the pipeline origin kind;
 > [inputs](inputs.md) for binding, providers, contracts, the binding check and refusal; [extracts](extracts.md) for
 > never-live readers and their pinning; the [build runner](build-runner.md) for where a build runs; and the
@@ -249,7 +250,7 @@ refused. A package reads the skill's table as `lake.table('<sync>.<stream>')::T`
 **Publisher runs `sync.command` as a [pipeline child](external-pipelines.md#2-the-child-contract) per (run, sync);**
 unset, ingests fail `ingest-child-unavailable`. Every `sync.*` setting is launch-only: an environment variable or a
 flag, never config, REST or a push. Behind a host, a build runner is that Publisher, started with `role: build`
-(`serve | build | admin`), the server-pieces PR's setting (D1).
+(`serve | build | admin`), the server-pieces PR's setting, shipped in 0.26.3 (#2583; D1).
 
 - **Whose code runs:** never a package's. A sync's `source` is `builtin:<name>`, in the `-dlt` image, or
   `<name>.py:<fn>` inside `sync.sourcesDir`, a launch setting; a path outside it is refused when the sync is written.
@@ -315,7 +316,7 @@ pipelines](external-pipelines.md#7-open-decisions) Decisions 2 and 4 are in Appe
 
 | # | Decision | Chosen, and why |
 |---|---|---|
-| D1 | What lands | One delivery PR, built as four commits matching §9's stages, each with its own proof. Its stages carry the server pieces: `mergeIntoTable` writes a `pipeline` member into its load record, with the build as author (main writes every load as `publisher-admin`), and cleanup's tagged set spares it; reclaim spares a pipeline table, and the package drop route refuses one while a sync names it; and the snapshot delete takes an explicit list. The separate server-pieces PR (0.27.0) carries only the `role` setting |
+| D1 | What lands | One delivery PR, built as four commits matching §9's stages, each with its own proof. Its stages carry the server pieces: `mergeIntoTable` writes a `pipeline` member into its load record, with the build as author (main writes every load as `publisher-admin`), and cleanup's tagged set spares it; reclaim spares a pipeline table, and the package drop route refuses one while a sync names it; and the snapshot delete takes an explicit list. The separate server-pieces PR, #2583, carried only the `role` setting, and shipped in 0.26.3 |
 | D2 | Admin fixes | N0 and N1, shipped in 0.25.0 (#2459; [upgrading to 0.25](upgrading-to-0.25.md#the-admin-listener)) |
 | D4 | Where the note sits | On the source, never the `type:`: a type names no producer ([inputs §1](inputs.md#1-the-rule-and-its-terms)) |
 | D6 | The table | §3: one stable `<sync>.<stream>` per stream; a generation is the builder's counter in its commit's load record, pinned by the top-level `snapshot`; reclaim is snapshot expiry, never a dropped table |
@@ -645,7 +646,7 @@ Ingest-only behavior, each with its reason.
 
 ## Names
 
-`syncs` and `syncs[].package`; the `sync.*` settings; `role` and its values; `maxDroppedRows` and the run route's
+`syncs` and `syncs[].package`; the `sync.*` settings; `maxDroppedRows` and the run route's
 `sources` field; the `-dlt` image; `DLT_SECRET_<n>`; the load record's `pipeline` member; the manifest entry's
 top-level `snapshot`; the `dlt` block's fields, `dlt.previousOwner` included; the `refusedSources` reason
 `owned_elsewhere`; the child's event types (`planned`, `range_complete`, `stream_failed`), its request fields
