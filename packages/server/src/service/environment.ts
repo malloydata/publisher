@@ -930,7 +930,10 @@ export class Environment {
    // Lock order, outermost first: the environment store's environment
    // mutex, this environment's connectionMutex, a packageMutex, then a
    // version's locks (VersionService.withVersionLock, in version order when
-   // several are held). Never take one while holding a later one (AB/BA
+   // several are held, then a version's files lock), then the package's
+   // placement lock (packagePlacementMutexes, rank 47 in
+   // docs/design/server-domain.md §2.1), under which only the store's
+   // connection is taken. Never take one while holding a later one (AB/BA
    // deadlock). No connection edit takes a packageMutex today (the plan
    // refresh an edit starts runs under neither); the order is what any path
    // that holds both must follow.
