@@ -6,6 +6,10 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import type { simpleGit } from "simple-git";
+import {
+   internalErrorToHttpError,
+   PackageFetchFailedError,
+} from "../../errors";
 import { assertNoGitHubQuery, GitPackageSource } from "./git_source";
 
 /** A simple-git stand-in: each clone answers with the next result. */
@@ -96,7 +100,7 @@ describe("GitPackageSource", () => {
       },
    );
 
-   it("does not retry any other clone failure", async () => {
+   it("does not retry a clone failure that is not a missing ref", async () => {
       const { git, calls } = fakeGit([
          new Error("fatal: repository not found"),
       ]);
@@ -105,8 +109,84 @@ describe("GitPackageSource", () => {
             "https://github.com/owner/repo/tree/main",
             target(),
          ),
-      ).rejects.toThrow("repository not found");
+      ).rejects.toBeInstanceOf(PackageFetchFailedError);
       expect(calls).toHaveLength(1);
+   });
+
+   it.each([
+      [
+         "a repository git cannot find",
+         "remote: Repository not found.\nfatal: repository 'https://github.com/o/r/' not found",
+         "refused",
+         424,
+      ],
+      [
+         "a repository that asks for credentials",
+         "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+         "refused",
+         424,
+      ],
+      [
+         "a rejected credential",
+         "fatal: Authentication failed for 'https://github.com/o/r/'",
+         "refused",
+         424,
+      ],
+      [
+         "a host that does not resolve",
+         "fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com",
+         "unreachable",
+         502,
+      ],
+      [
+         "a connection that fails",
+         "fatal: unable to access 'https://github.com/o/r/': Failed to connect to github.com port 443 after 5 ms: Couldn't connect to server",
+         "unreachable",
+         502,
+      ],
+      [
+         "a server error",
+         "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 503",
+         "unreachable",
+         502,
+      ],
+      [
+         "a throttle",
+         "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 429",
+         "unreachable",
+         502,
+      ],
+      [
+         "a transfer cut short",
+         "error: RPC failed; curl 56 OpenSSL SSL_read: Connection reset by peer\nfatal: early EOF",
+         "unreachable",
+         502,
+      ],
+   ])(
+      "answers %s by its cause, naming neither git's text nor the status",
+      async (_label, message, failure, status) => {
+         const { git } = fakeGit([new Error(message)]);
+         const error = await new GitPackageSource(git)
+            .fetch("https://github.com/owner/repo/tree/main", target())
+            .catch((e: unknown) => e as Error);
+         expect(error).toBeInstanceOf(PackageFetchFailedError);
+         expect((error as PackageFetchFailedError).failure).toBe(failure);
+         expect(error.message).not.toMatch(/fatal|curl|503|429/);
+         expect(internalErrorToHttpError(error, { log: false }).status).toBe(
+            status,
+         );
+      },
+   );
+
+   it("leaves a clone failure it cannot place as git raised it, a 500", async () => {
+      const { git } = fakeGit([
+         new Error("fatal: something git has not said before"),
+      ]);
+      const error = await new GitPackageSource(git)
+         .fetch("https://github.com/owner/repo/tree/main", target())
+         .catch((e: unknown) => e as Error);
+      expect(error).not.toBeInstanceOf(PackageFetchFailedError);
+      expect(error.message).toContain("something git has not said before");
    });
 
    it("keeps a `#` in a ref: the branch name is the whole segment", async () => {

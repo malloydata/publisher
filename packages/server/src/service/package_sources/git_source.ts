@@ -18,7 +18,12 @@ import {
    stripGitProgressNoise,
 } from "./clone_progress";
 import { gitHubTreeRef, parseGitHubUrl } from "./github_url";
-import type { PackageFetchOptions, PackageSource } from "./types";
+import {
+   asFetchFailure,
+   nothingAt,
+   type PackageFetchOptions,
+   type PackageSource,
+} from "./types";
 
 /**
  * A `git@github.com:...` location, or an https one on github.com, by its
@@ -38,6 +43,34 @@ export function isGitHubURL(location: string): boolean {
    } catch {
       return location.startsWith("https://github.com/");
    }
+}
+
+/** What git says when the repository or its credential is refused, or the network fails: its text is all a failed clone carries. */
+const CLONE_REFUSED =
+   /Repository not found|repository '[^']*' not found|could not read Username|terminal prompts disabled|Authentication failed|returned error: (?:401|403|404)|Permission denied/i;
+const CLONE_UNREACHABLE =
+   /Could not resolve host|Failed to connect|Connection (?:reset|timed out|refused)|timed out|RPC failed|early EOF|remote end hung up|returned error: (?:408|429|5\d\d)|SSL|TLS/i;
+
+/** A failed clone as the contract answers it (424 refused, 502 unreachable); git text it cannot place is rethrown as it was. */
+function asCloneFailure(
+   repoUrl: string,
+   signal: AbortSignal | undefined,
+): (error: unknown) => never {
+   const fail = asFetchFailure(repoUrl, signal);
+   return (error) => {
+      const text = error instanceof Error ? error.message : "";
+      const status = CLONE_REFUSED.test(text)
+         ? 403
+         : CLONE_UNREACHABLE.test(text)
+           ? 503
+           : undefined;
+      if (status === undefined) throw error;
+      return fail(
+         Object.assign(new Error("git clone failed", { cause: error }), {
+            status,
+         }),
+      );
+   };
 }
 
 const GITHUB_LOCATION =
@@ -89,7 +122,9 @@ export class GitPackageSource implements PackageSource {
       // Clone the whole repo, then hoist the package subdirectory (if any).
       const githubInfo = parseGitHubUrl(githubUrl);
       if (!githubInfo) {
-         throw new Error(`Invalid GitHub URL: ${redactLocation(location)}`);
+         throw new BadRequestError(
+            `Invalid GitHub URL: ${redactLocation(location)}`,
+         );
       }
       const { owner, repoName, packagePath } = githubInfo;
       // A `/tree/<ref>` location is cloned at that branch or tag; without one,
@@ -162,7 +197,7 @@ export class GitPackageSource implements PackageSource {
                `Failed to clone GitHub repository "${repoUrl}"`,
                extractErrorDataFromError(err),
             );
-            throw err;
+            return asCloneFailure(repoUrl, signal)(err);
          }
          logger.warn(
             `"${ref}" in ${githubUrl} is not a branch or a tag of ${owner}/${repoName}; serving its default branch instead`,
@@ -179,7 +214,7 @@ export class GitPackageSource implements PackageSource {
                `Failed to clone GitHub repository "${repoUrl}"`,
                extractErrorDataFromError(fallbackErr),
             );
-            throw fallbackErr;
+            return asCloneFailure(repoUrl, signal)(fallbackErr);
          }
       }
 
@@ -203,9 +238,10 @@ export class GitPackageSource implements PackageSource {
          .catch(() => false);
 
       if (!packageExists) {
-         throw new Error(
+         logger.error(
             `Package path "${cleanPackagePath}" does not exist in the cloned repository.`,
          );
+         throw nothingAt(githubUrl);
       }
 
       const dirContents = await fs.promises.readdir(absoluteDirPath);

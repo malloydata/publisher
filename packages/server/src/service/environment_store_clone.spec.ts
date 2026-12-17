@@ -17,6 +17,7 @@ import {
    stubStorageManager,
 } from "../test_helpers/storage_manager_stub";
 import { inMemoryVersionRegistry } from "../test_helpers/in_memory_version_registry";
+import { PackageFetchFailedError } from "../errors";
 import { logger } from "../logger";
 import { EnvironmentStore } from "./environment_store";
 import { GIT_CLONE_OPTIONS } from "./package_sources";
@@ -583,13 +584,16 @@ describe("git clone wiring", () => {
       } catch (e) {
          caught = e as Error;
       }
-      expect(caught).toBeDefined();
-      // The message keeps what went wrong and drops the --progress spew;
-      // the stack (which V8 seeds with the message, prefixed "Error: ") is
-      // stripped too, including the prefixed "Cloning into" first line.
-      expect(caught!.message).toBe("fatal: early EOF");
-      expect(caught!.stack ?? "").not.toContain("Receiving objects");
-      expect(caught!.stack ?? "").not.toContain("Cloning into");
+      expect(caught).toBeInstanceOf(PackageFetchFailedError);
+      // The log's copy of the failure (the cause chain's last link) keeps what
+      // went wrong and drops the --progress spew; the stack (which V8 seeds
+      // with the message, prefixed "Error: ") is stripped too, including the
+      // prefixed "Cloning into" first line.
+      let logged: Error = caught!;
+      while (logged.cause instanceof Error) logged = logged.cause;
+      expect(logged.message).toBe("fatal: early EOF");
+      expect(logged.stack ?? "").not.toContain("Receiving objects");
+      expect(logged.stack ?? "").not.toContain("Cloning into");
    });
 
    it("prints the failure token instead of the readiness line when boot fails", async () => {

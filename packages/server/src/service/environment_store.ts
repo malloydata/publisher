@@ -3888,8 +3888,9 @@ export class EnvironmentStore
             `Failed to ${selected.action} "${selected.subject}"`,
             errorData,
          );
-         // A location that failed to fetch keeps its own class: not found
-         // means the environment does not hold the package, never this.
+         // A location that failed to fetch keeps its own class, and any other
+         // failure its own too: 404 means only that the environment does not
+         // hold the package, which a bug or a disk fault is not.
          if (
             error instanceof PackageFetchFailedError ||
             error instanceof PackageArchiveInvalidError ||
@@ -3900,13 +3901,14 @@ export class EnvironmentStore
             throw error;
          }
          // A local location is a path on this server: the answer names the
-         // package instead. A remote one (a URL) is the caller's own text.
-         throw new PackageNotFoundError(
-            selected.source === this.packageSources.local
-               ? `Failed to ${selected.action} for package "${packageName}"`
-               : `Failed to ${selected.action}: ${selected.subject}`,
-            { cause: error },
-         );
+         // package instead, as a plain failure of the server's own.
+         if (selected.source === this.packageSources.local) {
+            throw new Error(
+               `Failed to ${selected.action} for package "${packageName}"`,
+               { cause: error },
+            );
+         }
+         throw error;
       }
    }
 }
