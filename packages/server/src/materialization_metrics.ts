@@ -141,6 +141,7 @@ export const ANNOTATION_FINDING_CODES = [
    "rollup-not-built",
    "materialization-table-collision",
    // Advisories, which build.
+   "deprecated-persist",
    "deprecated-persist-keys",
    "materialize-pair-full-refresh",
    "materialize-inline-column-live",
