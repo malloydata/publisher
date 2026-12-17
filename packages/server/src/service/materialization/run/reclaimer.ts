@@ -68,7 +68,7 @@ import {
    WRITES_TARGETS_KEY,
    writeTargetsIn,
    type WriteTarget,
-} from "../../versions/materialization_scope";
+} from "../domain/serving_line";
 import type {
    MaterializationEnvironment,
    MaterializationPackage,
@@ -122,7 +122,7 @@ import {
 import { previousDestinationOf, type RenamedTable } from "./run_instructions";
 import { hasReservedTableSuffix } from "../domain/table_name";
 import { destinationSchemaOf } from "../domain/storage_table_path";
-import { readRunHistory } from "../../versions/run_history";
+import { readRunHistory } from "./run_history";
 import { ManifestUnusableError } from "./manifest_loader";
 
 /**

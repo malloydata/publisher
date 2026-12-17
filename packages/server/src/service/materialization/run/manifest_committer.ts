@@ -26,10 +26,10 @@ import {
    newestIncrementalEntries,
    reseededAfter,
    ServingReader,
-   runStoreBindingResolverFor,
    newestServingEntries,
    SUPERSEDED_TABLES_KEY,
-} from "../../versions/materialization_scope";
+} from "../domain/serving_line";
+import { runStoreBindingResolverFor } from "./run_history";
 import type {
    MaterializationEnvironment,
    MaterializationHost,
@@ -52,7 +52,7 @@ import {
    splitManifestEntries,
 } from "./manifest_loader";
 import { type RunLifecycle } from "./run_lifecycle";
-import { readRunHistory } from "../../versions/run_history";
+import { readRunHistory } from "./run_history";
 
 /**
  * What a run records when it reaches MANIFEST_FILE_READY about its manifest
@@ -409,7 +409,7 @@ export class ManifestCommitter {
       return newestServingEntries(list, reader, excludeId);
    }
 
-   /** See materialization_scope.ts, `newestIncrementalEntries`. */
+   /** See domain/serving_line.ts, `newestIncrementalEntries`. */
    async newestIncrementalEntries(
       environmentId: string,
       packageName: string,

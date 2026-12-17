@@ -3380,6 +3380,17 @@ paths:
         EXTRACT_REFINEMENT_REFUSED: one that does not compile against the copy, a `where:` on
         an output that is not a plain projection of a same-named source field, or a nest of a
         view target or the view called on an extension of its source.
+
+        The per-pod query concurrency cap (`PUBLISHER_QUERY_MAX_CONCURRENT`) is checked once the
+        model resolves, as the MCP `execute_query` tool checks it: a malformed request answers its
+        400, and an unknown environment, package or model its 404, even at the cap, and only a
+        request whose model resolves is refused 503 `ADMISSION_REFUSED` there. Memory back-pressure
+        is checked first, before anything is looked up. The slot is held while the query runs, a
+        query cancelled by its client's disconnect included, until it settles or twice the query's
+        own timeout passes (a driver call that never settles; no bound with timeouts off);
+        resolving the model
+        (a package load included) holds none. Before 0.27.0 the cap was checked before anything else,
+        so a request at the cap answered 503 whatever it named.
       parameters:
         - name: environmentName
           in: path
@@ -5615,7 +5626,10 @@ components:
             rejected until RSS drops below the low-water mark
             (PUBLISHER_MEMORY_LOW_WATER_FRACTION).
           * Per-pod query concurrency cap reached — PUBLISHER_QUERY_MAX_CONCURRENT
-            in-flight queries are already running on this pod.
+            in-flight queries are already running on this pod. On a model query
+            route this is checked once the model resolves, so a request whose
+            environment, package or model does not resolve answers its 404 (and
+            a malformed one its 400), never this.
           * A DuckDB instance invalidated by a fatal error. With
             `reason: CONNECTION_REPLACING` and `Retry-After: 5` the
             connection's instance is being replaced, or died under this
@@ -9154,6 +9168,14 @@ components:
             the base, or `<base>.<measure>` for one measure). The
             message says why, and `reason` is the refusal record's
             bounded reason.
+            `deprecated-persist`: a positive `#@ persist` that writes no
+            other key, on a source, a view or a named query, still read
+            as the `#(materialize)` line it means and planned the same
+            way; 0.28.0 fails the load (`persist-retired`), and the
+            rewrite is `#(materialize)` in its place (`#@ -persist` stays
+            valid) (`subject` the source, `<source> -> <view>`, or the
+            query; `warn`). A `#@ persist` source line that writes a key
+            warns `deprecated-persist-keys` instead.
             `materialization-unreachable` and
             `materialization-connection-cannot-hold-table`: a source
             whose serve verdict is `live` for the reason each names (no
