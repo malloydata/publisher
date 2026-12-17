@@ -890,8 +890,8 @@
                "size": 4656
             },
             "templates/history-package/candidates.malloy": {
-               "digest": "sha256:49b10431521d0834ed579b4246725c8d4d719f5cc9704fbc76524bdeb2722e08",
-               "size": 6498
+               "digest": "sha256:e0120ed3f1f24b975bc3c0c5d1d9c838c822ac9512155f6c4f3bf3f8b3eab3f8",
+               "size": 6626
             },
             "templates/history-package/changes.malloy": {
                "digest": "sha256:8850bee4dbdc2738da4e61792dafeb7650bf95c6baf28d73636964ee209c3fde",
@@ -966,8 +966,8 @@
                "size": 5006
             },
             "templates/history-package/runs.malloy": {
-               "digest": "sha256:20df43290263c38f548a7696d76eb8e198bd4a1a54cbccaa9242b1be2cc6a97e",
-               "size": 27517
+               "digest": "sha256:d6dfe9e093bfc9b21a750085c12edb11cbef9c7388f2533800536b1d1bb31b40",
+               "size": 27626
             },
             "templates/history-package/search.malloy": {
                "digest": "sha256:2783fce8c3a21a16a66d3d3551d4f6dd213cda9f49d3330b71f77dc6c5b2ee39",

@@ -38,8 +38,9 @@ source: candidate_as_stored is candidate_shown extend {
 
 #(doc) What the app calls each candidate: its kind and its place among the target's candidates of that kind, in the order they were tried (the stored kind_n, decide_rules.kind_numbers): "Quality change 2". Numbered within the target, so two runs' first candidates have different names.
 source: candidate_named is candidate_shown -> {
-  select: candidate_id, target, kind, workflow_run_id, kind_n, own_title is title, status, outcome_reason, undecided,
-    confirm_run_id
+  // `row_kind`: a change's row, so the app adds its words to any query that returns this one (withWords)
+  select: row_kind is 'change', candidate_id, target, kind, workflow_run_id, kind_n, own_title is title, status,
+    outcome_reason, undecided, confirm_run_id
 } extend {
   primary_key: candidate_id
   #(doc) "Quality change 2", "Latency change 1".

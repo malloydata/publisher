@@ -369,7 +369,8 @@ source: workflows is workflow extend {
       group_by: kind_status.kind, kind_status.status, kind_status.reason, kind_status.reason_why
     }
     nest: candidates is {
-      group_by: candidates.candidate_id, candidates.kind, candidates.status, candidates.option_id,
+      // `row_kind` says each is a change's row, so the app adds its words (withWords)
+      group_by: row_kind is 'change', candidates.candidate_id, candidates.kind, candidates.status, candidates.option_id,
         candidates.target_qids, candidates.base_candidate_id, candidates.summary,
         candidates.candidate_status.title, candidates.candidate_status.titled, candidates.candidate_status.n,
         candidates.candidate_status.undecided, candidates.candidate_status.stop_reason,

@@ -2176,6 +2176,19 @@ class ChangeFamily(Served):
         self.assertEqual(c["why"], ENDED_WHY)
 
 
+class ChangeRows(Served):
+    """The app adds a change's words to a row by one mark, `row_kind` = 'change' (app.js withWords)."""
+
+    def test_a_runs_changes_carry_the_mark(self):
+        """The run page's table of the changes it tried read "undefined" for a status: run_row's nest had no mark."""
+        runs = SERVER.rows("done", f"run: workflows -> run_row + {{ where: workflow_run_id = '{WF}' }}")
+        got = [c for r in runs for c in r["candidates"] if c["candidate_id"]]
+        self.assertTrue(got)
+        self.assertEqual({c["row_kind"] for c in got}, {"change"})
+        named = SERVER.rows("done", "run: candidate_named -> { select: row_kind; limit: 5 }")
+        self.assertEqual({r["row_kind"] for r in named}, {"change"})
+
+
 class FactsAsTimePasses(Served):
     """Facts filled once, read later with nothing written since: what a reader sees changes with the clock alone, or
     says it is out of date."""
