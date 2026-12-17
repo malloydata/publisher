@@ -1482,6 +1482,24 @@ describe("per-connection pools", () => {
       await pg.close();
    });
 
+   it("drops a refused federated build's finding when its connection is removed, not when it is replaced", async () => {
+      const f = fakeDriver();
+      const broker = new SessionBroker(limits({ buildPoolSize: 1 }));
+      const pg = member(broker, f.driver, { environment: "e" });
+      const attach = attachMember(broker, f.driver, "build", "pg", "e");
+      await attach.reserve("build", 1, "attach").catch(() => undefined);
+      await attach.close();
+      expect(broker.refusalsFor("e")).toHaveLength(1);
+      // Replaced: the new member registers before the old one closes.
+      const next = member(broker, f.driver, { environment: "e" });
+      await pg.close();
+      expect(broker.refusalsFor("e")).toHaveLength(1);
+      // Removed: its finding and its entry leave /status.
+      await next.close();
+      expect(broker.refusalsFor("e")).toEqual([]);
+      expect(broker.connectionStatus()).toEqual([]);
+   });
+
    it("keeps a DuckDB connection's long-lived attach out of every Postgres connection's pools (i)", async () => {
       const f = fakeDriver();
       const broker = new SessionBroker(

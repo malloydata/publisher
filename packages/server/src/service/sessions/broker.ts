@@ -664,6 +664,18 @@ export class SessionBroker {
          member.closed = true;
          const conn = member.conn;
          conn.members.delete(member);
+         if (
+            !member.spec.attach &&
+            !member.spec.probe &&
+            ![...conn.members].some((m) => !m.spec.attach && !m.spec.probe)
+         ) {
+            // The connection is gone, not replaced: its refused federated
+            // builds leave /status with it. A replacement registered first
+            // keeps them until it is refused, or not, itself.
+            for (const [name, r] of [...conn.refusedAttaches]) {
+               if (r.build) conn.refusedAttaches.delete(name);
+            }
+         }
          const gen = member.gen;
          for (const waiter of this.waitersOf(conn)) {
             if (waiter.member !== member) continue;
