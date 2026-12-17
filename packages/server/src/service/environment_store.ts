@@ -607,6 +607,12 @@ async function readCreateRecord(
    }
 }
 
+/** Whether a create's stage holds no package: only its own dot-named files. */
+async function stageHoldsNoPackage(stage: string): Promise<boolean> {
+   const entries = await fs.promises.readdir(stage).catch(() => null);
+   return entries !== null && entries.every((entry) => entry.startsWith("."));
+}
+
 /**
  * Whether the environment row of `rowId` is the one the create whose
  * `record` this is wrote (or bound): only then does the stage belong to that
@@ -2316,6 +2322,7 @@ export class EnvironmentStore
       const rowIds = new Map(
          existingEnvironments.map((row) => [row.name, row.id]),
       );
+      const rowIdSet = new Set(rowIds.values());
       for (const { name, stage } of await this.creatingStages()) {
          const record = await readCreateRecord(stage);
          // Only the create that wrote the row settles into it: a stage an
@@ -2355,7 +2362,18 @@ export class EnvironmentStore
                   recovery: `for each, keep the copy to serve: either move ${relative(stage)}/<package> out of ${data_}, or move ${data_}${name}/<package> out of ${data_}; then start again.`,
                });
             }
-         } else if (record !== null && !authoritative) {
+         } else if (
+            record !== null &&
+            !authoritative &&
+            // A stage whose packages all went in and whose environment no
+            // row holds any more (a finished create whose stage could not be
+            // removed, the environment deleted since): nothing in it to lose.
+            !(
+               record !== undefined &&
+               !rowIdSet.has(record.environmentId) &&
+               (await stageHoldsNoPackage(stage))
+            )
+         ) {
             unsettled.push({
                ...ambiguousCreate,
                reason: `the stage of an environment create that reached its row, which publisher.db, opened with no write-ahead log, does not have (${storedEnvironments.has(name) ? "its environment's row is another create's" : "it has no row for the environment"}), so it may be a row the store lost`,

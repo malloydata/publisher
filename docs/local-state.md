@@ -225,6 +225,9 @@ kinds, and the exact steps for each (the message names the real paths):
     create had answered success, move the package folders in the stage out of `publisher_data/`,
     remove the stage, start, create the environment if it is not listed, and publish them again from
     the moved copies; if it had not, remove the stage; then start again.
+  - not refused: a stage that holds no package folder and whose record names a row no environment
+    has (a finished create whose stage could not be removed, its environment deleted since). It
+    holds nothing to lose, and the boot removes it.
   - a package is both staged and already in `publisher_data/<env>/`: for each, keep the copy to serve,
     moving the other out of `publisher_data/`; then start again.
 - **environment delete folder** (`publisher_data/.deleting/<env>-<id>/`):

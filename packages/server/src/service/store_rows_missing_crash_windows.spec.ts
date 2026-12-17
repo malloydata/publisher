@@ -811,6 +811,40 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       );
    }, 60_000);
 
+   it("a finished create's stage left behind, its environment deleted since, does not refuse a clean boot", async () => {
+      const s = await emptyBoot();
+      // The create finishes, but its stage cannot be removed.
+      const rm = fs.promises.rm;
+      spy(
+         spyOn(fs.promises, "rm").mockImplementation((async (
+            target: fs.PathLike,
+            options?: fs.RmOptions,
+         ) => {
+            if (String(target).includes(`${path.sep}.creating${path.sep}`)) {
+               return;
+            }
+            return rm(target, options);
+         }) as typeof fs.promises.rm),
+      );
+      await s.addEnvironment({
+         name: ENV,
+         connections: [],
+         packages: [{ name: "sales", location: source("sales", "1.0.0") }],
+      });
+      restoreSpies();
+      const creating = path.join(serverRoot, "publisher_data", ".creating");
+      expect(fs.readdirSync(creating)).toHaveLength(1);
+      // Then the environment is deleted.
+      await s.deleteEnvironment(ENV);
+
+      // A clean stop and a clean boot: no log, and nothing refused.
+      await expectNextBootServes();
+      expect(store!.recoveryUnsettled).toBeUndefined();
+      expect(fs.existsSync(creating) ? fs.readdirSync(creating) : []).toEqual(
+         [],
+      );
+   }, 60_000);
+
    it("a create that fails after its row committed keeps its stage for the next boot", async () => {
       const s = await emptyBoot();
       // The row commits; binding its version registry then fails.
