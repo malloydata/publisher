@@ -29,6 +29,7 @@ import {
    PERSIST_QUERY_INVALID_CODE,
    PERSIST_QUERY_UNPARSEABLE_CODE,
    persistAnnotationFindings,
+   persistDirectiveDeprecated,
    persistKeysRetiredFindings,
    routeOfNote,
    type PackageAnnotationFinding,
@@ -193,8 +194,9 @@ export function persistQueryKeyFindings(
    // A line that does not parse has no keys to read; the planner reports it.
    // A `#(materialize)` declaration's keys are among its problems.
    if (query.unparseable !== undefined || query.spelling) return [];
+   let findings: PackageAnnotationFinding[];
    try {
-      return persistAnnotationFindings(
+      findings = persistAnnotationFindings(
          new Annotations({ blockNotes: query.notes }),
          query.name,
          model,
@@ -203,6 +205,21 @@ export function persistQueryKeyFindings(
    } catch {
       return [];
    }
+   // Its positive `#@ persist`, deprecated, unless a key on the line already
+   // fails the load (persist-retired-key).
+   if (
+      findings.length === 0 &&
+      readNotesIfAny(query.notes, "@")?.has("persist")
+   ) {
+      const finding = persistDirectiveDeprecated("query");
+      findings.push({
+         ...finding,
+         message: `#@ persist query "${query.name}": ${finding.message}`,
+         subject: query.name,
+         model,
+      });
+   }
+   return findings;
 }
 
 /**

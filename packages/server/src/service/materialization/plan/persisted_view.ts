@@ -346,6 +346,50 @@ export function planModelPersistedViews(
 }
 
 /**
+ * The views whose own statement writes a positive `#@ persist` (never
+ * `#@ -persist`, nor `#(materialize)`), of the sources `declaredHere`
+ * accepts: each is deprecated (`persistDirectiveDeprecated`), whether it is
+ * planned or refused.
+ */
+export function persistDirectiveViews(
+   modelDef: unknown,
+   declaredHere: (declaringURL: string) => boolean,
+): { sourceName: string; viewName: string }[] {
+   const out: { sourceName: string; viewName: string }[] = [];
+   const nodes = [...SourceMap.of(modelDef).nodes()].sort((a, b) =>
+      byCodepoint(a.sourceID, b.sourceID),
+   );
+   const scope = nodes.map((n) => n.def);
+   for (const node of nodes) {
+      const declared = parseSourceID(node.sourceID);
+      if (!declared || !declaredHere(declared.url)) continue;
+      for (const f of (node.def.fields ?? []) as FieldLike[]) {
+         if (f.type !== "turtle") continue;
+         const viewName = fieldName(f);
+         if (viewName === undefined) continue;
+         const own = viewNotesOf(node.def, f, scope);
+         if (materializeRouteNotes(own).length > 0) continue;
+         const notes = own.filter((n) => routeOfNote(n.text) === "@");
+         if (!readNotesIfAny(notes, "@")?.has("persist")) continue;
+         // A line with a key problem fails the load (persist-retired-key,
+         // persist-unknown-key), with its own rewrite: not reported twice.
+         const annotations = new Annotations({ notes } as ConstructorParameters<
+            typeof Annotations
+         >[0]);
+         if (
+            persistKeysRetiredFindings(annotations, "view").length > 0 ||
+            readRouteTag(annotations, "@", RECOGNIZED_PERSIST_KEYS).findings
+               .length > 0
+         ) {
+            continue;
+         }
+         out.push({ sourceName: declared.name, viewName });
+      }
+   }
+   return out;
+}
+
+/**
  * A persisted view's refusal: `malformed` under `outcome.malformed`, or
  * refused alone as `outcome.refused`, its record keyed by the build source it
  * would have had.
