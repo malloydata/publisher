@@ -161,6 +161,34 @@ describe("a database build's computed 128-bit integer into DuckLake", () => {
       expect((await stored(conn)).types.s).toBe("HUGEINT");
    }, 120000);
 
+   it("fails once, never retrying uncast, on a conversion error the cast did not cause", async () => {
+      const conn = await session(true);
+      const bad = `SELECT w AS k, sum(v) AS s, CAST(w AS INTEGER) AS n
+         FROM (VALUES (1::BIGINT, 'x')) AS t(v, w) GROUP BY w`;
+      const warn = spyOn(logger, "warn");
+      const run = spyOn(conn, "runSQL");
+      let warned: string[];
+      let creates: number;
+      let failure: unknown;
+      try {
+         failure = await new DatabaseTier()
+            .build(request(conn, bad))
+            .catch((e: unknown) => e);
+         warned = warn.mock.calls.map(([message]) => String(message));
+         creates = run.mock.calls.filter(([sql]) =>
+            String(sql).startsWith("CREATE TABLE"),
+         ).length;
+      } finally {
+         warn.mockRestore();
+         run.mockRestore();
+      }
+      expect(String((failure as Error)?.message)).toContain(
+         "Could not convert string 'x'",
+      );
+      expect(creates).toBe(1);
+      expect(warned.some((m) => m.includes("DECIMAL(38,0)"))).toBe(false);
+   }, 120000);
+
    it("leaves a plain DuckDB target's columns as the build computed them", async () => {
       const conn = await session(false);
       await new DatabaseTier().build(request(conn, BUILD_SQL));

@@ -13,7 +13,7 @@ import type { ColumnContract } from "../domain/column_contract";
 import { captureDatabaseContract } from "./column_contract_capture";
 import {
    castToDeclaredTypes,
-   isCastConversionError,
+   isExactIntegerOverflow,
    persistSourceDeclaredColumns,
    wideIntegerColumns,
 } from "../stored_column_types";
@@ -400,7 +400,7 @@ async function createStaging(
             castToDeclaredTypes(buildSQL, [], { exactIntegers }),
          );
       } catch (err) {
-         if (!isCastConversionError(err) || signal?.aborted) throw err;
+         if (!isExactIntegerOverflow(err) || signal?.aborted) throw err;
          logger.warn(
             "A computed 128-bit integer has more digits than DECIMAL(38,0) keeps; the table is built with the types the build computed",
             { stagingTableName, code: errorCodeOf(err) },
