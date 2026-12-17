@@ -2006,7 +2006,8 @@ def set_aside_unfinished(a, run: pathlib.Path, asked: int = 0) -> None:
           file=sys.stderr)
 
 
-def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str | None = None) -> dict[str, int]:
+def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str | None = None,
+               whole: bool = True) -> dict[str, int]:
     """Work out every stored fact of the record in `rows_dir` from its stored
     rows (boxes/facts.derive) and write it on the row that owns it, with the
     rules and versions that made it (`fact_rules`). Returns how many rows of
@@ -2019,8 +2020,15 @@ def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str |
     whole record is written to that folder: each table that holds a fact as
     one batch, facts filled, and every other table's files as they are. That
     is how a stored record (a Parquet store, which is one file a table) is
-    rebuilt after a rule changed."""
+    rebuilt after a rule changed.
+
+    `whole` says the folder holds the target's whole record. Without it, the
+    facts that span runs (facts.CROSS_RUN) are not written: each such column
+    keeps what the row holds, the row's `fact_rules` names its rule as
+    pending, and each run's row says `facts_pending`."""
     got = fact_columns.derive(lambda t: read_rows(rows_dir, t), at or now())
+    if not whole:
+        got = fact_columns.within_run(got)
     changed: dict[str, int] = {}
 
     def filled(table: str, r: dict) -> dict:
@@ -2029,7 +2037,7 @@ def fill_facts(rows_dir: pathlib.Path, to: pathlib.Path | None = None, at: str |
         row = {c: (None if r.get(c) in ("", None) else r.get(c)) for c in columns(table)[1:]}
         if facts_ is None:
             return row
-        new = {**row, **facts_, fact_columns.FACT_RULES: fact_columns.rules_of(table)}
+        new = {**row, **facts_, fact_columns.FACT_RULES: fact_columns.rules_of(table, whole)}
         if any(cell(new[c]) != cell(row[c]) for c in new):
             changed[table] = changed.get(table, 0) + 1
         return new
@@ -2090,10 +2098,11 @@ def write_facts(a) -> None:
     hosted one each batch written again is printed as a load, as any batch is. A record stored before this
     is filled with fill_facts.py.
 
-    What the facts are worked out from is the rows this out folder holds. A fact that spans runs (the kept
-    changes numbered across a target, the first and latest compared search check, the recently asked window)
-    is right when the folder holds the target's earlier runs, as a local workdir does; a hosted run made on a
-    machine that holds only its own run's rows is filled again with fill_facts.py over an export."""
+    What the facts are worked out from is the rows this out folder holds. A local record's folder holds the
+    target's record. A hosted one's holds this run's rows only, so there the facts that span runs
+    (facts.CROSS_RUN: the kept changes numbered across a target, the current search check, the recently asked
+    window, ...) are not written: they keep what the row holds, its `fact_rules` says pending, and the run's
+    row says `facts_pending`, which its page shows. fill_facts.py over the whole record fills them."""
     out = pathlib.Path(a.out)
     if not any(out.glob(f"{PREFIX}*.csv")):
         return
@@ -2101,7 +2110,7 @@ def write_facts(a) -> None:
         local = (read_rows(out, "workflow") or [{}])[-1].get("origin") == "local" and not (out / BATCHING).exists()
         # A local record's batches are loaded by nobody: their load lines are not printed.
         with contextlib.redirect_stdout(io.StringIO()) if local else contextlib.nullcontext():
-            fill_facts(out)
+            fill_facts(out, whole=local)
     except (KeyError, ValueError, TypeError, OSError) as exc:
         print(f"# The stored facts were not filled ({type(exc).__name__}: {exc}). Fix: python3 "
               f"{HERE / 'fill_facts.py'} {shlex.quote(str(out))}", file=sys.stderr)

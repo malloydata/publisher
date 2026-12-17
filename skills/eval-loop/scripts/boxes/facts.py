@@ -33,12 +33,11 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
         ("in_use", "boolean", "decide_rules.measured_change", decide_rules.MEASURED_CHANGE_VERSION),
         ("change_n", "integer", "decide_rules.measured_change", decide_rules.MEASURED_CHANGE_VERSION),
         ("search_state", "varchar", "search_loop.check_states", search_loop.CHECK_STATE_VERSION),
-        ("search_current", "boolean", "search_loop.check_states", search_loop.CHECK_STATE_VERSION),
         ("search_comparison_id", "varchar", "search_loop.check_states", search_loop.CHECK_STATE_VERSION),
         ("search_decision_id", "varchar", "search_loop.check_states", search_loop.CHECK_STATE_VERSION),
         ("search_answer_checked", "boolean", "search_loop.check_states", search_loop.CHECK_STATE_VERSION),
         *[(f"search_{c}", "boolean", "search_loop.check_places", search_loop.CHECK_PLACE_VERSION)
-          for c in ("in_use", "replaced", "compared", "first_compared", "latest_compared", "newest_in_use")]],
+          for c in ("in_use", "replaced", "compared", "first_compared", "latest_compared", "current")]],
     "scorecard": [
         *[(c, "integer", "score_rules.search_split", score_rules.SEARCH_SPLIT_VERSION)
           for c in ("passed", "scored", "unsure", *score_rules.SEARCH_SPLIT_GROUPS, "not_checkable", "not_scored",
@@ -84,6 +83,7 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
     "step": [("reading", "varchar", "loop_rules.step_readings", loop_rules.STEP_READING_VERSION)],
     "workflow": [
         ("ended_at", "timestamp", "loop_rules.run_ended_at", loop_rules.RUN_ENDED_VERSION),
+        ("facts_pending", "boolean", "facts.CROSS_RUN", 1),
         *[(c, "varchar" if c == "latency_run_id" else "double" if c.endswith("_ms") else "integer",
            "loop_rules.run_numbers", loop_rules.RUN_NUMBERS_VERSION)
           for c in ("quality_right_every", "quality_right_some", "quality_low", "quality_high", "quality_out_of",
@@ -92,6 +92,19 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
                     "checks_total", "latency_run_id", "latency_p50_ms", "latency_p95_ms", "latency_total_ms",
                     "steps_stopped", "steps_running", "workflows_done")]],
 }
+# The facts that span runs: each needs the target's other runs (the kept changes numbered across the target, the
+# current and the first and latest compared search check, the recently asked window, the option a change wrote and
+# the simulation shown). They are worked out only over the whole record: a hosted run's out folder holds its own
+# run, so there they are left as stored and the run's row says so (`facts_pending`), never written wrong. They are
+# filled by fill_facts.py over the whole record.
+CROSS_RUN: dict[str, tuple[str, ...]] = {
+    "candidate": ("change_n", "kept_at"),
+    "measurement": ("change_n", "search_current", "search_first_compared", "search_latest_compared"),
+    "check": ("recent_n", "recent_passed", "recent_low", "recent_high"),
+    "option": ("candidate_id", "candidates", "shown"),
+}
+PENDING = "pending"
+
 # One row a question of a check: a table of its own, every column a fact.
 # Keyed on the check (`check_key`: "<workflow_run_id>|<check_n>") and the question. A full quality measurement
 # made outside any check is a check of its own, with one try: its `check_key` is its run's label (`run_id`),
@@ -104,11 +117,24 @@ CHECK_ITEM_RULE = ("compare_rules.check_reading", compare_rules.CHECK_READING_VE
 FACT_RULES = "fact_rules"
 
 
-def rules_of(table: str) -> str:
-    """What a row's `fact_rules` says: each rule that made one of its facts, with its version."""
+def rules_of(table: str, whole: bool = True) -> str:
+    """What a row's `fact_rules` says: each rule that made one of its facts, with its version. Without the whole
+    record, a rule that only made facts spanning runs (CROSS_RUN) reads `<rule>=pending`: those were not written."""
     if table == CHECK_ITEM[0]:
         return f"{CHECK_ITEM_RULE[0]}={CHECK_ITEM_RULE[1]}"
-    return ",".join(sorted({f"{rule}={v}" for _, _, rule, v in COLUMNS[table]}))
+    cross = set(CROSS_RUN.get(table, ())) if not whole else set()
+    pending = {rule for c, _, rule, _ in COLUMNS[table] if c in cross}
+    return ",".join(sorted({f"{rule}={PENDING}" if rule in pending else f"{rule}={v}" for _, _, rule, v in COLUMNS[table]}))
+
+
+def within_run(got: dict[str, dict[tuple, dict[str, Any]]]) -> dict[str, dict[tuple, dict[str, Any]]]:
+    """`derive`'s facts with those that span runs taken out (CROSS_RUN), and each run's row marked
+    `facts_pending`: what may be written from a folder that holds only some of the target's runs."""
+    out = {t: {k: {c: v for c, v in cols.items() if c not in CROSS_RUN.get(t, ())} for k, cols in rows.items()}
+           for t, rows in got.items()}
+    for cols in out.get("workflow", {}).values():
+        cols["facts_pending"] = True
+    return out
 
 
 def yes(v: Any) -> bool:
@@ -377,7 +403,6 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
                          and c.get("candidate_scorecard_id") == card), None)
             dec = next((d for d in reversed(mine_decisions) if cmp_ and d["comparison_id"] == cmp_["comparison_id"]), None)
             put("measurement", (m["run_id"],), search_state=st["state"] if st else None,
-                search_current=st["current"] if st else False,
                 search_comparison_id=cmp_ and cmp_["comparison_id"], search_decision_id=dec and dec["decision_id"],
                 search_answer_checked=a["answer_checked"] if st else None)
             if st:
@@ -430,5 +455,5 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         numbers = loop_rules.run_numbers([c for c in checks.get(wf, []) if not c["voided"]],
                                          [x for r, x in replay.items() if x["usable"] and by_run[r].get("workflow_run_id") == wf
                                           and r in own], steps.get(wf, []))
-        put("workflow", (wf,), ended_at=ended.get(wf), **numbers)
+        put("workflow", (wf,), ended_at=ended.get(wf), facts_pending=False, **numbers)
     return out

@@ -206,3 +206,42 @@ class Fill(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FactsThatSpanRuns(unittest.TestCase):
+    """The coordinator's ruling (2026-12-17): a fact that spans runs is never worked out from a folder that holds
+    only one run of its target. A hosted run's out folder holds its own run; its change number is left for the
+    whole record, said so, and never written wrong."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def kept(self, out: pathlib.Path, n: int, origin: str) -> None:
+        wf, at = f"w{n}", f"2026-03-0{n}T10:00:00+00:00"
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(out, "workflow", wf, [{"workflow_run_id": wf, "target": T, "origin": origin, "started_at": at}])
+            record.write(out, "candidate", wf, [{"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "target": T,
+                                                 "kind": "quality", "n": 1}])
+            record.write(out, "candidate_event", wf, [{"candidate_id": f"{wf}_c1", "workflow_run_id": wf, "target": T,
+                                                       "at": at, "event": "kept", "reason": "keep_rule_held"}])
+
+    def test_a_folder_holding_one_run_of_two_writes_no_change_number_and_says_so(self):
+        whole, one = (pathlib.Path(self.tmp.name) / x for x in ("whole", "one"))
+        for n in (1, 2):
+            self.kept(whole, n, "hosted")
+        self.kept(one, 2, "hosted")   # the second run's own folder: the first run's kept change is not in it
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.fill_facts(whole)
+            record.write_facts(type("A", (), {"out": one})())
+        (c,) = record.read_rows(one, "candidate")
+        # Its own facts are written; its change number, which needs the first run, is not: it would read 1, not 2.
+        self.assertEqual((c["status"], c["kept"], c["change_n"]), ("kept", "true", ""))
+        self.assertIn("decide_rules.kept_changes=pending", c["fact_rules"])
+        (w,) = record.read_rows(one, "workflow")
+        self.assertEqual(w["facts_pending"], "true")
+        # Over the whole record the same change is number 2, and nothing is pending.
+        got = {r["candidate_id"]: r for r in record.read_rows(whole, "candidate")}
+        self.assertEqual((got["w1_c1"]["change_n"], got["w2_c1"]["change_n"]), ("1", "2"))
+        self.assertNotIn("pending", got["w2_c1"]["fact_rules"])
+        self.assertEqual({r["facts_pending"] for r in record.read_rows(whole, "workflow")}, {"false"})

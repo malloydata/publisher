@@ -232,13 +232,22 @@ class SearchChecks(unittest.TestCase):
         self.assertEqual(collections.Counter(v["state"] for v in got.values()),
                          {"base": 1, "answer_checked": 2, "before_answers": 4})
 
-    def test_the_current_check_is_the_loops_not_one_added_later(self):
+    def test_the_current_check_is_the_newest_of_the_model_in_use_and_never_one_added_later(self):
+        """One definition of the current search check (the coordinator, 2026-12-17): the target's newest check of
+        the model in use, among the run's own. On storefront that is change 3's check made before its answer check
+        (change 3 was kept by it), not change 2's, where the search rule's decisions end, and not the check a box
+        added two days after the run, which the old model took."""
         fx = record("storefront-paidrun8")
         (model,) = [c for c in fx["model_search_checks"] if c["is_current"]]
         self.assertTrue(model["run_id"].endswith("-tr-end-smm"))  # today's model: added two days after the run
-        (mine,) = [s for s, v in self.states(fx).items() if v["current"]]
-        self.assertEqual(mine, fx["search_scorecards"]["s-261213142557_9efa75-c2"])  # the newest change kept at search
-        self.assertNotIn(model["scorecard_id"], self.states(fx))
+        own = self.states(fx)
+        checks = [{"scorecard_id": c["scorecard_id"], "target": "storefront", "workflow_run_id": "w",
+                   "candidate_id": c["candidate_id"] or "", "order": f'{c["started_at"]}|{c["run_id"]}',
+                   "result": c["result"] if c["state"] not in ("base", "before_answers") else None,
+                   "last_event": c["last_event"]} for c in fx["model_search_checks"] if c["scorecard_id"] in own]
+        (mine,) = [s for s, v in search_loop.check_places(checks).items() if v["current"]]
+        self.assertEqual(mine, fx["search_scorecards"]["s-261213142557_9efa75-c3-4"])
+        self.assertNotIn(model["scorecard_id"], own)
 
     def test_a_checks_state(self):
         s = search_loop.check_state

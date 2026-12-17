@@ -8,7 +8,7 @@
 import "record.malloy"
 import "set.malloy"
 
-#(doc) Each search check a workflow measured, the base's or a change's: how many working questions the first search found on every stored try, how the searches were ranked (`ranked_by`: lexical, semantic or mixed; two checks ranked differently are never compared), and for a change the check it was compared with and the search rule's decision. Where a check stands is the search loop's own reading, stored on the check's measurement (search_loop.check_states and check_places): its state, whether it is the one the run stands on (`stands_on`), whether it is its target's newest check of the model in use (`is_current`, what the Search page reads), whether it checked the model in use, whether a later check of the same thing replaced it, and whether the headline compares it. A check box.py added after its run is not the run's (measurement.made_by): it has no state. The headline of a check is said per stored try: `search_tries`, view `sentence`.
+#(doc) Each search check a workflow measured, the base's or a change's: how many working questions the first search found on every stored try, how the searches were ranked (`ranked_by`: lexical, semantic or mixed; two checks ranked differently are never compared), and for a change the check it was compared with and the search rule's decision. Where a check stands is the search loop's own reading, stored on the check's measurement (search_loop.check_states and check_places): its state, whether it is the current check (`is_current`: the target's newest check of the model in use), whether it checked the model in use, whether a later check of the same thing replaced it, and whether the headline compares it. A check box.py added after its run is not the run's (measurement.made_by): it has no state. The headline of a check is said per stored try: `search_tries`, view `sentence`.
 source: search_checks is measurement extend {
   join_one: s is scorecard on s.scorecard_id = scorecard_id
   join_one: c is comparison on c.comparison_id = search_comparison_id
@@ -33,7 +33,7 @@ source: search_checks is measurement extend {
     d.decision_id, decided_at is d.`at`, d.result, reason_code is d.reason, d.detail, d.failed_rules,
     items_lost_list is d.regressions, d.loop_base_found, d.loop_base_items, d.loop_lost,
     bar_reached is d.bar_reached ?? false, last_event is cand.last_event, answer_reason_code is cand.last_reason,
-    state is search_state, is_current is search_newest_in_use ?? false, stands_on is search_current ?? false, answer_checked is search_answer_checked ?? false,
+    state is search_state, is_current is search_current ?? false, answer_checked is search_answer_checked ?? false,
     in_use is search_in_use ?? false, replaced is search_replaced ?? false, compared is search_compared ?? false,
     is_first_compared is search_first_compared ?? false, is_latest_compared is search_latest_compared ?? false
 } extend {

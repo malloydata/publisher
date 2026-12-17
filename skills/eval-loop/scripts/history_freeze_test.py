@@ -44,8 +44,8 @@ import history_freeze as hf  # noqa: E402
 BUDGET = {
     "stored_tables": 64,
     "stored_columns": 1191,           # S3 stored candidate.kept; main (#2626) added subject_field.joins_read
-    "sources": 270,                   # S3: 24 gave way to the stored facts; S4: 11 nothing read; S3b: 20 more
-    "joins": 227,
+    "sources": 268,                   # S3: 24 gave way to the stored facts; S4: 11 nothing read; S3b: 20 more
+    "joins": 225,
     "deepest_base_chain": 8,          # sources under latency_history, down its base chain
     "deepest_chain_with_joins": 13,   # sources under workflows, counting joined sources
     "app_queries": 113,
@@ -57,8 +57,9 @@ BUDGET = {
 # rebuild (2026-12-16) to 314.7 MB, 4.67 MB and 289 names. Raised twice: by the loop
 # follow-ups merged on 2026-12-16 (#2626), whose views added 0.1 MB; and by the rebuild's stored check_item
 # source (one name, 2.4 KB in memory). Lowered by S3b (2026-12-17) to 118.3 MB, 4.40 MB and 269 names: a change's
-# tries side by side are stored (decide_rules.tries_side_by_side), and the search check's chain is one source.
-COMPILED_BUDGET = {"json_bytes_less_folder": 118_400_000, "memory_bytes_less_folder": 4_410_000, "entries": 269}
+# tries side by side are stored (decide_rules.tries_side_by_side), and the search check's chain is one source;
+# then to 101.2 MB, 4.38 MB and 267: the options stop joining candidate_status.
+COMPILED_BUDGET = {"json_bytes_less_folder": 101_300_000, "memory_bytes_less_folder": 4_380_000, "entries": 267}
 
 
 class AppQueries(unittest.TestCase):
@@ -459,12 +460,42 @@ class Compare(unittest.TestCase):
         self.assertTrue(hf.differs(pair("u", new)))
         self.assertTrue(hf.differs(pair("t", "run: search_tries -> sentence + { where: check_run = 's-new' }")))
 
+    def test_a_query_may_gain_or_lose_only_the_columns_a_ruling_names(self):
+        shapes = hf.app_queries()
+        opts = next(s for s in shapes if s.key == "options")
+        rule = hf.Ruled(ruling=8, facts=(), target="*", why="words are the app's", queries=(r"Q\.options",),
+                        removed=("label",), added=("pending",))
+
+        made = iter(range(100))
+
+        def pair(b_rows: list) -> dict:
+            text, n = hf.shape_text(opts, "t"), next(made)
+            a, b = self.d / f"ra{n}", self.d / f"rb{n}"
+            for out, rows in ((a, [{"k": 1, "label": "kept"}]), (b, b_rows)):
+                f = hf.Freeze(_Kept({text: rows}), "t", out, lambda s: None)
+                f.write({"latency-options": {"text": "Options", "errors": [], "ready": True, "queries": [text]}}, [], {})
+            return hf.compare(a, b, (rule,))
+        self.assertFalse(hf.differs(pair([{"k": 1}]), strict=True))
+        self.assertFalse(hf.differs(pair([{"k": 1, "pending": False}]), strict=True))
+        self.assertTrue(hf.differs(pair([{"k": 2}])))                        # a value changed
+        # Two rulings on one query: the gained column is set aside, and another ruling allows the changed value.
+        other = hf.Ruled(ruling=3, facts=(9,), target="t", why="another fact", queries=(r"Q\.options",), columns=("k",))
+        both = (rule, other)
+        text = hf.shape_text(opts, "t")
+        a, b = self.d / "two-a", self.d / "two-b"
+        for out, rows in ((a, [{"k": 1, "label": "kept"}]), (b, [{"k": 2, "pending": True}])):
+            hf.Freeze(_Kept({text: rows}), "t", out, lambda s: None).write(
+                {"latency-options": {"text": "Options", "errors": [], "ready": True, "queries": [text]}}, [], {})
+        self.assertFalse(hf.differs(hf.compare(a, b, both), strict=True))
+        self.assertTrue(hf.differs(hf.compare(a, b, (other,))))
+        self.assertTrue(hf.differs(pair([{"k": 1, "label": "kept", "x": 1}])))  # a column no ruling names
+
     def test_each_ruling_names_its_facts_a_record_and_what_it_may_change(self):
         self.assertTrue(hf.RULED)
         for r in hf.RULED:
-            self.assertIn(r.ruling, (1, 2, 3), r)
-            self.assertTrue(r.facts and r.target and r.why and (r.queries or r.texts or r.pages), r)
-            self.assertTrue(r.queries == () or r.columns or r.rows, r)
+            self.assertIn(r.ruling, (1, 2, 3, 7, 8), r)
+            self.assertTrue((r.facts or r.added or r.removed) and r.target and r.why and (r.queries or r.texts or r.pages), r)
+            self.assertTrue(r.queries == () or r.columns or r.rows or r.added or r.removed, r)
 
     def test_another_order_alone_fails_only_a_strict_comparison(self):
         a = self.frozen("a", {"run: two -> v": [{"k": 1}, {"k": 2}]}, {"questions": "q1\nq2"})

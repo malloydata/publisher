@@ -821,6 +821,8 @@ class Ruled:
     pages: tuple[str, ...] = ()
     lines: str = r"(?!)"
     moved: tuple[str, ...] = ()   # patterns of a query's text that may be sent on one side only: it follows a fact
+    added: tuple[str, ...] = ()   # columns a query may gain, every other column and row the same
+    removed: tuple[str, ...] = ()  # columns a query may lose: the app builds the words from other rows (rule R5)
 
     def only_ids(self, ra: list, rb: list) -> bool:
         """Every row that differs, at any depth of nesting, is one of `ids`."""
@@ -842,8 +844,9 @@ class Ruled:
             return False
         named = (bool(entries) and all(any(re.fullmatch(q, e) for q in self.queries) for e in entries)) or (
             not entries and any(re.fullmatch(t, d.get("text") or "") for t in self.texts))
-        return (target == self.target and named
-                and not d.get("columns_only_in_a") and not d.get("columns_only_in_b")
+        return ((target == self.target or self.target == "*") and named
+                and set(d.get("columns_only_in_a") or []) <= set(self.removed)
+                and set(d.get("columns_only_in_b") or []) <= set(self.added)
                 and set(d.get("columns_that_differ_row_by_row") or []) <= set(self.columns)
                 and (self.rows or len(set(d.get("rows") or [])) <= 1))
 
@@ -891,6 +894,25 @@ RULED: tuple[Ruled, ...] = (
               "model in use among the run's own checks: change 3's check of Dec 13, 14:47, made before its answer "
               "check (change 3 was kept). So the headline, the current questions, the routes and the tries that fell "
               "short are that check's. The loop itself stands on change 2's check (measurement.search_current)."),
+)
+
+
+# The coordinator's ruling of 2026-12-17: a fact that spans runs is not written from a folder that holds one run
+# of its target, and the run's page says so. Every record may gain the run's `facts_pending` column in the run list
+# and a run's page; nothing else of those rows may change, and no page text (a local record is never pending).
+RULED = RULED + (
+    Ruled(ruling=7, facts=(), target="*", queries=CANDIDATE_VIEWS[2:], texts=RUN_ROW_DOC, added=("facts_pending",),
+          why="A run's row says whether its facts that span runs are still to be filled (record.write_facts)."),
+)
+
+
+# Rule R5 (the plan; the coordinator, 2026-12-17): words are the app's. A query may lose a column of words the app now
+# builds from other rows, when every page that reads it reads the same. Each entry names the columns.
+RULED = RULED + (
+    Ruled(ruling=8, facts=(), target="*", queries=(r"Q\.options", r"Q\.option\(.*\)", r"Q\.optionRows\(.*\)"),
+          removed=("candidate_status", "candidate_status_label", "candidates_words"),
+          why="An option names the change that wrote it in the change's own words, from its candidate_row (the app's "
+              "changeStatusLabel): the options stop joining candidate_status, which they took whole for one label."),
 )
 
 
@@ -976,6 +998,22 @@ def compare(a: pathlib.Path, b: pathlib.Path, ruled: tuple[Ruled, ...] = RULED) 
                  "columns_that_differ_row_by_row": sorted(differing(ra, rb))}
             entries = ruled_entries(x, said)
             rule = next((r for r in ruled if r.query(target, entries, d, ra, rb)), None)
+            if rule is None:
+                # Two rulings on one query: the columns one lets a query gain or lose are set aside, and another
+                # ruling must allow everything else that differs.
+                for r in ruled:
+                    if not (r.added or r.removed) or not r.query(target, entries, {**d, "columns_that_differ_row_by_row": [],
+                                                                                       "rows": [1, 1]}):
+                        continue
+                    rest = {**d, "columns_only_in_a": [c for c in d["columns_only_in_a"] if c not in r.removed],
+                            "columns_only_in_b": [c for c in d["columns_only_in_b"] if c not in r.added]}
+                    drop = set(r.added) | set(r.removed)
+                    strip = lambda rows: [{k: v for k, v in x.items() if k not in drop} if isinstance(x, dict) else x for x in rows]
+                    other = next((o for o in ruled if o is not r and o.query(target, entries, rest, strip(ra), strip(rb))), None)
+                    if other:
+                        rule = other
+                        d = {**d, "also_ruling": r.ruling}
+                        break
             if rule is None and fact_columns_added(said, x, ra, rb):
                 allowed.append({**d, "ruling": 5, "facts": []})
             elif rule:

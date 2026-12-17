@@ -92,7 +92,7 @@ def walk(base_id: str, steps: Iterable[tuple[str, str, str, bool]]) -> tuple[str
 # ---- Each search check of a run, as the loop's account reads it ----
 # The loop's account says which check the run stands on. A check box.py added to the record later is not
 # the run's (measure_rules.made_by): it has no state here and is never the current one.
-CHECK_STATE_VERSION = 2  # 2: the base is the one the run's decisions compared against, else its newest
+CHECK_STATE_VERSION = 3  # 2: the base is the one the run's decisions compared against, else its newest; 3: no `current` (check_places')
 CHECK_STATES = ("base", "before_answers", "dropped", "answer_dropped", "answer_checked", "waiting", "undecided")
 
 
@@ -114,8 +114,8 @@ def check_state(is_base: bool, decided: str | None, last_event: str | None, answ
 
 def check_states(checks: Iterable[dict[str, Any]], steps: Iterable[dict[str, Any]],
                  base_scorecard_id: str | None = None) -> dict[str, dict[str, Any]]:
-    """Each search check of one workflow run by its Scorecard: its `state`,
-    and whether it is the one the run stands on (`current`). `checks` are the
+    """Each search check of one workflow run by its Scorecard: its `state`.
+    Which check is the current one is check_places' (`current`). `checks` are the
     run's search checks in the order measured: `scorecard_id`, `candidate_id`
     ('' for the base's), `made_by`, `last_event`, `answer_checked`. `steps`
     are the search rule's decisions in the order decided: `result`,
@@ -124,21 +124,18 @@ def check_states(checks: Iterable[dict[str, Any]], steps: Iterable[dict[str, Any
     The base is `base_scorecard_id` (the account's), else the base the run's
     first decision compared against, else the run's newest check of no
     change: a base measured again (a session that takes a run over measures
-    it again) replaces the earlier one. The current check is the one `walk`
-    ends on: the base, or the newest change the search rule kept on it. A
-    check made before a change's answer check is never current: no rule
-    decided it."""
+    it again) replaces the earlier one. A decision is the run's when `walk`
+    reaches it from that base."""
     own = [c for c in checks if c.get("made_by", "run") == "run"]
     steps = list(steps)
     base = (base_scorecard_id or next((s["base_scorecard_id"] for s in steps), None)
             or next((c["scorecard_id"] for c in reversed(own) if not c.get("candidate_id")), None))
-    current, on = walk(base, [(s["result"], s["base_scorecard_id"], s["candidate_scorecard_id"], True)
+    _, on = walk(base, [(s["result"], s["base_scorecard_id"], s["candidate_scorecard_id"], True)
                               for s in steps]) if base else (None, [])
     decided = {s["candidate_scorecard_id"]: s["result"] for s, mine in zip(steps, on) if mine}
     return {c["scorecard_id"]: {
         "state": check_state(not c.get("candidate_id"), decided.get(c["scorecard_id"]), c.get("last_event"),
-                             bool(c.get("answer_checked"))),
-        "current": c["scorecard_id"] == current} for c in own}
+                             bool(c.get("answer_checked")))} for c in own}
 
 
 def account(base: values.Scorecard, steps: list[tuple[values.Decision, values.Comparison]],
@@ -270,16 +267,18 @@ def report_lines(r: dict[str, Any]) -> list[str]:
 
 # ---- Where each of a run's search checks sits among the target's checks ----
 # The pages read these with the state above. A check made later by box.py (not the run's) gets none.
-CHECK_PLACE_VERSION = 1
+CHECK_PLACE_VERSION = 2  # 2: `current`, the one definition of the current search check
 KEPT_EVENTS = ("kept", "pr_opened", "merged", "published")
 
 
 def check_places(checks: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Each search check by its Scorecard: whether it checked the model in use (`in_use`), whether a later check
     of the same thing replaced it (`replaced`), whether it is one the search rule compares (`compared`), and
-    whether it is its target's first or latest compared check, and whether it is the target's newest check of the
-    model in use (`newest_in_use`: what the Search page reads; a check made before the answer check of a change
-    then kept can be it, though the loop never stands on one). `checks` are the runs' own checks, any order:
+    whether it is its target's first or latest compared check, and whether it is the current check (`current`): the
+    target's newest check of the model in use, the one every search page reads. The walk of the search rule's
+    decisions alone cannot say that: a change the search check never decided (an answer candidate, checked before
+    its answer check) and then kept by its answer check is the model in use, and only its own check measured that
+    model (paid run 7: the Search page kept showing the older check). `checks` are the runs' own checks, any order:
     `scorecard_id`, `target`, `workflow_run_id`, `candidate_id` ('' for a base's), `order` (when it was
     measured, then its run label), `result` (the search rule's decision on it, None when no rule compared it)
     and `last_event` (its change's newest event).
@@ -308,7 +307,7 @@ def check_places(checks: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         if out[c["scorecard_id"]]["in_use"]:
             newest[c.get("target") or ""] = max(newest.get(c.get("target") or "", ""), c["order"])
     for c in checks:
-        out[c["scorecard_id"]]["newest_in_use"] = (out[c["scorecard_id"]]["in_use"]
+        out[c["scorecard_id"]]["current"] = (out[c["scorecard_id"]]["in_use"]
                                                    and c["order"] == newest.get(c.get("target") or ""))
     ends: dict[str, tuple[str, str]] = {}
     for c in checks:

@@ -250,36 +250,10 @@ source: query_pairs is confirm_items extend {
   }
 }
 
-#(doc) The latency candidates that wrote each simulated option, kept ones first then the newest: the candidate that chose it, how many did, and each one's name and status in words.
-source: option_candidates is candidate_status -> {
-  where: kind = 'latency' and (option_id ?? '') != ''
-  group_by: target, option_id, simulation_id, candidate_id, status, status_label, title
-    kept_first is pick 1 when status = 'kept' | 'pr_opened' | 'merged' | 'published' else 0
-  calculate: nth is row_number() {
-    partition_by: target, option_id, simulation_id
-    order_by: kept_first desc, candidate_id desc
-  }
-}
-
-#(doc) Each option's chosen candidate (option_candidates' first), how many candidates wrote it, and each in words.
-source: option_choice is option_candidates -> {
-  group_by: target, option_id, simulation_id
-  aggregate:
-    candidate_id is max(candidate_id) { where: nth = 1 }
-    candidates is count()
-    candidates_words is string_agg(concat(regexp_extract(title, r'^[^:]*'), ': ', status_label), '; ') {
-      order_by: candidate_id }
-}
-
 #(doc) Each option the latency simulator scored, and the candidate that wrote it (`chosen`), if one did: the stored candidate_id and candidates (propose_rules.option_writers). `simulated_at` is when `R options` recorded its simulation.
 source: options is option extend {
   primary_key: `key`
-  join_one: ch is option_choice on ch.target = target and ch.option_id = `option` and ch.simulation_id = simulation_id
-  join_one: s is candidate_status on s.candidate_id = candidate_id
   dimension:
-    candidate_status is pick s.status when s.candidate_id is not null else null
-    candidate_status_label is pick s.status_label when s.candidate_id is not null else null
-    candidates_words is ch.candidates_words
     #(doc) A candidate wrote it.
     chosen is candidate_id is not null
   measure: option_count is count()
@@ -289,7 +263,7 @@ source: options is option extend {
       slow_share_before, slow_share_after, slow_query_ms, faster_queries,
       build_ms, refreshes_per_day, build_ms_per_day, max_build_ms_per_day, stored_bytes, build_bytes,
       warehouse_bytes_per_day, warehouse_ms_per_day, feasible, infeasible_because, chosen,
-      candidate_id, candidate_status, candidate_status_label, candidates, candidates_words, simulated_at, `key`
+      candidate_id, candidates, simulated_at, `key`
     order_by: simulated_at desc, chosen desc, slow_share_after, p95_after_ms, objective_after, `option`, simulation_id
     limit: 2000
   }
@@ -307,7 +281,6 @@ source: option_rows is option_query extend {
     option_grain is o.grain
     chosen is o.chosen
     candidate_id is o.candidate_id
-    candidate_status_label is o.candidate_status_label
     feasible is o.feasible
     option_infeasible_because is o.infeasible_because
     build_ms is o.build_ms
@@ -321,7 +294,7 @@ source: option_rows is option_query extend {
   view: for_row is {
     select: workflow_run_id, simulation_id, simulated_at, `option`, option_key, option_kind, option_source,
       option_grain, before_ms, predicted_ms, saves_ms, covered, stored_table, missed_because, missed_code, `bytes`,
-      chosen, candidate_id, candidate_status_label, feasible, option_infeasible_because, build_ms, build_ms_per_day,
+      chosen, candidate_id, feasible, option_infeasible_because, build_ms, build_ms_per_day,
       max_build_ms_per_day, refreshes_per_day, build_bytes, stored_bytes
     order_by: simulated_at desc, simulation_id desc, chosen desc, predicted_ms, `option`
     limit: 2000
