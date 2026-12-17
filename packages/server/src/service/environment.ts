@@ -1810,6 +1810,12 @@ export class Environment {
    /** Take the names of the environment's syncs as the store holds them. */
    public setSyncs(names: readonly string[]): void {
       this.syncNames = names;
+      // A sync that went may have had its schema dropped, so a push that lists it again must create it.
+      for (const landed of this.landedSchemas.values()) {
+         for (const schema of landed.schemas) {
+            if (!names.includes(schema)) landed.schemas.delete(schema);
+         }
+      }
    }
 
    /**

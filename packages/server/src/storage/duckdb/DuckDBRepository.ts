@@ -208,6 +208,7 @@ export function createDuckDBRepository(
       deleteConnections: (ids) => connections.deleteConnections(ids),
 
       listSyncs: (environmentId) => syncs.list(environmentId),
+      listSyncNames: (environmentId) => syncs.listNames(environmentId),
       getSync: (environmentId, name) => syncs.get(environmentId, name),
       updateSyncs: (environment, decide) => syncs.update(environment, decide),
 

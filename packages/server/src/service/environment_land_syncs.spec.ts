@@ -142,6 +142,25 @@ describe("Environment.landSyncs", () => {
       }
    });
 
+   it("lands a schema again once its sync was dropped from a push and pushed back", async () => {
+      const create = spyOn(
+         storageAdmin,
+         "createStorageSchemas",
+      ).mockResolvedValue(["shop"]);
+      try {
+         env.setSyncs(["shop"]);
+         await env.landSyncs(["shop"]);
+         expect(create).toHaveBeenCalledTimes(1);
+         // The schema is dropped while no sync names it, as an admin may.
+         env.setSyncs([]);
+         env.setSyncs(["shop"]);
+         await env.landSyncs(["shop"]);
+         expect(create).toHaveBeenCalledTimes(2);
+      } finally {
+         create.mockRestore();
+      }
+   });
+
    it("lands only the pairs it has not, and tries a pair whose create failed again", async () => {
       const create = spyOn(storageAdmin, "createStorageSchemas")
          .mockRejectedValueOnce(new Error("permission denied"))

@@ -167,6 +167,26 @@ describe("syncs on an environment push", () => {
       expect(await secretsOf(second)).toEqual({ account_sid: SECRET });
    });
 
+   it("lands the schemas at boot from the sync names alone, whatever state a secret is in", async () => {
+      const current = await openStore();
+      await add(current, [twilio()]);
+      await current.storageManager
+         .getDuckDbConnection()
+         .run("UPDATE secrets SET key_id = 'k1' WHERE ref LIKE 'syncs/%'");
+      await closeStore();
+      const land = spyOn(Environment.prototype, "landSyncs");
+      try {
+         const second = await openStore();
+         expect(land).toHaveBeenCalled();
+         expect(land.mock.calls[0][0]).toEqual(["twilio"]);
+         expect(
+            second.getLoadedEnvironments().map((e) => e.getEnvironmentName()),
+         ).toContain(ENV);
+      } finally {
+         land.mockRestore();
+      }
+   });
+
    it("loads the config file's form, with a secret read from the environment", async () => {
       process.env.SYNC_SPEC_TWILIO_SID = SECRET;
       process.env.SYNC_SPEC_STRIPE_KEY = "sk_test_from_env";
@@ -460,6 +480,18 @@ describe("syncs on an environment push", () => {
                   compass_mode: "north-east",
                   bypass_cache: true,
                   "bypass.cache": "no",
+                  passthrough: "none",
+                  bypass: "yes",
+                  bypass_ssl: "no",
+                  bypassAuth: "no",
+                  passenger_type: "adult",
+                  cookie_name: "sid",
+                  token_location: "header",
+                  api_key_location: "query",
+                  api_key_in: "header",
+                  credential_type: "oauth",
+                  authorization_type: "basic",
+                  private_key_format: "pem",
                   url: "https://example.test/data.csv",
                   bucket: "s3://acme-lake/raw/",
                },
@@ -490,8 +522,9 @@ describe("syncs on an environment push", () => {
             { ...twilio(), settings: { db_password: "x" } },
          ]).catch((e: Error) => e);
          expect(String(error)).toContain("is treated as a credential");
-         expect(String(error)).toContain("HARMLESS_KEYS in");
-         expect(String(error)).toContain("sync_service.ts");
+         expect(String(error)).toContain("Put it in `secrets`");
+         expect(String(error)).toContain("file an issue");
+         expect(String(error)).not.toContain("HARMLESS_KEYS");
       });
 
       it("refuses a string that redaction would change, under any key", async () => {

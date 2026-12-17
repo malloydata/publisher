@@ -159,6 +159,20 @@ const HARMLESS_KEYS: ReadonlySet<string> = new Set([
    "cookiepath",
    // A direction, which holds "pass" in "compass".
    "compassmode",
+   // Flags and modes, in the name of which "pass" is "bypass", "passthrough" or "passenger".
+   "passthrough",
+   "bypass",
+   "bypassssl",
+   "bypassauth",
+   "passengertype",
+   // Where a credential is carried or what kind it is, not the credential.
+   "cookiename",
+   "tokenlocation",
+   "apikeylocation",
+   "apikeyin",
+   "credentialtype",
+   "authorizationtype",
+   "privatekeyformat",
 ]);
 
 // Any value under a secret's name is refused, and so is any string, of any length, under a key that merely contains one (`stripe_api_key`, `dbpassword`, `sas_url`) unless the key is listed as harmless; a number or a flag under a containing key (`bypass_cache: true`) is not a credential.
@@ -231,7 +245,7 @@ export function parseSyncs(raw: unknown): ApiSync[] {
       const credential = findInSettings(syncSettings, namesCredential);
       if (credential !== undefined) {
          throw new BadRequestError(
-            `Sync "${name}": \`settings\` is returned on a read, and its key "${credential}" is treated as a credential. Put it in \`secrets\`; a key that is harmless can be added to HARMLESS_KEYS in packages/server/src/service/sync_service.ts.`,
+            `Sync "${name}": \`settings\` is returned on a read, and its key "${credential}" is treated as a credential. Put it in \`secrets\` if it is a credential; if the key is a harmless setting that is refused, file an issue so it can be allowed.`,
          );
       }
       const credentialUrl = findInSettings(syncSettings, isCredentialUrl);
@@ -408,6 +422,13 @@ export class SyncService {
       const row = await repository.getEnvironmentByName(environment);
       if (!row) return [];
       return (await repository.listSyncs(row.id)).map(toSync);
+   }
+
+   /** The names of the environment's syncs, read without their secrets. */
+   async names(environment: string): Promise<string[]> {
+      const repository = this.repository();
+      const row = await repository.getEnvironmentByName(environment);
+      return row ? repository.listSyncNames(row.id) : [];
    }
 
    // Fails fast (400) before anything changes; apply() resolves again inside its transaction.

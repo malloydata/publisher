@@ -35,6 +35,15 @@ export class SyncRepository {
       return syncsOf(this.db, rows);
    }
 
+   /** The names alone: no secret is read, so an unreadable one does not fail it. */
+   async listNames(environmentId: string): Promise<string[]> {
+      const rows = await this.db.all<{ name: string }>(
+         "SELECT name FROM syncs WHERE environment_id = ? ORDER BY name",
+         [environmentId],
+      );
+      return rows.map((row) => row.name);
+   }
+
    async get(environmentId: string, name: string): Promise<SyncRecord | null> {
       const row = await this.db.get<Row>(`${SELECT_SYNCS} AND name = ?`, [
          environmentId,

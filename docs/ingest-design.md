@@ -417,7 +417,7 @@ lifted as `generation` was, with v0's `extract.snapshot` kept as an extract's al
   a string of any length under a key that contains a secret's name (`stripe_api_key`, `dbpassword`), or a value under a
   key that is one, since `settings` is returned on a read and `secrets` is not. A number or a flag under a containing key
   (`bypass_cache: true`) is allowed, and so is a string under a key on the short list of harmless compounds
-  (`token_type`, `max_tokens`, `bypass*`; `HARMLESS_KEYS` in `sync_service.ts`). A URL that needs a token goes in `secrets`.
+  (`token_type`, `max_tokens`, `bypass_cache`, `passthrough` and the like; `HARMLESS_KEYS` in `sync_service.ts`). A URL that needs a token goes in `secrets`.
 
 `secrets: {}` keeps the stored secrets and `secrets: null` clears them, as connections' rule says.
 

@@ -3419,9 +3419,7 @@ export class EnvironmentStore
 
    /** Hands the environment the names of its stored syncs, and returns them. */
    private async publishSyncs(environment: Environment): Promise<string[]> {
-      const names = (
-         await this.syncs.list(environment.getEnvironmentName())
-      ).map((sync) => sync.name);
+      const names = await this.syncs.names(environment.getEnvironmentName());
       environment.setSyncs(names);
       return names;
    }

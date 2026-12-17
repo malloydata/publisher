@@ -351,6 +351,8 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    // Syncs, keyed by the id of the environment that holds them; the
    // environment's cascade removes them.
    listSyncs(environmentId: string): Promise<SyncRecord[]>;
+   /** Reads no secret, unlike {@link listSyncs}. */
+   listSyncNames(environmentId: string): Promise<string[]>;
    getSync(environmentId: string, name: string): Promise<SyncRecord | null>;
    /** Reads the environment's syncs and writes the list `decide` returns, in one transaction; answers the list as written, or undefined when the environment has no row. */
    updateSyncs(
