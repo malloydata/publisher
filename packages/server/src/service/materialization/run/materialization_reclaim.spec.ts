@@ -3,7 +3,10 @@
 
 import { locks } from "../../locks";
 import { trackBackgroundWork } from "../../background_work";
-import { internalErrorToHttpError } from "../../../errors";
+import {
+   internalErrorToHttpError,
+   UnconfiguredConnectionError,
+} from "../../../errors";
 import { unrecordedAudit } from "../../access_record";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
@@ -1180,6 +1183,191 @@ describe("reclaiming an archived version's tables", () => {
       expect(await statusOf(v1.id)).toBeNull();
       expect(await statusOf(v2.id)).toBeNull();
       expect(await repo.listMaterializations(ENV_ID, PKG)).toEqual([]);
+   });
+
+   describe("a package delete, fail-closed (SD-N7, SD-A7)", () => {
+      /** The delete as PackageController.deletePackage makes it. */
+      const deletePackage = (packageName = PKG) =>
+         env.deletePackage(packageName, {
+            removeRecords: async () => {
+               const row = await repo.getPackageByName(ENV_ID, packageName);
+               if (row) return repo.deletePackage(row.id);
+            },
+         });
+
+      /** As main_server.ts wires it, onto whichever service is current. */
+      const wireReclaim = () =>
+         env.setPackageReclaimHook((packageName) =>
+            service.reclaimer.reclaimDeletingPackage(env, packageName),
+         );
+
+      it("a versioned package's tables are dropped before the delete answers; a host's are kept", async () => {
+         wireReclaim();
+         await publish("1.0.0", 1, "version", { detail: true });
+         await publish("2.0.0", 2, "version");
+         await build({ versionId: VersionRef.parse("1.0.0") });
+         await buildInstructed("1.0.0", "summary", "host_v1");
+         await build({ versionId: VersionRef.parse("2.0.0") });
+         expect((await tablesIn(env)).sort()).toEqual(
+            [DETAIL_V1, "host_v1", TABLE_V1, TABLE_V2].sort(),
+         );
+
+         await deletePackage();
+         // Gone when the delete answers, with no background cleanup awaited.
+         expect(await tablesIn(env)).toEqual(["host_v1"]);
+         expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+      });
+
+      it("a drop that fails fails the delete with the package intact, and a retry finishes it", async () => {
+         wireReclaim();
+         await publish("1.0.0", 1, "version");
+         await publish("2.0.0", 2, "version");
+         const v1 = await build({ versionId: VersionRef.parse("1.0.0") });
+         const v2 = await build({ versionId: VersionRef.parse("2.0.0") });
+
+         // 1.0.0's drop fails; 2.0.0's goes.
+         service = newService(env, (real) => ({
+            dropManifestEntries: async (...args) =>
+               args[3] === v1.id ? args[5] : real.dropManifestEntries(...args),
+         }));
+         const refused = await deletePackage().catch((e: unknown) => e);
+         expect(refused).toMatchObject({
+            reason: "DELETE_INCOMPLETE",
+            status: 503,
+         });
+         expect(String((refused as Error).message)).toContain(TABLE_V1);
+         // Nothing of the package was removed: its row, versions and files
+         // stay, and the run that owes the table still names it.
+         expect(await repo.getPackageByName(ENV_ID, PKG)).not.toBeNull();
+         expect(
+            (await repo.listVersions(ENV_ID, PKG)).map((v) => v.versionId),
+         ).toEqual(expect.arrayContaining(["1.0.0", "2.0.0"]));
+         expect(await answerOf("1.0.0")).toBe(1);
+         expect(await statusOf(v1.id)).toBe("MANIFEST_FILE_READY");
+         expect(await statusOf(v2.id)).toBeNull();
+         expect(await tablesIn(env)).toEqual([TABLE_V1]);
+
+         // The warehouse answers again: the retry drops what was owed.
+         service = newService(env);
+         await deletePackage();
+         expect(await tablesIn(env)).toEqual([]);
+         expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+         expect(await repo.listMaterializations(ENV_ID, PKG)).toEqual([]);
+      });
+
+      it("a table on a connection no longer configured is left, and does not hold the delete", async () => {
+         wireReclaim();
+         await publish("1.0.0", 1, "version");
+         await build({ versionId: VersionRef.parse("1.0.0") });
+         // No loaded copy, and the environment no longer has `warehouse`:
+         // no retry could ever reach the table.
+         const peek = spyOn(env, "peekVersion").mockReturnValue(undefined);
+         const lookup = env.getMalloyConnection.bind(env);
+         const gone = spyOn(env, "getMalloyConnection").mockImplementation(
+            async (name: string) => {
+               if (name === "warehouse") {
+                  throw new UnconfiguredConnectionError(name);
+               }
+               return lookup(name);
+            },
+         );
+         try {
+            await deletePackage();
+         } finally {
+            peek.mockRestore();
+            gone.mockRestore();
+         }
+         expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+         expect(await repo.listMaterializations(ENV_ID, PKG)).toEqual([]);
+         expect(await tablesIn(env)).toEqual([TABLE_V1]);
+      });
+
+      it("an archive's reclaim keeps a table on a connection no longer configured owed: only a delete leaves it", async () => {
+         await publish("1.0.0", 1, "version");
+         await publish("2.0.0", 2, "version");
+         const v1 = await build({ versionId: VersionRef.parse("1.0.0") });
+         const peek = spyOn(env, "peekVersion").mockReturnValue(undefined);
+         const lookup = env.getMalloyConnection.bind(env);
+         const gone = spyOn(env, "getMalloyConnection").mockImplementation(
+            async (name: string) => {
+               if (name === "warehouse") {
+                  throw new UnconfiguredConnectionError(name);
+               }
+               return lookup(name);
+            },
+         );
+         try {
+            await archive("1.0.0");
+         } finally {
+            peek.mockRestore();
+            gone.mockRestore();
+         }
+         // Owed, not forgotten: the connection may be configured again.
+         expect(await statusOf(v1.id)).toBe("MANIFEST_FILE_READY");
+         expect(await tablesIn(env)).toContain(TABLE_V1);
+
+         // Configured again: the startup pass drops it.
+         await service.reclaimer.reclaimArchivedVersions();
+         expect(await tablesIn(env)).not.toContain(TABLE_V1);
+         expect(await statusOf(v1.id)).toBeNull();
+      });
+
+      it("a table whose dataset is gone counts as dropped; a transient failure still fails the delete", async () => {
+         wireReclaim();
+         await publish("1.0.0", 1, "version");
+         await build({ versionId: VersionRef.parse("1.0.0") });
+         const connection = await env.getMalloyConnection("warehouse");
+         const runSQL = connection.runSQL.bind(connection);
+         let answer = "Connection reset by peer";
+         const failing = spyOn(connection, "runSQL").mockImplementation(
+            async (sql: string, ...rest: unknown[]) => {
+               if (/duckdb_tables\(\)|DROP TABLE/.test(sql)) {
+                  throw new Error(answer);
+               }
+               return runSQL(sql, ...(rest as []));
+            },
+         );
+         try {
+            // Transient: the delete fails closed, and the package stays.
+            expect(
+               await deletePackage().catch((e: unknown) => e),
+            ).toMatchObject({ reason: "DELETE_INCOMPLETE" });
+            expect(await repo.getPackageByName(ENV_ID, PKG)).not.toBeNull();
+
+            // Definitive: the dataset is gone, and the table with it.
+            answer = "Not found: Dataset proj:analytics was not found";
+            await deletePackage();
+         } finally {
+            failing.mockRestore();
+         }
+         expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+         expect(await repo.listMaterializations(ENV_ID, PKG)).toEqual([]);
+      });
+
+      it("an unversioned package's tables are dropped too", async () => {
+         wireReclaim();
+         writePackageFiles(
+            path.join(envPath, "plain"),
+            {
+               "model.malloy": [
+                  "##! experimental.persistence",
+                  'source: base is warehouse.sql("SELECT 7 AS answer")',
+                  "#@ persist",
+                  "source: summary is base -> { group_by: answer }",
+                  "",
+               ].join("\n"),
+            },
+            { manifest: { name: "plain", description: "fixture" } },
+         );
+         await env.addPackage("plain");
+         const built = await build({}, "plain");
+         expect(built.status).toBe("MANIFEST_FILE_READY");
+         expect(await tablesIn(env)).toHaveLength(1);
+
+         await deletePackage("plain");
+         expect(await tablesIn(env)).toEqual([]);
+         expect(await repo.listMaterializations(ENV_ID, "plain")).toEqual([]);
+      });
    });
 
    it("the startup pass finishes a deleted package's cleanup that a crash cut short", async () => {

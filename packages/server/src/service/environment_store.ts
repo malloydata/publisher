@@ -519,6 +519,14 @@ interface EnvironmentHooks {
    packageRetiring:
       | ((environmentName: string, packageName: string) => Promise<void>)
       | null;
+   /**
+    * A package delete, holding the package's locks, before it removes
+    * anything: drops the tables its auto-runs built, and throws when any is
+    * left, so the delete fails closed. Takes the Environment itself.
+    */
+   packageReclaim:
+      | ((environment: Environment, packageName: string) => Promise<void>)
+      | null;
    versionArchived:
       | ((
            environmentName: string,
@@ -600,6 +608,8 @@ const ATTACH_HOOK: {
       env.setPackageRetiringHook(
          hook && ((pkg) => hook(env.getEnvironmentName(), pkg)),
       ),
+   packageReclaim: (env, hook) =>
+      env.setPackageReclaimHook(hook && ((pkg) => hook(env, pkg))),
    versionArchived: (env, hook) =>
       env.setVersionArchivedHook(
          hook &&
@@ -625,7 +635,11 @@ const ATTACH_HOOK: {
 };
 
 /** Handed to every Environment when it is created. */
-const PACKAGE_HOOKS = ["packageLoaded", "packageRetiring"] as const;
+const PACKAGE_HOOKS = [
+   "packageLoaded",
+   "packageRetiring",
+   "packageReclaim",
+] as const;
 
 /** Picked up when an Environment's version registry is bound. */
 const VERSION_HOOKS = [
@@ -750,6 +764,7 @@ export class EnvironmentStore
    private hooks: EnvironmentHooks = {
       packageLoaded: null,
       packageRetiring: null,
+      packageReclaim: null,
       versionArchived: null,
       versionDeleted: null,
       versionUnarchived: null,
@@ -880,6 +895,17 @@ export class EnvironmentStore
       hook: EnvironmentHooks["packageRetiring"],
    ): void {
       this.setHook("packageRetiring", hook);
+   }
+
+   /**
+    * Attach (or detach with `null`) the callback a package delete runs
+    * before it removes anything, which drops the tables the package's
+    * auto-runs built and throws, failing the delete, when any is left.
+    */
+   public setPackageReclaimHook(
+      hook: EnvironmentHooks["packageReclaim"],
+   ): void {
+      this.setHook("packageReclaim", hook);
    }
 
    /**

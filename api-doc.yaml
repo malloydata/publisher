@@ -2380,9 +2380,15 @@ paths:
         notebooks, databases, and metadata. This operation cannot be undone, so use with caution.
         The package must exist and be accessible for deletion.
 
-        On a versioned package this deletes every published version and its files, then, in the
-        background, cleans up each version as deleting it alone does: its own auto-runs still
-        running are stopped and its own `scope: version` tables reclaimed. To take one
+        Since 0.27.0 the delete is synchronous with the warehouse and fails closed. Its running
+        builds are stopped first; then, before anything of the package is removed, the tables
+        its auto-runs built are dropped, of every version and of its unversioned slot, under
+        every `scope`. A table a host built (an orchestrated run's, or one a registered build
+        manifest names) is left. If a build is still running, or a table could not be dropped
+        or its ownership could not be read, the request answers 503 `DELETE_INCOMPLETE` and
+        the package stays, its rows, versions and files untouched; delete it again to finish,
+        and the retry drops only what is still owed. On a versioned package the delete then
+        removes every published version and its files. To take one
         version out of service while keeping the rest, archive it with
         `PATCH .../packages/{packageName}/versions/{versionId}`; to remove one version for good,
         delete it with `DELETE .../packages/{packageName}/versions/{versionId}`.
@@ -2415,7 +2421,16 @@ paths:
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
-          $ref: "#/components/responses/ServiceUnavailable"
+          description: >-
+            `DELETE_INCOMPLETE`: a build of the package is still running, or a
+            table it owns could not be dropped or its ownership could not be
+            read. Nothing of the package was removed; delete it again to
+            finish. Any other 503 is the server's own (see
+            ServiceUnavailable).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /environments/{environmentName}/packages/{packageName}/versions:
     get:
@@ -5647,7 +5662,10 @@ components:
         initialization and draining states; `CONNECTION_POOL_EXHAUSTED` (with
         `Retry-After: 5`) for one connection's full session pool;
         `DATABASE_BUSY` (with `Retry-After: 5`) for a database too busy for a
-        package load's schema read; the others name their own.
+        package load's schema read; `DELETE_INCOMPLETE` (no `Retry-After`)
+        for a package or environment delete that could not reclaim what it
+        owns, which left it in place for a retry to finish; the others name
+        their own.
         Clients should retry with backoff, except on a reason whose entry
         under `Error.reason` says a retry fails the same way or may
         (`QUERY_RESOURCES_EXHAUSTED`, `CONNECTION_UNRECOVERABLE`); under sustained pressure, scale
@@ -14264,6 +14282,10 @@ components:
                 registry is not bound yet, so it cannot publish a version;
                 retry once the environment is added.
               * VERSION_ARCHIVED (410): the version is archived.
+              * DELETE_INCOMPLETE (503): a package or environment delete could
+                not reclaim what it owns (a build still running, a table whose
+                drop failed or whose ownership could not be read). Nothing was
+                removed; send the delete again to finish it.
               * SKILL_SETS_UNAVAILABLE (409): the package's skill sets could
                 not be read when it loaded, so its skill sets and workflows
                 are not served until it reloads. Nor are the skills routes
@@ -14310,7 +14332,7 @@ components:
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
             VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED,
-            VERSION_REGISTRY_UNBOUND,
+            VERSION_REGISTRY_UNBOUND, DELETE_INCOMPLETE,
             SKILL_SETS_UNAVAILABLE, WORKFLOW_NOT_SERVED, WORKFLOW_NOT_DECLARED,
             SKILL_SET_NOT_SERVED, SKILL_SET_NOT_DECLARED, SIMULATION_ACTIVE.
         problems:

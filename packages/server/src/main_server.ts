@@ -543,6 +543,15 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    environmentStore.setPackageRetiringHook((environmentName, packageName) =>
       materializationService.abortPackageRuns(environmentName, packageName),
    );
+   // Deleting a package (or an environment, package by package) drops the
+   // tables its auto-runs built before anything of it goes, and fails the
+   // delete with the package intact when any is left (SD-N7, SD-A7).
+   environmentStore.setPackageReclaimHook((environment, packageName) =>
+      materializationService.reclaimer.reclaimDeletingPackage(
+         environment,
+         packageName,
+      ),
+   );
    // Deleting a version stops its builds and reclaims those tables, in the
    // background, once its row is gone.
    environmentStore.setVersionDeletedHook(
