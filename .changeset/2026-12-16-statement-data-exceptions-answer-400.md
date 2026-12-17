@@ -9,3 +9,16 @@ A statement the rows it read refused answers 400, on Postgres and Snowflake
 Left as they were: Postgres `0A000` (feature not supported), which a server or role setting can cause on the caller's statement, and Snowflake's generic `42000` and `22000`.
 
 **Who is affected:** a client or a router that matches the `502` for these statements, or retries them. **What to do:** treat the `400` as the statement's fault: fix the model or the SQL, and do not retry it. See [docs/upgrading-to-0.27.md](https://github.com/malloydata/publisher/blob/main/docs/upgrading-to-0.27.md).
+
+## Upgrading
+
+### API clients and hosts
+
+| Situation | Before | After | What to do |
+| --- | --- | --- | --- |
+| SQL sent through a connection route (SQL query, temporary table, SQL source, table) that Postgres or Snowflake refuses over the rows it read: a bad cast, a division by zero, a number or date out of range, a scalar subquery with more than one row, a Postgres statement too complex to run (SQLSTATE `22P02`, `22018`, `22012`, `22003`, `22007`, `22008`, `21000`, `54001`) | `502` `Upstream connection error.` | **Breaking:** `400` with the database's message, which can quote the value a cast refused; the access record keeps the generic text (#1405). Postgres `0A000`, and Snowflake's `42000` and `22000`, are unchanged | Treat it as the statement's fault: fix the model or the SQL, and do not retry it |
+
+### Check before you upgrade
+
+- If a client or a router retries, or pages on, a connection route's `502` for SQL that Postgres or
+  Snowflake refused over its data (a bad cast, a division by zero), expect a `400` instead (#1405).
