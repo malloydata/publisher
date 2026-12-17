@@ -11,6 +11,7 @@ import {
    it,
    spyOn,
 } from "bun:test";
+import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -944,6 +945,48 @@ describe("a package fetched from a remote location may not name an https manifes
          target,
       );
       expect(fs.existsSync(path.join(target, "publisher.json"))).toBe(true);
+   });
+
+   it("reads publisher.json inside the tree only: a link out to a device, a FIFO or a file is left to the load, and none is read", async () => {
+      const outside = path.join(root, "outside.json");
+      fs.writeFileSync(outside, publisherJson("https://10.0.0.5/x.json"));
+      const fifo = path.join(root, "fifo");
+      execFileSync("mkfifo", [fifo]);
+      for (const link of ["/dev/zero", fifo, outside]) {
+         const tree = fs.mkdtempSync(path.join(root, "linked-"));
+         fs.symlinkSync(link, path.join(tree, "publisher.json"));
+         // Bounded: a read through the link would fill memory or never settle.
+         await Promise.race([
+            withManifest("gs://b/m.json").assertNamesNoHttpsManifest(tree),
+            new Promise((_, reject) =>
+               setTimeout(() => reject(new Error(`read ${link}`)), 3000),
+            ),
+         ]);
+      }
+   });
+
+   it("refuses a bare https manifest in package content, but not the Azure blob URL the server reads as its own identity, as it does a gs:// one", async () => {
+      const tree = (manifestLocation: string) => {
+         const dir = fs.mkdtempSync(path.join(root, "tree-"));
+         fs.writeFileSync(
+            path.join(dir, "publisher.json"),
+            publisherJson(manifestLocation),
+         );
+         return dir;
+      };
+      const check = (manifestLocation: string) =>
+         withManifest("gs://b/m.json").assertNamesNoHttpsManifest(
+            tree(manifestLocation),
+         );
+      await check("https://acct.blob.core.windows.net/c/m.json");
+      await check("HTTPS://ACCT.blob.core.windows.net:443/c/m.json");
+      await check("gs://b/m.json");
+      // A SAS link is a signed https location, whoever the host.
+      expect(
+         await failure(
+            check("https://acct.blob.core.windows.net/c/m.json?sv=1&sig=x"),
+         ),
+      ).toBeInstanceOf(BadRequestError);
    });
 
    it("leaves a local directory, which the operator owns, to name one", async () => {
