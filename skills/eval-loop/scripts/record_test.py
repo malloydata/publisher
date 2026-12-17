@@ -5681,16 +5681,29 @@ class SelectionHistoryTest(SelectionBase):
 
 
 class StepsTest(Base):
+    def test_two_runs_diagnosed_with_one_issue_id_keep_both_issues(self):
+        # A script names its issue the same in every run: the stored id is the run's, the reader's the diagnosis's.
+        self.baseline()
+        wf = self.state()["workflow"]
+        for side in ("1a", "1b"):
+            self.R("exec", "--", "EVAL", "diagnose", "--set", str(self.set), "--run", f"q-{wf}-{side}")
+        issues = record.read_rows(self.out, "issue")
+        self.assertEqual(sorted(i["run_id"] for i in issues), [f"q-{wf}-1a", f"q-{wf}-1b"])
+        self.assertEqual(len({i["finding_id"] for i in issues}), 2)
+        got = record.issue_rows(type("A", (), {"out": self.out, "set_dir": self.set})())
+        self.assertEqual(len({r["issue_id"] for r in got}), 1, got)
+        self.assertEqual(len(got), 4)
+
     def test_exec_diagnose_records_issues_and_exit_codes(self):
         self.baseline()
         wf = self.state()["workflow"]
         self.R("exec", "--", "EVAL", "diagnose", "--set", str(self.set), "--run", f"q-{wf}-1a")
         # One `issue` row a Finding of the diagnose agent, and a finding_item row for each question it names.
-        issues = record.read_rows(self.out, "issue")
-        items = {r["qid"]: r["finding_id"] for r in record.read_rows(self.out, "finding_item")}
-        self.assertEqual({r["code"] for r in issues}, {"MISSING"})
-        self.assertEqual({(q, i) for q, i in items.items()}, {(q, issues[0]["finding_id"]) for q in ("q1", "q2")}
-                         if len(issues) == 1 else {(q, items[q]) for q in ("q1", "q2")})
+        (issue,) = record.read_rows(self.out, "issue")
+        self.assertEqual(issue["code"], "MISSING")
+        # Both questions are items of that one issue, once each.
+        self.assertEqual(sorted((r["qid"], r["finding_id"]) for r in record.read_rows(self.out, "finding_item")),
+                         [("q1", issue["finding_id"]), ("q2", issue["finding_id"])])
         self.fake.rc_for["false"] = 2
         self.assertEqual(self.R("exec", "--", "false")[0], 2)
         ended = [r for r in self.rows("opt_step__") if r["event"] == "ended"]
@@ -7259,6 +7272,42 @@ class StepStatusTest(Base):
         [row] = record.read_rows(self.out, "workflow", workflow_run_id=wf)
         self.assertEqual(row["caveat"], "edit 10")
 
+    def test_a_resume_keeps_the_runs_row_whole_and_its_rewrites_in_order(self):
+        # Two caveats, then a resume into a fresh out folder from the run's rows: a later rewrite starts from the
+        # whole stored row (its origin, its record shape) and sorts after both rewrites before it.
+        self.R("begin", "--task", "improve-quality", "--target", TARGET, "--caveat", "first")
+        wf = self.state()["workflow"]
+        self.R("caveat", "--text", "second")
+        self.R("caveat", "--text", "third")
+        rows, self.out = self.out, self.tmp / "resumed"
+        self.R("begin", "--resume", wf, "--rows", str(rows), "--target", TARGET)
+        self.R("caveat", "--text", "fourth")
+        (new,) = record.read_rows(self.out, "workflow", workflow_run_id=wf)
+        (old,) = record.read_rows(rows, "workflow", workflow_run_id=wf)
+        from boxes import facts
+        # Every column the run wrote (its facts are worked out from the folder's rows, which hold no step).
+        own = set(record.columns("workflow")) - {"caveat", facts.FACT_RULES} - {c for c, *_ in facts.COLUMNS["workflow"]}
+        self.assertEqual({k: new[k] for k in own}, {k: old[k] for k in own})
+        self.assertEqual(new["record_shape"], str(record.RECORD_SCHEMA_VERSION))
+        # Into the same folder: the resumed rewrite is read after the stored ones.
+        self.out = rows
+        (self.out / "state.json").unlink()
+        self.R("begin", "--resume", wf, "--rows", str(rows), "--target", TARGET)
+        self.R("caveat", "--text", "fifth")
+        self.assertEqual(record.read_rows(self.out, "workflow", workflow_run_id=wf)[0]["caveat"], "fifth")
+
+    def test_a_resume_without_the_runs_workflow_row_refuses(self):
+        self.baseline()
+        wf = self.state()["workflow"]
+        part = self.tmp / "part"
+        part.mkdir()
+        for f in self.out.glob(f"{record.PREFIX}*.csv"):
+            if record.table_of(f) != "workflow":
+                shutil.copy2(f, part / f.name)
+        (self.out / "state.json").unlink()
+        msg = self.refused("begin", "--resume", wf, "--rows", str(part), "--target", TARGET)
+        self.assertIn("no workflow row of workflow run", msg)
+        self.assertIn("--print-queries", msg)
 
 class ResumeTest(Base):
     def test_resume_from_the_runs_rows(self):
@@ -8988,8 +9037,11 @@ class PushTest(Base):
         self.assertEqual((db, table, flag, key), (record.hosted_database(), "opt.workflow_event", "--key", "key"))
         self.assertEqual(db, "eval_data")
         self.assertTrue(pq.endswith(".parquet") and pathlib.Path(pq).name.startswith("opt_workflow_event__"))
-        # The step's batches went in the one file.
-        self.assertEqual(pathlib.Path(pq).read_text().splitlines()[0], "workflow_event")
+        # The step's batches went in the one file: the table, then each batch the loader was handed.
+        table, *batches = pathlib.Path(pq).read_text().splitlines()
+        self.assertEqual(table, "workflow_event")
+        self.assertTrue(any(b.startswith(f"{record.PREFIX}workflow_event__{record.KIND_CODE['step']}_") for b in batches),
+                        batches)
         self.assertFalse((self.out / "tables.txt").exists())
 
     def test_the_command_template_is_filled_and_quoted(self):

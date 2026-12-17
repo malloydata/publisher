@@ -302,10 +302,12 @@ class Store:
 
     def write_routes(self, r: values.Routes) -> str:
         """A Routes value as its `routes` row (its workload, subject, content hash and when it was stored) and
-        its `route` rows: one per route, and one with no query for a question with no route."""
+        its `route` rows: one per route, and one with no query for a question with no route. The items are
+        written first and the `routes` row last: a reader finds a Routes value by its row, so a write cut off
+        between the two leaves items no reader finds, never a value with none."""
+        self.put("route", r.id, route_rows(r.items, {"routes_id": r.id, "target": self.target}))
         self.put("routes", r.id, [{"routes_id": r.id, "target": self.target, "workload_id": r.workload_id,
                                    "subject_id": r.subject_id, "content_hash": r.content_hash, "at": record.now()}])
-        self.put("route", r.id, route_rows(r.items, {"routes_id": r.id, "target": self.target}))
         return r.id
 
     def routes_of(self, workload_id: str | None, subject_id: str) -> values.Routes | None:
@@ -380,9 +382,11 @@ class Store:
         def again(table: str, r: dict[str, Any], **change: Any) -> dict[str, Any]:
             # A row as it was read (with the key column a reader adds) is written as the table's own columns.
             return {**{c: r.get(c) for c in record.columns(table)[1:]}, "run_id": aside, **change}
-        self.put("measurement", aside, [again("measurement", mine[-1], check_n=None, side="")])
+        # The items first and the Measurement's row last: a copy cut off before its row is copied again whole
+        # by the next try (it finds no row under another name), where a row written first would stop it.
         for table in self.REPLACED_RUN_TABLES[1:]:
             self.put(table, aside, [again(table, r) for r in self.rows(table, run_id=label)])
+        self.put("measurement", aside, [again("measurement", mine[-1], check_n=None, side="")])
         return aside
 
     def write_measurement(self, m: values.Measurement, s: values.Subject, w: values.Workload,

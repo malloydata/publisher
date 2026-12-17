@@ -15,6 +15,11 @@ ROWS is a record folder. With no --to, R's batch files in it are written
 again where they are; a Parquet store (one file a table) cannot be written
 that way and is refused. With --to, the whole record is written to FOLDER,
 one batch a table, facts filled, and ROWS is left as it is.
+
+ROWS is taken to hold the target's whole record. A hosted run's own out folder
+holds its run only: pass --run-only, and the facts that span runs (a kept
+change's number across the target, the current search check, ...) are left as
+stored and marked pending, never worked out from part of the record.
 """
 from __future__ import annotations
 
@@ -31,6 +36,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("rows", type=pathlib.Path, help="the record folder")
     ap.add_argument("--to", type=pathlib.Path, default=None, help="write the whole record here, facts filled")
+    ap.add_argument("--run-only", action="store_true",
+                    help="ROWS holds one run's rows, not the whole record: leave the facts that span runs pending")
     a = ap.parse_args(argv)
     if not a.rows.is_dir():
         print(f"Invalid ROWS {a.rows}: expected a record folder, got no such folder. Fix: name the folder that "
@@ -45,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Invalid --to {a.to}: expected a new or empty folder, got one that holds files. Fix: name a new "
               f"folder.", file=sys.stderr)
         return 2
-    changed = record.fill_facts(a.rows, to=a.to)
+    changed = record.fill_facts(a.rows, to=a.to, whole=not a.run_only)
     where = a.to or a.rows
     print(f"facts filled in {where}: " + (", ".join(f"{n} {t} row(s)" for t, n in sorted(changed.items()) if n)
                                            or "nothing to change"))

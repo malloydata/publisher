@@ -319,3 +319,34 @@ class ReviewedRules(unittest.TestCase):
             self.assertEqual({f.name: f.read_bytes() for f in out.glob("opt_workflow__*.csv") if f.name in older}, older)
             (row,) = record.read_rows(out, "workflow")
             self.assertEqual((row["caveat"], row["facts_pending"]), ("new", "false"))
+
+
+class PartOfTheRecord(unittest.TestCase):
+    """A folder that holds part of the target's record (PR #2686 review)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_the_command_fills_a_runs_own_folder_with_its_cross_run_facts_pending(self):
+        one = pathlib.Path(self.tmp.name) / "one"
+        FactsThatSpanRuns.kept(None, one, 2, "hosted")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(fill_facts.main([str(one), "--run-only"]), 0)
+        (c,) = record.read_rows(one, "candidate")
+        self.assertEqual((c["kept"], c["change_n"]), ("true", ""))
+        self.assertEqual(record.read_rows(one, "workflow")[0]["facts_pending"], "true")
+
+    def test_two_local_runs_written_to_two_folders_are_numbered_across_the_store(self):
+        import shutil
+        if not (shutil.which("duckdb") or shutil.which("uv")):
+            self.skipTest("no DuckDB CLI or uv: the local store is Parquet")
+        store = pathlib.Path(self.tmp.name) / "store"
+        for n in (1, 2):
+            out = pathlib.Path(self.tmp.name) / f"out{n}"
+            FactsThatSpanRuns.kept(None, out, n, "local")
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                record.write_facts(type("A", (), {"out": out})())   # the run's own folder: its change is number 1
+                record.local_load(store, sorted(out.glob(f"{record.PREFIX}*.csv"), key=record.name_order), out)
+        got = {r["candidate_id"]: r["change_n"] for r in record.read_rows(store, "candidate")}
+        self.assertEqual(got, {"w1_c1": "1", "w2_c1": "2"})

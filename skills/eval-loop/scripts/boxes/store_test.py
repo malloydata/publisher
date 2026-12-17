@@ -214,3 +214,44 @@ class RoundTrip(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CutOff(unittest.TestCase):
+    """A write cut off between two of its tables (PR #2686 review): what a reader finds then."""
+
+    def cut_at(self, st: Store, n: int):
+        """Make the store's `n`th put from now raise, as a process killed there would stop."""
+        from unittest import mock
+        real, calls = Store.put, []
+
+        def put(self, table, batch, rows):
+            calls.append(table)
+            if len(calls) == n:
+                raise KeyboardInterrupt("cut off")
+            return real(self, table, batch, rows)
+        return mock.patch.object(Store, "put", put)
+
+    def test_routes_cut_off_before_their_row_are_not_found(self):
+        with tempfile.TemporaryDirectory() as t:
+            st = Store(pathlib.Path(t) / "record", "p")
+            r = values.Routes(workload_id="wl-1", subject_id=fixtures.SUBJECT.id, content_hash="c0ffee", items=[
+                {"qid": "q1", "golden_sha": "", "state": "reproduces", "missing": [], "routes": []}])
+            with self.cut_at(st, 2), self.assertRaises(KeyboardInterrupt):
+                st.write_routes(r)
+            self.assertIsNone(st.routes_of("wl-1", fixtures.SUBJECT.id))
+            st.write_routes(r)
+            self.assertEqual(st.routes_of("wl-1", fixtures.SUBJECT.id), r)
+
+    def test_a_run_set_aside_and_cut_off_is_copied_whole_by_the_next_try(self):
+        import record
+        with tempfile.TemporaryDirectory() as t:
+            st = Store(pathlib.Path(t) / "record", "p")
+            label, first = "q-w-1a", "2030-01-01T00:00:00+00:00"
+            st.put("measurement", label, [{"run_id": label, "measurement_id": "ms-1", "target": "p", "kind": "quality",
+                                           "instrument": "answer", "started_at": first, "status": "incomplete"}])
+            st.put("measurement_item", label, [{"run_id": label, "qid": q, "target": "p"} for q in ("q1", "q2")])
+            with self.cut_at(st, 2), self.assertRaises(KeyboardInterrupt):
+                st.keep_replaced(label, "ms-2", "2031-01-01T00:00:00+00:00")
+            self.assertEqual(st.keep_replaced(label, "ms-2", "2031-01-01T00:00:00+00:00"), f"{label}-1")
+            self.assertEqual({r["qid"] for r in record.read_rows(st.out, "measurement_item", run_id=f"{label}-1")},
+                             {"q1", "q2"})

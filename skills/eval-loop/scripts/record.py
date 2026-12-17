@@ -705,10 +705,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("parts", "integer", V), ("role", "varchar", V), ("kind", "varchar", message_rows.KINDS),
         ("tool", "varchar", V), ("tool_use_id", "varchar", V), ("is_error", "boolean", V), ("text", "varchar", V)]),
     # A Finding of the diagnose agent (the run's findings.jsonl), stored in `finding` (a kind of it), one row an
-    # issue; the questions it names are its `finding_item` rows. `finding_id` is the diagnosis's own issue id,
-    # new each run. `issue_key` names the same gap from run to run (diagnose_rules.finding_key: target, cause,
-    # subject). `subject` is what it is about (a field, a term or a source), `kind` quality or performance, and
-    # `status` its latest issue_status.
+    # issue; the questions it names are its `finding_item` rows. `finding_id` is `<run_id>:<the diagnosis's own
+    # issue id>` (stored_issue_id): a script names its issue the same in every run. `issue_key` names the same
+    # gap from run to run (diagnose_rules.finding_key: target, cause, subject). `subject` is what it is about (a
+    # field, a term or a source), `kind` quality or performance, and `status` its latest issue_status.
     "issue": (("finding_id",), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("finding_id", "varchar", V), ("code", "varchar", ISSUE_CODES),
@@ -2246,7 +2246,8 @@ def write_facts(a) -> None:
     is filled with fill_facts.py.
 
     What the facts are worked out from is the rows this out folder holds. A local record's folder holds the
-    target's record. A hosted one's holds this run's rows only, so there the facts that span runs
+    target's record; when two runs wrote to two folders, the push to their one store works the facts out
+    again over the whole store (local_load). A hosted one's holds this run's rows only, so there the facts that span runs
     (facts.CROSS_RUN: the kept changes numbered across a target, the current search check, the recently asked
     window, ...) are not written: they keep what the row holds, its `fact_rules` says pending, and the run's
     row says `facts_pending`, which its page shows. fill_facts.py over the whole record fills them."""
@@ -2260,7 +2261,8 @@ def write_facts(a) -> None:
             fill_facts(out, whole=local)
     except (KeyError, ValueError, TypeError, OSError) as exc:
         print(f"# The stored facts were not filled ({type(exc).__name__}: {exc}). Fix: python3 "
-              f"{HERE / 'fill_facts.py'} {shlex.quote(str(out))}", file=sys.stderr)
+              f"{HERE / 'fill_facts.py'} {shlex.quote(str(out))}" + ("" if local else " --run-only"),
+              file=sys.stderr)
 
 
 def need_dir(path: pathlib.Path, what: str) -> pathlib.Path:
@@ -3895,8 +3897,14 @@ def resume(a) -> int:
     if not any(R[t] for t in ("workflow", "step", "measurement")):
         raise Refused(f"no stored row of workflow run {wf} in {rows_dir}.",
                       "check the id (R ends every reply with it), and fetch its rows (--print-queries)")
+    if not R["workflow"]:
+        # The run's own row says which record shape began it, and holds what a rewrite of it keeps (its caveat,
+        # budget, origin): a resume without it would neither check the shape nor keep the row whole.
+        raise Refused(f"no workflow row of workflow run {wf} in {rows_dir}: it says which record shape began the "
+                      f"run, and a resume keeps it whole.",
+                      f"fetch it with the run's other rows (R begin --resume {wf} --print-queries), or begin a new run")
     older = [r for r in R["workflow"] if str(r.get("record_shape") or "") != str(RECORD_SCHEMA_VERSION)]
-    if R["workflow"] and len(older) == len(R["workflow"]):
+    if len(older) == len(R["workflow"]):
         raise Refused(f"workflow run {wf} was begun by a loop that stores record shape "
                       f"{older[0].get('record_shape') or 'older than 2'}; this loop stores and reads shape "
                       f"{RECORD_SCHEMA_VERSION}, so the run's rows of the tables merged since are not read.",
@@ -3914,10 +3922,15 @@ def resume(a) -> int:
                       f"one writer: they hold no decision id, or no rule version, words and lost items of their own.",
                       "start a new record (a new local store, or the hosted tables loaded empty) and begin a "
                       "new run: nothing of an older record migrates")
-    wfrow = (R["workflow"] or [{}])[-1]
+    wfrow = R["workflow"][-1]
+    # The row as stored, and how many times it was written again (`<wf>_row<n>`): a rewrite after the resume
+    # (write_workflow_row) starts from the whole row and sorts after every rewrite before it.
+    row_n = max((int(m.group(1)) for d in {pathlib.Path(a.out), rows_dir} if d.is_dir() for f in d.iterdir()
+                 for m in [re.match(rf"{PREFIX}workflow__{re.escape(wf)}_row(\d+)", f.name)] if m), default=0)
     st = State()
     st.path = a.out / "state.json"
     st.update(workflow=wf, target=target, base_version=wfrow.get("base_version") or "", checks={}, candidates={},
+              workflow_row={k: (v if v != "" else None) for k, v in wfrow.items() if k != "key"}, workflow_n=row_n,
               check_n=0, replay_n=0, option_n=0, resumed=True, tag=random_hex()[:4],
               started_at=wfrow.get("started_at") or "", rows_dir=str(rows_dir),
               # The model an improve-latency run started from (kept_tree).
@@ -5641,7 +5654,7 @@ def write_issues(a, st: State, run: pathlib.Path, batch: str) -> None:
     status = propose_rules.statuses(events)
     issues = [e for e in events if e.get("kind") == "issue" and e.get("qids")]
     write(a.out, "issue", batch, [{
-        **base_row(st), "run_id": run.name, "finding_id": e.get("issue_id"),
+        **base_row(st), "run_id": run.name, "finding_id": stored_issue_id(run.name, e.get("issue_id")),
         "code": diagnose_rules.stored_code(e.get("primary_code")),
         "owner": e.get("owner") if e.get("owner") in diagnose_rules.OWNERS else "",
         "component": e.get("component"), "issue_key": issue_key(st["target"], e),
@@ -5650,17 +5663,25 @@ def write_issues(a, st: State, run: pathlib.Path, batch: str) -> None:
         "failure_group": diagnose_rules.finding_group(diagnose_rules.stored_code(e.get("primary_code")))}
         for e in issues])
     write(a.out, "finding_item", f"{batch}_is", [
-        {**base_row(st), "finding_id": e.get("issue_id"), "qid": q, "seq": n}
+        {**base_row(st), "finding_id": stored_issue_id(run.name, e.get("issue_id")), "qid": q, "seq": n}
         for e in issues for n, q in enumerate(dict.fromkeys(e["qids"]), 1)])
+
+
+def stored_issue_id(run_id: str, issue_id: str | None) -> str:
+    """An issue's `finding_id`: its run, then the diagnosis's own id. A script names its issue the same in every
+    run (`perf-items`, `review-<check>-<owner>`), and `finding` is keyed on the id alone, so the run is part of it
+    (issue_rows takes it off again). The app says an id by its last part (words.js issueWords)."""
+    return f"{run_id}:{issue_id or ''}"
 
 
 def issue_rows(a) -> list[dict]:
     """Each stored issue with each question it names, one row a question (run_id, workflow_run_id, issue_id,
-    qid and the issue's columns): its `issue` row joined to its `finding_item` rows."""
+    qid and the issue's columns): its `issue` row joined to its `finding_item` rows. `issue_id` is the
+    diagnosis's own id, as its findings.jsonl names it."""
     items: dict[str, list[str]] = {}
     for r in sorted(stored_rows(a, "finding_item"), key=lambda r: int(r.get("seq") or 0)):
         items.setdefault(r.get("finding_id") or "", []).append(r.get("qid"))
-    return [{**i, "issue_id": i.get("finding_id"), "qid": q}
+    return [{**i, "issue_id": (i.get("finding_id") or "").removeprefix(f"{i.get('run_id')}:"), "qid": q}
             for i in stored_rows(a, "issue") for q in items.get(i.get("finding_id") or "", [])]
 
 
@@ -14796,7 +14817,7 @@ def cmd_flush(a) -> int:
             print("# nothing written since the last flush", file=sys.stderr)
             return 0
         try:
-            tables = local_load(auto["dir"], [a.out / f for f in pending])
+            tables = local_load(auto["dir"], [a.out / f for f in pending], a.out)
         except OSError as exc:
             # Nothing is marked flushed: the next flush stores it all again.
             print(f"# the batches could not be stored: {exc}", file=sys.stderr)
@@ -14953,20 +14974,48 @@ def store_file(store: pathlib.Path, table: str) -> pathlib.Path:
     return store / pathlib.PurePosixPath(record_tables("local")[table][2]).name
 
 
-def local_load(store: pathlib.Path, files: list[pathlib.Path]) -> list[str]:
+def local_load(store: pathlib.Path, files: list[pathlib.Path], out: pathlib.Path | None = None) -> list[str]:
     """Merge CSV batches into the local store, in one DuckDB run: each
     table's batches, in the order given, into <store>/<table>.parquet by key
     (a later row replaces an earlier one), typed from SCHEMA. A table with no
     file yet gets an empty one, so every source of the model reads a file.
     Returns the tables changed. The store's lock is held from the read to the
-    last replace (store_lock), so two writers at once both land."""
+    last replace (store_lock), so two writers at once both land.
+
+    `out` is the folder the batches came from. Its facts were worked out from
+    its own rows (write_facts). When the store holds a workflow run of its
+    targets that `out` does not (two runs written to two folders, pushed to one
+    store), the facts that span runs were worked out from part of the record:
+    they are worked out again over the whole store, under the same lock."""
     store.mkdir(parents=True, exist_ok=True)
     groups = batches_by_table(files)
     with store_lock(store):
         jobs = [(t, groups.get(t, []), store_file(store, t), store_file(store, t))
                 for t in SCHEMA if t in groups or not store_file(store, t).is_file()]
         write_parquet(jobs)
+        if out is not None and groups and runs_elsewhere(store, out):
+            refill_store(store)
     return [t for t in SCHEMA if t in groups]
+
+
+def runs_elsewhere(store: pathlib.Path, out: pathlib.Path) -> bool:
+    """Whether the local store holds a workflow run of `out`'s targets that `out` does not hold."""
+    mine = read_rows(out, "workflow")
+    targets = {r.get("target") for r in mine}
+    return bool({r["workflow_run_id"] for r in read_rows(store, "workflow") if r.get("target") in targets}
+                - {r["workflow_run_id"] for r in mine})
+
+
+def refill_store(store: pathlib.Path) -> None:
+    """Every fact of the local store worked out again over its whole record (fill_facts), and merged back by key.
+    The caller holds the store's lock."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as t:
+        filled = pathlib.Path(t) / "filled"
+        with contextlib.redirect_stdout(io.StringIO()):
+            fill_facts(store, to=filled)
+        groups = batches_by_table(sorted(filled.glob(f"{PREFIX}*__*.csv"), key=name_order))
+        write_parquet([(t_, fs, store_file(store, t_), store_file(store, t_)) for t_, fs in groups.items()])
 
 
 def run_loader(template: str, **values: str) -> tuple[int, str]:
@@ -15021,7 +15070,7 @@ def cmd_push(a) -> int:
     failed = 0
     try:
         if st["kind"] == "local":
-            local_load(st["dir"], new)
+            local_load(st["dir"], new, a.out)
             done_now = [(f, str(store_file(st["dir"], table_of(f)))) for f in new]
         else:
             load = a.out / "load"

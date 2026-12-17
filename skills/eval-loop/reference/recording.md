@@ -53,6 +53,9 @@ store's lock (`.writer.lock` in its folder, with the holder and the time)
 while they read, merge and replace its files, so two runs that push to one
 store both land. A second writer waits, up to five minutes, then refuses and
 marks nothing stored. A lock whose writer is gone is taken over, and said.
+When the store holds a run the pushing folder does not (two runs written to
+two out folders), the push works the stored facts out again over the whole
+store, so a kept change's number counts every run of the target.
 
 ## What is stored
 
