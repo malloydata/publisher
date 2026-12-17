@@ -332,7 +332,7 @@ There is no directory scan: a package on disk serves only once it is registered.
   version only, and only a request to this server names it: a publish, `PUT …/manifest` or the versioned
   `PATCH`. A package's own `publisher.json` never causes a fetch of one: a version binds the manifest its
   request named and does not read the field, and a package with no versions does not bind it (its `PATCH` naming
-  one answers `400`, "publish a version; https manifests bind to versions"; one in its `publisher.json` is
+  one answers `400`, "an https manifestLocation binds only to a published version: drop manifestLocation from this request, or publish a version and bind it there"; one in its `publisher.json` is
   logged, the package serves live and reports `bind_failed` with a `content-manifest-not-bound` warning).
   The download connects to the host directly and does not use `HTTPS_PROXY`, so a server whose only
   egress is a proxy cannot fetch an https location. It must finish within an hour whatever it sends: a
@@ -363,13 +363,14 @@ publish it again", as an Azure SAS link's does (its recorded location is the bar
 the server's Azure identity when it has one with access, and answers that `424` when the fetch fails). A manifest read with
 no identity answers `500`, as a `gs://` or `s3://` one does with no credentials.
 
-`PUT …/versions/{version}/manifest` reads the location it is sent, every time: naming a recorded location again that the
+`PUT …/versions/{version}/manifest` reads the location it is sent, with one exception: a bare location this process last
+bound from a signed link binds the copy it kept, and after a restart it is read. Naming a recorded location again that the
 server can no longer read unsigned (after a restart, say) answers as any read the host refuses (`400` or `503`), and a
-fresh signed link reads and binds. The versioned `PATCH` treats `manifestLocation` as it treats every other field it is
+fresh signed link always reads and binds the new bytes. The versioned `PATCH` treats `manifestLocation` as it treats every other field it is
 sent back unchanged: an `https://` location equal to the recorded one, with no query, fragment or userinfo and not an Azure
 Blob URL read as the server's identity, is no change. Nothing is read, its other fields apply, and the binding stays as it
 is. Any other location, a fresh signed link, and a `gs://`, `s3://`, `file://`, path or Azure identity one even when equal, is
-read as before. To bind a rebuilt manifest, send a fresh signed link, or a different location.
+read as before. To re-read an equal `https://` location, `PUT` it; to bind a rebuilt signed manifest, send a fresh signed link, or a different location.
 
 ### Annotations that do nothing
 

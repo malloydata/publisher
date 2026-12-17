@@ -1108,7 +1108,7 @@ export class PackageController {
          isGuardedHttpsManifest(body.manifestLocation)
       ) {
          throw new BadRequestError(
-            "publish a version; https manifests bind to versions",
+            "an https manifestLocation binds only to a published version: drop manifestLocation from this request, or publish a version and bind it there",
          );
       }
       // The manifest goes through the same edge as a version's: validated, and

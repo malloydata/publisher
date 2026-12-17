@@ -2351,11 +2351,12 @@ paths:
 
         An `https://` manifest (any but an Azure Blob URL with no query, which is read as the
         server's own Azure identity) binds to a version only. On a package with no versions a
-        PATCH that names one answers 400, "publish a version; https manifests bind to
-        versions", before anything is read or written. On a versioned package, naming the
+        PATCH that names one answers 400, "an https manifestLocation binds only to a published
+        version: drop manifestLocation from this request, or publish a version and bind it
+        there", before anything is read or written. On a versioned package, naming the
         `https://` location `latest` is already bound to, with no query, fragment or userinfo,
         asks for no change: nothing is read, the PATCH's other fields apply, and the binding
-        stays as it is. A fresh signed link, and any other location (a `gs://`, `s3://`,
+        stays as it is; PUT it to re-read it. A fresh signed link, and any other location (a `gs://`, `s3://`,
         `file://`, path or Azure identity one included even when it equals the recorded one),
         is read and refused as above when it cannot be bound.
         A manifest that binds with some of its tables declined (one the warehouse does not hold,

@@ -535,7 +535,7 @@ describe("a package published from a signed https .zip", () => {
 
    describe("an unversioned package", () => {
       const BIND_TO_VERSIONS =
-         "publish a version; https manifests bind to versions";
+         "an https manifestLocation binds only to a published version: drop manifestLocation from this request, or publish a version and bind it there";
       /** A package with no versions, whose publisher.json names `manifestLocation` when given. */
       const installUnversioned = (manifestLocation?: string) =>
          env.installPackage(
