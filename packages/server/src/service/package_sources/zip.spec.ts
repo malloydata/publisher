@@ -509,6 +509,44 @@ describe("extractZipInto stops when its signal aborts", () => {
       }
    });
 
+   it("writes nothing of an entry whose open an abort overtook", async () => {
+      const archive = path.join(dir, "a.zip");
+      fs.writeFileSync(
+         archive,
+         storedZip(
+            [1, 2, 3].map((n) => ({ name: `f${n}`, content: "x".repeat(64) })),
+         ),
+      );
+      const controller = new AbortController();
+      const create = fs.createWriteStream;
+      let created = 0;
+      let writtenToSecond = 0;
+      const spy = spyOn(fs, "createWriteStream").mockImplementation(((
+         ...args: Parameters<typeof fs.createWriteStream>
+      ) => {
+         created += 1;
+         const out = create(...args);
+         if (created === 2) {
+            // The entry's stream is open and its pipe not yet built: the abort lands in that window.
+            controller.abort(new Error("load abandoned"));
+            const write = out.write.bind(out);
+            out.write = ((...chunk: Parameters<typeof out.write>) => {
+               writtenToSecond += 1;
+               return write(...chunk);
+            }) as typeof out.write;
+         }
+         return out;
+      }) as never);
+      try {
+         await extractZipInto(archive, path.join(dir, "out"), {
+            signal: controller.signal,
+         }).catch(() => undefined);
+         expect(writtenToSecond).toBe(0);
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
    it("refuses at once when the signal is already aborted", async () => {
       const archive = path.join(dir, "a.zip");
       fs.writeFileSync(archive, storedZip([{ name: "f", content: "x" }]));
