@@ -549,3 +549,30 @@ def set_audit(set_dir: pathlib.Path, *, baseline: list[dict] | None = None,
     from boxes.collect_rules import stopping_gaps
     r = audit_.audit(audit_.read_cases(set_dir), baseline, declared=declared)
     return r, stopping_gaps(r["gaps"], growing)
+
+
+# ---------------------------------------------------------------- routes
+
+# The routes of a model version: the newest Routes value stored for its Subject. Store.routes_of and the stored
+# fact (measurement.routes_id) both ask here.
+ROUTES_OF_VERSION = 1
+
+
+def newest_routes(rows: Iterable[dict[str, Any]], subject_id: str,
+                  workload_id: str | None = None) -> dict[str, Any] | None:
+    """The newest `routes` row stored for this Subject (and this Workload, when named), or None. On a tie, the
+    first read."""
+    got = [r for r in rows if r.get("subject_id") == subject_id
+           and (workload_id is None or r.get("workload_id") == workload_id)]
+    return max(got, key=lambda r: str(r.get("at") or "")) if got else None
+
+
+def routes_read(routes_id: str | None, subject_id: str | None, rows: list[dict[str, Any]]) -> str | None:
+    """The Routes value a page reads for a Scorecard: the one Score read (`routes_id`) when it is stored, else the
+    newest stored for the Scorecard's Subject. An answer run scored from the set's routes files names a Routes
+    value that was never stored; the same model version's stored routes stand in, so a page never says a
+    question has no route when the record holds one."""
+    if routes_id and any(r.get("routes_id") == routes_id for r in rows):
+        return routes_id
+    got = newest_routes(rows, subject_id or "") if subject_id else None
+    return got["routes_id"] if got else None

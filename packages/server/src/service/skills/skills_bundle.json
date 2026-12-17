@@ -494,8 +494,8 @@
                "size": 17386
             },
             "scripts/boxes/facts.py": {
-               "digest": "sha256:396cfc21bf6d9b4e31b4a8f2e9a3aabf7a60a306811967bca7dcdbd73163f34a",
-               "size": 35331
+               "digest": "sha256:390e96e5d0f76e6e021994fa8e4290f0ba3358a1d889bd2a4c886cc5a8174352",
+               "size": 35669
             },
             "scripts/boxes/finish.py": {
                "digest": "sha256:97a214db1602c6b06d805eae22f0bc0fa77cafeb47d9f4df81b9a0bd17cd878e",
@@ -530,8 +530,8 @@
                "size": 36028
             },
             "scripts/boxes/measure_rules.py": {
-               "digest": "sha256:5d126fc0eba3cc7249665cfb12520a423f4e9239e98f6555ee32cbfd9eed2081",
-               "size": 55471
+               "digest": "sha256:57b9d5a0a2d69ac27b2c95c585bdf14f1b583af1664d6c3494a068287d8e9bed",
+               "size": 56345
             },
             "scripts/boxes/measure_search.py": {
                "digest": "sha256:eb34761e73368130454c0234dbf68c3e8a37185581e49fbfcf1dc2579945e225",
@@ -546,8 +546,8 @@
                "size": 6558
             },
             "scripts/boxes/pin_rules.py": {
-               "digest": "sha256:0038a8591e5c7e6355fcf9cb835d5c2b69f96bb02cd1ffb66d7b03e0573d7755",
-               "size": 28653
+               "digest": "sha256:5782ae0e82c0b49f5e2c8ddd24dcfb06f2677d1bcaaabd1e768522deb64b2eed",
+               "size": 30111
             },
             "scripts/boxes/propose_rules.py": {
                "digest": "sha256:9a313d848cc34407809370bf164c47164c8800ed801b0e7fe24ae401f286ad58",
@@ -586,8 +586,8 @@
                "size": 19983
             },
             "scripts/boxes/store.py": {
-               "digest": "sha256:ab66bc1989fa7331b02deee78eb69e6302c25bc76f1966c6747cfbb8106c906c",
-               "size": 56676
+               "digest": "sha256:fb195d2c887b75302aca58e1c13f2a7dc538cb26058e84a6ad5a985d17fa80d5",
+               "size": 56137
             },
             "scripts/boxes/trace_fixture.json": {
                "digest": "sha256:f8b53638685116e56af53a9e2dfa39ab51adc93458866e811e630a0a298dbea6",
@@ -882,8 +882,8 @@
                "size": 7638
             },
             "templates/history-package/answers.malloy": {
-               "digest": "sha256:b886693193156b469a8673b8cae4fb3285eedf895e05a078127fc7207fd79e38",
-               "size": 37134
+               "digest": "sha256:784bc91c6d1dfb39cd912d4f8f7f6d44dc587c6b81e5eab3144c2c1b3644187d",
+               "size": 36042
             },
             "templates/history-package/boxes.malloy": {
                "digest": "sha256:73079557b652832d51bf5548d9cfc1d8dc5d74bd80fa7bc9774366f3a6e1acba",

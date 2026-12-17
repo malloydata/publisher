@@ -20,8 +20,8 @@ import json
 import pathlib
 from typing import Any
 
-from boxes import (instruments, keep_answer, measure_replay, measure_rules, measure_search, propose_rules, score_rules,
-                   search_loop, values)
+from boxes import (instruments, keep_answer, measure_replay, measure_rules, measure_search, pin_rules, propose_rules,
+                   score_rules, search_loop, values)
 from boxes.compare import POOLED_FIELDS
 
 import record  # noqa: E402
@@ -191,13 +191,6 @@ def candidate_rows(run_id: str, target: str, events: list[dict[str, Any]]) -> li
     return out
 
 
-# The versions of two rules the Store answers by (Store.run_scorecard_row: the Scorecard that counts for a run
-# is the first of its own Measurement; Store.routes_of: the routes of a model version are the newest stored
-# for its Subject), to be stored beside each fact they make.
-RUN_SCORECARD_VERSION = 1
-ROUTES_OF_VERSION = 1
-
-
 class Store:
     def __init__(self, out: pathlib.Path, target: str, quiet: bool = True, workflow_run_id: str = ""):
         self.out = pathlib.Path(out)
@@ -314,11 +307,8 @@ class Store:
         """The newest Routes stored for this subject (and this workload, when
         named), or None. Routes are kept by question, so a workload of the
         same questions with other searches reads the subject's."""
-        got = [r for r in self.rows("routes", subject_id=subject_id)
-               if workload_id is None or r.get("workload_id") == workload_id]
-        if not got:
-            return None
-        return self.routes(max(got, key=lambda r: str(r.get("at") or ""))["routes_id"])
+        got = pin_rules.newest_routes(self.rows("routes", subject_id=subject_id), subject_id, workload_id)
+        return self.routes(got["routes_id"]) if got else None
 
     def routes(self, rid: str) -> values.Routes:
         head = self.one("routes", "routes", routes_id=rid)
@@ -749,10 +739,7 @@ class Store:
         verdict is read for it."""
         m = self.rows("measurement", run_id=run_id)
         mid = m[-1].get("measurement_id") if m else None
-        if not mid or mid == run_id:
-            return None
-        cards = sorted(self.rows("scorecard", measurement_id=mid), key=lambda r: (r.get("at") or "", r["scorecard_id"]))
-        return cards[0] if cards else None
+        return measure_rules.run_scorecard(run_id, mid, self.rows("scorecard", measurement_id=mid) if mid else [])
 
     def run_scorecard(self, run_id: str) -> values.Scorecard | None:
         """The Scorecard of `run_scorecard_row`, with its verdicts. None when the record holds none."""

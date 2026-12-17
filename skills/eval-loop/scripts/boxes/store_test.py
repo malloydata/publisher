@@ -212,6 +212,43 @@ class RoundTrip(unittest.TestCase):
             self.assertEqual([v["status"] for v in st.scorecard(sc2.id).items if v["qid"] == "missed"], ["first_search"])
 
 
+class OneRule(unittest.TestCase):
+    """The stored facts a page reads for a run (measurement.scorecard_id, measurement.routes_id) are the Store's
+    own answers, by the one rule each (PR #2686 review: facts.py and the history model each kept a copy)."""
+
+    def test_the_stored_scorecard_and_routes_are_the_store_s(self):
+        import record
+        from boxes import facts
+        with tempfile.TemporaryDirectory() as t:
+            out = pathlib.Path(t) / "record"
+            st = Store(out, "p")
+            st.put("measurement", "q-1a", [{"run_id": "q-1a", "measurement_id": "ms-1", "target": "p",
+                                            "kind": "quality", "instrument": "answer", "subject_id": "sj-1",
+                                            "started_at": "2030-01-01T00:00:00+00:00"}])
+            # The later Scorecard is written first: the one that counts is the first made, not the first read.
+            card = {"target": "p", "measurement_id": "ms-1", "subject_id": "sj-1", "instrument": "answer"}
+            st.put("scorecard", "sc-b", [{**card, "scorecard_id": "sc-b", "at": "2030-01-01T00:05:00+00:00",
+                                          "routes_id": "rt-old"}])
+            st.put("scorecard", "sc-a", [{**card, "scorecard_id": "sc-a", "at": "2030-01-01T00:01:00+00:00",
+                                          "routes_id": "rt-files"}])
+            # Score read routes from the set's files ("rt-files", never stored): the page reads the newest stored
+            # for the Subject, of any Workload.
+            for rid, wl, at in (("rt-old", "wl-1", "2030-01-01T00:00:00+00:00"),
+                                ("rt-new", "wl-2", "2030-01-02T00:00:00+00:00")):
+                st.put("routes", rid, [{"routes_id": rid, "target": "p", "workload_id": wl, "subject_id": "sj-1",
+                                        "at": at}])
+            got = facts.derive(lambda tb: record.read_rows(out, tb))["measurement"][("q-1a",)]
+            self.assertEqual(got["scorecard_id"], st.run_scorecard_row("q-1a")["scorecard_id"])
+            self.assertEqual(got["scorecard_id"], "sc-a")
+            self.assertEqual(got["routes_id"], st.routes_of(None, "sj-1").id)
+            self.assertEqual(got["routes_id"], "rt-new")
+            # When the routes Score read are stored, they are the ones, not the newest.
+            st.put("scorecard", "sc-a", [{**card, "scorecard_id": "sc-a", "at": "2030-01-01T00:01:00+00:00",
+                                          "routes_id": "rt-old"}])
+            got = facts.derive(lambda tb: record.read_rows(out, tb))["measurement"][("q-1a",)]
+            self.assertEqual(got["routes_id"], "rt-old")
+
+
 if __name__ == "__main__":
     unittest.main()
 

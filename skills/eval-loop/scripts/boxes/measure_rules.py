@@ -965,6 +965,21 @@ def made_by(run_id: str, measurement_id: str | None, started_at: str | None = No
     return "run"
 
 
+# The Scorecard that counts for a run the workflow named: the first made of its Measurement. One box.py made of
+# it later is its own. Store.run_scorecard_row and the stored fact (measurement.scorecard_id) both ask here.
+RUN_SCORECARD_VERSION = 1
+
+
+def run_scorecard(run_id: str, measurement_id: str | None, scorecards: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
+    """The `scorecard` row that counts for the run named `run_id`, whose Measurement is `measurement_id`: the
+    first of that Measurement's (by `at`, then id). None when the row is a box's (made_by) or no Scorecard
+    of it is stored."""
+    if not measurement_id or made_by(run_id, measurement_id) == "box":
+        return None
+    return min((s for s in scorecards if s.get("measurement_id") == measurement_id),
+               key=lambda s: (s.get("at") or "", s["scorecard_id"]), default=None)
+
+
 def instant(at: str) -> datetime.datetime:
     """A stored time as an instant; one with no zone is UTC."""
     d = datetime.datetime.fromisoformat(str(at).replace("Z", "+00:00"))

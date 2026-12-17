@@ -19,8 +19,8 @@ import json
 import re
 from typing import Any, Callable
 
-from boxes import (compare_rules, decide_rules, loop_rules, measure_rules, propose_rules, score_replay, score_rules,
-                   search_loop)
+from boxes import (compare_rules, decide_rules, loop_rules, measure_rules, pin_rules, propose_rules, score_replay,
+                   score_rules, search_loop)
 
 # table -> the columns the facts add: (name, type, the rule that makes it, the rule's version).
 COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
@@ -29,7 +29,8 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
         ("voided", "boolean", "measure_rules.voided_measurements", measure_rules.MEASUREMENT_VOID_VERSION),
         ("usable", "boolean", "measure_rules.usable_replay", measure_rules.USABLE_REPLAY_VERSION),
         ("try_key", "varchar", "measure_rules.try_key", measure_rules.TRY_VERSION),
-        ("scorecard_id", "varchar", "store.run_scorecard_row", 1),
+        ("scorecard_id", "varchar", "measure_rules.run_scorecard", measure_rules.RUN_SCORECARD_VERSION),
+        ("routes_id", "varchar", "pin_rules.routes_read", pin_rules.ROUTES_OF_VERSION),
         ("in_use", "boolean", "decide_rules.measured_change", decide_rules.MEASURED_CHANGE_VERSION),
         ("change_n", "integer", "decide_rules.measured_change", decide_rules.MEASURED_CHANGE_VERSION),
         ("search_state", "varchar", "search_loop.check_states", search_loop.CHECK_STATE_VERSION),
@@ -106,7 +107,7 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
 # filled by fill_facts.py over the whole record.
 CROSS_RUN: dict[str, tuple[str, ...]] = {
     "candidate": ("change_n", "kept_at", "kind_n"),
-    "measurement": ("change_n", "search_current", "search_first_compared", "search_latest_compared"),
+    "measurement": ("change_n", "routes_id", "search_current", "search_first_compared", "search_latest_compared"),
     "check": ("recent_n", "recent_passed", "recent_low", "recent_high"),
     "option": ("candidate_id", "candidates", "shown"),
 }
@@ -162,9 +163,10 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
     meas = read("measurement")
     by_run = {m["run_id"]: m for m in meas}
     cards = sorted(read("scorecard"), key=lambda s: (s.get("at") or "", s["scorecard_id"]))
-    first_card: dict[str, dict[str, Any]] = {}
+    cards_of: dict[str, list[dict[str, Any]]] = {}
     for s in cards:
-        first_card.setdefault(s["measurement_id"], s)
+        cards_of.setdefault(s["measurement_id"], []).append(s)
+    routes = read("routes")
     totals = {s["scorecard_id"]: json.loads(s.get("totals_json") or "{}") for s in cards if s.get("instrument") == "replay"}
 
     # The run: each step as a reader takes it, and when the run's last step ended.
@@ -187,11 +189,12 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         r = m["run_id"]
         made[r] = "box" if m.get("made_by") == "box" else measure_rules.made_by(
             r, m.get("measurement_id"), m.get("started_at"), ended.get(m.get("workflow_run_id") or ""))
-        card = first_card.get(m.get("measurement_id") or "") if made[r] != "box" else None
+        card = measure_rules.run_scorecard(r, m.get("measurement_id"), cards_of.get(m.get("measurement_id") or "", []))
         card_of[r] = card["scorecard_id"] if card else None
         p50 = (totals.get(card_of[r] or "") or {}).get("p50_ms")
         usable[r] = measure_rules.usable_replay(m.get("kind"), m.get("status"), p50, r in voided)
         put("measurement", (r,), made_by=made[r], voided=r in voided, scorecard_id=card_of[r],
+            routes_id=pin_rules.routes_read(card.get("routes_id"), card.get("subject_id"), routes) if card else None,
             usable=usable[r] if m.get("kind") == "latency" else None,
             try_key=measure_rules.try_key(m.get("workflow_run_id"), m.get("check_n"), m.get("side"), r))
     own = {r for r, m in by_run.items() if made[r] == "run" and r not in voided
