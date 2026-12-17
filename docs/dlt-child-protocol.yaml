@@ -17,7 +17,7 @@ info:
     is discarded and its exit code ignored: only a `finished` line ends a run. End of input is not a cancel: the
     host cancels a run by sending SIGTERM to the child's pid. The child stops at its next safe point, between two
     events, writes `finished` with an `outcome` of `cancelled` and exits; a child still running 10 seconds later is
-    killed with its process group. The child also leaves, as on a cancel, when the only reader of its stdout goes, and on Linux asks the kernel to kill it if its direct parent dies.
+    killed with its process group. A cancel that arrives after `finished` is out writes nothing. The child also leaves, as on a cancel, when the only reader of its stdout goes, and on Linux asks the kernel to kill it if its direct parent dies.
 
     **Framing.** Every line is one JSON object with a `type`. `started`, `progress`, `node` and `finished` are the
     lifecycle every pipeline child shares (docs/external-pipelines.md §2); `planned`, `range_complete` and

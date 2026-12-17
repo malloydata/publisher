@@ -469,6 +469,17 @@ class CommitTests(RunTestCase):
         events.remove([{"path": str(path)}])
         self.assertEqual(budget.used, 0)
 
+    def test_a_discarded_file_that_will_not_go_keeps_its_bytes_reserved(self):
+        budget = dlt_sync.Budget(10**9, used=100, size_of=lambda path: 100)
+        path = Path(self.root, "staged.parquet")
+        path.write_bytes(b"x")
+        staged = [dlt_sync.Staged(path, 1, {})]
+        with unittest.mock.patch.object(Path, "unlink", side_effect=PermissionError("denied")), self.assertRaises(PermissionError):
+            dlt_sync.discard_staged(staged, budget)
+        self.assertEqual(budget.used, 100)
+        dlt_sync.discard_staged(staged, budget)
+        self.assertEqual(budget.used, 0)
+
     @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at their pins")
     def test_an_empty_keyless_replace_sends_the_whole_table_as_its_limit(self):
         def pull(found, window, label):

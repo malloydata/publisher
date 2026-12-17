@@ -1629,9 +1629,11 @@ def stream_plan(run: ChildRun, stream: ChildStream, found: Pullable) -> tuple[st
 
 def discard_staged(files: Iterable[Staged], budget: Budget) -> None:
     for staged in files:
-        with contextlib.suppress(OSError):
-            budget.release(budget.size_of(staged.path))
+        held = 0
+        with contextlib.suppress(OSError):  # a file already gone holds nothing
+            held = budget.size_of(staged.path)
         staged.path.unlink(missing_ok=True)
+        budget.release(held)  # only after the unlink: a file still on disk is still counted
 
 
 def check_range(run: ChildRun, spec: Spec, files: Sequence[Staged]) -> list[dict[str, Any]]:
@@ -2074,7 +2076,7 @@ def cursor_instant(text: Any, kind: str) -> datetime:
 def mark_cap(kind: str, now: datetime) -> str | None:
     """The newest value a boundary may take, as a DuckDB literal: the clock for a timestamptz, the clock less 12 hours for a zone-less timestamp or date, none for a number.
 
-    A row stamped in the future, or a zone-less wall time west of UTC, then never moves the boundary past rows not yet read."""
+    A row stamped in the future, or a zone-less wall time west of UTC, then never moves the boundary past rows not yet read (except a number cursor, which takes no clock cap)."""
     if kind == "number":
         return None
     if kind == "timestamptz":

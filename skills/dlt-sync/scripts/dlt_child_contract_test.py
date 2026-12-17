@@ -400,6 +400,11 @@ class ContractSchemaTests(unittest.TestCase):
         self.assertEqual(found({"type": "finished", "outcome": "failed", "code": "source-error"}), [])
         self.assertNotEqual(found({"type": "finished", "outcome": "failed"}), [])
 
+    def test_a_stream_declares_at_least_one_field(self):
+        stream = {"name": "products", "type": [], "cursorType": "number", "boundary": None}
+        found = violations({"$ref": "#/components/schemas/RunInputStream"}, stream)
+        self.assertEqual(found, ["$.type: has fewer than 1 items"])
+
 
 @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at the script's pins")
 class ChildContractTests(unittest.TestCase):
