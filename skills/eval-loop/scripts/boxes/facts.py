@@ -95,10 +95,13 @@ COLUMNS: dict[str, list[tuple[str, str, str, int]]] = {
         # The writer's own status codes, as its candidate row stores them: the app says them (candidateWords).
         *[(c, "boolean" if c == "candidate_undecided" else "varchar", "propose_rules.option_writers",
            propose_rules.OPTION_WRITER_VERSION) for c in OPTION_WRITER_STATUS]],
-    "step": [("reading", "varchar", "loop_rules.step_readings", loop_rules.STEP_READING_VERSION)],
+    "step": [("reading", "varchar", "loop_rules.step_readings", loop_rules.STEP_READING_VERSION),
+             ("lost_at", "timestamp", "loop_rules.step_deadlines", loop_rules.STEP_DEADLINE_VERSION)],
     "workflow": [
         ("ended_at", "timestamp", "loop_rules.run_ended_at", loop_rules.RUN_ENDED_VERSION),
         ("facts_pending", "boolean", "facts.CROSS_RUN", 1),
+        ("last_activity_at", "timestamp", "loop_rules.run_last_activity", loop_rules.RUN_LAST_ACTIVITY_VERSION),
+        ("running_until", "timestamp", "loop_rules.step_deadlines", loop_rules.STEP_DEADLINE_VERSION),
         ("stop_reason", "varchar", "loop_rules.run_stop_reason", loop_rules.RUN_STOP_VERSION),
         *[(c, "varchar" if c == "latency_run_id" else "double" if c.endswith("_ms") else "integer",
            "loop_rules.run_numbers", loop_rules.RUN_NUMBERS_VERSION)
@@ -187,8 +190,9 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
         steps.setdefault(r["workflow_run_id"], []).append(r)
     ended = {wf: loop_rules.run_ended_at(rows) for wf, rows in steps.items()}
     for wf, rows in steps.items():
+        lost_at = loop_rules.step_deadlines(rows)
         for seq, reading in loop_rules.step_readings(rows, now).items():
-            put("step", (wf, str(seq), "started"), reading=reading)
+            put("step", (wf, str(seq), "started"), reading=reading, lost_at=lost_at.get(seq))
 
     # Measure: whose row it is, voided, the Scorecard that counts, and a replay that measured something.
     voided = measure_rules.voided_measurements(read("measurement_void"))
@@ -507,5 +511,7 @@ def derive(read: Callable[[str], list[dict[str, Any]]], now: str | None = None) 
                                          [x for r, x in replay.items() if x["usable"] and by_run[r].get("workflow_run_id") == wf
                                           and r in own], steps.get(wf, []), now)
         put("workflow", (wf,), ended_at=ended.get(wf), facts_pending=False,
+            last_activity_at=loop_rules.run_last_activity(steps.get(wf, [])),
+            running_until=loop_rules.running_until(steps.get(wf, []), now),
             stop_reason=loop_rules.run_stop_reason(steps.get(wf, [])), **numbers)
     return out

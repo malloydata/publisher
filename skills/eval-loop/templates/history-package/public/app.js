@@ -1996,7 +1996,7 @@ function runPage(s) {
             w.request ? askedMet(w, ms, cands) : null,
             more('Everything it did, in sentences, and what it took', h('ul', { class: 'story' }, runStory(d, w, rs[6])),
               w.request && !shortAsk(w) ? more('The full text of what it was asked', fullText(withoutMoney(w.request)), w.request !== withoutMoney(w.request) ? missing('An amount of money in the text is left out: this app shows cost in time, tokens and bytes.') : null) : null,
-              facts([['Started (UTC)', when(w.started_at)], ['Last activity', when(w.ended_at)], ['Where it ran', runPlaces(w)], ['Package version it started from', w.base_version], ['Agent skills version', w.agents_version],
+              facts([['Started (UTC)', when(w.started_at)], ['Last activity', when(w.last_activity_at)], ['Where it ran', runPlaces(w)], ['Package version it started from', w.base_version], ['Agent skills version', w.agents_version],
                 ['Time spent measuring', dur(sum(ms, 'seconds'))], ['Agent turns', sum(evals, 'turns_total')], ['Agent tokens', evals.length ? tokenWords(sum(evals, 'input_tokens'), sum(evals, 'output_tokens')) ?? NO_TOKENS : null], ['Id', w.workflow_run_id]])))
         },
       }),

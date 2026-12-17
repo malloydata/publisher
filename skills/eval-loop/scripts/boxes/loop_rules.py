@@ -23,6 +23,7 @@ and neither resets nor adds to it: it is not a drop.
 """
 from __future__ import annotations
 
+import datetime
 import re
 from typing import Any, Iterable
 
@@ -482,6 +483,39 @@ def step_readings(rows: Iterable[dict[str, Any]], now: str | None = None) -> dic
         out[q] = "voided" if s["voided"] else "retried" if s["command"] and first[q] == "stopped" and again \
             else first[q]
     return out
+
+
+STEP_DEADLINE_VERSION = 1
+
+
+def step_deadlines(rows: Iterable[dict[str, Any]]) -> dict[int, str]:
+    """When each step that reads `running` with no clock (step_readings) reads `lost` if nothing more is
+    stored for it: its last row's time plus LOST_AFTER_S, by its `seq`. Stored beside the reading, so a reader
+    can tell a step that was cut off without another write and without a second copy of LOST_AFTER_S."""
+    rows = list(rows)
+    last: dict[int, str] = {}
+    for r in rows:
+        q = int(r["seq"])
+        last[q] = max(last.get(q, ""), str(r.get("at") or ""))
+    return {q: (measure_rules.instant(last[q]) + datetime.timedelta(seconds=LOST_AFTER_S)).isoformat()
+            for q, x in step_readings(rows).items() if x == "running" and last.get(q)}
+
+
+def running_until(rows: Iterable[dict[str, Any]], now: str | None = None) -> str | None:
+    """When a workflow run stops having a step that reads `running`: the latest deadline (step_deadlines) of
+    the steps that read `running` at `now`. None when none does."""
+    rows = list(rows)
+    read = step_readings(rows, now)
+    return max((at for q, at in step_deadlines(rows).items() if read.get(q) == "running"), default=None)
+
+
+RUN_LAST_ACTIVITY_VERSION = 1
+
+
+def run_last_activity(rows: Iterable[dict[str, Any]]) -> str | None:
+    """When a workflow run last did anything, from its stored `step` rows: the newest start or end of any of
+    its steps. Unlike run_ended_at it is there while the run is unfinished. None with no step."""
+    return max((str(r.get("at") or "") for r in rows if r.get("event") in ("started", "ended")), default="") or None
 
 
 def _seconds_between(a: str, b: str) -> float:

@@ -297,7 +297,7 @@ def setUpModule():
         fixtures[name] = package(fixture(name, *writers), TMP / name)
     fixtures["types"] = package(fixture("types", typed_rows), TMP / "types")
     # Records whose facts were filled as they were written, never again: stored as they are (no refill).
-    for name, writer in (("run_only", run_only), ("decided_elsewhere", decided_elsewhere)):
+    for name, writer in (("cut_off", cut_off), ("run_only", run_only), ("decided_elsewhere", decided_elsewhere)):
         fixtures[name] = history_server.store(fixture(name, writer), TMP / name / "rows", refill=False)
     fixtures["pulled"] = package(fixture("pulled", pulled_set), TMP / "pulled")
     SERVER = history_server.Served(TMP / "server", fixtures)
@@ -593,6 +593,20 @@ def two_on_one_option(d: pathlib.Path) -> None:
         {"candidate_id": f"{LWF}_c2", "workflow_run_id": LWF, "at": "2026-12-10T02:00:00+00:00", "event": "kept"},
         {"candidate_id": f"{LWF}_c1", "workflow_run_id": LWF, "at": "2026-12-10T03:00:00+00:00", "event": "dropped",
          "reason": "slower"}])
+
+
+CUT_WF = "t_2612120000"
+
+
+def cut_off(d: pathlib.Path) -> None:
+    """A run whose own step started at midnight and never ended, its facts last filled half an hour later: then it
+    read running. Nothing more was ever written for it."""
+    w = history_model_test.write
+    w(d, "workflow", [{"workflow_run_id": CUT_WF, "started_at": "2026-12-12T00:00:00+00:00", "origin": "local"}])
+    w(d, "step", [{"workflow_run_id": CUT_WF, "seq": 1, "event": "started", "task": "improve-quality",
+                   "kind": "improve_quality", "command": False, "at": "2026-12-12T00:00:00+00:00"}])
+    with contextlib.redirect_stdout(io.StringIO()):
+        record.fill_facts(d, at="2026-12-12T00:30:00+00:00")
 
 
 def run_only(d: pathlib.Path) -> None:
@@ -2165,6 +2179,17 @@ class ChangeFamily(Served):
 class FactsAsTimePasses(Served):
     """Facts filled once, read later with nothing written since: what a reader sees changes with the clock alone, or
     says it is out of date."""
+
+    def test_a_step_nobody_ended_reads_lost_once_its_deadline_passed_with_no_other_write(self):
+        step = SERVER.rows("cut_off", "run: steps -> { where: target = 't'; select: seq, stored_reading, status }")
+        self.assertEqual([(r["seq"], r["stored_reading"], r["status"]) for r in step], [(1, "running", "lost")])
+        kinds = SERVER.rows("cut_off", "run: kind_status -> { where: target = 't'; select: kind, status }")
+        self.assertEqual([(r["kind"], r["status"]) for r in kinds], [("improve_quality", "lost")])
+        # The run's row: the count its fill stored, the deadline past which the app reads it as cut off
+        # (words.js stillRunning), and its last activity though it never ended.
+        run = self.run_view("cut_off", "workflows", "run_row", "", "t")
+        self.assertEqual([(r["steps_running"], str(r["running_until"])[:19], r["ended_at"], str(r["last_activity_at"])[:19])
+                          for r in run], [(1, "2026-12-12T02:00:00", None, "2026-12-12T00:00:00")])
 
     def test_a_change_another_run_decided_after_its_facts_were_filled_says_so(self):
         got = self.run_view("decided_elsewhere", "candidates", "candidate_row", "", "t")

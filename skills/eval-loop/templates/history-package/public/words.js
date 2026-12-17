@@ -826,7 +826,10 @@ const list = (x) => (Array.isArray(x) ? x : [])
 /** Whether a run recorded nothing: no check, replay, candidate, log sample or simulated option. */
 export const recordedNothing = (w) => !w.checks_total && !w.measurements_taken && !w.samples && !w.options_scored && !list(w.candidates).some((c) => c.candidate_id)
 /** A run that ended without doing anything: it recorded nothing, is not running, and no workflow of it ended done. */
-export const stoppedEarly = (w) => recordedNothing(w) && !w.steps_running && !(w.workflows_done > 0 && !list(w.kinds).some((k) => ['stopped', 'lost'].includes(k.status)))
+/** A run has a step that still reads running: one its facts counted (steps_running), whose stored deadline
+ * (running_until, loop_rules.step_deadlines) has not passed. Past it, that step reads lost with no other write. */
+export const stillRunning = (w, now = Date.now()) => Number(w?.steps_running) > 0 && !(w?.running_until && new Date(w.running_until).getTime() <= now)
+export const stoppedEarly = (w) => recordedNothing(w) && !stillRunning(w) && !(w.workflows_done > 0 && !list(w.kinds).some((k) => ['stopped', 'lost'].includes(k.status)))
 /**
  * A run's latest quality measurement in Score's one line, for a run with no check of two tries (a quick one): "one
  * measurement, not a check of two tries, so no number over time: 11 of 12 right; ...". `ms` are its measurement
@@ -848,7 +851,7 @@ export function runOutcome(w, change = {}) {
   const cands = list(w.candidates).filter((c) => c.candidate_id)
   const stops = kinds.filter((k) => k.status === 'stopped' || k.status === 'lost')
   if (recordedNothing(w)) {
-    if (w.steps_running) return 'Still running: nothing is recorded yet.'
+    if (stillRunning(w)) return 'Still running: nothing is recorded yet.'
     if (stops.length) return stops[0].status === 'lost' ? 'Stopped early: it was cut off before it recorded anything.' : `Stopped early: ${stops[0].reason_label || 'it recorded no reason'}.`
     return w.workflows_done ? 'Finished. It recorded no measurement and tried nothing.' : 'Stopped early: it recorded nothing.'
   }
@@ -874,8 +877,8 @@ export function runOutcome(w, change = {}) {
   else if (w.samples && !out.length) out.push('read the logs and picked no new question')
   const changed = cands.some((c) => resultOf(c.status) === 'kept' || c.status === 'predicted')
   const tried = improved('improve_quality') || improved('improve_latency')
-  const tail = w.steps_running ? ' Still running.' : !stops.length ? '' : stops[0].status === 'lost' ? ` Then it was cut off: ${lower1(stops[0].kind_label)} never recorded an end.` : ` Then it stopped: ${stops[0].reason_label || 'it recorded no reason'}.`
-  return `${tried && !changed && !w.steps_running ? 'Nothing kept: ' : ''}${cap1(out.join('; ')).replace(/^./, (x) => (tried && !changed && !w.steps_running ? x.toLowerCase() : x))}.${tail}`
+  const tail = stillRunning(w) ? ' Still running.' : !stops.length ? '' : stops[0].status === 'lost' ? ` Then it was cut off: ${lower1(stops[0].kind_label)} never recorded an end.` : ` Then it stopped: ${stops[0].reason_label || 'it recorded no reason'}.`
+  return `${tried && !changed && !stillRunning(w) ? 'Nothing kept: ' : ''}${cap1(out.join('; ')).replace(/^./, (x) => (tried && !changed && !stillRunning(w) ? x.toLowerCase() : x))}.${tail}`
 }
 
 // ---- A change's status in words ----

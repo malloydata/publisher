@@ -223,6 +223,11 @@ test('what a run found is one plain sentence', async () => {
   assert.equal(runOutcome({ kinds: kinds(['improve_quality', 'lost']), checks_total: 1, baseline_low: 19, baseline_high: 19, baseline_right_every: 19, baseline_out_of: 20, baseline_valid: 1, candidates: [] }),
     'Nothing kept: before its change: 19 of 20 right; no change was tried. Then it was cut off: improve quality never recorded an end.')
   assert.equal(stoppedEarly(lost), true)
+  // A run its last fill counted as running is still running only until its stored deadline: past it, the step reads
+  // lost (steps.malloy) and the run says so, with no other write.
+  const cut = { kinds: kinds(['improve_quality', 'lost']), steps_running: 1, running_until: '2026-01-01T02:00:00Z', candidates: [] }
+  assert.equal(runOutcome(cut), 'Stopped early: it was cut off before it recorded anything.')
+  assert.equal(runOutcome({ ...cut, kinds: kinds(['improve_quality', 'running']), running_until: '2999-01-01T00:00:00Z' }), 'Still running: nothing is recorded yet.')
   assert.equal(runOutcome({ kinds: kinds(['measure_quality', 'stopped', 'the logs could not be read']), candidates: [] }), 'Stopped early: the logs could not be read.')
   // A quick measurement (one try, so its check is unverified) is no number over time. Live FeederWatch run: the page
   // said "Measure quality. ." with nothing between.

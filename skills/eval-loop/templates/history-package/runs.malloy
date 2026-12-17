@@ -355,8 +355,8 @@ source: workflows is workflow extend {
   }
   // The runs table: one row per workflow run, with its numbers (run_facts) and one status per step kind.
   view: run_row is {
-    group_by: workflow_run_id, tasks, target, origin, started_at, ended_at, base_version, request, agents_version,
-      caveat, facts_pending, facts.quality_right_every, facts.quality_right_some, facts.baseline_right_every, facts.baseline_right_some,
+    group_by: workflow_run_id, tasks, target, origin, started_at, ended_at, last_activity_at, running_until,
+      base_version, request, agents_version, caveat, facts_pending, facts.quality_right_every, facts.quality_right_some, facts.baseline_right_every, facts.baseline_right_some,
       facts.quality_low, facts.quality_high, facts.quality_out_of, facts.checks_valid, facts.checks_invalid,
       facts.checks_unverified, facts.checks_total,
       facts.baseline_low, facts.baseline_high, facts.baseline_out_of, facts.baseline_valid, facts.baseline_checks,
