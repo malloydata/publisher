@@ -48,17 +48,13 @@ function asCloneFailure(
    const fail = asFetchFailure(repoUrl, signal);
    return (error) => {
       const text = error instanceof Error ? error.message : "";
-      const status = CLONE_REFUSED.test(text)
-         ? 403
+      const failure = CLONE_REFUSED.test(text)
+         ? "refused"
          : CLONE_UNREACHABLE.test(text)
-           ? 503
+           ? "unreachable"
            : undefined;
-      if (status === undefined) throw error;
-      return fail(
-         Object.assign(new Error("git clone failed", { cause: error }), {
-            status,
-         }),
-      );
+      if (failure === undefined) throw error;
+      return fail(error, failure);
    };
 }
 

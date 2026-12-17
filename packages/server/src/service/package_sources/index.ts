@@ -25,7 +25,7 @@ import {
 } from "./https_archive_source";
 import { isLocalPath, LocalPackageSource } from "./local_source";
 import { isS3URL, S3PackageSource } from "./s3_source";
-import type { PackageSource } from "./types";
+import { loggedLocation, type PackageSource } from "./types";
 
 export {
    CloneProgressReporter,
@@ -121,16 +121,17 @@ export class PackageSources {
       location: string,
       targetPath: string,
    ): SelectedPackageSource | undefined {
-      // `location` itself goes to the source; every log line and error names `named`.
+      // `location` itself goes to the source; every log line and error names `named`, an object store's `logged`.
       const named = redactLocation(location);
+      const logged = loggedLocation(location);
 
       if (isGCSURL(location)) {
          return {
             source: this.gcs,
             location,
             action: "download GCS directory",
-            subject: named,
-            starting: `Downloading GCS directory from "${named}" to "${targetPath}"`,
+            subject: logged,
+            starting: `Downloading GCS directory from "${logged}" to "${targetPath}"`,
          };
       }
 
@@ -149,8 +150,8 @@ export class PackageSources {
             source: this.s3,
             location,
             action: "download S3 directory",
-            subject: named,
-            starting: `Downloading S3 directory from "${named}" to "${targetPath}"`,
+            subject: logged,
+            starting: `Downloading S3 directory from "${logged}" to "${targetPath}"`,
          };
       }
 

@@ -23,7 +23,7 @@ import { downloadAndUnzip, writeBody } from "./zip";
 
 /** An `s3://bucket/prefix` location (a `.zip` key is one archive). */
 export function isS3URL(location: string): boolean {
-   return location.startsWith("s3://");
+   return location.slice(0, 5).toLowerCase() === "s3://";
 }
 
 /** Every object under an S3 prefix, or one archive extracted. */

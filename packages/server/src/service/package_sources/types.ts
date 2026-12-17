@@ -11,7 +11,11 @@ import {
 } from "../../errors";
 import { logger } from "../../logger";
 import { redactLocation } from "../../redaction";
-import { classifyFetchFailure, HttpFetchError } from "./https_fetch";
+import {
+   classifyFetchFailure,
+   type FetchFailureClass,
+   HttpFetchError,
+} from "./https_fetch";
 
 /** What a fetch needs to know beyond the location: who asked, for messages. */
 export interface PackageFetchOptions {
@@ -118,13 +122,14 @@ export interface PackageSource {
  * reason, a refusal already ours (a 413, a bad archive, a location the URL
  * parser rejects, which is a 400 `INVALID_REQUEST`) and this disk's own
  * failure (its path left out) pass; so does anything that is no transport
- * failure (classifyFetchFailure), which stays a 500.
+ * failure (classifyFetchFailure), which stays a 500. A caller that classified the
+ * failure itself (a git clone, by git's text) passes it, so no status is made up.
  */
 export function asFetchFailure(
    location: string,
    signal: AbortSignal | undefined,
-): (error: unknown) => never {
-   return (error) => {
+): (error: unknown, classified?: FetchFailureClass) => never {
+   return (error, classified) => {
       if (signal?.aborted) throw signal.reason ?? error;
       const named = redactLocation(location);
       if (
@@ -156,7 +161,7 @@ export function asFetchFailure(
             { code: disk.code, syscall: disk.syscall },
          );
       }
-      const failure = classifyFetchFailure(error);
+      const failure = classified ?? classifyFetchFailure(error);
       if (failure === undefined) throw error;
       const detail = error as {
          name?: string;
@@ -164,22 +169,25 @@ export function asFetchFailure(
          statusCode?: number;
          $metadata?: { httpStatusCode?: number };
       };
-      logger.warn(`Failed to download the package from ${named}`, {
-         failure,
-         status:
-            detail.status ??
-            detail.$metadata?.httpStatusCode ??
-            detail.statusCode ??
-            (typeof (error as { code?: unknown }).code === "number"
-               ? (error as { code: number }).code
-               : undefined),
-         errorName: detail.name,
-         // The error's own code, or its cause's; none is none, never a stand-in text.
-         code: [
-            (error as { cause?: { code?: unknown } }).cause?.code,
-            (error as { code?: unknown }).code,
-         ].find((value) => typeof value === "string"),
-      });
+      logger.warn(
+         `Failed to download the package from ${loggedLocation(location)}`,
+         {
+            failure,
+            status:
+               detail.status ??
+               detail.$metadata?.httpStatusCode ??
+               detail.statusCode ??
+               (typeof (error as { code?: unknown }).code === "number"
+                  ? (error as { code: number }).code
+                  : undefined),
+            errorName: detail.name,
+            // The error's own code, or its cause's; none is none, never a stand-in text.
+            code: [
+               (error as { cause?: { code?: unknown } }).cause?.code,
+               (error as { code?: unknown }).code,
+            ].find((value) => typeof value === "string"),
+         },
+      );
       throw new PackageFetchFailedError(
          `Could not download the package from ${named}: ${fetchFailureWords(failure, error)}.`,
          failure,
@@ -188,9 +196,9 @@ export function asFetchFailure(
    };
 }
 
-/** An object-store location as a log line names it: a bucket and key carry no credential, but a query or fragment appended to one might. */
+/** An object-store location as a log line names it: a bucket and key carry no credential, but userinfo, a query or a fragment appended to one might. The stored location stays as written. */
 export function loggedLocation(location: string): string {
-   return redactLocation(location.split(/[?#]/)[0]);
+   return redactLocation(location.split(/[?#]/)[0], { anyScheme: true });
 }
 
 /** A location with nothing under it: refused, as an object store that answers 404 is. */

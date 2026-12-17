@@ -24,7 +24,7 @@ import { downloadAndUnzip } from "./zip";
 
 /** A `gs://bucket/prefix` location (a `.zip` key is one archive). */
 export function isGCSURL(location: string): boolean {
-   return location.startsWith("gs://");
+   return location.slice(0, 5).toLowerCase() === "gs://";
 }
 
 /** Every object under a GCS prefix, or one archive extracted. */

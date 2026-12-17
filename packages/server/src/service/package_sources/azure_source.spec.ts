@@ -371,6 +371,29 @@ describe("Azure package locations", () => {
    });
 });
 
+describe("an Azure identity location's .zip suffix", () => {
+   it("is read in any case, as a SAS link's and an https archive's are", async () => {
+      const sources = new PackageSources(
+         {
+            azureBlobService: fakeService({
+               "packages/Sales.ZIP": { content: SALES_ZIP },
+            }),
+         },
+         (location) => location,
+      );
+      await withDir(async (dir) => {
+         const target = path.join(dir, "pkg");
+         await sources.fetchForPublish(
+            "env",
+            "pkg",
+            "https://acct.blob.core.windows.net/packages/Sales.ZIP",
+            target,
+         );
+         expect(filesUnder(target)).toEqual(SALES_FILES);
+      });
+   });
+});
+
 describe("AzureBlobPackageSource", () => {
    it("downloads one archive and extracts it, leaving nothing beside the target", async () => {
       const source = new AzureBlobPackageSource(

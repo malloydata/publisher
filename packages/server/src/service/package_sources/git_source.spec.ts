@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -10,6 +10,7 @@ import {
    internalErrorToHttpError,
    PackageFetchFailedError,
 } from "../../errors";
+import { logger } from "../../logger";
 import { assertNoGitHubQuery, GitPackageSource } from "./git_source";
 
 /** A simple-git stand-in: each clone answers with the next result. */
@@ -211,6 +212,30 @@ describe("GitPackageSource", () => {
          );
       },
    );
+
+   it("logs a refused clone by its class, never as an HTTP status git did not answer", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(
+         (() => logger) as never,
+      );
+      try {
+         const { git } = fakeGit([
+            new Error(
+               "fatal: Authentication failed for 'https://github.com/o/r/'",
+            ),
+         ]);
+         await new GitPackageSource(git)
+            .fetch("https://github.com/owner/repo", target())
+            .catch(() => undefined);
+         const [message, meta] = warn.mock.calls.find(([text]) =>
+            String(text).startsWith("Failed to download the package"),
+         ) as [string, Record<string, unknown>];
+         expect(message).toContain("https://github.com/owner/repo");
+         expect(meta.failure).toBe("refused");
+         expect(meta.status).toBeUndefined();
+      } finally {
+         warn.mockRestore();
+      }
+   });
 
    it("leaves a clone failure it cannot place as git raised it, a 500", async () => {
       const { git } = fakeGit([

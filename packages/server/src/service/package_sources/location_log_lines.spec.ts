@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import type { S3 } from "@aws-sdk/client-s3";
+import type { Storage } from "@google-cloud/storage";
 import type { simpleGit } from "simple-git";
 import { logger } from "../../logger";
 import { PackageSources } from "./index";
@@ -65,6 +67,13 @@ describe("a package location in a download or clone line", () => {
          ],
          ["gs://bucket/dir", "gs://bucket/dir"],
          ["s3://bucket/dir", "s3://bucket/dir"],
+         [`gs://bucket/dir?sig=${SECRET}#f`, "gs://bucket/dir"],
+         [
+            `s3://bucket/dir.zip?X-Amz-Signature=${SECRET}`,
+            "s3://bucket/dir.zip",
+         ],
+         [`gs://user:${SECRET}@bucket/dir`, "gs://bucket/dir"],
+         [`S3://user:${SECRET}@bucket/dir?x=1`, "s3://bucket/dir"],
       ]) {
          const selected = s.forConfiguredLocation(location, "/target");
          expect(selected, location).toBeDefined();
@@ -74,6 +83,49 @@ describe("a package location in a download or clone line", () => {
             SECRET,
          );
       }
+   });
+
+   it("reads gs:// and s3:// in any case on a configured path, as a publish does", () => {
+      const s = sources();
+      expect(s.forConfiguredLocation("GS://bucket/dir", "/t")?.source).toBe(
+         s.gcs,
+      );
+      expect(s.forConfiguredLocation("S3://bucket/dir", "/t")?.source).toBe(
+         s.s3,
+      );
+   });
+
+   it("keeps a query and userinfo out of the warning a failed object-store download logs", async () => {
+      const refused = Object.assign(new Error("denied"), { code: 403 });
+      const gcs = {
+         bucket: () => ({ getFiles: () => Promise.reject(refused) }),
+      } as unknown as Storage;
+      const s3 = {
+         listObjectsV2: () =>
+            Promise.reject(
+               Object.assign(new Error("denied"), {
+                  $metadata: { httpStatusCode: 403 },
+               }),
+            ),
+      } as unknown as S3;
+      const withClients = new PackageSources(
+         { gcsClient: gcs, s3Client: s3 },
+         (location) => location,
+      );
+      for (const location of [
+         `gs://user:${SECRET}@bucket/dir?sig=${SECRET}`,
+         `s3://user:${SECRET}@bucket/dir?sig=${SECRET}`,
+      ]) {
+         await withClients
+            .fetchForPublish("env", "p", location, "/tmp/never-written/pkg")
+            .catch(() => undefined);
+      }
+      const warnings = lines.filter((line) =>
+         line.startsWith("Failed to download the package"),
+      );
+      expect(warnings).toHaveLength(2);
+      expect(warnings.join("\n")).not.toContain(SECRET);
+      expect(warnings[0]).toContain("gs://bucket/dir");
    });
 
    it("keeps userinfo out of a GitHub clone's error, its logs and its stack, for a publish", async () => {
