@@ -575,9 +575,16 @@ def current_entities(rest_url: str, environment: str, package: str,
     return declared, None
 
 
+# What a miss in get_context's listing cannot say (listing_entities): the listing is what search can return.
+LISTING_CANNOT_TELL = "it cannot tell one that curation hides from one that is missing"
+
+
 def declared_findings(cases: list[dict[str, Any]],
-                      declared: dict[str, set[str]]) -> list[str]:
-    """Ids the compiled model does not declare, or declares as another kind."""
+                      declared: dict[str, set[str]], listed: bool = False) -> list[str]:
+    """Ids the compiled model does not declare, or declares as another kind. `listed`: `declared` is
+    get_context's listing (listing_entities), not the compiled model, so a miss is said as the listing's: it
+    lists no such field, which may be hidden by curation rather than missing. A listing with no join entries
+    says nothing of joins, so a dotted name it lacks never blames a join."""
     out = []
     for eid, qids in sorted(required_ids(cases).items()):
         parts = eid.split(":", 2)
@@ -589,7 +596,9 @@ def declared_findings(cases: list[dict[str, Any]],
             continue
         kind, src, name = parts
         if src not in declared:
-            out.append(f"{eid}: the compiled model has no source {src!r} "
+            out.append(f"{eid}: get_context lists no source {src!r}; {LISTING_CANNOT_TELL} "
+                       f"(required by {', '.join(qids)})" if listed else
+                       f"{eid}: the compiled model has no source {src!r} "
                        f"(required by {', '.join(qids)})")
             continue
         if f"{kind}:{name}" in declared[src]:
@@ -597,7 +606,7 @@ def declared_findings(cases: list[dict[str, Any]],
         # A DOTTED name is a join path. `compiled_entities` records every
         # field reached through a join under its path, so a miss above means a
         # hop or the leaf is wrong. Name the first hop that does not exist.
-        if "." in name:
+        if "." in name and not (listed and not any(k.startswith("join:") for k in declared[src])):
             *path, leaf = name.split(".")
             reached = ""
             for hop in path:
@@ -618,6 +627,9 @@ def declared_findings(cases: list[dict[str, Any]],
             out.append(f"{eid}: {src}.{name} is declared "
                        f"{'/'.join(other)}, not {kind}. `target_type` is a hard "
                        f"filter, so no {kind} search can return it "
+                       f"(required by {', '.join(qids)})")
+        elif listed:
+            out.append(f"{eid}: get_context lists no field {name!r} on {src}; {LISTING_CANNOT_TELL} "
                        f"(required by {', '.join(qids)})")
         else:
             out.append(f"{eid}: the compiled {src} source declares no field "
@@ -960,6 +972,7 @@ def main(argv: list[str] | None = None) -> int:
 
     declared_out: list[str] = []
     declared = None
+    listed = False
     if a.publisher:
         declared, warning = current_entities(a.publisher, a.environment, a.package)
         if warning:
@@ -971,6 +984,7 @@ def main(argv: list[str] | None = None) -> int:
         # No REST catalog (a hosted server, or none named): the served one,
         # from get_context's own listing, every page.
         declared = listing_entities(a.mcp_url, a.environment, a.package)
+        listed = declared is not None
         if declared is not None:
             print(f"served catalog (get_context listing): "
                   f"{sum(len(v) for v in declared.values())} entities across "
@@ -979,7 +993,7 @@ def main(argv: list[str] | None = None) -> int:
             print("! the served catalog could not be listed either; existence and kind "
                   "were NOT checked", file=sys.stderr)
     if declared is not None:
-        declared_out = declared_findings(cases, declared)
+        declared_out = declared_findings(cases, declared, listed)
 
     try:
         findings, rows = check(cases, a.mcp_url, a.environment, a.package)

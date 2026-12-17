@@ -874,7 +874,19 @@ class Hosted(unittest.TestCase):
         self.assertTrue(seen and all(h.get("Authorization") == "Bearer tok" for h in seen))
         self.assertTrue(all(h.get("X-publisher-retrieval-trace") == "full" for h in seen))
         self.assertIn("served catalog (get_context listing): 5 entities across 2 sources", out.getvalue())
-        self.assertIn("measure:flights:gone: the compiled flights source declares no field 'gone'", out.getvalue())
+        self.assertIn("measure:flights:gone: get_context lists no field 'gone' on flights; it cannot tell one that "
+                      "curation hides from one that is missing", out.getvalue())
+        self.assertNotIn("compiled", out.getvalue().split("served catalog")[1])
+
+    def test_a_listing_miss_is_said_as_the_listings_and_never_blames_a_join_it_does_not_list(self):
+        declared = check_findable.listing_entities("u", "e", "p", call=self.answer)
+        cases = [{"qid": "q1", "expectedEntities": {"required": [
+            "dimension:flights:origin.city", "dimension:hangars:x"]}}]
+        self.assertEqual(check_findable.declared_findings(cases, declared, listed=True), [
+            "dimension:flights:origin.city: get_context lists no field 'origin.city' on flights; it cannot tell one "
+            "that curation hides from one that is missing (required by q1)",
+            "dimension:hangars:x: get_context lists no source 'hangars'; it cannot tell one that curation hides "
+            "from one that is missing (required by q1)"])
 
     def trace(self, kept):
         return {"sources": [], "retrieval_trace_full": {"fcj": {

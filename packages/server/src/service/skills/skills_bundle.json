@@ -81,8 +81,8 @@
                "size": 45342
             },
             "scripts/check_findable.py": {
-               "digest": "sha256:5706db8708cd38d47662b4b96a82d97da953235c04e8fa6c2533b239467f2e26",
-               "size": 53866
+               "digest": "sha256:f119e973863502b8e3c5f6c1249d9ef8d000079d337976b6ad1c674e32e589c0",
+               "size": 54891
             },
             "scripts/check_must_not_use.py": {
                "digest": "sha256:ebfdde72506c943f4f4062e04e74ecaccb28e917e1ed98894d6386947306614b",
