@@ -983,48 +983,48 @@ the correctness mechanism, which is why v1's Concurrency and leases section poin
 
 What enforces each rank once B1 lands:
 
-| Rank | Lock               | Enforced once v1's B1 lands by                                                                                                   |
-| ---- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| 5    | `server`           | the environment row's key in the catalog transaction; the lock is in-process (optimization)                                      |
-| 10   | `environment`      | `revision` on the environment (`If-Match` on PATCH and DELETE); in-process (optimization) for building one in-memory copy once   |
-| 20   | `connections`      | `revision` on each connection, and the environment's `revision` for a destination; in-process (optimization) for the config swap |
-| 30   | `package`          | `revision` on the package and the CAS on `packages.latest_version`; in-process for the package directory until v1's B2           |
-| 40   | `versionSlot`      | `revision` on the version (owner, archive, `manifestLocation`); in-process (optimization) for installing a compiled copy         |
-| 45   | `versionSlotFiles` | in-process until v1's B2 makes a version's tree content-addressed and immutable; then nothing                                    |
-| 50   | `tableSet`         | `active_key` (one active run per v1 Slot), the claim and commit transactions on `physical_tables`, conditional run transitions   |
-| 60   | `tableName`        | the claim transaction's refusal of a `base_name` another package or v1 Slot owns in `staging` or `serving`                       |
-| 68   | `adminSchema`      | unchanged: a Postgres advisory lock in the warehouse, already cross-process                                                      |
-| 70   | `adminTable`       | unchanged: a Postgres advisory lock in the warehouse                                                                             |
-| 85   | `themeStore`       | in-process (optimization) over the theme rows                                                                                    |
-| 93   | `duckdbInstance`   | in-process: it guards a process resource (an open DuckDB instance), which storage does not own                                   |
-| 95   | `storeConn`        | in-process: the store's own connection (a pool on Postgres)                                                                      |
-| 96   | `statementGate`    | in-process: a connection handle's statements                                                                                     |
+| Rank | Lock               | Enforced once v1's B1 lands by                                                                                                                                                                   |
+| ---- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 5    | `server`           | the environment row's key in the catalog transaction; the lock is in-process (optimization)                                                                                                      |
+| 10   | `environment`      | `revision` on the environment (`If-Match` on PATCH and DELETE); in-process (optimization) for building one in-memory copy once                                                                   |
+| 20   | `connections`      | `revision` on each connection, and the environment's `revision` for a destination; in-process (optimization) for the config swap                                                                 |
+| 30   | `package`          | `revision` on the package and the CAS on `packages.latest_version`; in-process for the package directory until v1's B2                                                                           |
+| 40   | `versionSlot`      | `revision` on the version (owner, archive, `manifestLocation`); in-process (optimization) for installing a compiled copy                                                                         |
+| 45   | `versionSlotFiles` | in-process until v1's B2 makes a version's tree content-addressed and immutable; then nothing                                                                                                    |
+| 50   | `tableSet`         | `active_key` (one active run per v1 Slot), the claim and commit transactions on `physical_tables`, conditional run transitions                                                                   |
+| 60   | `tableName`        | the claim transaction's refusal of a `base_name` another package or v1 Slot owns in `staging` or `serving`, exact only once D15's warehouse identity lands (until then, in-process on `leafKey`) |
+| 68   | `adminSchema`      | unchanged: a Postgres advisory lock in the warehouse, already cross-process                                                                                                                      |
+| 70   | `adminTable`       | unchanged: a Postgres advisory lock in the warehouse                                                                                                                                             |
+| 85   | `themeStore`       | in-process (optimization) over the theme rows                                                                                                                                                    |
+| 93   | `duckdbInstance`   | in-process: it guards a process resource (an open DuckDB instance), which storage does not own                                                                                                   |
+| 95   | `storeConn`        | in-process: the store's own connection (a pool on Postgres)                                                                                                                                      |
+| 96   | `statementGate`    | in-process: a connection handle's statements                                                                                                                                                     |
 
 What enforces each invariant once B1 lands:
 
-| Invariant      | Enforced once v1's B1 lands by                                                                                                     |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| SD-I1          | the catalog rows are the registry; the in-memory registries are caches, in-process (optimization)                                  |
-| SD-I2          | `revision` on the environment                                                                                                      |
-| SD-I3          | the outbox and the reclaim worker driving the environment's `physical_tables` rows to `dropped`; the startup reconciler            |
-| SD-I4          | `revision` on the connection; the in-memory generation swap stays in-process                                                       |
-| SD-I5          | in-process (a process resource)                                                                                                    |
-| SD-I6          | in-process: a load phase is memory, not catalog                                                                                    |
-| SD-I7          | the CAS on `packages.latest_version`; the old latest's run is stopped by a conditional `status = 'cancelled'` and its lease        |
-| SD-I8          | a conditional write on the package row (`revision`)                                                                                |
-| SD-I9          | v1's B2 (content-addressed, immutable trees); in-process until then                                                                |
-| SD-I10         | `revision` on the version (`If-Match` on the owner field)                                                                          |
-| SD-I11         | in-process (optimization): compiled copies are caches, invalidated by key (v1 principle 1)                                         |
-| SD-I12         | in-process: retained verdicts are derived state keyed by content hash                                                              |
-| SD-I13         | `serving_bindings` written in the commit transaction, and `bindings.changed` on the outbox for the package's other loaded versions |
-| SD-I14         | the claim transaction on `physical_tables` and its states (`staging`, `reclaimable`, `dropped`)                                    |
-| SD-I15         | `physical_tables.incremental` advanced in the same transaction as the build's DML                                                  |
-| SD-I16         | the run's control columns, each written by a conditional transition, instead of a metadata blob                                    |
-| SD-I17         | conditional run transitions, the unique `active_key` (SD-X1) and the lease (SD-X2); the abort check before a swap stays in-process |
-| SD-I18         | the claim transaction's refusal of a `base_name` owned elsewhere                                                                   |
-| SD-I19         | `physical_tables` states and v1's `materialization.reclaimGraceSeconds`                                                            |
-| SD-I20         | unchanged (the marker's codec)                                                                                                     |
-| SD-I21, SD-I22 | in-process: a copy's facts and a version's load phase are memory                                                                   |
+| Invariant      | Enforced once v1's B1 lands by                                                                                                                                                                              |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SD-I1          | the catalog rows are the registry; the in-memory registries are caches, in-process (optimization)                                                                                                           |
+| SD-I2          | `revision` on the environment                                                                                                                                                                               |
+| SD-I3          | the outbox and the reclaim worker driving the environment's `physical_tables` rows to `dropped`; the startup reconciler                                                                                     |
+| SD-I4          | `revision` on the connection; the in-memory generation swap stays in-process                                                                                                                                |
+| SD-I5          | in-process (a process resource)                                                                                                                                                                             |
+| SD-I6          | in-process: a load phase is memory, not catalog                                                                                                                                                             |
+| SD-I7          | the CAS on `packages.latest_version`; the old latest's run is stopped by a conditional `status = 'cancelled'` and its lease                                                                                 |
+| SD-I8          | a conditional write on the package row (`revision`)                                                                                                                                                         |
+| SD-I9          | v1's B2 (content-addressed, immutable trees); in-process until then                                                                                                                                         |
+| SD-I10         | `revision` on the version (`If-Match` on the owner field)                                                                                                                                                   |
+| SD-I11         | in-process (optimization): compiled copies are caches, invalidated by key (v1 principle 1)                                                                                                                  |
+| SD-I12         | in-process: retained verdicts are derived state keyed by content hash                                                                                                                                       |
+| SD-I13         | `serving_bindings` written in the commit transaction, and `bindings.changed` on the outbox for the package's other loaded versions                                                                          |
+| SD-I14         | the claim transaction on `physical_tables` and its states (`staging`, `reclaimable`, `dropped`), with D15's warehouse identity for two connections reaching one schema; until both, in-process on `leafKey` |
+| SD-I15         | `physical_tables.incremental` advanced in the same transaction as the build's DML                                                                                                                           |
+| SD-I16         | the run's control columns, each written by a conditional transition, instead of a metadata blob                                                                                                             |
+| SD-I17         | conditional run transitions, the unique `active_key` (SD-X1) and the lease (SD-X2); the abort check before a swap stays in-process                                                                          |
+| SD-I18         | the claim transaction's refusal of a `base_name` owned elsewhere, with D15's warehouse identity; until both, in-process on `leafKey`                                                                        |
+| SD-I19         | `physical_tables` states and v1's `materialization.reclaimGraceSeconds`                                                                                                                                     |
+| SD-I20         | unchanged (the marker's codec)                                                                                                                                                                              |
+| SD-I21, SD-I22 | in-process: a copy's facts and a version's load phase are memory                                                                                                                                            |
 
 **Which 0.27.0 phases are worth doing before storage takes over.** v1's track B can land in a 0.x or a 1.x
 release, after v1's step 3, so the locks stay the correctness mechanism for at least one more minor. A phase is worth
@@ -1231,7 +1231,7 @@ The register above is the record of the maintainer's calls and is not edited for
   request. _Recommend: yes, in 0.27.0 with SD-F7 and SD-A7, so every delete route behaves one way; otherwise keep
   best-effort mode (§3.1) for it._
 - **SD-N8. A create meeting a `deleting` entry.** §1.2 has it wait for the delete, then replace the entry. For a
-  version that keeps today's behaviour (today's delete hook's tombstone exists only in the locked phase). Two cases change and are
+  version that keeps today's behaviour (today a version delete is visible only while its lock is held). Two cases change and are
   labelled: an environment create waits for composite 1's drops, and, in composite 2's best-effort mode, a republish
   of the package waits for the detached reclaim pass (today only a same-id version publish waits). The alternative is an
   immediate 409 ("being deleted, retry"), which is a **public-contract change** for every create route (environment,
