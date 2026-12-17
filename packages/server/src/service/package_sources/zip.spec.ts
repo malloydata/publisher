@@ -235,6 +235,22 @@ describe("extractZipInto answers an archive it will not extract as PACKAGE_ARCHI
       );
    });
 
+   it.each([
+      "../evil.txt",
+      "a/../../evil.txt",
+      "/abs/evil.txt",
+      "..\\evil.txt",
+      "a\\..\\..\\evil.txt",
+   ])(
+      "an entry named %s, which would land outside the target",
+      async (name) => {
+         invalid(await extractBytes(storedZip([{ name, content: "x" }])));
+         // Only the archive is in the work directory: nothing was written beside the target.
+         expect(fs.readdirSync(dir)).toEqual(["a.zip"]);
+         expect(fs.existsSync("/abs/evil.txt")).toBe(false);
+      },
+   );
+
    it("an archive holding a symbolic link", async () => {
       invalid(
          await extractBytes(
