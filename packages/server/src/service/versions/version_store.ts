@@ -29,6 +29,14 @@ const STAGING_DIR_NAME = ".staging";
  * startup unless the package has versions by then.
  */
 const LEGACY_DIR_NAME = ".legacy";
+/**
+ * Under `.staging/`: one empty file per version folder a publish has placed
+ * and not yet committed, at `.placing/<pkg>/<dir>`. A crash in that window
+ * leaves a version folder no row names; its marker says it is an
+ * uncommitted placement, not a row the store lost (#2345). Swept with
+ * `.staging/` at the environment's next load, after the boot's check.
+ */
+export const PENDING_PLACEMENTS_DIR = path.join(STAGING_DIR_NAME, ".placing");
 
 /**
  * A version folder name: `versionDirName` of a semantic version, so the
@@ -146,13 +154,23 @@ export class VersionStore {
    /**
     * Move a staged tree into `<pkg>/<dir>/`. Write-once: a folder already
     * there is never replaced, and the staged tree is discarded instead.
-    * Returns whether this call placed it.
+    * Returns whether this call placed it. `pending`, for a placement whose
+    * row is not yet committed: its marker is written first, and stays until
+    * {@link settle} or {@link remove}.
     */
-   async place(staged: StagedVersion): Promise<boolean> {
+   async place(
+      staged: StagedVersion,
+      options: { pending?: boolean } = {},
+   ): Promise<boolean> {
       const target = this.versionPath(staged.packageName, staged.dirName);
       if (await exists(target)) {
          await this.discard(staged);
          return false;
+      }
+      if (options.pending) {
+         const marker = this.pendingMarker(staged.packageName, staged.dirName);
+         await fs.promises.mkdir(path.dirname(marker), { recursive: true });
+         await fs.promises.writeFile(marker, "");
       }
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
       await fs.promises.rename(
@@ -167,12 +185,32 @@ export class VersionStore {
       return exists(this.versionPath(packageName, dirName));
    }
 
+   /** A pending placement's row committed: its marker goes. */
+   async settle(packageName: string, dirName: string): Promise<void> {
+      await removeQuietly(this.pendingMarker(packageName, dirName));
+   }
+
    /**
     * Remove one version's folder. Only for a version with no registry row: a
-    * placement whose publish failed, or an orphan.
+    * placement whose publish failed, or an orphan. A pending marker goes only
+    * once the folder is gone, so a folder a failed remove leaves keeps it.
     */
    async remove(packageName: string, dirName: string): Promise<void> {
       await removeQuietly(this.versionPath(packageName, dirName));
+      if (!(await exists(this.versionPath(packageName, dirName)))) {
+         await this.settle(packageName, dirName);
+      }
+   }
+
+   private pendingMarker(packageName: string, dirName: string): string {
+      assertSafePackageName(packageName);
+      assertSafeDirName(dirName);
+      return safeJoinUnderRoot(
+         this.environmentPath,
+         PENDING_PLACEMENTS_DIR,
+         packageName,
+         dirName,
+      );
    }
 
    /** Remove every version folder of a package, with the package folder. */

@@ -1,0 +1,189 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { afterEach, describe, expect, it, spyOn, type Mock } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { EnvironmentStore } from "./environment_store";
+import { VersionStore } from "./versions/version_store";
+import { VersionRepository } from "../storage/duckdb/VersionRepository";
+import { installSettings } from "../test_helpers/settings_env";
+import { startedStore } from "../test_helpers/started_store";
+import { writePackageFiles } from "../test_helpers/temp_package";
+import type { Environment } from "./environment";
+
+/**
+ * The crash windows of ordinary writes must not read, at the next boot, as a
+ * store that lost rows (#2345): since 0.27.0 that refuses the boot, so a
+ * write that leaves a package folder no row names after a crash or a failed
+ * remove would turn into a boot that never succeeds. Each case cuts a write
+ * at its window (a failed step stands in for the crash), stops the store
+ * cleanly, which is the strictest open for the check (`no_wal`), and boots
+ * again.
+ */
+
+const ENV = "api";
+const MODEL = `source: numbers is duckdb.sql("SELECT 1 AS answer")\n`;
+
+let root: string;
+let serverRoot: string;
+let store: EnvironmentStore | undefined;
+let restoreSettings: (() => void) | undefined;
+const spies: Mock<(...args: never[]) => unknown>[] = [];
+
+afterEach(async () => {
+   restoreSpies();
+   await closeStore();
+   restoreSettings?.();
+   restoreSettings = undefined;
+   if (root) fs.rmSync(root, { recursive: true, force: true });
+});
+
+function restoreSpies(): void {
+   for (const spy of spies.splice(0)) spy.mockRestore();
+}
+
+function spy<T extends Mock<(...args: never[]) => unknown>>(mock: T): T {
+   spies.push(mock);
+   return mock;
+}
+
+async function closeStore(): Promise<void> {
+   if (!store) return;
+   for (const environment of store.getLoadedEnvironments()) {
+      await environment.closeAllConnections();
+   }
+   await (
+      store as unknown as { storageManager: { close(): Promise<void> } }
+   ).storageManager.close();
+   store = undefined;
+}
+
+async function boot(): Promise<EnvironmentStore> {
+   store = startedStore(new EnvironmentStore(serverRoot));
+   await store.finishedInitialization;
+   return store;
+}
+
+/** A server with no configured environment, and the API environment `api`. */
+async function firstBoot(): Promise<{
+   s: EnvironmentStore;
+   environment: Environment;
+}> {
+   root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "rows-missing-windows-")),
+   );
+   serverRoot = path.join(root, "server");
+   fs.mkdirSync(serverRoot);
+   fs.writeFileSync(
+      path.join(serverRoot, "publisher.config.json"),
+      JSON.stringify({ frozenConfig: false, environments: [] }),
+   );
+   restoreSettings = installSettings({ cwd: serverRoot }).restore;
+   const s = await boot();
+   const environment = await s.addEnvironment({
+      name: ENV,
+      connections: [],
+      packages: [],
+   });
+   return { s, environment };
+}
+
+/** A package source of `name` at `version`, outside the server root. */
+function source(name: string, version: string): string {
+   const location = path.join(root, "sources", `${name}-${version}`);
+   writePackageFiles(
+      location,
+      { "model.malloy": MODEL },
+      { manifest: { name, version } },
+   );
+   return location;
+}
+
+async function publish(
+   environment: Environment,
+   name: string,
+   version: string,
+): Promise<void> {
+   const location = source(name, version);
+   await environment.getVersionService()!.publish(
+      name,
+      async (stagingPath) => {
+         await fs.promises.cp(location, stagingPath, { recursive: true });
+      },
+      { sourceLocation: location, promotion: "on-publish" },
+   );
+}
+
+/** Stop cleanly and boot again: the boot is not refused. */
+async function expectNextBootServes(): Promise<void> {
+   restoreSpies();
+   await closeStore();
+   const s = await boot();
+   expect(s.storeRowsMissing).toBeUndefined();
+   const status = await s.getStatus();
+   expect(status.initError).toBeUndefined();
+   expect(status.initialized).toBe(true);
+}
+
+const environmentDir = () => path.join(serverRoot, "publisher_data", ENV);
+
+describe("crash windows the next boot must not refuse (#2345)", () => {
+   it("a package delete cut after its rows went, with two versions", async () => {
+      const { s, environment } = await firstBoot();
+      await publish(environment, "sales", "1.0.0");
+      await publish(environment, "sales", "2.0.0");
+      // The crash: nothing after the rows' delete removes a folder.
+      spy(
+         spyOn(VersionStore.prototype, "removePackage").mockResolvedValue(
+            undefined,
+         ),
+      );
+      const rm = fs.promises.rm;
+      spy(
+         spyOn(fs.promises, "rm").mockImplementation((async (
+            target: fs.PathLike,
+            options?: fs.RmOptions,
+         ) => {
+            if (String(target).includes(`${path.sep}.retired${path.sep}`)) {
+               return;
+            }
+            return rm(target, options);
+         }) as typeof fs.promises.rm),
+      );
+      await environment.deletePackage("sales", {
+         removeRecords: () => s.deletePackageFromDatabase(ENV, "sales"),
+      });
+      // Let the deferred remove run (and do nothing) before the stop.
+      await new Promise((resolve) => setImmediate(resolve));
+
+      await expectNextBootServes();
+      expect(fs.existsSync(path.join(environmentDir(), "sales"))).toBe(false);
+   }, 60_000);
+
+   it("two first publishes cut before their rows committed", async () => {
+      const { environment } = await firstBoot();
+      // The crash: no commit, and no rollback removes the placements.
+      spy(
+         spyOn(VersionRepository.prototype, "commitPublish").mockRejectedValue(
+            new Error("the process died here"),
+         ),
+      );
+      spy(spyOn(VersionStore.prototype, "remove").mockResolvedValue(undefined));
+      for (const name of ["sales", "orders"]) {
+         await expect(publish(environment, name, "1.0.0")).rejects.toThrow(
+            "the process died here",
+         );
+         expect(fs.existsSync(path.join(environmentDir(), name, "1.0.0"))).toBe(
+            true,
+         );
+      }
+
+      await expectNextBootServes();
+      // The boot's cleanup removed the placements no row names.
+      expect(fs.existsSync(path.join(environmentDir(), "sales", "1.0.0"))).toBe(
+         false,
+      );
+   }, 60_000);
+});

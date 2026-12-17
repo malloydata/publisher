@@ -946,7 +946,7 @@ export class VersionService<P = unknown> {
                if (await store.isPlaced(packageName, dirName)) {
                   await store.remove(packageName, dirName);
                }
-               if (!(await store.place(staged))) {
+               if (!(await store.place(staged, { pending: true }))) {
                   throw new Error(
                      `The folder for version ${versionId} of package ${packageName} appeared while it was being placed.`,
                   );
@@ -1083,6 +1083,8 @@ export class VersionService<P = unknown> {
             throw err;
          }
 
+         // Its row is in: the folder is no longer an uncommitted placement.
+         await store.settle(packageName, dirName);
          this.adopt(packageName, versionId, loaded);
          if (committed.promoted) {
             this.latestSeen.set(packageName, versionId);

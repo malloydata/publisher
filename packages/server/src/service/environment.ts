@@ -11010,14 +11010,31 @@ export class Environment {
                   (options.versioned === true ||
                      versions.cache.loadedVersionsOf(packageName).length > 0 ||
                      (await versions.isVersioned(packageName)));
+               // The folder goes aside before the rows (#2345): a crash or a
+               // failed remove after the rows must not leave version folders
+               // no row names, which the next boot reads as rows the store
+               // lost. Put back when the rows' delete fails.
+               let retiredPath: string | null = null;
                if (versioned && !options.versioned) {
                   deletedVersions = (
                      await versions!.listVersions(packageName)
                   ).versions.map((version) => version.versionId);
+                  retiredPath = await this.retirePackageDirectory(packageName);
                   // What the delete's transaction removed, when it says: a
                   // further version publishes without this lock, so one can
                   // commit after the read above, and its reclaim must run too.
-                  const removed = await options.removeRecords?.();
+                  let removed: unknown;
+                  try {
+                     removed = await options.removeRecords?.();
+                  } catch (error) {
+                     if (retiredPath) {
+                        await this.unretirePackageDirectory(
+                           packageName,
+                           retiredPath,
+                        );
+                     }
+                     throw error;
+                  }
                   if (Array.isArray(removed)) deletedVersions = removed;
                }
                if (versioned && this.versionService) {
@@ -11037,9 +11054,13 @@ export class Environment {
                   // not loaded: the window between a row's write and its read
                   // that every version write has.
                   await this.refreshStatusVersions(packageName);
-                  await new VersionStore(this.environmentPath).removePackage(
-                     packageName,
-                  );
+                  if (retiredPath) {
+                     this.removeRetiredInBackground(retiredPath);
+                  } else {
+                     await new VersionStore(this.environmentPath).removePackage(
+                        packageName,
+                     );
+                  }
                   this.transition(packageName, { type: "unregister" });
                } else {
                   // Registered but never loaded (configured at boot, not yet
@@ -11182,6 +11203,32 @@ export class Environment {
             );
          }
          return null;
+      }
+   }
+
+   /**
+    * Put a retired package directory back where it was, after the delete it
+    * was moved aside for failed. A failure is logged: the folder then stays
+    * under `.retired/`, and the next load sweeps it.
+    */
+   private async unretirePackageDirectory(
+      packageName: string,
+      retiredPath: string,
+   ): Promise<void> {
+      try {
+         await fs.promises.rename(
+            retiredPath,
+            safeJoinUnderRoot(this.environmentPath, packageName),
+         );
+      } catch (err) {
+         logger.error(
+            "Could not put back a package directory after its delete failed",
+            {
+               error: err,
+               environmentName: this.environmentName,
+               packageName,
+            },
+         );
       }
    }
 

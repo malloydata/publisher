@@ -23,6 +23,7 @@ import fs from "fs";
 import path from "path";
 import { PACKAGE_MANIFEST_NAME, PUBLISHER_DATA_DIR } from "../constants";
 import { BUILTIN_MARKER, takesBuiltinName } from "./logs/builtin_environment";
+import { PENDING_PLACEMENTS_DIR } from "./versions/version_store";
 
 /** The stable code of the refusal, on its log line and in its message. */
 export const STORE_ROWS_MISSING_CODE = "store_rows_missing";
@@ -72,10 +73,13 @@ export function configuredOnThisBoot(
  * Every package folder under `<root>/publisher_data/` that neither the store
  * (`stored`) nor the config (`configured`) names. A package folder is a
  * directory holding a publisher.json, or version folders that each hold one;
- * a symlink (a watch mount), a dot-folder (the server's own) and anything
- * else are not. The built-in environment's directory (it holds the
- * {@link BUILTIN_MARKER}) is skipped whole: its rows are written afresh on
- * every boot. An environment a user named `logs` holds no marker.
+ * a symlink (a watch mount), a dot-folder (the server's own: staging, a
+ * delete's or a create's folder set aside) and anything else are not, and
+ * neither is a version folder a publish placed and has not committed (its
+ * marker under {@link PENDING_PLACEMENTS_DIR}). The built-in environment's
+ * directory (it holds the {@link BUILTIN_MARKER}) is skipped whole: its rows
+ * are written afresh on every boot. An environment a user named `logs` holds
+ * no marker.
  */
 export async function findRowlessPackageFolders(
    root: string,
@@ -89,6 +93,7 @@ export async function findRowlessPackageFolders(
       if (await exists(path.join(environmentDir, BUILTIN_MARKER))) continue;
       const storedPackages = stored.get(environment);
       const configuredPackages = configured.get(environment);
+      const pending = await pendingPlacements(environmentDir);
       for (const packageName of await directories(environmentDir)) {
          if (
             storedPackages?.has(packageName) ||
@@ -97,6 +102,7 @@ export async function findRowlessPackageFolders(
             continue;
          const versionFolders = await packageShape(
             path.join(environmentDir, packageName),
+            pending.get(packageName),
          );
          if (versionFolders === undefined) continue;
          found.push({
@@ -230,15 +236,35 @@ async function directories(dir: string): Promise<string[]> {
 
 /**
  * How many version folders a package folder holds (0 for an unversioned
- * tree with its own publisher.json), or undefined when it is not one.
+ * tree with its own publisher.json), or undefined when it is not one. A
+ * folder in `pending` (an uncommitted placement) is not counted.
  */
-async function packageShape(dir: string): Promise<number | undefined> {
+async function packageShape(
+   dir: string,
+   pending: ReadonlySet<string> = new Set(),
+): Promise<number | undefined> {
    if (await exists(path.join(dir, PACKAGE_MANIFEST_NAME))) return 0;
    let versions = 0;
    for (const name of await directories(dir)) {
+      if (pending.has(name)) continue;
       if (await exists(path.join(dir, name, PACKAGE_MANIFEST_NAME))) versions++;
    }
    return versions > 0 ? versions : undefined;
+}
+
+/** The version folders each package's publish placed and has not committed. */
+async function pendingPlacements(
+   environmentDir: string,
+): Promise<Map<string, Set<string>>> {
+   const root = path.join(environmentDir, PENDING_PLACEMENTS_DIR);
+   const pending = new Map<string, Set<string>>();
+   for (const packageName of await directories(root)) {
+      const markers = await fs.promises
+         .readdir(path.join(root, packageName))
+         .catch(() => [] as string[]);
+      pending.set(packageName, new Set(markers));
+   }
+   return pending;
 }
 
 function exists(file: string): Promise<boolean> {
