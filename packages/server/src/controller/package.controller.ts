@@ -36,7 +36,7 @@ import {
    noteDeprecated,
    setDeprecationHeaders,
    type HeaderSetter,
-} from "../deprecations/notes";
+} from "../deprecation_notes";
 import {
    InputsRefusedError,
    BadRequestError,

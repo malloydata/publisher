@@ -14,7 +14,7 @@
 
 import type express from "express";
 import type { StorageDestinationController } from "../controller/storage_destination.controller";
-import { markDeprecated } from "../deprecations/notes";
+import { markDeprecated } from "../deprecation_notes";
 import { apiRoute } from "./json_route";
 
 export function registerStorageDestinationRoutes(
