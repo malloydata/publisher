@@ -289,4 +289,23 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
          store!.getLoadedEnvironments().map((e) => e.getEnvironmentName()),
       ).toContain(ENV);
    }, 60_000);
+
+   it("a package delete that a further version's publish raced, with no crash", async () => {
+      const { s, environment } = await firstBoot();
+      await publish(environment, "sales", "1.0.0");
+      // A further version publishes without the package lock: this one is
+      // placed after the folder went aside, and committed before the rows'
+      // delete, which takes its row too.
+      await environment.deletePackage("sales", {
+         removeRecords: async () => {
+            await publish(environment, "sales", "2.0.0");
+            return s.deletePackageFromDatabase(ENV, "sales");
+         },
+      });
+      expect(fs.existsSync(path.join(environmentDir(), "sales", "2.0.0"))).toBe(
+         false,
+      );
+
+      await expectNextBootServes();
+   }, 60_000);
 });

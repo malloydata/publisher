@@ -11056,6 +11056,17 @@ export class Environment {
                   await this.refreshStatusVersions(packageName);
                   if (retiredPath) {
                      this.removeRetiredInBackground(retiredPath);
+                     // A further version publishes without this lock: one
+                     // placed after the folder went aside sits in a new
+                     // `<pkg>/`, and its row may have gone with the delete's.
+                     const owned = new Set(
+                        (
+                           await this.versionService.listVersions(packageName)
+                        ).versions.map((version) => version.dirName),
+                     );
+                     await new VersionStore(
+                        this.environmentPath,
+                     ).removeVersionsWithoutRows(packageName, owned);
                   } else {
                      await new VersionStore(this.environmentPath).removePackage(
                         packageName,
