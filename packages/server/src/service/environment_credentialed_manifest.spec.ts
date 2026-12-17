@@ -142,6 +142,22 @@ describe("a version bound from a credentialed read", () => {
       expect(internals().lastBoundManifests.size).toBe(1);
    });
 
+   it("forgets the record when the version's binding is cleared, so a later load binds nothing from it", async () => {
+      await credentialedBind();
+      expect(internals().lastBoundManifests.size).toBe(1);
+
+      await (
+         env as unknown as {
+            bindVersionManifest(
+               pkg: Package,
+               location: string | null,
+            ): Promise<void>;
+         }
+      ).bindVersionManifest(pkg, null);
+
+      expect(internals().lastBoundManifests.size).toBe(0);
+   });
+
    it("is read inside a request that names no manifest, and not inside one that reads this location", async () => {
       await credentialedBind();
       let fresh = 0;
@@ -481,6 +497,21 @@ describe("a version bound from a credentialed read", () => {
          remember("signed", 64 * MIB, true);
          remember("huge", 300 * MIB, true);
          expect(kept()).toEqual(["plain-0@v1", "signed@v1"]);
+      });
+
+      it("moves a record bound again to the most recent end, so it outlives the older ones", () => {
+         for (let i = 0; i < 256; i++) remember(`m-${i}`, 1, false);
+         remember("m-0", 1, true);
+         remember("new", 1, false);
+         expect(kept()).toHaveLength(256);
+         expect(kept()).toContain("m-0@v1");
+         expect(kept()).not.toContain("m-1@v1");
+      });
+
+      it("drops the version's own older record when its new one is over the bound", () => {
+         remember("a", 1, true);
+         remember("a", 300 * MIB, true);
+         expect(kept()).toEqual([]);
       });
 
       it("keeps nothing for an unversioned package, which binds no manifest from a read it cannot repeat", () => {
