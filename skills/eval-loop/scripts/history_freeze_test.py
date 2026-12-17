@@ -53,9 +53,10 @@ BUDGET = {
 }
 # The same for the compiled definition of history.malloy. Written out as JSON it is counted without the
 # package folder's own path, which every source location repeats: that part moves with where the test runs.
-# Measured: 1,088.5 MB as JSON, 5.05 MB of distinct objects in memory, 323 names. Raised once, by the loop
-# follow-ups merged on 2026-12-16 (#2626), whose views added 0.1 MB.
-COMPILED_BUDGET = {"json_bytes_less_folder": 1_088_550_000, "memory_bytes_less_folder": 5_050_000, "entries": 323}
+# Measured: 1,088.5 MB as JSON, 5.05 MB of distinct objects in memory, 324 names. Raised twice: by the loop
+# follow-ups merged on 2026-12-16 (#2626), whose views added 0.1 MB; and by the rebuild's stored check_item
+# source (one name, 2.4 KB in memory).
+COMPILED_BUDGET = {"json_bytes_less_folder": 1_088_550_000, "memory_bytes_less_folder": 5_053_000, "entries": 324}
 
 
 class AppQueries(unittest.TestCase):
