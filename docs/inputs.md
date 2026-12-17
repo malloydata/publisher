@@ -417,6 +417,18 @@ or refused.
 - **The applied generation is in memory,** per version, beside the verdicts a later load keeps:
   it outlasts an eviction, and a restart starts over at none.
 
+**The record's generation widens to the serving generation** (proposed 2026-12-17, R1–R4; pending maintainer approval). On `/api/v1` the push grows into the
+serving descriptor bind, `PUT …/versions/{v}/serving`, which carries the binding record with the
+manifest entries and the input contract in its body, under one host-minted generation: the serving
+generation ([v1 step 4](publisher-v1.md#the-host-slice-the-serving-descriptor-and-the-serving-generation)).
+The rules above carry over to the whole descriptor: a stale generation is refused, the same
+descriptor at the same generation answers 200, and a superseded compile restarts. Three things
+change: a stale record is refused on every path that carries one, where a placement or bind passes it
+over today; the generation and the descriptor persist with the version (SD-HO-K10); and a copy
+reports a generation only once all of it is applied. A generation that changes only the binding
+record still applies as a flag, with no reload. `contractLocation`, `bindingRecord` on a placement or
+bind, and the separate `PUT …/inputs` go for a host's version.
+
 **The record on a placement, as built in 0.25.0** (I16, [§9](#9-decided-and-open), item 29): a
 publish body (`POST …/packages`) and a manifest bind body (`PUT …/versions/{v}/manifest`) take
 the same `{generation, handles}` object as `bindingRecord`, beside
