@@ -23,8 +23,8 @@ export type PackageScope = "package" | "version";
  * phases. `scope` is its `latest` version's materialization scope (SD-K-D5),
  * set at publish and when `latest` moves; a version declaring another scope
  * is refused while the package has a `latest`. Each copy still reads its own
- * publisher.json to serve (materialization_scope.ts, ownedVersionOf), which
- * the refusal keeps in agreement with this.
+ * publisher.json to serve (materialization/domain/serving_line.ts,
+ * ownedVersionOf), which the refusal keeps in agreement with this.
  */
 export class PackageNode {
    private lifeNow: Life = "live";

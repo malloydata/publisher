@@ -28,10 +28,8 @@ import {
    type RunCollaborators,
 } from "./materialization_service";
 import { SWEPT_DROP_TIMED_OUT_CODE } from "./reclaimer";
-import {
-   runStoreBindingResolverFor,
-   writeTargetsIn,
-} from "../../versions/materialization_scope";
+import { writeTargetsIn } from "../domain/serving_line";
+import { runStoreBindingResolverFor } from "./run_history";
 import { autoRunTableName } from "../../../test_helpers/readable_table_name";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import {

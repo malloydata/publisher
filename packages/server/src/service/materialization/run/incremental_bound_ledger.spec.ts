@@ -32,7 +32,7 @@ import {
    RESEEDED_TABLES_KEY,
    reseededAfter,
    SUPERSEDED_TABLES_KEY,
-} from "../../versions/materialization_scope";
+} from "../domain/serving_line";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import { TablePath } from "../../quoting";
 import { fakeContractReads } from "../../../test_helpers/contract_fixture";

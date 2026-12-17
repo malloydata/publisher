@@ -60,7 +60,7 @@ describe("isSemver", () => {
       // needs no YAML parser. The pattern is single-quoted in the spec, where
       // a backslash is literal and only a doubled quote is an escape.
       const spec = fs.readFileSync(
-         path.join(__dirname, "..", "..", "..", "..", "..", "api-doc.yaml"),
+         path.join(__dirname, "..", "..", "..", "api-doc.yaml"),
          "utf8",
       );
       const declared = spec.match(
