@@ -139,10 +139,8 @@ CHECK_ITEM = ("check_item", ("check_key", "qid"),
                ("split", "varchar"), ("tries", "integer"), ("right_tries", "integer"), ("reading", "varchar")])
 CHECK_ITEM_RULE = ("compare_rules.check_reading", compare_rules.CHECK_READING_VERSION)
 # One row a change and a question whose routes were written again for its edit: the Routes value its page reads
-# (pin_rules.change_routes). A kind of row in the check_item table, every column a fact. It is written from the
-# change's own folder: the routes written for its edit are stored by the run that made it, for a model version that
-# run measured, so no other run's rows are needed (a later run's routes for that same version reach it only with a
-# fill over the whole record).
+# (pin_rules.change_routes). A kind of row in the check_item table, every column a fact. The rule reads only the
+# routes the change's own workflow run stored, so a folder of that run and the whole record give the same answer.
 CANDIDATE_ROUTE = ("candidate_route", ("candidate_id", "qid"),
                    [("candidate_id", "varchar"), ("workflow_run_id", "varchar"), ("target", "varchar"),
                     ("qid", "varchar"), ("routes_id", "varchar")])

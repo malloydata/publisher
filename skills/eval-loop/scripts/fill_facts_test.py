@@ -273,8 +273,8 @@ class ReviewedRules(unittest.TestCase):
         return derive(stored)["candidate"][(f"{WF}_c1",)]
 
     def test_a_changes_written_routes_are_stored_by_the_one_rule_and_a_same_second_tie_takes_the_smallest_id(self):
-        """pin_rules.change_routes, stored as a candidate_route row (the check_item table): the newest Routes value of
-        a model version the change was measured on, per question it wrote routes for. Two Subjects' routes stored in
+        """pin_rules.change_routes, stored as a candidate_route row (the check_item table): the newest Routes value the
+        change's own run stored for a model version the change was measured on, per question it wrote routes for. Two Subjects' routes stored in
         the same second (one written with Z, one with +00:00) tie: the smallest routes_id wins, in the rule and in
         what is stored. The baseline's model version is never the change's."""
         stored = self.change()
@@ -283,12 +283,18 @@ class ReviewedRules(unittest.TestCase):
         stored["measurement"] = [{**m, "subject_id": subject[m["run_id"]]} for m in stored["measurement"]] + [
             {**stored["measurement"][1], "run_id": "k2", "measurement_id": "ms-k2", "role": "confirm",
              "subject_id": "s2"}]
-        stored["routes"] = [{"routes_id": "rt-b", "subject_id": "s1", "at": "2026-03-10T05:00:00+00:00"},
-                            {"routes_id": "rt-a", "subject_id": "s2", "at": "2026-03-10T05:00:00Z"},
-                            {"routes_id": "rt-old", "subject_id": "s1", "at": "2026-03-01T00:00:00+00:00"},
-                            {"routes_id": "rt-base", "subject_id": "s-base", "at": "2026-03-11T00:00:00+00:00"}]
+        own = {"workflow_run_id": WF}
+        stored["routes"] = [{"routes_id": "rt-b", "subject_id": "s1", "at": "2026-03-10T05:00:00+00:00", **own},
+                            {"routes_id": "rt-a", "subject_id": "s2", "at": "2026-03-10T05:00:00Z", **own},
+                            {"routes_id": "rt-old", "subject_id": "s1", "at": "2026-03-01T00:00:00+00:00", **own},
+                            {"routes_id": "rt-base", "subject_id": "s-base", "at": "2026-03-11T00:00:00+00:00", **own},
+                            # A later run wrote routes for the change's own model version: not the ones written for
+                            # its edit, and never its fact, though they are the newest.
+                            {"routes_id": "rt-later", "subject_id": "s1", "at": "2026-03-20T00:00:00+00:00",
+                             "workflow_run_id": "wf-later"}]
         stored["route"] = [{"routes_id": r, "qid": q, "seq": 1} for r, q in (
-            ("rt-b", "q1"), ("rt-b", "q2"), ("rt-a", "q1"), ("rt-old", "q2"), ("rt-base", "q1"), ("rt-base", "q2"))]
+            ("rt-b", "q1"), ("rt-b", "q2"), ("rt-a", "q1"), ("rt-old", "q2"), ("rt-base", "q1"), ("rt-base", "q2"),
+            ("rt-later", "q1"), ("rt-later", "q2"))]
         rule = pin_rules.change_routes(stored["candidate"], stored["measurement"], stored["routes"], stored["route"])
         self.assertEqual(rule, {(f"{WF}_c1", "q1"): "rt-a", (f"{WF}_c1", "q2"): "rt-b"})
         got = derive(stored)[facts.CANDIDATE_ROUTE[0]]

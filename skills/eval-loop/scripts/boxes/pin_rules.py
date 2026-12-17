@@ -567,15 +567,17 @@ def newest_routes(rows: Iterable[dict[str, Any]], subject_id: str,
     return max(got, key=lambda r: str(r.get("at") or "")) if got else None
 
 
-CHANGE_ROUTES_VERSION = 1
+CHANGE_ROUTES_VERSION = 2  # 2: only the routes the change's own workflow run wrote
 
 
 def change_routes(candidates: Iterable[dict[str, Any]], measurements: Iterable[dict[str, Any]],
                   routes: Iterable[dict[str, Any]], route_rows: Iterable[dict[str, Any]]) -> dict[tuple[str, str], str]:
     """{(candidate_id, qid): routes_id}: for each change and each question whose routes were written again for its
-    edit (the candidate row's comma-joined `routes_written`), the newest Routes value (`at`) stored for a model
-    version (Subject) the change itself was measured on, never its baseline's, that holds a route of the question.
-    Two stored in the same second: the smallest routes_id, so every reader takes the same one."""
+    edit (the candidate row's comma-joined `routes_written`), the newest Routes value (`at`) the change's own
+    workflow run stored for a model version (Subject) the change itself was measured on, never its baseline's,
+    that holds a route of the question. Another run's routes for the same version are not the ones written for this
+    edit, so every input is in the change's own run's rows: a folder of that run and the whole record give the same
+    answer. Two stored in the same second: the smallest routes_id, so every reader takes the same one."""
     subjects: dict[str, set[str]] = {}
     for m in measurements:
         if (m.get("candidate_id") or "") and (m.get("role") or "") != "baseline" and m.get("subject_id"):
@@ -591,8 +593,10 @@ def change_routes(candidates: Iterable[dict[str, Any]], measurements: Iterable[d
     out: dict[tuple[str, str], str] = {}
     for c in candidates:
         cid, written = c.get("candidate_id") or "", [q for q in str(c.get("routes_written") or "").split(",") if q]
+        wf = c.get("workflow_run_id") or ""
         for q in written:
-            held = [r for s in subjects.get(cid, ()) for r in of_subject.get(s, []) if q in has.get(r["routes_id"], ())]
+            held = [r for s in subjects.get(cid, ()) for r in of_subject.get(s, [])
+                    if q in has.get(r["routes_id"], ()) and (r.get("workflow_run_id") or "") == wf]
             if held:
                 out[(cid, q)] = min(held, key=lambda r: (-_seconds(r.get("at")), r["routes_id"]))["routes_id"]
     return out

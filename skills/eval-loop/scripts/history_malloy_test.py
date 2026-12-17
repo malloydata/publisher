@@ -961,6 +961,12 @@ def page_later(d: pathlib.Path) -> None:
     from boxes.store import Store
     page_more(d)
     w, s, st = history_model_test.write, fixtures.SUBJECT, Store(d, "t")
+    # The routes of q2 written again for the second change's edit: R stores them under the run that made it
+    # (pin_rules.change_routes reads only those). The same Routes value, so it is the same row, now the run's.
+    asked = values.Workload(set_name="q", version="v1", items=[{"qid": q, "question": f"question {q}"} for q in PAGE_TRIES])
+    Store(d, "t", workflow_run_id="w1").write_routes(values.Routes(
+        workload_id=asked.id, subject_id=s.id, content_hash=s.content_hash,
+        items=[{"qid": q, "golden_sha": "g", **x} for q, x in PAGE_ROUTES.items()]))
     w(d, "candidate", [
         {"candidate_id": "w1_c2", "workflow_run_id": "w1", "kind": "quality", "n": 2, "edit_kind": "define",
          "title": "Define the summer season", "gates": "search_unreached", "why": "the guide names the field",
