@@ -8,7 +8,8 @@ import {
   versionLabels,
 } from "./upgrade-guide.mjs";
 
-const HEAD = "| Situation | Before | After | What to do |\n| --- | --- | --- | --- |";
+const HEAD =
+  "| Situation | Before | After | What to do |\n| --- | --- | --- | --- |";
 
 describe("parseUpgrade", () => {
   it("reads table rows and prose by audience", () => {
@@ -41,15 +42,43 @@ describe("parseUpgrade", () => {
   });
 
   it.each([
-    ["an unknown audience", "### Hosts\n\n- x", /"### Hosts"; use one of "### Package authors"/],
-    ["a version in the header", `### Operators\n\n| Situation | 0.26.x | 0.27.0 | What to do |\n| --- | --- | --- | --- |\n| a | b | c | d |`, /expected `\| Situation \| Before \| After \| What to do \|`/],
-    ["a row with too few cells", `### Operators\n\n${HEAD}\n| a | b | c |`, /has 3 cells; expected 4/],
-    ["prose under a table audience", `### Operators\n\n${HEAD}\n| a | b | c | d |\nSome prose.`, /not a table row: "Some prose\."/],
+    [
+      "an unknown audience",
+      "### Hosts\n\n- x",
+      /"### Hosts"; use one of "### Package authors"/,
+    ],
+    [
+      "a version in the header",
+      `### Operators\n\n| Situation | 0.26.x | 0.27.0 | What to do |\n| --- | --- | --- | --- |\n| a | b | c | d |`,
+      /expected `\| Situation \| Before \| After \| What to do \|`/,
+    ],
+    [
+      "a row with too few cells",
+      `### Operators\n\n${HEAD}\n| a | b | c |`,
+      /has 3 cells; expected 4/,
+    ],
+    [
+      "prose under a table audience",
+      `### Operators\n\n${HEAD}\n| a | b | c | d |\nSome prose.`,
+      /not a table row: "Some prose\."/,
+    ],
     ["no table", "### Operators\n\nprose", /holds no table/],
     ["an empty prose section", "### Check before you upgrade\n\n", /is empty/],
-    ["an audience twice", `### Operators\n\n${HEAD}\n| a | b | c | d |\n\n### Operators\n\n${HEAD}\n| a | b | c | d |`, /appears twice/],
-    ["text before the first audience", "Intro.\n\n### Check before you upgrade\n\n- x", /before its first "### <audience>" heading: "Intro\."/],
-    ["a later section", "### Check before you upgrade\n\n- x\n\n## More", /"## More" follows "## Upgrading"/],
+    [
+      "an audience twice",
+      `### Operators\n\n${HEAD}\n| a | b | c | d |\n\n### Operators\n\n${HEAD}\n| a | b | c | d |`,
+      /appears twice/,
+    ],
+    [
+      "text before the first audience",
+      "Intro.\n\n### Check before you upgrade\n\n- x",
+      /before its first "### <audience>" heading: "Intro\."/,
+    ],
+    [
+      "a later section",
+      "### Check before you upgrade\n\n- x\n\n## More",
+      /"## More" follows "## Upgrading"/,
+    ],
     ["nothing", "", /has no "### <audience>" section/],
   ])("refuses %s, naming the file", (_, text, message) => {
     expect(() => parseUpgrade(text, "x.md")).toThrow(/^x\.md: /);

@@ -77,7 +77,7 @@ describe("upgrade guides", () => {
       });
       expect(problems).toHaveLength(1);
       expect(problems[0]).toContain(
-        'docs/upgrading-to-0.27.md is not edited by hand',
+        "docs/upgrading-to-0.27.md is not edited by hand",
       );
       expect(problems[0]).toContain('under a final "## Upgrading" section');
     }
@@ -131,7 +131,9 @@ describe("an edit to an earlier PR's changeset", () => {
     expect(
       checkPullRequest({
         title: "docs: reword a note",
-        changesets: [{ path: ".changeset/a.md", text: edited, baseText: MINOR }],
+        changesets: [
+          { path: ".changeset/a.md", text: edited, baseText: MINOR },
+        ],
       }),
     ).toEqual([]);
   });
@@ -140,7 +142,9 @@ describe("an edit to an earlier PR's changeset", () => {
     expect(
       checkPullRequest({
         title: "docs: reword a note",
-        changesets: [{ path: ".changeset/a.md", text: edited, baseText: PATCH }],
+        changesets: [
+          { path: ".changeset/a.md", text: edited, baseText: PATCH },
+        ],
       }),
     ).toEqual([
       '.changeset/a.md is "minor", which here means breaking: a feature or a fix is "patch". If the change is breaking, add ! to the title.',
