@@ -167,8 +167,9 @@ describe("the environment registry", () => {
 });
 
 describe("the version rules' object", () => {
-   // characterizes current behaviour; SD-P1 changes this (bindVersions swapping
-   // the VersionService when the row id changes is an object replacement).
+   // characterizes current behaviour; SD-P2a changes this (SD-Q6, Appendix
+   // F's rebindRow: bindVersions swapping the VersionService when the row id
+   // changes is an object replacement).
    it("is replaced when the environment is bound to another row id, and kept for the same id", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
       const org = await server.environment("org");
@@ -183,6 +184,29 @@ describe("the version rules' object", () => {
       const rebound = org.bindVersions(registry, "another-row-id", hooks);
       expect(rebound).not.toBe(before);
       expect(org.getVersionService()).toBe(rebound);
+   });
+
+   // characterizes current behaviour; SD-P2a changes this (SD-Q6, Appendix F).
+   it("across a row-id change, the old and new objects' version locks do not exclude each other, and the old one's copies are never released", async () => {
+      server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
+      const org = await server.environment("org");
+      const before = org.getVersionService()!;
+      await before.cache.get("anchor", "1.0.0");
+      const registry = (
+         before as unknown as {
+            registry: Parameters<typeof org.bindVersions>[0];
+         }
+      ).registry;
+      const hooks = { downloaderFor: () => async () => {} };
+      const rebound = org.bindVersions(registry, "another-row-id", hooks);
+      expect(
+         await serializes(
+            (fn) => before.withVersionLock("anchor", "1.0.0", fn),
+            (fn) => rebound.withVersionLock("anchor", "1.0.0", fn),
+         ),
+      ).toBe(false);
+      expect(before.cache.loadedVersionsOf("anchor")).toEqual(["1.0.0"]);
+      expect(rebound.cache.loadedVersionsOf("anchor")).toEqual([]);
    });
 });
 
