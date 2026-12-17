@@ -20,7 +20,7 @@ import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { unrecordedAudit } from "../../access_record";
 import { Environment } from "../../environment";
 import { parsePackageName, VersionRef } from "../../identity";
-import { runStoreBindingResolverFor } from "../../versions/materialization_scope";
+import { runStoreBindingResolverFor } from "./run_history";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 import { InstructedBuild } from "./instructed_build";
 import { type BuildEnvironment } from "./build_upstreams";
