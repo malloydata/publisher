@@ -4,7 +4,8 @@
 import * as fs from "fs";
 import * as path from "path";
 import { Readable, Transform } from "stream";
-// Pinned ^2.10.0: not affected by GHSA-gmq8-994r-jv83, which was 3.2.0 only. Do not upgrade.
+import * as zlib from "zlib";
+// ^2.10.0 is not affected by GHSA-gmq8-994r-jv83, which hit only 3.2.0.
 import yauzl from "yauzl";
 import {
    BadRequestError,
@@ -190,9 +191,12 @@ export async function extractZipInto(
    );
 }
 
+// In a fresh extract folder only the archive's own layout (a file, then an entry under it) raises these.
+const LAYOUT_ERRNOS = new Set(["EEXIST", "ENOTDIR", "EISDIR"]);
+
 /**
  * What a failed extract answers: a refusal of this file's own, or a failure of
- * this disk (it carries a `syscall`), as raised; anything yauzl or the inflate
+ * this disk (it carries a `syscall`, other than a layout errno), as raised; anything yauzl or the inflate
  * raised is an archive that is no zip or is corrupt, a 400. A failure of this
  * code itself (a TypeError, say) is none of those, and passes as a 500.
  */
@@ -206,7 +210,8 @@ function archiveFailure(
       error instanceof BadRequestError ||
       error instanceof PayloadTooLargeError ||
       error instanceof TypeError ||
-      (error as NodeJS.ErrnoException).syscall !== undefined
+      ((error as NodeJS.ErrnoException).syscall !== undefined &&
+         !LAYOUT_ERRNOS.has((error as NodeJS.ErrnoException).code ?? ""))
    ) {
       return error;
    }
@@ -309,11 +314,20 @@ async function extractEntry(
       return;
    }
    await fs.promises.mkdir(path.dirname(target), { recursive: true });
-   const source = await new Promise<Readable>((resolve, reject) =>
-      zipfile.openReadStream(entry, (error, stream) =>
-         error ? reject(error) : resolve(stream),
+   // Inflated here, not by yauzl: its inflate stream's overridden destroy swallows a zlib error, and the extract waits for ever.
+   const deflated = entry.compressionMethod === 8;
+   const raw = await new Promise<Readable>((resolve, reject) =>
+      zipfile.openReadStream(
+         entry,
+         { decompress: deflated ? false : null },
+         (error, stream) => (error ? reject(error) : resolve(stream)),
       ),
    );
+   const source: Readable = deflated ? zlib.createInflateRaw() : raw;
+   if (deflated) {
+      raw.on("error", (error) => source.destroy(error));
+      raw.pipe(source);
+   }
    let entryBytes = 0;
    const counted = new Transform({
       transform(chunk: Buffer, _encoding, done) {
@@ -347,7 +361,8 @@ async function extractEntry(
    await new Promise<void>((resolve, reject) => {
       let finished = false;
       const fail = (error: unknown) => {
-         source.destroy?.();
+         raw.destroy();
+         source.destroy();
          counted.destroy();
          out.destroy();
          reject(error);

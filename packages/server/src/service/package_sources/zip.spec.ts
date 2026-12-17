@@ -11,12 +11,17 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { deflateRawSync } from "zlib";
 import {
    internalErrorToHttpError,
    PackageArchiveInvalidError,
    PayloadTooLargeError,
 } from "../../errors";
-import { misdeclaredZip, storedZip } from "../../test_helpers/stored_zip";
+import {
+   deflatedZip,
+   misdeclaredZip,
+   storedZip,
+} from "../../test_helpers/stored_zip";
 import { logger } from "../../logger";
 import { downloadAndUnzip, extractZipInto } from "./zip";
 
@@ -182,6 +187,19 @@ describe("extractZipInto answers an archive it will not extract as PACKAGE_ARCHI
       invalid(await extractBytes(good.subarray(0, good.length - 10)));
    });
 
+   it.each([
+      [
+         "a file and then an entry under it",
+         [{ name: "a", content: "x" }, { name: "a/b", content: "y" }],
+      ],
+      [
+         "a directory and then a file of the same name",
+         [{ name: "a/" }, { name: "a", content: "x" }],
+      ],
+   ])("%s, a layout no folder can hold", async (_label, entries) => {
+      invalid(await extractBytes(storedZip(entries)));
+   });
+
    it("an archive holding a symbolic link", async () => {
       invalid(
          await extractBytes(
@@ -235,6 +253,16 @@ describe("extractZipInto settles on an entry that lies about its size", () => {
 
    it("rejects an entry that holds fewer bytes than it declares", async () => {
       await failure(misdeclaredZip(10, 100_000));
+   });
+
+   it("rejects a deflate stream cut short, with honest sizes", async () => {
+      const data = Buffer.alloc(300_000, 0x62);
+      const cut = deflateRawSync(data).subarray(0, 100);
+      await failure(deflatedZip(cut, data.length));
+   });
+
+   it("rejects an entry whose method-8 data is not deflate at all", async () => {
+      await failure(deflatedZip(Buffer.from("not deflate at all"), 1000));
    });
 
    it("refuses an entry that writes more than it declares, whatever the cap, before any of the excess reaches the file", async () => {

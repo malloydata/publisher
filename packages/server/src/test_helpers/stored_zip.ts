@@ -55,18 +55,21 @@ export function storedZip(entries: StoredZipEntry[]): Buffer {
 }
 
 /**
- * A zip of one deflated entry `a` holding `real` bytes that declares
- * `declared`, in both its headers: an entry that lies about its size.
+ * A zip of one method-8 entry `a` whose compressed bytes are `compressed`, and
+ * whose headers declare `declared` bytes and a `crc`: the shape of an entry a
+ * truncated or corrupt deflate stream sits in.
  */
-export function misdeclaredZip(real: number, declared: number): Buffer {
-   const data = Buffer.alloc(real, 0x61);
-   const compressed = deflateRawSync(data);
+export function deflatedZip(
+   compressed: Buffer,
+   declared: number,
+   crc = 0,
+): Buffer {
    const name = Buffer.from("a");
    const local = Buffer.alloc(30);
    local.writeUInt32LE(0x04034b50, 0);
    local.writeUInt16LE(20, 4);
    local.writeUInt16LE(8, 8);
-   local.writeUInt32LE(crc32(data), 14);
+   local.writeUInt32LE(crc, 14);
    local.writeUInt32LE(compressed.length, 18);
    local.writeUInt32LE(declared, 22);
    local.writeUInt16LE(1, 26);
@@ -75,7 +78,7 @@ export function misdeclaredZip(real: number, declared: number): Buffer {
    central.writeUInt16LE(20, 4);
    central.writeUInt16LE(20, 6);
    central.writeUInt16LE(8, 10);
-   central.writeUInt32LE(crc32(data), 16);
+   central.writeUInt32LE(crc, 16);
    central.writeUInt32LE(compressed.length, 20);
    central.writeUInt32LE(declared, 24);
    central.writeUInt16LE(1, 28);
@@ -88,4 +91,13 @@ export function misdeclaredZip(real: number, declared: number): Buffer {
    end.writeUInt32LE(directory.length, 12);
    end.writeUInt32LE(31 + compressed.length, 16);
    return Buffer.concat([local, name, compressed, directory, end]);
+}
+
+/**
+ * A zip of one deflated entry `a` holding `real` bytes that declares
+ * `declared`, in both its headers: an entry that lies about its size.
+ */
+export function misdeclaredZip(real: number, declared: number): Buffer {
+   const data = Buffer.alloc(real, 0x61);
+   return deflatedZip(deflateRawSync(data), declared, crc32(data));
 }
