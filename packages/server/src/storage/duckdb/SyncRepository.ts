@@ -68,87 +68,92 @@ export class SyncRepository {
             [environment],
          );
          if (!env) return undefined;
-         const environmentId = env.id as string;
-         const listed = async () =>
-            syncsOf(
-               tx,
-               await tx.all<Row>(`${SELECT_SYNCS} ORDER BY name`, [
-                  environmentId,
-               ]),
-            );
-         const stored = await listed();
-         const wrote = await this.write(
-            tx,
-            environmentId,
-            stored,
-            decide(stored),
-         );
-         return wrote ? listed() : stored;
+         return replaceSyncs(tx, env.id as string, decide);
       });
    }
+}
 
-   /** The same statements however many syncs: a delete of what is no longer listed (and of its secrets), an upsert of what changed (and of its secrets). Whether it wrote anything. */
-   private async write(
-      tx: CatalogQueries,
-      environmentId: string,
-      stored: SyncRecord[],
-      next: SyncInput[],
-   ): Promise<boolean> {
-      const kept = new Set(next.map((sync) => sync.name));
-      const dropped = stored.filter((sync) => !kept.has(sync.name));
-      if (dropped.length > 0) {
-         await tx.run(
-            `DELETE FROM syncs WHERE environment_id = ? AND name IN (${dropped.map(() => "?").join(", ")})`,
-            [environmentId, ...dropped.map((sync) => sync.name)],
-         );
-         await deleteSecrets(
-            tx,
-            "syncs",
-            dropped.map((sync) => syncRowId(environmentId, sync.name)),
-         );
-      }
-      const byName = new Map(stored.map((sync) => [sync.name, sync]));
-      const writes = next.filter((sync) => {
-         const before = byName.get(sync.name);
-         return (
-            !before ||
-            before.source !== sync.source ||
-            before.package !== sync.package ||
-            !isDeepStrictEqual(before.settings, sync.settings) ||
-            !isDeepStrictEqual(before.secrets, sync.secrets)
-         );
-      });
-      if (writes.length === 0) return dropped.length > 0;
-      const now = new Date().toISOString();
-      const owned = writes.map((sync) => ({
-         id: syncRowId(environmentId, sync.name),
-         secrets: Object.keys(sync.secrets).length > 0 ? sync.secrets : null,
-      }));
-      await writeSecrets(tx, "syncs", owned, now);
-      await tx.run(
-         `INSERT INTO syncs
-             (environment_id, name, source, package_name, settings, secret_ref, created_at, updated_at)
-          VALUES ${writes.map(() => "(?, ?, ?, ?, ?, ?, ?, ?)").join(", ")}
-          ON CONFLICT (environment_id, name) DO UPDATE SET
-             revision = syncs.revision + 1,
-             source = excluded.source,
-             package_name = excluded.package_name,
-             settings = excluded.settings,
-             secret_ref = excluded.secret_ref,
-             updated_at = excluded.updated_at`,
-         writes.flatMap((sync, i) => [
-            environmentId,
-            sync.name,
-            sync.source,
-            sync.package,
-            JSON.stringify(sync.settings),
-            owned[i].secrets === null ? null : secretRef("syncs", owned[i].id),
-            now,
-            now,
-         ]),
+/**
+ * The environment's syncs as `decide` makes them from what `tx` reads, written
+ * on `tx` (an environment change's transaction, or `update`'s): answers the
+ * list as written.
+ */
+export async function replaceSyncs(
+   tx: CatalogQueries,
+   environmentId: string,
+   decide: (current: SyncRecord[]) => SyncInput[],
+): Promise<SyncRecord[]> {
+   const listed = async () =>
+      syncsOf(
+         tx,
+         await tx.all<Row>(`${SELECT_SYNCS} ORDER BY name`, [environmentId]),
       );
-      return true;
+   const stored = await listed();
+   const wrote = await write(tx, environmentId, stored, decide(stored));
+   return wrote ? listed() : stored;
+}
+
+/** The same statements however many syncs: a delete of what is no longer listed (and of its secrets), an upsert of what changed (and of its secrets). Whether it wrote anything. */
+async function write(
+   tx: CatalogQueries,
+   environmentId: string,
+   stored: SyncRecord[],
+   next: SyncInput[],
+): Promise<boolean> {
+   const kept = new Set(next.map((sync) => sync.name));
+   const dropped = stored.filter((sync) => !kept.has(sync.name));
+   if (dropped.length > 0) {
+      await tx.run(
+         `DELETE FROM syncs WHERE environment_id = ? AND name IN (${dropped.map(() => "?").join(", ")})`,
+         [environmentId, ...dropped.map((sync) => sync.name)],
+      );
+      await deleteSecrets(
+         tx,
+         "syncs",
+         dropped.map((sync) => syncRowId(environmentId, sync.name)),
+      );
    }
+   const byName = new Map(stored.map((sync) => [sync.name, sync]));
+   const writes = next.filter((sync) => {
+      const before = byName.get(sync.name);
+      return (
+         !before ||
+         before.source !== sync.source ||
+         before.package !== sync.package ||
+         !isDeepStrictEqual(before.settings, sync.settings) ||
+         !isDeepStrictEqual(before.secrets, sync.secrets)
+      );
+   });
+   if (writes.length === 0) return dropped.length > 0;
+   const now = new Date().toISOString();
+   const owned = writes.map((sync) => ({
+      id: syncRowId(environmentId, sync.name),
+      secrets: Object.keys(sync.secrets).length > 0 ? sync.secrets : null,
+   }));
+   await writeSecrets(tx, "syncs", owned, now);
+   await tx.run(
+      `INSERT INTO syncs
+          (environment_id, name, source, package_name, settings, secret_ref, created_at, updated_at)
+       VALUES ${writes.map(() => "(?, ?, ?, ?, ?, ?, ?, ?)").join(", ")}
+       ON CONFLICT (environment_id, name) DO UPDATE SET
+          revision = syncs.revision + 1,
+          source = excluded.source,
+          package_name = excluded.package_name,
+          settings = excluded.settings,
+          secret_ref = excluded.secret_ref,
+          updated_at = excluded.updated_at`,
+      writes.flatMap((sync, i) => [
+         environmentId,
+         sync.name,
+         sync.source,
+         sync.package,
+         JSON.stringify(sync.settings),
+         owned[i].secrets === null ? null : secretRef("syncs", owned[i].id),
+         now,
+         now,
+      ]),
+   );
+   return true;
 }
 
 function mapToSync(

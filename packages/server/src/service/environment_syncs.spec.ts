@@ -887,6 +887,57 @@ describe("syncs on an environment push", () => {
       expect(await secretsOf(current)).toEqual({ account_sid: SECRET });
    });
 
+   it("a push whose syncs do not save changes neither its connections nor its syncs, and the same push then lands both", async () => {
+      const current = await openStore();
+      await add(current, [twilio()]);
+      const env = await current.getEnvironment(parseEnvironmentName(ENV));
+      const before = structuredClone(env.listApiConnections());
+      const rowBefore = await connectionRows(current);
+      const body = {
+         name: ENV,
+         connections: [
+            { ...lake(), postgresConnection: { host: "elsewhere" } },
+            lake("second"),
+         ],
+         syncs: [twilio({ account_sid: "ROTATED-1" })],
+      } as never;
+      const repository = current.storageManager.getRepository();
+      const write = repository.applyEnvironmentChange.bind(repository);
+      const inject = spyOn(
+         repository,
+         "applyEnvironmentChange",
+      ).mockImplementation((id, change) =>
+         write(id, {
+            ...change,
+            syncs: () => {
+               throw new Error("injected");
+            },
+         }),
+      );
+      try {
+         await expect(current.updateEnvironment(ENV, body)).rejects.toThrow();
+      } finally {
+         inject.mockRestore();
+      }
+      expect(await connectionRows(current)).toEqual(rowBefore);
+      expect(
+         changedConnectionNames(
+            before,
+            (
+               await current.getEnvironment(parseEnvironmentName(ENV))
+            ).listApiConnections(),
+         ).size,
+      ).toBe(0);
+      expect(await secretsOf(current)).toEqual({ account_sid: SECRET });
+
+      await current.updateEnvironment(ENV, body);
+      expect((await connectionRows(current)).map((r) => r.name)).toEqual([
+         "lake",
+         "second",
+      ]);
+      expect(await secretsOf(current)).toEqual({ account_sid: "ROTATED-1" });
+   });
+
    it("an echo planned before another push rotated a secret does not undo the rotation when it applies: apply merges against what it reads", async () => {
       const current = await openStore();
       await add(current, [twilio()]);

@@ -410,9 +410,32 @@ function toSync(record: SyncRecord): Sync {
    };
 }
 
-/** The environment's `syncs` as a push sent them, checked before anything is written. */
-export interface SyncPlan {
-   incoming: ApiSync[];
+/**
+ * The environment's `syncs` as a push sent them, checked before anything is
+ * written. `decide` merges them against the list the writing transaction
+ * reads, in an environment change or standalone, and `written` says an
+ * environment change carried it.
+ */
+export class SyncPlan {
+   written = false;
+   private before = new Set<string>();
+   private next: SyncInput[] = [];
+
+   constructor(readonly incoming: ApiSync[]) {}
+
+   /** The list every sync the environment has: what it leaves out is removed, with its secrets. */
+   readonly decide = (current: SyncRecord[]): SyncInput[] => {
+      this.before = new Set(current.map((sync) => sync.name));
+      this.next = mergeEntries(current, this.incoming);
+      return this.next;
+   };
+
+   /** The names the last `decide` added. */
+   get added(): string[] {
+      return this.next
+         .map((sync) => sync.name)
+         .filter((name) => !this.before.has(name));
+   }
 }
 
 // A sync is read through its name; nothing here runs one.
@@ -447,28 +470,22 @@ export class SyncService {
       const stored = await this.list(environment);
       // Before anything is written: what apply() would store must fit, so it is the same computation.
       mergeEntries(stored, incoming);
-      return { incoming };
+      return new SyncPlan(incoming);
    }
 
-   /** Writes a plan's syncs, which the environment's row is bound before; answers the names it added. */
+   /** Writes a plan's syncs, unless an environment change already carried them (the environment's row is bound before); answers the names it added. */
    async apply(environment: string, plan: SyncPlan): Promise<string[]> {
-      const before = new Set<string>();
-      const written = await this.repository().updateSyncs(
-         environment,
-         (current) => {
-            before.clear();
-            for (const sync of current) before.add(sync.name);
-            // The list is every sync the environment has: what it leaves out is removed, with its secrets.
-            return mergeEntries(current, plan.incoming);
-         },
-      );
-      if (!written) {
-         logger.warn(
-            `Syncs of environment "${environment}" were not stored: it has no row`,
+      if (!plan.written) {
+         const written = await this.repository().updateSyncs(
+            environment,
+            plan.decide,
          );
+         if (!written) {
+            logger.warn(
+               `Syncs of environment "${environment}" were not stored: it has no row`,
+            );
+         }
       }
-      return (written ?? [])
-         .map((sync) => sync.name)
-         .filter((name) => !before.has(name));
+      return plan.added;
    }
 }

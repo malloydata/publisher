@@ -3173,6 +3173,7 @@ export class EnvironmentStore
                         environmentName,
                         environmentId,
                         change,
+                        syncPlan,
                      ),
                },
             );
@@ -3339,6 +3340,7 @@ export class EnvironmentStore
                      environmentName,
                      environmentId,
                      change,
+                     planned.plan,
                   ),
             },
          );
@@ -3454,14 +3456,16 @@ export class EnvironmentStore
    }
 
    /**
-    * One environment request's change, written in one transaction. A failure
-    * changes nothing, in the database or (the caller has not applied it yet)
-    * in memory, and answers a ConnectionSaveError the caller can retry.
+    * One environment request's change, written in one transaction, with the
+    * request's syncs when `syncs` is its plan. A failure changes nothing, in the
+    * database or (the caller has not applied it yet) in memory, and answers a
+    * ConnectionSaveError the caller can retry.
     */
    private async persistEnvironmentUpdate(
       environmentName: string,
       environmentId: string,
       change: EnvironmentUpdate,
+      syncs?: SyncPlan,
    ): Promise<void> {
       try {
          await this.storageManager
@@ -3480,7 +3484,9 @@ export class EnvironmentStore
                        ),
                     }
                   : {}),
+               ...(syncs ? { syncs: syncs.decide } : {}),
             });
+         if (syncs) syncs.written = true;
       } catch (error) {
          connectionSaveFailureCounter().add(1, { path: "request" });
          logger.error(

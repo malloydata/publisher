@@ -127,8 +127,9 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    ): Promise<void>;
    /**
     * What one environment request changed, in one transaction: its
-    * description, and each list it carried as that list's desired state
-    * (environment_change.ts). Nothing it did not carry is read or written.
+    * description, each list it carried as that list's desired state, and its
+    * syncs (environment_change.ts). Nothing it did not carry is read or
+    * written, and a step that fails undoes the others.
     */
    applyEnvironmentChange(
       environmentId: string,
@@ -482,6 +483,8 @@ export interface EnvironmentChange {
    description?: string;
    connections?: readonly NamedSettings[];
    storageDestinations?: readonly NamedSettings[];
+   /** The syncs `updateSyncs` takes: the environment's whole list, decided from what the transaction reads. */
+   syncs?: (current: SyncRecord[]) => SyncInput[];
    /**
     * Whether a list carried is its desired state, deleting the rows it does
     * not hold (the default), or entries to write over rows of the same name
