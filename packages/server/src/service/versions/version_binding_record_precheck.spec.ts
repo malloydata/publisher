@@ -59,7 +59,8 @@ const NEW_CONTRACT_ONLY = {
 /** A record the host's check refuses, as one naming an unknown handle. */
 const REFUSED = { generation: 9, handles: [] } as unknown as BindingRecord;
 
-function host(): VersionHost<Loaded> {
+/** `signedBinds`: a copy bound from a signed link, which the host reports as bound to no location (its recorded URI lost the signature). */
+function host(signedBinds = false): VersionHost<Loaded> {
    return {
       loadVersion: async (_packageName, _versionPath, version) => {
          log.push(`load ${version.versionId} ${version.manifestPath}`);
@@ -75,7 +76,7 @@ function host(): VersionHost<Loaded> {
          loaded.manifest = manifestPath;
          log.push(`bind ${loaded.versionId} ${manifestPath}`);
       },
-      boundManifestOf: (loaded) => loaded.manifest,
+      boundManifestOf: (loaded) => (signedBinds ? undefined : loaded.manifest),
       shareManifestFetches: async (fn, preread) => {
          scopes.push({ preread });
          try {
@@ -312,6 +313,19 @@ describe("a signed manifest's read", () => {
       expect(log).toEqual([]);
       await svc.publish(PKG, copyFrom(location), {
          ...again,
+         manifestPreread: preread,
+      });
+      expect(log).toEqual(["bind 1.0.0 " + SIGNED]);
+   });
+
+   it("binds a placement of a loaded version once when the host reports its signed bind as bound to no location", async () => {
+      const svc = new VersionService<Loaded>(repo, ENV_ID, store, host(true));
+      const location = await publishedAtSigned(svc);
+      log = [];
+      await svc.publish(PKG, copyFrom(location), {
+         sourceLocation: location,
+         promotion: "on-publish",
+         manifestLocation: SIGNED,
          manifestPreread: preread,
       });
       expect(log).toEqual(["bind 1.0.0 " + SIGNED]);

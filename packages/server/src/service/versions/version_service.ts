@@ -114,7 +114,8 @@ export interface VersionHost<P> {
     * ManifestBindFailedError and leaves the version serving what it served
     * before; without, the failure is reported as `bind_failed` and the
     * version serves live. With `withoutFetch`, the manifest is recorded
-    * but not fetched: the version serves what this server's own store
+    * but not fetched: the version binds the manifest it last bound from a
+    * signed link when it kept one, else serves what this server's own store
     * holds for it, or live, reported `bind_failed` (a refused bind's undo
     * for a copy with nothing in memory to restore, which a fetch of a
     * location rewritten in place could answer with the refused build).
@@ -1388,7 +1389,7 @@ export class VersionService<P = unknown> {
                   );
                }
                return this.sharingManifestFetches(async () => {
-                  let boundResident = false;
+                  let boundResident: P | undefined;
                   if (newManifest) {
                      // The publish commits as it writes the row: a cancel past
                      // here waits for the bind below, so the row never names a
@@ -1403,7 +1404,7 @@ export class VersionService<P = unknown> {
                      const resident = this.cache.peek(packageName, versionId);
                      if (resident !== undefined) {
                         await host.bindVersionManifest(resident, newManifest);
-                        boundResident = true;
+                        boundResident = resident;
                      }
                   }
 
@@ -1434,8 +1435,9 @@ export class VersionService<P = unknown> {
                   if (
                      newManifest &&
                      host.boundManifestOf &&
+                     loaded !== boundResident &&
                      (host.boundManifestOf(loaded) !== newManifest ||
-                        (options.manifestPreread && !boundResident))
+                        options.manifestPreread)
                   ) {
                      await host.bindVersionManifest(loaded, newManifest);
                   }
