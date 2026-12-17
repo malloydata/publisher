@@ -339,6 +339,7 @@ export class PackageMaterialization {
             connectionConfig: (name) =>
                connectionConfigNamed(owner.malloyConfig?.(), name),
          }),
+         planInstaller: () => this.deploymentFacts?.planInstaller?.(),
       });
       this.verdicts = new ServeVerdicts({
          plan: this.plan,

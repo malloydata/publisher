@@ -23,6 +23,8 @@ import type { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
 import { Environment } from "./environment";
 import { Package } from "./package";
+import { parsePackageName } from "./identity";
+import { UPSTREAM_CHECK_INCOMPLETE } from "./materialization/domain/omitted_sources";
 import { installSettings } from "../test_helpers/settings_env";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import {
@@ -227,5 +229,145 @@ describe("a connection edit's plan refresh", () => {
       expect(calls).toBe(2);
       expect(servingPlan(v1)).not.toBe(before);
       expect(addresses(v1)).not.toEqual(beforeAddresses);
+   }, 30_000);
+
+   it("is queued again, for every connection its plan builds on, when more edits landed meanwhile than are kept", async () => {
+      const { env, v1 } = await publishedVersion();
+      const beforeAddresses = addresses(v1);
+      const original = Package.prototype.refreshBuildPlan;
+      let calls = 0;
+      spyOn(Package.prototype, "refreshBuildPlan").mockImplementation(
+         async function (this: Package, options?: RefreshOptions) {
+            if (this !== v1 || !options?.install) {
+               return original.call(this, options);
+            }
+            calls++;
+            if (calls > 1) return original.call(this, options);
+            const install = options.install;
+            return original.call(this, {
+               ...options,
+               install: async (apply) => {
+                  // More edits than are kept, each of a connection this
+                  // plan does not build on, so none queues it again.
+                  const internals = env as unknown as {
+                     refreshBuildPlans(changed: ReadonlySet<string>): void;
+                  };
+                  for (let i = 0; i < 70; i++) {
+                     internals.refreshBuildPlans(new Set([`other_${i}`]));
+                  }
+                  return install(apply);
+               },
+            });
+         },
+      );
+      await editConnection(env, "data-2");
+      await v1.whenBuildPlanCurrent();
+      expect(calls).toBe(2);
+      expect(addresses(v1)).not.toEqual(beforeAddresses);
+   }, 30_000);
+});
+
+/** Hold `pkg`'s lock until released; resolves once it is held. */
+async function holdPackageLock(
+   env: Environment,
+): Promise<{ release: () => void; held: Promise<void> }> {
+   let release!: () => void;
+   const gate = new Promise<void>((resolve) => (release = resolve));
+   let locked!: () => void;
+   const taken = new Promise<void>((resolve) => (locked = resolve));
+   const held = env.withPackageLock(PKG, async () => {
+      locked();
+      await gate;
+   });
+   await taken;
+   return { release, held };
+}
+
+/** Whether `changed` turns true within a second (polled). */
+async function becomes(changed: () => boolean): Promise<boolean> {
+   const deadline = Date.now() + 1_000;
+   while (Date.now() < deadline) {
+      if (changed()) return true;
+      await new Promise((r) => setTimeout(r, 10));
+   }
+   return changed();
+}
+
+describe("a plan refresh outside the connection-edit queue", () => {
+   it("the timed re-derivation of an upstream check left incomplete installs under the package's lock", async () => {
+      const env = await Environment.create("testEnv", envPath, [
+         duck("data-1") as never,
+      ]);
+      opened.push(env);
+      writePackageFiles(
+         path.join(envPath, PKG),
+         { "model.malloy": MODEL },
+         { manifest: { name: PKG } },
+      );
+      await env.addPackage(PKG);
+      const pkg = await env.getPackage(parsePackageName(PKG), false);
+      const before = servingPlan(pkg);
+      // The plan left a source out because an upstream read was turned away.
+      const getBuildPlan = pkg.getBuildPlan.bind(pkg) as (options?: {
+         mechanism?: string;
+      }) => ReturnType<Package["getBuildPlan"]>;
+      const incomplete = spyOn(pkg, "getBuildPlan").mockImplementation(
+         ((options?: { mechanism?: string }) => {
+            const plan = getBuildPlan(options);
+            return plan && options?.mechanism === "stored"
+               ? {
+                    ...plan,
+                    omittedSources: [
+                       { reason: UPSTREAM_CHECK_INCOMPLETE } as never,
+                    ],
+                 }
+               : plan;
+         }) as never,
+      );
+      const { release, held } = await holdPackageLock(env);
+      const timers = env as unknown as {
+         refusedRecheckBaseMs: number;
+         refusedRecheckMaxMs: number;
+         scheduleIncompleteUpstreamRefresh(pkg: Package): void;
+      };
+      timers.refusedRecheckBaseMs = 1;
+      timers.refusedRecheckMaxMs = 1;
+      timers.scheduleIncompleteUpstreamRefresh(pkg);
+      // The re-derivation is quick; while the lock is held it installs
+      // nothing.
+      expect(await becomes(() => servingPlan(pkg) !== before)).toBe(false);
+      incomplete.mockRestore();
+      release();
+      await held;
+      expect(await becomes(() => servingPlan(pkg) !== before)).toBe(true);
+   }, 30_000);
+
+   it("the plan a rebind after drift derives installs under the package's lock", async () => {
+      const env = await Environment.create("testEnv", envPath, [
+         duck("data-1") as never,
+      ]);
+      opened.push(env);
+      writePackageFiles(
+         path.join(envPath, PKG),
+         { "model.malloy": MODEL },
+         { manifest: { name: PKG } },
+      );
+      await env.addPackage(PKG);
+      const pkg = await env.getPackage(parsePackageName(PKG), false);
+      const before = servingPlan(pkg);
+      const { release, held } = await holdPackageLock(env);
+      // A stored read found a bound table not as its bind did: the tables
+      // are read again, and the plan derived again from what that binds.
+      (
+         pkg.materialization() as unknown as {
+            binding: { onIncompatible(handles: string[]): void };
+         }
+      ).binding.onIncompatible([]);
+      expect(await becomes(() => servingPlan(pkg) !== before)).toBe(false);
+      expect(pkg.materialization().plan.isStale()).toBe(true);
+      release();
+      await held;
+      expect(await becomes(() => servingPlan(pkg) !== before)).toBe(true);
+      expect(pkg.materialization().plan.isStale()).toBe(false);
    }, 30_000);
 });

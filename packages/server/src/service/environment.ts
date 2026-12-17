@@ -1691,6 +1691,7 @@ export class Environment {
          versionsOf: (packageName) =>
             this.statusSnapshot.versionsOf(packageName),
          latestOf: (packageName) => this.statusSnapshot.latestOf(packageName),
+         planInstaller: () => this.planInstallerFor(_package),
          dataInliningLimit: (name) =>
             recordedInliningLimit(
                (
@@ -1891,9 +1892,20 @@ export class Environment {
             if (!this.isLoadedCopy(pkg)) return { kind: "gone" };
             if (this.connectionGeneration !== generation) {
                const since = this.connectionsChangedSince(generation);
+               // More edits landed than are kept: which connections they
+               // changed is not known, and the edit that queued it may have
+               // judged by a plan this one replaces, so it is queued again
+               // for every connection its plan builds on.
+               if (since === undefined) {
+                  return {
+                     kind: "superseded",
+                     requeue:
+                        pkg.materialization().plan.connectionNames() ?? [],
+                  };
+               }
                return Environment.planUsesAny(pkg, since)
                   ? { kind: "superseded" }
-                  : { kind: "superseded", requeue: since ?? [] };
+                  : { kind: "superseded", requeue: since };
             }
             apply();
             return undefined;
@@ -1904,6 +1916,30 @@ export class Environment {
          if (this.isLoadedCopy(pkg)) throw error;
          return { kind: "gone" };
       }
+   }
+
+   /**
+    * The `install` for a plan refresh of `pkg` outside the queue (a timed
+    * re-derivation, a rebind after drift): installed by
+    * {@link installPlanIfCurrent} against the connection generation of now,
+    * and queued again when a connection edit superseded it and did not
+    * queue it itself.
+    */
+   private planInstallerFor(
+      pkg: Package,
+   ): (apply: () => void) => Promise<boolean> {
+      const generation = this.connectionGeneration;
+      return async (apply) => {
+         const outcome = await this.installPlanIfCurrent(
+            pkg,
+            generation,
+            apply,
+         );
+         if (outcome?.kind === "superseded" && outcome.requeue) {
+            this.planRefreshes.enqueue(pkg, outcome.requeue);
+         }
+         return outcome === undefined;
+      };
    }
 
    /** Whether `_package` is the copy this environment serves (unversioned or a cached version). */
@@ -5182,6 +5218,7 @@ export class Environment {
                   pkg.refreshBuildPlan({
                      keepOnFailure: true,
                      isStale: () => this.servesOlderModel(pkg),
+                     install: this.planInstallerFor(pkg),
                   }),
                ).then(again, again),
             );
