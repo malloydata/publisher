@@ -417,30 +417,44 @@ describe("the locks' lifetimes", () => {
       ]);
    });
 
-   // SD-P2a (SD-Q14): SD-L3 and SD-L3' are fields of the version's slot,
-   // which lives as long as its package's node.
-   it("SD-L3 and SD-L3' live on the version's slot, kept with its package's node", async () => {
+   // SD-P2a (SD-Q14): SD-L3 and SD-L3' are fields of the version's slot on
+   // its package's node. A slot is let go once neither lock is held or
+   // awaited, so version strings that name nothing leave no lock behind.
+   it("SD-L3 and SD-L3' live on the version's slot, which goes once idle", async () => {
       server = await bootDomainServer([{ name: "org", packages: ["anchor"] }]);
-      const sales = (v: string) =>
-         server!.packages.addPackage("org", {
-            name: "sales",
-            location: server!.source("sales", v),
-         });
-      await sales("1.0.0");
-      await sales("1.1.0");
+      await server.packages.addPackage("org", {
+         name: "sales",
+         location: server.source("sales", "1.0.0"),
+      });
       await server.settle();
       const org = await server.environment("org");
+      const versions = await server.versionService("org");
       const node = org.packageNode("sales")!;
+      const held = gate();
+      const entered = gate();
+      const holding = versions.withVersionLock("sales", "1.0.0", async () => {
+         entered.open();
+         await held.promise;
+      });
+      await entered.promise;
       const slot = node.versionSlot("1.0.0");
       expect([slot.lock.kind, slot.filesLock.kind]).toEqual([
          "versionSlot",
          "versionSlotFiles",
       ]);
-      // 1.1.0 is latest (on-publish promotion), so the older one goes.
-      await server.versions.deleteVersion("org", "sales", "1.0.0");
-      await server.settle();
-      expect(org.packageNode("sales")).toBe(node);
-      expect(node.versionSlot("1.0.0")).toBe(slot);
+      expect(slot.lock.isLocked()).toBe(true);
+      held.open();
+      await holding;
+      expect(node.slotCount).toBe(0);
+      for (let i = 0; i < 20; i++) {
+         await versions.withVersionLock("sales", `9.9.${i}`, async () => {});
+         await versions.withVersionLock(
+            "sales",
+            `9.9.${i}-RC${i}`,
+            async () => {},
+         );
+      }
+      expect(node.slotCount).toBe(0);
    });
 
    it("SD-L4 and SD-L5 (KeyedLocks) drop a key once nobody holds or waits for it", async () => {

@@ -22,7 +22,9 @@ export type PackageScope = "package" | "version";
  * (`versionSlot`, SD-L3) and the lock on its folder (`versionSlotFiles`,
  * SD-L3′). Keyed in its package by the version's spelling key, so two
  * spellings of one version (`1.0.0-RC1`, `1.0.0-rc1`) meet at one slot.
- * Lives as long as its package node.
+ * Made when one of its locks is first asked for, and let go once neither is
+ * held or awaited ({@link PackageNode.releaseSlot}), so version strings that
+ * name nothing leave no lock behind.
  */
 export class VersionSlot {
    readonly lock: Lock;
@@ -61,7 +63,7 @@ export class PackageNode {
    scope: PackageScope | undefined = undefined;
    /** SD-L2: the package's directory, unversioned copy, versions and `latest`. */
    readonly lock: Lock;
-   /** Its versions' slots, by spelling key; only grows while the node lives. */
+   /** Its versions' slots in use, by spelling key. */
    private readonly slots = new Map<string, VersionSlot>();
 
    constructor(
@@ -98,6 +100,22 @@ export class PackageNode {
          this.slots.set(key, slot);
       }
       return slot;
+   }
+
+   /**
+    * After one of `slot`'s locks was let go: an idle slot leaves the node.
+    * Taking a slot's lock is one turn with looking it up, so no one is
+    * between the two when it goes.
+    */
+   releaseSlot(slot: VersionSlot): void {
+      if (slot.inUse) return;
+      const key = slot.key.slice(this.key.length + 1);
+      if (this.slots.get(key) === slot) this.slots.delete(key);
+   }
+
+   /** How many slots the node holds: for specs. */
+   get slotCount(): number {
+      return this.slots.size;
    }
 
    /** Registered (from `creating`, or `deleting` again under its lock). */

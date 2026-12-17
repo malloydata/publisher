@@ -112,7 +112,7 @@ import {
    toPublicConnections,
 } from "./connection_public_view";
 import { recordManifestBind } from "../materialization_metrics";
-import { PackageNode, PackageRegistry } from "./package_node";
+import { PackageNode, PackageRegistry, type VersionSlot } from "./package_node";
 import { packageKeyOf, type PackageKey } from "./registry_keys";
 import { retireDuckDBFile } from "./duckdb_instance_sharing";
 import { withheldFatalText } from "./duckdb_fatal";
@@ -2592,23 +2592,26 @@ export class Environment {
          if (node.life === "dead") continue;
          const slot = node.versionSlot(versionId);
          const lock = kind === "versionSlot" ? slot.lock : slot.filesLock;
-         return this.settledOnRelease(node, lock.acquire(), lock);
+         return this.settledOnRelease(node, lock.acquire(), lock, slot);
       }
    }
 
    /**
-    * A lock of `node` whose acquire has started: its release lets the node
-    * die when it is neither registered nor in use any more.
+    * A lock of `node` (or of its `slot`) whose acquire has started: its
+    * release lets an idle slot go, and the node die when it is neither
+    * registered nor in use any more.
     */
    private settledOnRelease(
       node: PackageNode,
       granted: Promise<() => void>,
       lock: Pick<Lock, "holding">,
+      slot?: VersionSlot,
    ): SlotLock {
       return {
          acquire: () =>
             granted.then((release) => () => {
                release();
+               if (slot) node.releaseSlot(slot);
                this.packageNodes.settle(node);
             }),
          holding: (fn) => lock.holding(fn),

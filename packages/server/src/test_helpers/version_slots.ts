@@ -28,7 +28,11 @@ export function standaloneVersionSlots(): {
          const lock = kind === "versionSlot" ? slot.lock : slot.filesLock;
          const granted = lock.acquire();
          return {
-            acquire: () => granted,
+            acquire: () =>
+               granted.then((release) => () => {
+                  release();
+                  node.releaseSlot(slot);
+               }),
             holding: (fn) => lock.holding(fn),
          };
       },
