@@ -2997,7 +2997,7 @@ function replayBytes(m) {
   return [facts([time, ['Bytes read, one run of each query', bytes(m.bytes_once)], ['Bytes read a day', bytes(m.bytes_weighted)]]), m.bytes_recorded < m.queries ? missing(`The database reported bytes for ${m.bytes_recorded} of ${m.queries} queries.`) : null]
 }
 // A hosted run's own facts are written as it goes; those that need the target's other runs are not (record.write_facts).
-const FACTS_PENDING = 'This run was recorded on a machine that holds its own run only. The facts that need the target’s other runs (each kept change’s number, the current search check, the recently asked window) are filled when the whole record is: python3 fill_facts.py over it.'
+const FACTS_PENDING = 'Some of this run’s facts are not filled yet: it was recorded on a machine that holds its own run only, or filling them failed. Until they are, a number or state worked out from other rows (each kept change’s number, the current search check, the recently asked window) may be missing or out of date. python3 fill_facts.py over the whole record fills them.'
 /** What became of a simulated option, and why it was or was not chosen. */
 function optionOutcome(o) {
   if (isTrue(o.chosen)) return `Chosen by a change: ${changeStatusLabel(o.candidate_id) || 'a change wrote it'}.`

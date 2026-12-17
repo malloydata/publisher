@@ -2250,10 +2250,15 @@ def write_facts(a) -> None:
     again over the whole store (local_load). A hosted one's holds this run's rows only, so there the facts that span runs
     (facts.CROSS_RUN: the kept changes numbered across a target, the current search check, the recently asked
     window, ...) are not written: they keep what the row holds, its `fact_rules` says pending, and the run's
-    row says `facts_pending`, which its page shows. fill_facts.py over the whole record fills them."""
+    row says `facts_pending`, which its page shows. fill_facts.py over the whole record fills them.
+
+    A fill that fails leaves the command's own rows stored and every fact as it was. The open run's row is
+    then written again saying `facts_pending`, so a reader can tell a fact not filled from a fact the rules
+    gave; the next fill that succeeds writes it false again."""
     out = pathlib.Path(a.out)
     if not any(out.glob(f"{PREFIX}*.csv")):
         return
+    local = False
     try:
         local = (read_rows(out, "workflow") or [{}])[-1].get("origin") == "local" and not (out / BATCHING).exists()
         # A local record's batches are loaded by nobody: their load lines are not printed.
@@ -2263,6 +2268,15 @@ def write_facts(a) -> None:
         print(f"# The stored facts were not filled ({type(exc).__name__}: {exc}). Fix: python3 "
               f"{HERE / 'fill_facts.py'} {shlex.quote(str(out))}" + ("" if local else " --run-only"),
               file=sys.stderr)
+        try:
+            st = State.load(out)
+            if st.get("workflow"):
+                with contextlib.redirect_stdout(io.StringIO()) if local else contextlib.nullcontext():
+                    write_workflow_row(a, st, {"facts_pending": True})
+                st.save()
+        except (KeyError, ValueError, TypeError, OSError) as again:
+            print(f"# The run's row could not say its facts are pending ({type(again).__name__}: {again}).",
+                  file=sys.stderr)
 
 
 def need_dir(path: pathlib.Path, what: str) -> pathlib.Path:
@@ -3903,11 +3917,17 @@ def resume(a) -> int:
         raise Refused(f"no workflow row of workflow run {wf} in {rows_dir}: it says which record shape began the "
                       f"run, and a resume keeps it whole.",
                       f"fetch it with the run's other rows (R begin --resume {wf} --print-queries), or begin a new run")
-    older = [r for r in R["workflow"] if str(r.get("record_shape") or "") != str(RECORD_SCHEMA_VERSION)]
-    if len(older) == len(R["workflow"]):
-        raise Refused(f"workflow run {wf} was begun by a loop that stores record shape "
-                      f"{older[0].get('record_shape') or 'older than 2'}; this loop stores and reads shape "
-                      f"{RECORD_SCHEMA_VERSION}, so the run's rows of the tables merged since are not read.",
+    # Any shape but this loop's is refused, a newer one too: a later loop may move rows to tables this one never
+    # reads, and a resume that read only what it knows would rebuild the run without them.
+    other = [r for r in R["workflow"] if str(r.get("record_shape") or "") != str(RECORD_SCHEMA_VERSION)]
+    if len(other) == len(R["workflow"]):
+        shape = str(other[0].get("record_shape") or "")
+        newer = shape.isdigit() and int(shape) > RECORD_SCHEMA_VERSION
+        raise Refused(f"workflow run {wf} was begun by {'a newer' if newer else 'an older'} loop that stores record "
+                      f"shape {shape or 'older than 2'}; this loop stores and reads shape {RECORD_SCHEMA_VERSION}, so "
+                      f"the run's rows " + ("this loop does not know are not read." if newer
+                                            else "of the tables merged since are not read."),
+                      "resume it with the loop that began it" if newer else
                       "begin a new run (R begin) on a record of this shape: nothing of an older record migrates")
     target = a.target or next((r["target"] for t in R.values() for r in t if r.get("target")), "") \
         or set_target(a.set_dir)

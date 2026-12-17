@@ -7311,6 +7311,38 @@ class StepStatusTest(Base):
         self.assertIn("no workflow row of workflow run", msg)
         self.assertIn("--print-queries", msg)
 
+    def test_a_resume_of_a_run_a_newer_loop_began_refuses(self):
+        # A later loop stores another record shape: this loop refuses its run rather than read it in its own.
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        part = self.tmp / "part"
+        shutil.copytree(self.out, part)
+        for f in part.glob(f"{record.PREFIX}*.csv"):
+            if record.table_of(f) == "workflow":
+                with f.open(newline="") as fh:
+                    rows = list(csv.DictReader(fh))
+                with f.open("w", newline="") as fh:
+                    w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+                    w.writeheader()
+                    w.writerows({**r, "record_shape": str(record.RECORD_SCHEMA_VERSION + 1)} for r in rows)
+        (self.out / "state.json").unlink()
+        msg = self.refused("begin", "--resume", wf, "--rows", str(part), "--target", TARGET)
+        self.assertIn(f"record shape {record.RECORD_SCHEMA_VERSION + 1}", msg)
+        self.assertIn("a newer loop", msg)
+
+    def test_a_fill_that_fails_marks_the_run_facts_pending_until_one_succeeds(self):
+        # The facts are a second write after a command's own rows. When it fails, the run's row says so
+        # (facts_pending), so a reader never takes a fact left unfilled for the rules' answer.
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        with mock.patch.object(record.fact_columns, "derive", side_effect=ValueError("a rule failed")):
+            self.R("caveat", "--text", "first")
+        self.assertIn("The stored facts were not filled", self.err)
+        self.assertEqual(record.read_rows(self.out, "workflow", workflow_run_id=wf)[-1]["facts_pending"], "true")
+        self.R("caveat", "--text", "second")
+        (row,) = record.read_rows(self.out, "workflow", workflow_run_id=wf)
+        self.assertEqual((row["caveat"], row["facts_pending"]), ("second", "false"))
+
 class ResumeTest(Base):
     def test_resume_from_the_runs_rows(self):
         self.baseline()
