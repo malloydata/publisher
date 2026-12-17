@@ -272,14 +272,8 @@ export async function readManifestBytes(
                { cause: error },
             );
          }
-         // Plain, so a 4xx from the host is not this server's 400; its status
-         // and code stay, which the bind classifies (classifyFetchFailure).
-         const { status, code } = error as { status?: number; code?: string };
-         throw Object.assign(new Error((error as Error).message), {
-            status,
-            code,
-            httpStatus: status,
-         });
+         // The type stays: the bind classifies by status and code, and an HttpFetchError is a transport failure whatever its code.
+         throw error;
       });
       if (!response.body) {
          throw new ManifestUnusableError(
@@ -509,7 +503,7 @@ export async function fetchManifestEntries(
       bytes = await readBytesWithin(location, options.timeoutMs);
    } catch (err) {
       if (isManifestNotFound(err)) {
-         const http = (err as { httpStatus?: number }).httpStatus;
+         const http = err instanceof HttpFetchError ? err.status : undefined;
          throw new ManifestUnusableError(
             "not_found",
             `No build manifest at ${uri}${http === undefined ? "" : ` (HTTP ${http})`}`,
@@ -552,11 +546,14 @@ export async function fetchManifestEntries(
    try {
       parsed = JSON.parse(raw);
    } catch (err) {
+      // The parser's text quotes the body, which can be an internal host's: it goes to the log, never the answer.
+      logger.warn("A build manifest did not parse", {
+         manifestLocation: uri,
+         error: err instanceof Error ? err.message : String(err),
+      });
       throw new ManifestUnusableError(
          "invalid",
-         `Failed to parse build manifest at ${uri}: ${
-            err instanceof Error ? err.message : String(err)
-         }`,
+         `The build manifest at ${uri} is not a JSON manifest`,
          { cause: err },
       );
    }

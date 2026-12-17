@@ -276,6 +276,8 @@ async function extractEntry(
    const target = path.resolve(root, entry.fileName);
    if (
       path.isAbsolute(entry.fileName) ||
+      // fs refuses a NUL with a TypeError, which would answer 500.
+      entry.fileName.includes("\0") ||
       (target !== root && !target.startsWith(root + path.sep))
    ) {
       throw new PackageArchiveInvalidError(

@@ -68,8 +68,10 @@ describe("isForbiddenAddress", () => {
       "::ffff:0:6464:64c8",
       "::6464:64c8",
       "64:ff9b::6464:64c8",
-      // Azure's WireServer, and the local-use NAT64 prefix.
+      // Azure's WireServer, Oracle's metadata address and the local-use NAT64 prefix.
       "168.63.129.16",
+      "192.0.0.192",
+      "::ffff:192.0.0.192",
       "::ffff:168.63.129.16",
       "64:ff9b:1::1",
       "64:ff9b:1:ffff::1",
@@ -91,6 +93,7 @@ describe("isForbiddenAddress", () => {
       "100.100.100.201",
       "100.100.101.200",
       "168.63.129.17",
+      "192.0.0.193",
       "64:ff9b:2::1",
       "::2",
       "::ffff:0:a00:1",
@@ -566,6 +569,8 @@ describe("classifyFetchFailure", () => {
       ["a local EIO", Object.assign(new Error("x"), { code: "EIO" })],
       ["an empty S3 body", new Error("Empty S3 response")],
       ["a TypeError", new TypeError("x is not a function")],
+      // Its numeric `code` (20) is a legacy error number, never an HTTP status.
+      ["an AbortError", new DOMException("aborted", "AbortError")],
       ["a non-error", "the transfer failed"],
    ])("reads %s as no transport failure", (_label, error) => {
       expect(classifyFetchFailure(error)).toBeUndefined();

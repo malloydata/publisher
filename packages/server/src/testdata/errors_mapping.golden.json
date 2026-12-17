@@ -1353,6 +1353,9 @@
         "message": "the location could not be reached",
         "reason": "PACKAGE_FETCH_FAILED"
       },
+      "headers": {
+        "Retry-After": "5"
+      },
       "logged": false,
       "logs": []
     },
@@ -6042,8 +6045,7 @@
     "mcp": {
       "message": "`files` holds 501 files",
       "suggestions": [
-        "This is not transient. The same query will fail the same way, so change the query rather than retrying it.",
-        "If it is already minimal, raise the configured cap named in the message."
+        "This is not transient, and the limit is fixed: no setting changes it, so send less (the message names the limit)."
       ],
       "logs": []
     },
@@ -6112,8 +6114,7 @@
     "mcp": {
       "message": "query timed out",
       "suggestions": [
-        "This is not transient. The same query will fail the same way, so change the query rather than retrying it.",
-        "If it is already minimal, raise the configured cap named in the message."
+        "This is not transient, and the limit is fixed: no setting changes it, so send less (the message names the limit)."
       ],
       "logs": []
     },

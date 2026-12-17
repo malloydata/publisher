@@ -352,8 +352,8 @@ export type PackageVersionErrorReason =
    | "VERSION_BUILDING"
    | "VERSION_NOT_LATEST"
    | "VERSION_ARCHIVED"
-   // 400: the manifest bind's request is malformed (a body or a location no
-   // manifest can be at); resending it unchanged fails the same way.
+   // 400: a package location that is no valid URL, which no fetch can read;
+   // resending it unchanged fails the same way.
    | "INVALID_REQUEST";
 
 const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
@@ -4310,10 +4310,15 @@ const TOO_LARGE = {
       advice: "fixed",
       // The message already says to refine the query; this adds that it is
       // not transient, which is why it is a 413 and not the retryable 503.
-      suggestions: [
-         NOT_TRANSIENT_CHANGE_QUERY,
-         "If it is already minimal, raise the configured cap named in the message.",
-      ],
+      suggestions: (error) =>
+         error.capType
+            ? [
+                 NOT_TRANSIENT_CHANGE_QUERY,
+                 "If it is already minimal, raise the configured cap named in the message.",
+              ]
+            : [
+                 "This is not transient, and the limit is fixed: no setting changes it, so send less (the message names the limit).",
+              ],
    },
 } as const satisfies ErrorMapping<PayloadTooLargeError>;
 
@@ -4380,6 +4385,9 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    package_fetch_failed: {
       status: (error) => (error.failure === "refused" ? 424 : 502),
       reason: "PACKAGE_FETCH_FAILED",
+      // As a manifest's unreachable 503 says: a retry may clear it.
+      headers: (error) =>
+         error.failure === "unreachable" ? { "Retry-After": "5" } : undefined,
       // Raised by a route that names a location, never while a model is set up.
       mcpSetup: "resource",
       mcp: {

@@ -88,7 +88,10 @@ export function classifyFetchFailure(
             ?.httpStatusCode,
          // @azure/storage-blob's RestError
          current.statusCode,
-         current.code,
+         // A gaxios or GCS numeric `code` is a status; a DOMException's (an AbortError's 20) is a legacy error number.
+         typeof current.code === "number" && current.code >= 100
+            ? current.code
+            : undefined,
       ].find((value) => typeof value === "number") as number | undefined;
       if (status !== undefined) {
          return status >= 400 &&
@@ -152,7 +155,7 @@ function hextets(address: string): number[] | undefined {
 /**
  * The addresses a download never reaches: link-local (169.254/16 holds the AWS,
  * GCP, Azure and EKS Pod Identity endpoints, fe80::/10 its IPv6 form), Alibaba's
- * metadata, the EC2 and GCP IPv6 metadata addresses, Azure's WireServer and the
+ * metadata, the EC2 and GCP IPv6 metadata addresses, Azure's WireServer, Oracle's metadata address and the
  * local-use NAT64 prefix (64:ff9b:1::/48, which no NAT64 check above reads).
  */
 const METADATA_RANGES = [
@@ -163,6 +166,7 @@ const METADATA_RANGES = [
    "fd00:ec2::23/128",
    "fd20:ce::254/128",
    "168.63.129.16/32",
+   "192.0.0.192/32",
    "64:ff9b:1::/48",
 ] as const;
 

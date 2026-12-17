@@ -253,12 +253,19 @@ describe("fetchManifestEntries", () => {
       });
    });
 
-   it("throws on malformed JSON", async () => {
+   it("throws on malformed JSON, naming no text of the file", async () => {
       const file = path.join(dir, "bad.json");
-      await fs.writeFile(file, "{ not json", "utf8");
-      await expect(fetchManifestEntries(file)).rejects.toThrow(
-         /Failed to parse build manifest/,
-      );
+      await fs.writeFile(file, '{ "internal-host-secret": nope', "utf8");
+      const error = (await fetchManifestEntries(file).catch(
+         (e: unknown) => e,
+      )) as ManifestUnusableError;
+      expect(error).toBeInstanceOf(ManifestUnusableError);
+      expect(error.problem).toBe("invalid");
+      expect(error.message).toMatch(/is not a JSON manifest/);
+      // The parser's text quotes the body; it stays in the cause, for the log.
+      expect(error.message).not.toContain("internal-host-secret");
+      expect(error.message).not.toMatch(/Unexpected|JSON\.parse|position/);
+      expect((error.cause as Error).message).toMatch(/JSON|Unexpected/);
    });
 
    it("throws when the file does not exist", async () => {

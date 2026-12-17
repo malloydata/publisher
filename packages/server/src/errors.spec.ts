@@ -33,6 +33,7 @@ import {
    ModelCompilationError,
    NotQueryableError,
    PackageVersionError,
+   PackageFetchFailedError,
    PayloadTooLargeError,
    QueryCompileError,
    ResponseUnserializableError,
@@ -404,6 +405,36 @@ describe("internalErrorToHttpError", () => {
       expect(
          JSON.stringify(classifyToolError("op", "env/pkg", error).suggestions),
       ).not.toContain("raise the limit");
+   });
+
+   it("sends Retry-After with a package location's 502, as a manifest's 503 does, and none with the 424", () => {
+      const unreachable = internalErrorToHttpError(
+         new PackageFetchFailedError("x", "unreachable"),
+         { log: false },
+      );
+      expect(unreachable.status).toBe(502);
+      expect(unreachable.headers).toEqual({ "Retry-After": "5" });
+      const refused = internalErrorToHttpError(
+         new PackageFetchFailedError("x", "refused"),
+         { log: false },
+      );
+      expect(refused.status).toBe(424);
+      expect(refused.headers?.["Retry-After"]).toBeUndefined();
+   });
+
+   it("advises raising a cap only for a 413 that names a configured one, never a fixed limit", () => {
+      const advice = (error: PayloadTooLargeError) =>
+         JSON.stringify(classifyToolError("op", "env/pkg", error).suggestions);
+      expect(advice(new PayloadTooLargeError("rows", "rows"))).toContain(
+         "raise the configured cap",
+      );
+      expect(
+         advice(
+            new PayloadTooLargeError(
+               "it expands past 8 bytes (a fixed limit).",
+            ),
+         ),
+      ).not.toContain("raise");
    });
 
    it("maps QueryTimeoutError to 504 (gateway timeout, distinct from 503 back-pressure)", () => {

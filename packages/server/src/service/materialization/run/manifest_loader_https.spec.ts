@@ -3,7 +3,10 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import * as path from "path";
-import { classifyFetchFailure } from "../../package_sources/https_fetch";
+import {
+   classifyFetchFailure,
+   HttpFetchError,
+} from "../../package_sources/https_fetch";
 import { logger } from "../../../logger";
 import { restoredSpies } from "../../../test_helpers/restored_spies";
 import {
@@ -111,7 +114,8 @@ describe("fetchManifestEntries over https", () => {
          fetchManifestEntries(`${SIGNED_ORIGIN}/denied.zip?sig=${SIGNATURE}`),
       );
       expect(refused).not.toBeInstanceOf(ManifestUnusableError);
-      expect(refused).toMatchObject({ status: 403, httpStatus: 403 });
+      expect(refused).toBeInstanceOf(HttpFetchError);
+      expect(refused).toMatchObject({ status: 403 });
       expect(classifyFetchFailure(refused)).toBe("refused");
       const absent = await failure(
          fetchManifestEntries(`${SIGNED_ORIGIN}/absent.json?sig=${SIGNATURE}`),
@@ -284,6 +288,24 @@ describe("fetchManifestEntries over https", () => {
          expect(seen[0]?.aborted).toBe(true);
       } finally {
          MANIFEST_HTTPS_FOR_TESTS.fetch = original;
+      }
+   });
+});
+
+describe("a manifest read that fails at the transport", () => {
+   it("is unreachable, though its code is none the classifier names (malformed HTTP)", async () => {
+      const fetch = MANIFEST_HTTPS_FOR_TESTS.fetch;
+      MANIFEST_HTTPS_FOR_TESTS.fetch = () =>
+         Promise.reject(
+            Object.assign(new Error("Invalid header token"), {
+               code: "HPE_INVALID_HEADER_TOKEN",
+            }),
+         );
+      try {
+         const error = await failure(fetchManifestEntries(NAMED));
+         expect(classifyFetchFailure(error)).toBe("unreachable");
+      } finally {
+         MANIFEST_HTTPS_FOR_TESTS.fetch = fetch;
       }
    });
 });

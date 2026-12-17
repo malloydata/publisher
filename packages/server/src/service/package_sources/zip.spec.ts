@@ -190,7 +190,10 @@ describe("extractZipInto answers an archive it will not extract as PACKAGE_ARCHI
    it.each([
       [
          "a file and then an entry under it",
-         [{ name: "a", content: "x" }, { name: "a/b", content: "y" }],
+         [
+            { name: "a", content: "x" },
+            { name: "a/b", content: "y" },
+         ],
       ],
       [
          "a directory and then a file of the same name",
@@ -198,6 +201,12 @@ describe("extractZipInto answers an archive it will not extract as PACKAGE_ARCHI
       ],
    ])("%s, a layout no folder can hold", async (_label, entries) => {
       invalid(await extractBytes(storedZip(entries)));
+   });
+
+   it("an entry whose name holds a NUL character", async () => {
+      invalid(
+         await extractBytes(storedZip([{ name: "a\u0000b", content: "x" }])),
+      );
    });
 
    it("an archive holding a symbolic link", async () => {
