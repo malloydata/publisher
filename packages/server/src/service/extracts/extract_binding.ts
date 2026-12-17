@@ -87,7 +87,10 @@ import {
    type TableSourceDef,
 } from "@malloydata/malloy";
 import { AsyncLocalStorage } from "async_hooks";
-import { createEventLoopYielder } from "../event_loop_yield";
+import {
+   createEventLoopYielder,
+   type EventLoopYielder,
+} from "../event_loop_yield";
 import {
    pinnedExtractEntries,
    pinnedExtractInstant,
@@ -3091,15 +3094,14 @@ export function extractBinderOf(
 }
 
 /**
- * A package's extract bindings: which targets it declares, read at each
- * compile, and the bound connection each set of targets compiles against.
- */
-/**
  * How long a scan's shared translations outlive their last use, once none
  * is still translating. A load's scan and re-root reuse them back to back;
  * past that they are dropped, so neither a served package nor an editor's
  * what-if checks keep translated models of its extracts, each of which holds
- * every definition its query reaches. A plan that runs after a long worker
+ * every definition its query reaches. A timer, not only a WeakMap keyed by
+ * the scan as this file's other per-scan memos are: the served scan stays
+ * referenced (`adopted`) for as long as its package is served, and those
+ * memos are small, where these are whole translated models. A plan that runs after a long worker
  * compile may translate again: that costs time, not a held event loop.
  */
 const SCAN_TRANSLATIONS_IDLE_MS = 10_000;
@@ -3156,6 +3158,10 @@ class IdlePerScan<V> {
    }
 }
 
+/**
+ * A package's extract bindings: which targets it declares, read at each
+ * compile, and the bound connection each set of targets compiles against.
+ */
 export class ExtractBinder {
    /** The scan the package's served models were compiled from. */
    private adopted: ExtractScan | undefined;
@@ -4630,15 +4636,21 @@ export class ExtractBinder {
       into: ReadonlySet<string>,
       describes: Describes,
    ): Promise<(GeneratedDescription | undefined)[]> {
-      // Each describe compiles its query first, on this thread: the event
-      // loop gets a turn between them, so a package of many extracts never
-      // holds it for the whole set.
+      // Each describe compiles its query on this thread, and several start
+      // at once: each checks the shared budget just before its compile, so a
+      // package of many extracts never holds the event loop for the set.
       const yielder = createEventLoopYielder();
       return runBounded(
-         declarations.map((declaration) => async () => {
-            await yielder.maybeYield();
-            return this.describeAtOrigin(declaration, scan, into, describes);
-         }),
+         declarations.map(
+            (declaration) => () =>
+               this.describeAtOrigin(
+                  declaration,
+                  scan,
+                  into,
+                  describes,
+                  yielder,
+               ),
+         ),
          LOAD_DESCRIBE_CONCURRENCY,
       );
    }
@@ -4671,6 +4683,7 @@ export class ExtractBinder {
       scan: ExtractScan,
       into: ReadonlySet<string>,
       describes: Describes,
+      yielder?: EventLoopYielder,
    ): Promise<GeneratedDescription | undefined> {
       if (!this.env.describe || d.readsConnections.some((c) => into.has(c))) {
          return undefined;
@@ -4741,6 +4754,7 @@ export class ExtractBinder {
       let query: PreparedQuery;
       let facts: ReturnType<typeof compileFactsNow>;
       try {
+         await yielder?.maybeYield();
          query = await this.compileGenerated(d, scan);
          facts = compileFactsNow(query);
       } catch (error) {
@@ -5811,7 +5825,11 @@ export class ExtractBinder {
             },
             connections: { lookupConnection: (name) => this.base(name) },
             // The scan's files cannot change under it, so an import
-            // translated for one declaring file serves every other.
+            // translated for one declaring file serves every other. Malloy's
+            // own cache, not the load pool's `ModelCacheView`: that one is
+            // built over a load job's files, and here a hit's re-validation
+            // re-reads the scan's texts from memory and hashes them, small
+            // beside the translation it saves. Its warnings are not read here.
             cacheManager: new CacheManager(new InMemoryModelCache()),
          }),
          byPath: new Map(),

@@ -12,7 +12,7 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { MalloyConfig, Runtime } from "@malloydata/malloy";
+import { MalloyConfig, PersistSource, Runtime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
@@ -22,6 +22,8 @@ import { managedSchemas, recordConnectionType } from "../connection_type";
 import { recordManagedScope } from "../dialects/ducklake_catalog";
 import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import { UnconfiguredConnectionError } from "../../errors";
+import { buildSQL, declaredBuild } from "../build_statement";
+import { identifier } from "../malloy_text";
 import { setEventLoopYieldBudgetMsForTesting } from "../event_loop_yield";
 import { ExtractBinder, type ExtractEnvironment } from "./extract_binding";
 
@@ -153,17 +155,43 @@ async function loadsDuring(
 }
 
 /**
- * Whether `fn` hands the event loop a turn before it settles: an immediate
- * queued before it starts runs first only if `fn` yields a macrotask, since
- * a step that only awaits settled promises never leaves the microtask queue.
+ * The event-loop turns taken before each call of `binder`'s method `name`
+ * while `fn` runs, counted by an immediate that queues itself again each
+ * turn. Two calls with no turn between them read the same count.
  */
-async function yieldsDuring(fn: () => Promise<unknown>): Promise<boolean> {
-   let turned = false;
-   setImmediate(() => {
-      turned = true;
+async function turnsAtEachCall(
+   binder: ExtractBinder,
+   name: string,
+   fn: () => Promise<unknown>,
+): Promise<number[]> {
+   const original: unknown = Reflect.get(binder, name);
+   if (typeof original !== "function") {
+      throw new Error(`ExtractBinder has no method ${name}`);
+   }
+   const marks: number[] = [];
+   let turns = 0;
+   let counting = true;
+   const tick = () => {
+      turns++;
+      if (counting) setImmediate(tick);
+   };
+   setImmediate(tick);
+   Reflect.set(binder, name, function (this: unknown, ...args: unknown[]) {
+      marks.push(turns);
+      return Reflect.apply(original, this, args);
    });
-   await fn();
-   return turned;
+   try {
+      await fn();
+   } finally {
+      counting = false;
+      Reflect.deleteProperty(binder, name);
+   }
+   return marks;
+}
+
+/** Whether every call in `marks` came at least one turn after the one before it. */
+function turnBetweenEach(marks: readonly number[]): boolean {
+   return marks.every((m, i) => i === 0 || m > marks[i - 1]);
 }
 
 beforeAll(async () => {
@@ -196,13 +224,46 @@ afterAll(async () => {
 describe("a package of many extracts over one large source", () => {
    it("translates each extract's own text, and each declaring file, once per load", async () => {
       const { binder, dir } = binderOver("once");
+      let planned: Awaited<ReturnType<ExtractBinder["planExtracts"]>> = [];
+      let scan: Awaited<ReturnType<ExtractBinder["scan"]>> | undefined;
       const loads = await loadsDuring(async () => {
-         const scan = await binder.scan();
+         scan = await binder.scan();
          await binder.rerootedFiles(scan);
          binder.adopt(scan);
          await binder.lookup("credible");
-         await binder.planExtracts();
+         planned = await binder.planExtracts();
       });
+
+      // Every extract is planned, each with the build query its own text
+      // compiles to on its own, its build source appended to that text and
+      // translated afresh: extending the shared translation builds the same
+      // SQL, and one that stopped compiling would drop its extract.
+      expect(planned.map((p) => p.table).sort()).toEqual(
+         Array.from({ length: FILES * PER_FILE }, (_, i) => `tile_${i}`).sort(),
+      );
+      for (const d of scan?.declarations ?? []) {
+         const fresh = new Runtime({
+            urlReader: {
+               readURL: async () => {
+                  throw new Error(
+                     "an extract query compiles from its own text",
+                  );
+               },
+            },
+            connections: binder.connectionsFor(scan!),
+         });
+         const model = await fresh
+            .loadModel(
+               `${d.compileText}\nsource: build_source is ${identifier(d.compileQueryName)}\n`,
+            )
+            .getModel();
+         const expected = await buildSQL(
+            declaredBuild(
+               new PersistSource(model.getExploreByName("build_source"), model),
+            ),
+         );
+         expect(planned.find((p) => p.table === d.target)?.sql).toBe(expected);
+      }
 
       // Each extract's own text: its shape, prediction, build query and plan
       // all read one translation of it.
@@ -220,28 +281,34 @@ describe("a package of many extracts over one large source", () => {
       }
    }, 120_000);
 
-   it("hands the event loop a turn between its extracts, and only by yielding", async () => {
-      /** Whether re-root and plan, on a fresh binding, each hand the loop a turn. */
-      const turns = async (name: string) => {
+   it("hands the event loop a turn between one extract and the next", async () => {
+      /** The turns before each extract's re-root and each extract's build query, on a fresh binding. */
+      const marks = async (name: string) => {
          const { binder } = binderOver(name);
          const scan = await binder.scan();
-         const reroot = await yieldsDuring(() => binder.rerootedFiles(scan));
+         const reroot = await turnsAtEachCall(binder, "copyReroot", () =>
+            binder.rerootedFiles(scan),
+         );
          binder.adopt(scan);
-         const plan = await yieldsDuring(() => binder.planExtracts());
+         const plan = await turnsAtEachCall(binder, "buildSqlOf", () =>
+            binder.planExtracts(),
+         );
          return { reroot, plan };
       };
-      // At 0, every step past the budget yields: every step does. These ran
-      // the whole package as one macrotask.
+      // At 0, every step past the budget yields: every step does.
       const budget = setEventLoopYieldBudgetMsForTesting(0);
       try {
-         expect(await turns("turns")).toEqual({ reroot: true, plan: true });
-         // Never yielding, the same steps hand it none: no other await in
-         // them is what gave the turn above.
+         const yielding = await marks("turns");
+         expect(yielding.reroot).toHaveLength(FILES * PER_FILE);
+         expect(yielding.plan).toHaveLength(FILES * PER_FILE);
+         expect(turnBetweenEach(yielding.reroot)).toBe(true);
+         expect(turnBetweenEach(yielding.plan)).toBe(true);
+         // Never yielding, consecutive extracts run in one turn: no other
+         // await in these loops is what gave the turns above.
          setEventLoopYieldBudgetMsForTesting(Infinity);
-         expect(await turns("no_turns")).toEqual({
-            reroot: false,
-            plan: false,
-         });
+         const holding = await marks("no_turns");
+         expect(turnBetweenEach(holding.reroot)).toBe(false);
+         expect(turnBetweenEach(holding.plan)).toBe(false);
       } finally {
          setEventLoopYieldBudgetMsForTesting(budget);
       }
