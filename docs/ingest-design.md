@@ -239,7 +239,7 @@ when a manifest names the next snapshot.*
 This delivery makes Publisher's `skills/dlt-sync/` the external-run path. It adds `check` and
 the child's core, and its `run` driver becomes a writer of the builder's table through the builder's primitive
 (Appendix B): it reads progress from the table, keeps no state of its own, and sends one admin load per range under an
-`Idempotency-Key`, with no server change on 0.25.2. The skill writes only while the
+`Idempotency-Key`, with no server change on 0.25.2, so it does not check that its serving connection reads the catalog it writes, nor that no other writer loads a table between its count and its load: one `run` per sync at a time. The skill writes only while the
 environment has no sync of that name: configuring the sync hands the table to the builder, and admin writes are then
 refused. `run` is the permanent external-run path for a source you own; a configured sync takes over only a built-in
 or an operator-installed source. So the guard, the row cap and the progress rules live in two places by design, the
