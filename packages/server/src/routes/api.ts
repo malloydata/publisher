@@ -64,7 +64,6 @@ import {
    sendRouteError,
    wildcardParam,
 } from "./json_route";
-import { registerStorageDestinationRoutes } from "./storage_destinations";
 import { reportWriteRoute } from "./report_write";
 import { registerVersionRoutes } from "./versions";
 import {
@@ -102,12 +101,6 @@ export function registerApiRoutes(
    registerPackageRoutes(app, apiPrefix, env, pkg, c);
    registerQueryRoutes(app, pkg, c);
    registerMaterializationRoutes(app, pkg, c);
-   // Deprecated: the admin API's catalog resources replace them.
-   registerStorageDestinationRoutes(
-      app,
-      apiPrefix,
-      c.storageDestinationController,
-   );
 }
 
 function registerStatusAndThemeRoutes(

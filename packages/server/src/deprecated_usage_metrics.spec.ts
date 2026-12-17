@@ -319,17 +319,11 @@ describe("publisher_deprecated_usage_total", () => {
          app.get("/watch", markDeprecated("watch_mode_routes"), (_req, res) =>
             res.json({}),
          );
-         app.get(
-            "/tables",
-            markDeprecated("storage_destination_routes"),
-            (_req, res) => res.json({}),
-         );
-         for (const path of ["/watch", "/watch", "/tables"]) {
+         for (const path of ["/watch", "/watch"]) {
             const res = await request(app).get(path);
             expect(res.headers["deprecation"]).toBe("true");
          }
          expect(await used("watch_mode_routes")).toBe(2);
-         expect(await used("storage_destination_routes")).toBe(1);
       });
 
       it("counts dropTables=false, and not an absent dropTables", async () => {

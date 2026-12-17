@@ -32,26 +32,6 @@ const SLIP_TO_0_28 = {
 export const DEPRECATIONS = [
    // ── Removed in 0.27.0: nothing in Credible reads them ─────────────────────
    {
-      id: "storage-destination-routes",
-      kind: "deprecation",
-      surface: "api-route",
-      oldForm:
-         "`GET …/environments/{env}/storageDestinations/{d}/schemas/{s}/tables` and `POST …/storageDestinations/{d}/fileCleanups`",
-      replacement:
-         "the admin API's catalog resources (`/catalogs/{c}/schemas/{s}/tables[/{t}]`, `DELETE /catalogs/{c}/snapshots`)",
-      stage: "accepted",
-      deprecatedIn: "0.10.1",
-      removeIn: "0.27.0",
-      uses: [
-         {
-            feature: "storage_destination_routes",
-            countedAt:
-               "each request (routes/storage_destinations.ts), which answers `Deprecation: true`",
-         },
-      ],
-      docs: "docs/configuration.md",
-   },
-   {
       id: "console-alias",
       kind: "deprecation",
       surface: "console",
