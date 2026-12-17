@@ -801,7 +801,24 @@ function listTs(dir: string): string[] {
       .map((f) => path.join(dir, f));
 }
 
+/**
+ * The allowlist's size, by kind of tag: materialization's steps and the
+ * server-domain phases (SD-P…). The exactness test below fails on a violation
+ * no entry names, but a new violation added together with its entry would
+ * pass it; this pin makes that a deliberate, reviewed change. Lower a count
+ * when an entry goes; never raise it.
+ */
+const ALLOWLIST_SIZE = { materialization: 46, serverDomain: 25 };
+
 describe("import-direction allowlist", () => {
+   it("only shrinks", () => {
+      const tags = Object.values(allowlist);
+      expect({
+         materialization: tags.filter((t) => !t.startsWith("SD-")).length,
+         serverDomain: tags.filter((t) => t.startsWith("SD-")).length,
+      }).toEqual(ALLOWLIST_SIZE);
+   });
+
    it("names exactly today's violations, each tagged with its slice", async () => {
       const found = new Set<string>();
       for (const file of listTs(SRC_DIR)) {
