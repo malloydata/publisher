@@ -97,8 +97,10 @@ describe.skipIf(!PG_URL)("a build's DuckDB attach to Postgres", () => {
       name: string,
       gate: () => Promise<void>,
    ): Promise<{ copied: number; own: number; pool: string }> {
+      // The source connection itself, so its statement runs under the
+      // attach's reservation in that connection's build pool.
       const own = new EnvironmentPooledPostgresConnection({
-         name: `own_${name}`,
+         name: "src",
          connectionString: at,
       });
       return withSessionScope(

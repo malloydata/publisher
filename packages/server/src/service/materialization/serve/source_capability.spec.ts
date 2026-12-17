@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Client as PgClient } from "pg";
 import { sharedCatalogIO } from "./collation/catalog_io";
 import { sessionBroker } from "../../sessions/instance";
+import { inMetadataLane } from "../../sessions/scope";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { recordExtractBoundConnection } from "../../connection_type";
 import {
@@ -667,9 +668,10 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
       }
    });
 
-   // At a cap of one, a query waiting for the database's one session gets
-   // it between a round's statements: no round holds a session across them.
-   it("lets a waiting query in between a round's statements at a cap of one", async () => {
+   // At a catalog pool of one, another catalog read waiting for its one
+   // session gets it between a round's statements: no round holds a session
+   // across them.
+   it("lets a waiting catalog read in between a round's statements at a pool of one", async () => {
       const { restore } = installSettings({
          env: { PUBLISHER_SESSIONS_QUERY_POOL_SIZE: "1" },
       });
@@ -683,7 +685,10 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
             `SELECT row_to_json(t) AS row FROM (SELECT ${i} AS x, pg_sleep(0.05) AS s) t`;
          await io.rows(slow(0));
          let answeredAt = 0;
-         const query = pooled.runSQL("SELECT 1 AS y").then(() => {
+         // A catalog read, so it waits on the round's own pool.
+         const query = inMetadataLane("schema", () =>
+            pooled.runSQL("SELECT 1 AS y"),
+         ).then(() => {
             answeredAt = Date.now();
          });
          for (let i = 1; i <= 12; i++) await io.rows(slow(i));
