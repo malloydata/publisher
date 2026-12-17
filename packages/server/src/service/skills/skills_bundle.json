@@ -478,8 +478,8 @@
                "size": 48115
             },
             "scripts/boxes/decide_rules.py": {
-               "digest": "sha256:56ac2e6278cb42e89093cf7ee8ef9fcd49ebbd76eb7479d24a11dd071a0d85d2",
-               "size": 76679
+               "digest": "sha256:95890727f8c95abf71322ad9ab4850fd47cc16347cdd95849ee42256ce891a8b",
+               "size": 77379
             },
             "scripts/boxes/diagnose_answer.py": {
                "digest": "sha256:dd1fbe267849ec83dd69709f72b7e35db14003d93cdecfc912f4722867644ebe",
@@ -494,8 +494,8 @@
                "size": 17386
             },
             "scripts/boxes/facts.py": {
-               "digest": "sha256:7b7c3865591b2b587ee29f99fab93cb20dffe279aeb5639980361ba94f2763f6",
-               "size": 34977
+               "digest": "sha256:062f420ab7421d8edd6873008a6d43d72425baded9e19ba1e5df44488a3f868a",
+               "size": 35291
             },
             "scripts/boxes/finish.py": {
                "digest": "sha256:97a214db1602c6b06d805eae22f0bc0fa77cafeb47d9f4df81b9a0bd17cd878e",
