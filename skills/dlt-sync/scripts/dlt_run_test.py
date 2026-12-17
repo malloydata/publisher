@@ -395,6 +395,7 @@ class CommitTests(RunTestCase):
         self.assertEqual((self.publisher.loads, events.failures), ([], 1))
         self.assertIn("row-drop-guard", err)
 
+    @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at their pins")
     def test_an_empty_replace_empties_the_table_within_the_allowance_and_is_refused_over_it(self):
         def pull(found, window, label):
             return self.fake_source.pull(found, window, label, rows=0)
@@ -422,6 +423,7 @@ class CommitTests(RunTestCase):
         self.assertEqual((self.publisher.loads, events.failures), ([], 1))
         self.assertIn("row-drop-guard", err)
 
+    @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at their pins")
     def test_an_empty_keyless_replace_sends_the_whole_table_as_its_limit(self):
         def pull(found, window, label):
             return self.fake_source.pull(found, window, label, rows=0)
@@ -431,6 +433,7 @@ class CommitTests(RunTestCase):
         self.drive([stream], {"products": FakeSource.found("replace", (), None, stream="products")}, states={"products": dlt_sync.TableState(40, None, None)}, pull=pull)
         self.assertEqual(self.publisher.loads[0][3]["maxDeletedRows"], 40)
 
+    @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at their pins")
     def test_an_empty_replace_of_a_column_this_tool_did_not_stage_is_refused_with_the_fix(self):
         def pull(found, window, label):
             return self.fake_source.pull(found, window, label, rows=0)
