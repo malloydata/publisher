@@ -244,7 +244,8 @@ function inForbiddenRange(v6: boolean, value: bigint): boolean {
 /**
  * Whether `address` is in {@link METADATA_RANGES}, or an IPv6 form that carries
  * an IPv4 address in them (mapped, SIIT, compatible, NAT64, 6to4). Private and
- * loopback ranges are allowed: packages are hosted on internal servers.
+ * loopback ranges are allowed, as packages are hosted on internal servers, except
+ * behind the local-use NAT64 prefix, which is refused whole.
  */
 export function isForbiddenAddress(address: string): boolean {
    const ip = address.toLowerCase();
@@ -435,8 +436,15 @@ function codeOf(error: unknown): string | undefined {
    return typeof found === "string" ? found : undefined;
 }
 
-/** Whether the error carries a string code, whatever it names. */
-const namesTransportCode = (error: unknown) => codeOf(error) !== undefined;
+/** Whether the error carries a network or TLS code, or the invalid-URL one the fetch raises for a location it cannot parse: not a bug's, such as `ERR_INVALID_ARG_TYPE`. */
+function namesTransportCode(error: unknown): boolean {
+   const code = codeOf(error);
+   return (
+      code !== undefined &&
+      (code === "ERR_INVALID_URL" ||
+         classifyFetchFailure({ code }) !== undefined)
+   );
+}
 
 /** A network error's code (`ECONNRESET`): its message can carry the URL. */
 export function transportCode(error: unknown): string {
@@ -485,7 +493,7 @@ export async function httpsGet(
          if (error instanceof UnrepresentableStatusError) {
             throw failed(`HTTP ${error.status}`, error.status);
          }
-         // A TypeError with no string code at all is this server's own fault; one with any code (a Node `ERR_*` included) answers as the transport's.
+         // A TypeError with no network code is this server's own fault (a Node `ERR_INVALID_ARG_TYPE` included); one with a network or TLS code answers as the transport's.
          if (error instanceof TypeError && !namesTransportCode(error)) {
             throw error;
          }

@@ -82,6 +82,8 @@ describe("isForbiddenAddress", () => {
       "64:ff9b:1:a9:fea9:fe00::",
       "64:ff9b:1:a00:0:500::",
       "64:ff9b:1:c0a8:1:100::",
+      // Loopback is allowed, but not behind that prefix.
+      "64:ff9b:1:7f00:0:100::",
    ])("refuses %s", (address) => {
       expect(isForbiddenAddress(address)).toBe(true);
    });
@@ -703,6 +705,33 @@ describe("classifyFetchFailure", () => {
             ),
       ).catch((err: unknown) => err);
       expect(classifyFetchFailure(reset)).toBe("unreachable");
+   });
+
+   it("leaves a TypeError whose code is no network code to be this server's 500, as one with none", async () => {
+      for (const code of [
+         "ERR_INVALID_ARG_TYPE",
+         "ERR_UNKNOWN_BUILTIN_MODULE",
+      ]) {
+         const bug = Object.assign(new TypeError("bad argument"), { code });
+         const error = await httpsGet(
+            "https://h.example.test/x.zip",
+            "the package",
+            () => Promise.reject(bug),
+         ).catch((err: unknown) => err);
+         expect(error, code).toBe(bug);
+      }
+      // A code the classifier places, behind undici's "fetch failed", is still the location's.
+      for (const code of ["ENOTFOUND", "ERR_ADDRESS_FORBIDDEN", "ETIMEDOUT"]) {
+         const error = await httpsGet(
+            "https://h.example.test/x.zip",
+            "the package",
+            () =>
+               Promise.reject(
+                  new TypeError("fetch failed", { cause: { code } }),
+               ),
+         ).catch((err: unknown) => err);
+         expect(error, code).toBeInstanceOf(HttpFetchError);
+      }
    });
 
    it("reads a wrapped 404 as refused", () => {

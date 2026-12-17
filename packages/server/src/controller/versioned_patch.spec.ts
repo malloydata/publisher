@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { changedFields, echoes } from "./versioned_patch";
+import { changedFields, echoes, sameLocation } from "./versioned_patch";
 
 // What `latest` reads as now, as a GET of the package returns it.
 const current = {
@@ -212,4 +212,31 @@ describe("echoes", () => {
       expect(echoes(["b", "a"], ["a", "b"])).toBe(false);
       expect(echoes(["a"], ["a", "b"])).toBe(false);
    });
+});
+
+describe("sameLocation", () => {
+   const RECORDED = "https://h.example.test/p.zip";
+
+   it("reads the recorded https location, and its echo with userinfo or a fragment, as the same", () => {
+      expect(sameLocation(RECORDED, RECORDED)).toBe(true);
+      expect(sameLocation("https://u:p@h.example.test/p.zip#f", RECORDED)).toBe(
+         true,
+      );
+   });
+
+   it.each([
+      ["a query", "https://h.example.test/p.zip?sig=x"],
+      ["a query behind a leading space", " https://h.example.test/p.zip?sig=x"],
+      ["a query behind a leading tab", "\thttps://h.example.test/p.zip?sig=x"],
+      [
+         "a query behind a trailing space",
+         "https://h.example.test/p.zip?sig=x ",
+      ],
+      ["a query hidden by a tab", "https://h.example.test/p.zip\t?sig=x"],
+   ])(
+      "reads the recorded location with %s as another location",
+      (_label, sent) => {
+         expect(sameLocation(sent, RECORDED)).toBe(false);
+      },
+   );
 });

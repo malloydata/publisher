@@ -97,8 +97,8 @@ export function sameLocation(
 ): boolean {
    if (sent === recorded) return true;
    const scope = { keepGitHubRef: true };
-   // The parser drops tabs and newlines, so a `?` hidden by one is still a query.
-   const parsed = sent.replace(/[\t\n\r]/g, "");
+   // The parser drops tabs and newlines and trims the ends, so a `?` or a scheme behind one is still read.
+   const parsed = sent.replace(/[\t\n\r]/g, "").trim();
    if (/^https:/i.test(parsed) && parsed.includes("?")) return false;
    return redactLocation(sent, scope) === redactLocation(recorded ?? "", scope);
 }

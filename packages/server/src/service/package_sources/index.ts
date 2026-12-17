@@ -78,7 +78,7 @@ export interface SelectedPackageSource {
  * ({@link forConfiguredLocation}) resolves a relative local path and refuses
  * a location no source claims, while a publish ({@link fetchForPublish})
  * clones only a GitHub location (`git@github.com:` or an https URL on
- * github.com) and reads only an absolute path as local.
+ * github.com or www.github.com) and reads only an absolute path as local.
  */
 export class PackageSources {
    readonly git: GitPackageSource;
@@ -265,7 +265,7 @@ export class PackageSources {
          await this.local.fetch(packageLocation, targetPath, opts);
       } else {
          throw new BadRequestError(
-            `Unsupported package location "${redactLocation(packageLocation)}": use an absolute path, a GitHub, gs://, s3://, Azure Blob Storage or https URL, or an https URL of a .zip.`,
+            `Unsupported package location "${redactLocation(packageLocation)}": use an absolute path, a GitHub, GCS, S3 or Azure Blob Storage URL, or an https URL of a .zip.`,
          );
       }
    }

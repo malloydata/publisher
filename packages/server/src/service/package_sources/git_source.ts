@@ -17,6 +17,7 @@ import {
    GIT_CLONE_OPTIONS,
    stripGitProgressNoise,
 } from "./clone_progress";
+import type { FetchFailureClass } from "./https_fetch";
 import { gitHubHost, gitHubTreeRef, parseGitHubUrl } from "./github_url";
 import {
    asFetchFailure,
@@ -25,20 +26,42 @@ import {
    type PackageSource,
 } from "./types";
 
-/** A `git@github.com:...` location, or an https one on github.com, with no userinfo: a location that names a user is a signed download, which an archive is read as. */
+/** A `git@github.com:...` location, or an https one on github.com or www.github.com, with no userinfo: a location that names a user is a signed download, which an archive is read as. */
 export function isGitHubURL(location: string): boolean {
    return gitHubHost(location)?.userinfo === false;
 }
 
 /**
- * What git says of the remote, never of this disk: the clone is always https, so a `Permission denied` or an
- * `SSL`/`TLS` in a path is the server's own failure and stays a 500. A host that does not resolve is
- * unreachable: the clone host is always github.com, so the lookup that failed is this server's own.
+ * What git says of the remote, read line by line and only in the shapes git
+ * itself prints, never in a path of this disk: the clone is always https, so a
+ * `Permission denied` or an `Authentication failed.md` in a file name is the
+ * server's own failure and stays a 500. A host that does not resolve is
+ * unreachable: the clone host is always github.com, so the lookup that failed is
+ * this server's own.
  */
-const CLONE_REFUSED =
-   /Repository not found|repository '[^']*' not found|could not read Username|terminal prompts disabled|Authentication failed|returned error: (?:401|403|404)/i;
-const CLONE_UNREACHABLE =
-   /Failed to connect|Connection (?:reset|timed out|refused)|Operation timed out|Could not resolve host|RPC failed|early EOF|remote end hung up|returned error: (?:408|429|5\d\d)|SSL certificate problem|SSL_(?:connect|read|write)|GnuTLS|TLS connect error/i;
+const GIT_REFUSED_LINE =
+   /^(?:remote: Repository not found|fatal: repository '[^']*' not found|fatal: could not read (?:Username|Password) for |fatal: Authentication failed for )/;
+/** Git hands curl's text on after these prefixes (`unable to access` names the URL first). */
+const GIT_TRANSPORT_LINE =
+   /^(?:fatal: unable to access '[^']*': |error: RPC failed; )(.*)$/;
+const GIT_UNREACHABLE_LINE =
+   /^fatal: (?:early EOF|the remote end hung up unexpectedly)/;
+const CURL_REFUSED = /returned error: (?:401|403|404)\b/;
+const CURL_UNREACHABLE =
+   /Failed to connect|Connection (?:reset|timed out|refused)|Operation timed out|Could not resolve host|Resolving timed out|Empty reply from server|HTTP\/2 stream \d+ was not closed cleanly|server certificate verification failed|SSL certificate problem|SSL peer certificate or SSH remote key was not OK|SSL_(?:connect|read|write)|GnuTLS|gnutls_|TLS connect error|returned error: (?:408|429|5\d\d)\b/i;
+
+/** One line of git's output as the contract places it; undefined when it says nothing of the remote. */
+function cloneLineFailure(line: string): FetchFailureClass | undefined {
+   if (GIT_REFUSED_LINE.test(line)) return "refused";
+   if (GIT_UNREACHABLE_LINE.test(line)) return "unreachable";
+   const transport = GIT_TRANSPORT_LINE.exec(line);
+   if (!transport) return undefined;
+   if (CURL_REFUSED.test(transport[1])) return "refused";
+   // A failed RPC is a transfer that did not complete, whatever curl added.
+   return CURL_UNREACHABLE.test(transport[1]) || line.startsWith("error: RPC")
+      ? "unreachable"
+      : undefined;
+}
 
 /** A failed clone as the contract answers it (424 refused, 502 unreachable); git text it cannot place is rethrown as it was. */
 function asCloneFailure(
@@ -47,10 +70,12 @@ function asCloneFailure(
 ): (error: unknown) => never {
    const fail = asFetchFailure(repoUrl, signal);
    return (error) => {
-      const text = error instanceof Error ? error.message : "";
-      const failure = CLONE_REFUSED.test(text)
+      const lines = (error instanceof Error ? error.message : "")
+         .split(/\r?\n/)
+         .map(cloneLineFailure);
+      const failure = lines.includes("refused")
          ? "refused"
-         : CLONE_UNREACHABLE.test(text)
+         : lines.includes("unreachable")
            ? "unreachable"
            : undefined;
       if (failure === undefined) throw error;

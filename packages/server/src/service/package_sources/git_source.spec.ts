@@ -103,7 +103,9 @@ describe("GitPackageSource", () => {
 
    it("does not retry a clone failure that is not a missing ref", async () => {
       const { git, calls } = fakeGit([
-         new Error("fatal: repository not found"),
+         new Error(
+            "remote: Repository not found.\nfatal: repository 'https://github.com/o/r/' not found",
+         ),
       ]);
       await expect(
          new GitPackageSource(git).fetch(
@@ -176,6 +178,48 @@ describe("GitPackageSource", () => {
          "unreachable",
          502,
       ],
+      [
+         "a server certificate git cannot verify",
+         "fatal: unable to access 'https://github.com/o/r/': server certificate verification failed. CAfile: /etc/ssl/certs/ca-certificates.crt CRLfile: none",
+         "unreachable",
+         502,
+      ],
+      [
+         "a peer certificate that is not OK",
+         "fatal: unable to access 'https://github.com/o/r/': SSL peer certificate or SSH remote key was not OK",
+         "unreachable",
+         502,
+      ],
+      [
+         "a lookup that times out",
+         "fatal: unable to access 'https://github.com/o/r/': Resolving timed out after 10000 milliseconds",
+         "unreachable",
+         502,
+      ],
+      [
+         "an HTTP/2 stream that is cut",
+         "fatal: unable to access 'https://github.com/o/r/': HTTP/2 stream 1 was not closed cleanly: PROTOCOL_ERROR (err 1)",
+         "unreachable",
+         502,
+      ],
+      [
+         "a server that closes without a reply",
+         "fatal: unable to access 'https://github.com/o/r/': Empty reply from server",
+         "unreachable",
+         502,
+      ],
+      [
+         "a remote that hangs up",
+         "fatal: the remote end hung up unexpectedly",
+         "unreachable",
+         502,
+      ],
+      [
+         "an HTTP error on the transfer, refused",
+         "error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403\nfatal: the remote end hung up unexpectedly",
+         "refused",
+         424,
+      ],
    ])(
       "answers %s by its cause, naming neither git's text nor the status",
       async (_label, message, failure, status) => {
@@ -199,6 +243,11 @@ describe("GitPackageSource", () => {
       "fatal: could not create leading directories of '/srv/hassle.malloy/pkg': No space left on device",
       "error: unable to write file /srv/tlsdata/pkg/a.malloy: No space left on device\nfatal: unable to checkout working tree",
       "fatal: could not create work tree dir '/mnt/ssl-certs/pkg': Read-only file system",
+      // Git's own words inside a file name, on a line that is this disk's.
+      "error: unable to create file Authentication failed.md: No space left on device\nfatal: unable to checkout working tree\nwarning: Clone succeeded, but checkout failed.",
+      "error: unable to create file docs/Connection reset by peer.md: No space left on device\nfatal: unable to checkout working tree",
+      "fatal: could not create work tree dir '/srv/gnutls-models/pkg': Permission denied",
+      "error: unable to create file Repository not found.md: No space left on device\nfatal: unable to checkout working tree",
    ])(
       "leaves this server's own disk failure (%s) a 500, never the location's",
       async (message) => {

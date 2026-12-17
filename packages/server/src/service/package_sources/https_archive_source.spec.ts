@@ -278,6 +278,22 @@ describe("an https .zip location", () => {
       expect(logs()).not.toContain(SECRET);
    });
 
+   it("words the refusal of a location no source claims as the wire carries it, with no storage path rewritten into it", async () => {
+      const error = await failure(
+         sources().fetchForPublish(
+            "env",
+            "p",
+            "https://example.test/pkg",
+            path.join(root, "unclaimed"),
+         ),
+      );
+      const wire = internalErrorToHttpError(error, { log: false }).json.message;
+      expect(wire).toContain(
+         "use an absolute path, a GitHub, GCS, S3 or Azure Blob Storage URL, or an https URL of a .zip.",
+      );
+      expect(wire).toBe(error.message);
+   });
+
    it("answers the unsupported-location 400 for a non-GitHub host with a query, before git and naming no secret", async () => {
       const logs = capturedLogs();
       let cloned = 0;
