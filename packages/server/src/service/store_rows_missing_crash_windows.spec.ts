@@ -218,6 +218,44 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       );
    }, 60_000);
 
+   it("two first publishes cut before their commit, then a boot cut before its cleanup", async () => {
+      const { environment } = await firstBoot();
+      spy(
+         spyOn(VersionStore.prototype, "markCommitting").mockRejectedValue(
+            new Error("the process died here"),
+         ),
+      );
+      spy(spyOn(VersionStore.prototype, "remove").mockResolvedValue(undefined));
+      for (const name of ["sales", "orders"]) {
+         await expect(publish(environment, name, "1.0.0")).rejects.toThrow(
+            "the process died here",
+         );
+      }
+      restoreSpies();
+      await closeStore();
+
+      // The first boot is cut after its sweep of `.staging/`, before the
+      // cleanup that removes the placements.
+      spy(
+         spyOn(VersionStore.prototype, "cleanup").mockRejectedValue(
+            new Error("the process died here"),
+         ),
+      );
+      const first = await boot();
+      expect(first.storeRowsMissing).toBeUndefined();
+      const markers = path.join(environmentDir(), ".staging", ".placing");
+      expect(fs.readdirSync(markers).sort()).toEqual(["orders", "sales"]);
+
+      // The second still tells the placements from lost rows, and removes them.
+      await expectNextBootServes();
+      for (const name of ["sales", "orders"]) {
+         expect(fs.existsSync(path.join(environmentDir(), name, "1.0.0"))).toBe(
+            false,
+         );
+      }
+      expect(fs.existsSync(markers)).toBe(false);
+   }, 60_000);
+
    it("two first publishes cut in their rows' transaction, the log replayed, are removed", async () => {
       const { environment } = await firstBoot();
       // The crash: inside the transaction, and no rollback runs.

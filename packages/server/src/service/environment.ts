@@ -1354,8 +1354,6 @@ export class Environment {
       environmentPath: string,
       connections: ApiConnection[],
       storageDestinations: ApiConnection[] = [],
-      /** See {@link sweepStaleInstallDirs}. */
-      sweep: { keepPendingPlacements?: boolean } = {},
    ): Promise<Environment> {
       assertSafeEnvironmentPath(environmentPath);
       if (!(await fs.promises.stat(environmentPath))?.isDirectory()) {
@@ -1409,7 +1407,7 @@ export class Environment {
 
       // Best-effort cleanup of orphans from a crashed install or delete. Takes
       // the validated argument, not `this`, which CodeQL treats as tainted.
-      await Environment.sweepStaleInstallDirs(environmentPath, sweep);
+      await Environment.sweepStaleInstallDirs(environmentPath);
       // Before a caller writes the environment's row: a readme read that lands
       // after it stores no description, and the next reload writes one and
       // moves the row's revision.
@@ -2939,12 +2937,6 @@ export class Environment {
     */
    public static async sweepStaleInstallDirs(
       environmentPath: string,
-      /**
-       * Keep `.staging/.placing/`, the markers of uncommitted placements: on
-       * a boot whose check for lost rows could not read the store, they are
-       * what tells such a placement from a lost row on the next (#2345).
-       */
-      options: { keepPendingPlacements?: boolean } = {},
    ): Promise<void> {
       assertSafeEnvironmentPath(environmentPath);
       await Environment.finishInterruptedRestores(environmentPath);
@@ -2958,12 +2950,15 @@ export class Environment {
             // A deleted DuckDB file's move that could not be finished keeps
             // its entry, the only record that the file at its path is the
             // deleted database (resumePendingDuckDBMoves).
+            // And `.staging/.placing/`, the markers of placements not yet
+            // settled: each goes only once the version store's cleanup has
+            // removed its folder or found its row, so a boot cut before that
+            // leaves the next boot what tells such a placement from a lost
+            // row (#2345).
             const kept =
                dirName === RETIRED_DIR_NAME
                   ? await Environment.pendingDuckDBMoveEntries(dir)
-                  : options.keepPendingPlacements
-                    ? [path.basename(PENDING_PLACEMENTS_DIR)]
-                    : [];
+                  : [path.basename(PENDING_PLACEMENTS_DIR)];
             if (kept.length === 0) {
                await fs.promises.rm(dir, { recursive: true, force: true });
                continue;

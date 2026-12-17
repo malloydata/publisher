@@ -530,6 +530,8 @@ export class VersionStore {
     *    own: a new package's first publish placed it and crashed before its
     *    commit wrote the rows. A real package always has its own
     *    publisher.json, and a symlink (a watch mount) is never touched.
+    *  - Last, a pending placement's marker goes once a row owns its folder
+    *    or the folder is known to be gone, and is kept otherwise.
     */
    async cleanup(
       versionedPackages: Map<string, Set<string>>,
@@ -594,6 +596,37 @@ export class VersionStore {
 
       if (packagesWithRows)
          await this.removeUnownedPlacements(packagesWithRows);
+      await this.settleResolvedPlacements(versionedPackages);
+   }
+
+   /**
+    * See cleanup: each pending placement's marker goes once its placement is
+    * settled, its row found or its folder known to be gone. Not before: a
+    * boot cut earlier leaves the marker for the next boot's check (#2345).
+    */
+   private async settleResolvedPlacements(
+      versionedPackages: Map<string, Set<string>>,
+   ): Promise<void> {
+      for (const [packageName, phases] of await readPendingPlacements(
+         this.environmentPath,
+      )) {
+         for (const dirName of phases.keys()) {
+            try {
+               if (
+                  versionedPackages.get(packageName)?.has(dirName) ||
+                  (await isAbsent(this.versionPath(packageName, dirName)))
+               ) {
+                  await this.settle(packageName, dirName);
+               }
+            } catch (err) {
+               logger.warn("Could not settle a pending placement's marker", {
+                  packageName,
+                  dirName,
+                  error: err,
+               });
+            }
+         }
+      }
    }
 
    /** See cleanup: a crashed first publish's folder, with no package row. */
