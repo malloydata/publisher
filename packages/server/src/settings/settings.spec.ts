@@ -468,7 +468,7 @@ describe("flags", () => {
          cwd: "/nonexistent",
       });
       expect(loaded.errors().map((error) => error.message)).toEqual([
-         "--port has no value after it.",
+         "--port was given an empty value; if it came from a variable, that variable is unset or blank. Give --port a value, or leave it out.",
       ]);
    });
 
@@ -927,15 +927,12 @@ describe("flags", () => {
             ignored(`"retrieval.egress" in ${file}`),
          );
          // A blank value, joined or after the flag, is unset, as a blank
-         // variable is; the one after it is not consumed, by the rule every
-         // value flag follows, so the flag has no value.
+         // variable is, where a live flag's blank value fails startup.
          expect(messages(["--retrieval-egress-preset="])).toEqual([]);
          expect(messages(["--retrieval-egress-preset= "])).toEqual([]);
          // Nothing after it at all is still the retired name, ignored with
          // its warning: a retired name never fails startup.
-         expect(messages(["--retrieval-egress-preset", ""])[0]).toStartWith(
-            ignored("--retrieval-egress-preset"),
-         );
+         expect(messages(["--retrieval-egress-preset", ""])).toEqual([]);
          expect(messages(["--retrieval-egress-preset"])[0]).toStartWith(
             ignored("--retrieval-egress-preset"),
          );
@@ -1069,6 +1066,45 @@ describe("flags", () => {
          .errors()
          .map((error) => error.message);
       expect(errors).toEqual(["--admin_port has no value after it."]);
+   });
+
+   it("refuses an argument that is neither a flag nor a flag's value, wherever it is, without printing it", () => {
+      const refused = (argv: string[]) =>
+         Settings.load({ argv, env: {}, cwd: "/nonexistent" })
+            .errors()
+            .map((error) => error.message);
+      expect(refused(["--root", "/srv", "stray"])).toEqual([
+         "Argument 3, after --root, is neither a flag nor a flag's value. Remove it, or put its flag before it.",
+      ]);
+      expect(refused(["stray", "--root", "/srv"])).toEqual([
+         "Argument 1 is neither a flag nor a flag's value. Remove it, or put its flag before it.",
+      ]);
+      expect(refused(["--init", "stray"])).toEqual([
+         "--init takes no value, so it cannot be given a value: --init alone turns initializeStorage on. To turn it off, write --no-initialize-storage.",
+      ]);
+      // An unknown flag's likely value is not reported a second time.
+      expect(refused(["--mcp_prot", "4041"])).toEqual([
+         "Unknown flag --mcp_prot. Did you mean --mcp-port?",
+      ]);
+   });
+
+   it("refuses an empty value, as an unset variable gives, and says so", () => {
+      for (const argv of [
+         ["--watch-env", ""],
+         ["--watch-env="],
+         ["--port", " "],
+      ]) {
+         const [message, ...rest] = Settings.load({
+            argv,
+            env: {},
+            cwd: "/nonexistent",
+         })
+            .errors()
+            .map((error) => error.message);
+         expect(rest).toEqual([]);
+         expect(message).toContain("was given an empty value");
+         expect(message).toContain("that variable is unset or blank");
+      }
    });
 
    it("lets the last of a repeated flag win, except --watch-env, which adds", () => {
@@ -1915,8 +1951,19 @@ describe("step 2: the derived names", () => {
             .errors()
             .map((error) => error.message),
       ).toEqual([
-         '--allow-proxy-connections takes no value, so it cannot be given "flase": --allow-proxy-connections alone turns allow.proxyConnections on. To turn it off, write --no-allow-proxy-connections.',
+         "--allow-proxy-connections takes no value, so it cannot be given a value: --allow-proxy-connections alone turns allow.proxyConnections on. To turn it off, write --no-allow-proxy-connections.",
       ]);
+      // The word itself is not shown: it may be a secret put in the wrong place.
+      const secret = Settings.load({
+         argv: ["--no-frozen-config", "hunter2"],
+         env: {},
+         cwd: "/nonexistent",
+      })
+         .errors()
+         .map((error) => error.message)
+         .join("\n");
+      expect(secret).toContain("--no-frozen-config takes no value");
+      expect(secret).not.toContain("hunter2");
       const plain = Settings.load({
          argv: ["--allow-proxy-connections", "--port", "4000"],
          env: {},

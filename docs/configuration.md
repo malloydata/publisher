@@ -122,8 +122,9 @@ Startup fails, with a message saying what to change, on any of these:
 - a value that does not parse;
 - an unknown flag, an unknown key in the file, a dotted key in the file (nest it instead), or a
   section of the file that is not an object;
-- a flag with no value after it, a value flag followed by another flag where its value belongs, or
-  a switch followed by a word that is not a flag (write `--no-x` to turn `x` off);
+- a flag with no value after it or an empty one (`--watch-env "$UNSET"`), a value flag followed by
+  another flag where its value belongs, a switch followed by a word that is not a flag (write
+  `--no-x` to turn `x` off), or any other argument that is neither a flag nor a flag's value;
 - a launch setting (`root`, `config`, `useBundledDefault`, `initializeStorage`, `watchEnvironments`)
   in the file, or a setting that is never read from it (`materialize.simulate`,
   `snowflake.applicationName`);

@@ -350,6 +350,13 @@ class Loader {
    private readonly deprecated = new Set<string>();
    private readonly unknownFlags: string[] = [];
    private readonly flagsWithoutValue: string[] = [];
+   /** A value flag given an empty value (`--watch-env ""`, as `"$UNSET"` gives). */
+   private readonly emptyValues: string[] = [];
+   /** An argument that is neither a flag nor a flag's value, by position and the flag before it. */
+   private readonly strayArguments: Array<{
+      position: number;
+      after?: string;
+   }> = [];
    /** Each retired flag given with a value (or as a switch), as written. */
    private readonly retiredFlags: Array<{
       retired: RetiredSetting;
@@ -471,7 +478,7 @@ class Loader {
     */
    private valueAfter(name: string, i: number): string | undefined {
       const next = this.argv[i + 1];
-      if (!next) return undefined;
+      if (next === undefined) return undefined;
       if (this.isFlagName(next)) this.flagsAsValues.push({ name, value: next });
       return next;
    }
@@ -482,8 +489,13 @@ class Loader {
     * nothing after it, fail startup (refuseFlags).
     */
    private readFlags(): void {
+      // The last flag seen, to say where a stray argument sits.
+      let lastFlag: string | undefined;
       for (let i = 0; i < this.argv.length; i++) {
          let name = this.argv[i];
+         const eq = name.indexOf("=");
+         if (name.startsWith("-"))
+            lastFlag = eq === -1 ? name : name.slice(0, eq);
          let flag = this.byFlag.get(name);
          // `--flag=value` for a live value flag; its value is the text after the first `=`.
          let joinedValue: string | undefined;
@@ -527,11 +539,26 @@ class Loader {
                if (this.readRetiredFlag(retired, name, i)) i++;
                continue;
             }
-            if (name.startsWith("-") && name !== "--help" && name !== "-h") {
+            if (!name.startsWith("-")) {
+               // Named by position, not by its text, which may be a secret.
+               this.strayArguments.push({ position: i + 1, after: lastFlag });
+               continue;
+            }
+            if (name !== "--help" && name !== "-h") {
                // Named without its `=value`, which may be a secret.
                this.unknownFlags.push(
                   joined === -1 ? name : name.slice(0, joined),
                );
+               // The word after it is likely its value: the unknown flag
+               // already fails, so it is not reported again as stray.
+               const next = this.argv[i + 1];
+               if (
+                  joined === -1 &&
+                  next !== undefined &&
+                  !next.startsWith("-")
+               ) {
+                  i++;
+               }
             }
             continue;
          }
@@ -547,19 +574,26 @@ class Loader {
                   (next.trim() !== "" && !next.startsWith("-")))
             ) {
                this.valuesAfterSwitches.push({ name, flag, next });
+               i++;
             }
          } else if (joinedValue !== undefined) {
-            if (joinedValue === "") {
-               this.flagsWithoutValue.push(name);
+            if (joinedValue.trim() === "") {
+               this.emptyValues.push(name);
                continue;
             }
             raw = joinedValue;
-         } else if (this.valueAfter(name, i) !== undefined) {
-            raw = this.argv[i + 1];
-            i++;
          } else {
-            this.flagsWithoutValue.push(name);
-            continue;
+            const value = this.valueAfter(name, i);
+            if (value === undefined) {
+               this.flagsWithoutValue.push(name);
+               continue;
+            }
+            i++;
+            if (value.trim() === "") {
+               this.emptyValues.push(name);
+               continue;
+            }
+            raw = value;
          }
          const hits = this.flags.get(flag.entry.key) ?? [];
          hits.push({ kind: "flag", name, raw, old: flag.old, today: false });
@@ -584,6 +618,7 @@ class Loader {
          const next = this.argv[i + 1];
          if (next !== undefined && readsAsBoolean(next) !== undefined) {
             this.valuesAfterRetiredSwitches.push({ retired, name, next });
+            return true;
          }
          return false;
       }
@@ -620,6 +655,20 @@ class Loader {
       for (const name of this.flagsWithoutValue) {
          this.refusals.push(new Error(`${name} has no value after it.`));
       }
+      for (const name of this.emptyValues) {
+         this.refusals.push(
+            new Error(
+               `${name} was given an empty value; if it came from a variable, that variable is unset or blank. Give ${name} a value, or leave it out.`,
+            ),
+         );
+      }
+      for (const { position, after } of this.strayArguments) {
+         this.refusals.push(
+            new Error(
+               `Argument ${position}${after ? `, after ${after},` : ""} is neither a flag nor a flag's value. Remove it, or put its flag before it.`,
+            ),
+         );
+      }
       for (const { name, value } of this.flagsAsValues) {
          this.refusals.push(
             new Error(
@@ -648,7 +697,7 @@ class Loader {
          );
          this.refusals.push(
             new Error(
-               `${name} takes no value, so it cannot be given "${next}": ${name} alone turns ${flag.entry.key} ${on ? "on" : "off"}.` +
+               `${name} takes no value, so it cannot be given ${readsAsBoolean(next) !== undefined ? `"${next}"` : "a value"}: ${name} alone turns ${flag.entry.key} ${on ? "on" : "off"}.` +
                   (opposite
                      ? ` To turn it ${on ? "off" : "on"}, write ${opposite.name}.`
                      : ""),
