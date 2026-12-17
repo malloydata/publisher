@@ -998,6 +998,20 @@ RULED = RULED + (
 )
 
 
+import costmodel  # noqa: E402
+
+# Record shape 3 (S5 part 2): the set audit and the price card are columns of the run's workflow row, so a script's
+# read of the workflow table as stored gains them and reads record_shape 3. Every page reads the same.
+RULED = RULED + (
+    Ruled(ruling=9, facts=(), target="*", texts=(r"run: stored_workflow -> \{.*",), columns=("record_shape",),
+          added=("set_audit_at", "questions", "dev", "holdout", "test", "tier", "ok", "skip_reason", "label",
+                 "gaps_json", "checks_json", "patterns_json", "no_working_json", "retrieval_configured",
+                 "retrieval_previous", "price_card_at", *(c for c, *_ in costmodel.PRICE_CARD)),
+          why="Record shape 3: the set audit and the price card are on the run's workflow row (set_audit_at, "
+              "price_card_at and their columns), and the row says shape 3."),
+)
+
+
 # Ruling 5 (step S3, the coordinator's): a script's read of a stored table as stored (`run: stored_<table> ->
 # { ... select: * ... }`, the resume reader) may gain the fact columns boxes/facts.py lists for that table, and
 # `fact_rules`, once the model stops leaving them out. The yardstick was frozen while they were left out, and a

@@ -9,6 +9,7 @@ import "answers.malloy"
 import "measured.malloy"
 import "steps.malloy"
 import "checks.malloy"
+import "search.malloy"
 
 #(doc) The measurements every number reads: none that was voided.
 source: measurement_counted is measurement_totals extend {
@@ -410,7 +411,7 @@ source: candidate_listed is candidate_shown extend {
 #(doc) For each change and each question whose routes were written again for its edit (the candidate row's `routes_written`), the newest Routes value stored for a model version the change itself was measured on (never its baseline's).
 source: candidate_routes_newest is measurement extend {
   join_one: cd is candidate on cd.candidate_id = candidate_id
-  join_many: r is route on r.subject_id = subject_id
+  join_many: r is route_rows on r.subject_id = subject_id
 } -> {
   where: (candidate_id ?? '') != '' and (role is null or role != 'baseline')
     and r.qid is not null and (cd.routes_written ?? '') != ''

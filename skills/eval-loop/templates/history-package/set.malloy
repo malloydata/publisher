@@ -110,10 +110,11 @@ source: set_newest is set_version -> {
 }
 
 #(doc) The set audit R begin ran before each quality run (set_audit.py): the tier and group sizes, its label, its gaps with their fixes, and the reason a person gave to run anyway. Splits and pattern names, never a golden.
-source: set_audits is set_audit extend {
-  primary_key: `key`
+source: set_audits is workflow extend {
+  where: set_audit_at is not null
+  primary_key: workflow_run_id
   view: latest is {
-    select: workflow_run_id, `at`, questions, dev, holdout, test, tier, ok, skip_reason, label, gaps_json,
+    select: workflow_run_id, `at` is set_audit_at, questions, dev, holdout, test, tier, ok, skip_reason, label, gaps_json,
       checks_json, patterns_json, no_working_json, retrieval_configured, retrieval_previous
     order_by: `at` desc
     limit: 50

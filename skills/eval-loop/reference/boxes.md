@@ -55,7 +55,7 @@ back by id.
   Routes'.
 - **Routes**: Golden's routes and needs for the Workload's questions on one Subject's model version
   (`scripts/golden_routes.py`; `reference/framework.md`, "A golden's two parts"). Pin builds it from the
-  set's routes files; the record keeps it in `route` rows.
+  set's routes files; the record keeps it as a `routes` row and its `route` rows.
 - **Subject**: what it is measured on. The served package's content hash
   (`sourceContentSha`), the server, and how the server searches (`semantic`
   or `lexical`). Pin also records what it takes to serve it again: the model

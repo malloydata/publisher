@@ -470,6 +470,23 @@ SPEND_KEY = {"agent_call": "agent_usd", "search_probe": "probe_usd"}
 SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | None]]]] = {
     "workflow": (("workflow_run_id",), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        # The set audit `R begin` runs before a quality run (set_audit.py, reference/sizing-a-set.md), on the
+        # run's own row: when (`set_audit_at`), the tier and group sizes, whether it found gaps, the gaps with
+        # their fixes, and the reason when a person ran anyway. The JSON columns carry each check's status, the
+        # questions per pattern and group, and each held-out question's patterns that have no working question.
+        # Also the search mode the model server is set up for, and the previous run's, so a change of mode is
+        # seen. Empty on a run that audited nothing.
+        ("set_audit_at", "timestamp", V),
+        ("questions", "integer", V), ("dev", "integer", V), ("holdout", "integer", V), ("test", "integer", V),
+        ("tier", "varchar", ("regression", "growing", "reliability", "")), ("ok", "boolean", V),
+        ("skip_reason", "varchar", V), ("label", "varchar", V), ("gaps_json", "varchar", V),
+        ("checks_json", "varchar", V), ("patterns_json", "varchar", V), ("no_working_json", "varchar", V),
+        ("retrieval_configured", "varchar", V), ("retrieval_previous", "varchar", V),
+        # The set's `[performance]` price card as the run priced its options with it (`R options`), on the
+        # run's own row: when (`price_card_at`) and costmodel.PRICE_CARD's columns. Readers take each target's
+        # newest card; the history package's cost.malloy prices from it. `R options` writes the whole row back
+        # (write_workflow_row), so no other column of it is blanked.
+        ("price_card_at", "timestamp", V), *costmodel.PRICE_CARD,
         ("origin", "varchar", ("local", "hosted")), ("started_at", "timestamp", V),
         ("base_version", "varchar", V), ("request", "varchar", V), ("agents_version", "varchar", V),
         # The commit of the skills this run's scripts and agents read, and
@@ -687,14 +704,14 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("qid", "varchar", V), ("attempt", "integer", V), ("seq", "integer", V), ("part", "integer", V),
         ("parts", "integer", V), ("role", "varchar", V), ("kind", "varchar", message_rows.KINDS),
         ("tool", "varchar", V), ("tool_use_id", "varchar", V), ("is_error", "boolean", V), ("text", "varchar", V)]),
-    # A finding, one row per question it names (the run's findings.jsonl).
-    # `issue_id` is the diagnosis's own id, new each run. `issue_key` names
-    # the same gap from run to run (diagnose_rules.finding_key: target, cause,
-    # subject). `subject` is what it is about (a field, a term or a source),
-    # `kind` quality or performance, and `status` its latest issue_status.
-    "issue": (("run_id", "issue_id", "qid"), [
+    # A Finding of the diagnose agent (the run's findings.jsonl), stored in `finding` (a kind of it), one row an
+    # issue; the questions it names are its `finding_item` rows. `finding_id` is the diagnosis's own issue id,
+    # new each run. `issue_key` names the same gap from run to run (diagnose_rules.finding_key: target, cause,
+    # subject). `subject` is what it is about (a field, a term or a source), `kind` quality or performance, and
+    # `status` its latest issue_status.
+    "issue": (("finding_id",), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
-        ("issue_id", "varchar", V), ("qid", "varchar", V), ("code", "varchar", ISSUE_CODES),
+        ("finding_id", "varchar", V), ("code", "varchar", ISSUE_CODES),
         ("owner", "varchar", (*diagnose_rules.OWNERS, "")), ("component", "varchar", V),
         ("issue_key", "varchar", V), ("subject", "varchar", V), ("kind", "varchar", diagnose_rules.KINDS),
         ("status", "varchar", ISSUE_STATUSES),
@@ -988,13 +1005,6 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # A replay's count: when it ran, and the --as-of cutoff it counted
         # to (null: every row the source held when it ran).
         ("counted_at", "timestamp", V), ("as_of", "timestamp", V)]),
-    # The set's `[performance]` price card as a workflow run priced its
-    # options with it (`R options`): costmodel.PRICE_CARD's columns. Readers
-    # take each target's newest card; the history package's cost.malloy
-    # prices from it.
-    "price_card": (("workflow_run_id",), [
-        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("at", "timestamp", V),
-        *costmodel.PRICE_CARD]),
     # A version of the set a quality run measured, by its hash
     # (measurement.set_sha): written the first time a workflow run measures
     # it, with a `set_member` row per question and each member's `case` and
@@ -1008,20 +1018,6 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("target", "varchar", V), ("set_sha", "varchar", V), ("qid", "varchar", V),
         ("workflow_run_id", "varchar", V), ("split", "varchar", ("dev", "holdout", "test", "")),
         ("state", "varchar", CASE_STATES), ("case_sha", "varchar", V), ("golden_sha", "varchar", V)]),
-    # The set audit `R begin` runs before a quality run (set_audit.py,
-    # reference/sizing-a-set.md): the tier and group sizes, whether it found
-    # gaps, the gaps with their fixes, and the reason when a person ran
-    # anyway. The JSON columns carry each check's status, the questions per
-    # pattern and group, and each held-out question's patterns that have no
-    # working question. Also the search mode the model server is set up for,
-    # and the previous run's, so a change of mode is seen.
-    "set_audit": (("workflow_run_id",), [
-        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("at", "timestamp", V),
-        ("questions", "integer", V), ("dev", "integer", V), ("holdout", "integer", V), ("test", "integer", V),
-        ("tier", "varchar", ("regression", "growing", "reliability", "")), ("ok", "boolean", V),
-        ("skip_reason", "varchar", V), ("label", "varchar", V), ("gaps_json", "varchar", V),
-        ("checks_json", "varchar", V), ("patterns_json", "varchar", V), ("no_working_json", "varchar", V),
-        ("retrieval_configured", "varchar", V), ("retrieval_previous", "varchar", V)]),
     # A workflow run's pin of each golden (boxes/pin.workload's golden_sha, the
     # hash of the golden's fixed part), one row per question, written when its
     # improve-quality step begins (pin 1, `why` begin) and never written again.
@@ -1377,12 +1373,17 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("qid", "varchar", V), ("seq", "integer", V), ("query", "varchar", V), ("model_path", "varchar", V),
         ("source", "varchar", V), ("view", "varchar", V), ("joins", "varchar", V), ("fields_json", "varchar", V),
         ("failed", "boolean", V), ("error", "varchar", V), ("final", "boolean", V), ("known", "boolean", V)]),
-    # A golden's routes on one model version (boxes/values.Routes, golden_routes.py): one row per
-    # route, and one row with no query for a question with no route. Its parents are the Workload
-    # and the Subject; `golden_sha` is the fixed part the routes were checked against.
-    "route": (("routes_id", "qid", "seq"), [
+    # A Routes value (boxes/values.Routes, golden_routes.py): the routes of a workload's goldens on one model
+    # version, one row a value. Its parents are the Workload and the Subject; `content_hash` is the model
+    # version, `at` when it was stored. Its routes are its `route` rows.
+    "routes": (("routes_id",), [
         ("routes_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("workload_id", "varchar", V), ("subject_id", "varchar", V), ("content_hash", "varchar", V),
+        ("at", "timestamp", V)]),
+    # A route of a question in a Routes value: one row per route, and one row with no query for a question
+    # with no route. `golden_sha` is the fixed part the routes were checked against.
+    "route": (("routes_id", "qid", "seq"), [
+        ("routes_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("golden_sha", "varchar", V), ("seq", "integer", V),
         # The question's best route state, or nothing_to_find (it rests on a definition the model
         # lacks) or none.
@@ -1393,11 +1394,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("state", "varchar", (*dict.fromkeys((*golden_rules.ROUTE_STATES, *golden_rules.COPY_STATES)), "")),
         ("why_state", "varchar", V),
         # The definitions the model lacks, as `term: why` lines, on every row of the question.
-        ("missing_json", "varchar", V), ("at", "timestamp", V),
+        ("missing_json", "varchar", V),
         # Where the route came from (golden_rules.ROUTE_ORIGINS: the golden agent, a copy of another
         # route's source, or a right answer's final query), that in words (the source a copy is built on, the
         # run an answer came from), and for a copy the file its query was sent to and how it is built.
-        # `content_hash` is the model version the route's `state` holds for.
+        # Its Routes' `content_hash` is the model version the route's `state` holds for.
         ("origin", "varchar", (*golden_rules.ROUTE_ORIGINS, "")), ("origin_from", "varchar", V),
         ("sent_to", "varchar", V), ("built", "varchar", V),
         # `judges` on a route taken from a right answer whose value no script could find in its query's
@@ -1488,23 +1489,27 @@ MERGED_INTO: dict[str, str] = {
     **dict.fromkeys(("check_item", "check_try_run", "check_try_split"), "check_item"),
     **dict.fromkeys(("search_try", "search_need", "try_field"), "search_try"),
     **dict.fromkeys(("tool_call", "query_run", "replay_call"), "call"),
-    **dict.fromkeys(("search_target", "search_hit", "search_candidate"), "call_field")}
+    **dict.fromkeys(("search_target", "search_hit", "search_candidate"), "call_field"),
+    # A Finding of a script, and one of the diagnose agent (an issue): both a Finding, their questions items.
+    **dict.fromkeys(("finding", "issue"), "finding")}
 # A kind's mark in its batch names, so two kinds' batches of one table never share a file name.
 KIND_CODE = {"step": "st", "spend": "sp", "golden_pin": "gp", "candidate_event": "ce", "measurement_void": "mv",
              "run_copy": "rc", "answer_override": "ao", "candidate_run": "cr", "judge_check": "jc",
              "check_item": "ci", "check_try_run": "tr", "check_try_split": "ts",
              "search_try": "sy", "search_need": "sn", "try_field": "tf",
              "tool_call": "tc", "query_run": "qr", "replay_call": "rp",
-             "search_target": "sg", "search_hit": "sh", "search_candidate": "sc"}
+             "search_target": "sg", "search_hit": "sh", "search_candidate": "sc", "finding": "fd", "issue": "is"}
 FROM_TABLE = "from_table"
 # The record's shape. A record written under another shape is refused, never read in part: a store or a folder
 # that holds a table a kind was merged out of (an older loop's `step`, say) is an older record.
-RECORD_SCHEMA_VERSION = 2
+RECORD_SCHEMA_VERSION = 3
+# Tables an older record shape had whose rows are now columns of another table's row: their files are refused.
+MERGED_AWAY = {"set_audit": "workflow", "price_card": "workflow"}
 ROW_KINDS = {k: SCHEMA.pop(k) for k in list(MERGED_INTO)}
 _DOC_KIND = {"workflow_event": "one thing a workflow run did or recorded", "check_item": "a question of a check, a "
              "run of a side, or a side's split", "search_try": "a try, a need, or a field under one search verdict",
              "call": "a call an answerer, a search check or a replay made", "call_field": "a search target of a "
-             "call, or an entity it returned or ranked"}
+             "call, or an entity it returned or ranked", "finding": "a Finding, a script's or the diagnose agent's"}
 for _t in dict.fromkeys(MERGED_INTO.values()):
     _cols: dict[str, tuple] = {FROM_TABLE: (FROM_TABLE, "varchar", tuple(k for k, t in MERGED_INTO.items() if t == _t)),
                                "kind_key": ("kind_key", "varchar", V)}
@@ -1581,8 +1586,8 @@ STORED_TEXT = {("candidate", "title"): 200, ("candidate", "summary"): 2000, ("st
                ("search_target", "search_text"): 1000, ("search_candidate", "target_text"): 1000, ("host_build_unit", "message"): 2000,
                ("host_build", "error"): 1000, ("decision", "explanation"): 2000, ("decision", "detail"): 8000, ("candidate", "why"): 2000, ("candidate", "attested_source"): 500,
                ("candidate", "overfit_why"): 1000,
-               ("workflow", "caveat"): 2000, ("set_audit", "skip_reason"): 2000,
-               ("set_audit", "label"): 400, ("candidate_event", "reason"): 1000,
+               ("workflow", "caveat"): 2000, ("workflow", "skip_reason"): 2000,
+               ("workflow", "label"): 400, ("candidate_event", "reason"): 1000,
                ("step", "why"): 1000, ("measurement_void", "why"): 1000,
                # An answer's own text, beside its item and verdict (the whole is in their JSON).
                ("measurement_item", "final_query"): 16000, ("measurement_item", "answer_text"): 16000,
@@ -2420,7 +2425,7 @@ def show_report(a, st: State) -> dict:
     rep["model_reading"] = model_reading(a, st) if base or (st.get("step") or {}).get("task") == "improve-quality" \
         else None
     runs = set(base_check(st)[1]) if base else set()
-    for r in stored_rows(a, "issue"):
+    for r in issue_rows(a):
         if r.get("workflow_run_id") != st.get("workflow") or (runs and r.get("run_id") not in runs):
             continue
         i = issues.setdefault(r.get("issue_id") or "", {"issue": r.get("issue_id"), "code": r.get("code"),
@@ -3216,7 +3221,9 @@ def begin(a) -> int:
            "search_mode": mode or None,
            "start_tree": st.get("start_tree") or None,
            "budget_usd": getattr(a, "budget_usd", None), "conductor": getattr(a, "conductor", None) or None,
-           "record_shape": RECORD_SCHEMA_VERSION}
+           "record_shape": RECORD_SCHEMA_VERSION,
+           # The set audit is the run's own: its columns on the run's row.
+           **({**audit, "set_audit_at": now()} if audit is not None else {})}
     if getattr(a, "budget_usd", None) is not None:
         st["budget_usd"] = float(a.budget_usd)
     if getattr(a, "conductor", None) == "optimize":
@@ -3225,8 +3232,6 @@ def begin(a) -> int:
     st["workflow_row"] = row  # `R caveat` writes it again, with its caveat
     if a.task == "improve-quality":
         pin_goldens(a, st)
-    if audit is not None:
-        write(a.out, "set_audit", wf, [{**audit, "workflow_run_id": wf, "target": a.target, "at": now()}])
     seq = st.next_seq()
     st["step"] = {"seq": seq, "task": a.task}
     st.save()
@@ -3282,8 +3287,8 @@ def run_set_audit(a) -> dict | None:
                       f"fix each gap ({set_audit.GUIDE}), or run anyway with "
                       f"R begin ... --skip-set-audit \"<why this run goes ahead>\"")
     return {"questions": r["questions"], **r["counts"], "tier": r["tier"], "ok": r["ok"],
-            "skip_reason": clip("set_audit", "skip_reason", skip) if not r["ok"] else None,
-            "label": clip("set_audit", "label", r["label"]), "gaps_json": json.dumps(r["gaps"]),
+            "skip_reason": clip("workflow", "skip_reason", skip) if not r["ok"] else None,
+            "label": clip("workflow", "label", r["label"]), "gaps_json": json.dumps(r["gaps"]),
             "checks_json": json.dumps({k: c["status"] for k, c in r["checks"].items()}),
             "patterns_json": json.dumps(r["patterns"]), "no_working_json": json.dumps(r["no_working_pattern"]),
             "retrieval_configured": mode, "retrieval_previous": previous}
@@ -3670,9 +3675,14 @@ def table_of(f: pathlib.Path) -> str | None:
         t = stem
     else:
         return None
+    if t in MERGED_AWAY:
+        raise OlderRecord(f"Invalid record: {f} holds `{t}` rows as a table of its own, which an older loop wrote. "
+                          f"This loop stores them as columns of {MERGED_AWAY[t]} (record shape "
+                          f"{RECORD_SCHEMA_VERSION}) and never reads that file. Fix: start a new record (a new local "
+                          f"store, or the hosted tables loaded empty), and run the loop again.")
     if t in ROW_KINDS and t not in SCHEMA:
         raise OlderRecord(f"Invalid record: {f} holds `{t}` rows as a table of its own, which an older loop wrote "
-                          f"(record shape {RECORD_SCHEMA_VERSION - 1}). This loop stores them in {MERGED_INTO[t]} "
+                          f"(an older record shape). This loop stores them in {MERGED_INTO[t]} "
                           f"(record shape {RECORD_SCHEMA_VERSION}) and never reads that file. Fix: start a new record "
                           f"(a new local store, or the hosted tables loaded empty), and run the loop again.")
     return t if t in SCHEMA else None
@@ -3680,7 +3690,7 @@ def table_of(f: pathlib.Path) -> str | None:
 
 def name_order(f: pathlib.Path) -> list:
     """A file's place in name order, with each run of digits compared as a
-    number: a batch's tenth rewrite (`_caveat10`, `_w10`) comes after its
+    number: a batch's tenth rewrite (`_row10`, `_w10`) comes after its
     ninth, where plain text order put it before."""
     return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", str(f))]
 
@@ -4441,23 +4451,10 @@ def cmd_caveat(a) -> int:
     wf = st.get("workflow")
     if not wf:
         raise Refused("no workflow run is open.", "R begin --task <task> --target <target> --caveat \"...\"")
-    row = st.get("workflow_row")
-    if not row:
-        # A run begun before begin kept its row: read it from its unloaded CSV.
-        path = a.out / f"{table_name('workflow', wf)}.csv"
-        if not path.is_file():
-            raise Refused(f"the workflow row of {wf} is not in {a.out}: it was loaded before begin kept a copy.",
-                          "begin the next run with R begin --caveat \"...\"")
-        with path.open(newline="") as f:
-            row = {k: (v if v != "" else None) for k, v in next(csv.DictReader(f)).items() if k != "key"}
-    row = {**row, "caveat": a.text.strip() or None}
-    # A batch of its own: the run's first batch may be loaded already, and a
-    # loaded batch never changes. Its name sorts after the first, and a later
-    # batch's row wins when the rows are read.
-    n = int(st.get("caveat_n") or 0) + 1
-    write(a.out, "workflow", f"{wf}_caveat{n}", [row])
-    st["workflow_row"] = row
-    st["caveat_n"] = n
+    if not st.get("workflow_row") and not read_rows(a.out, "workflow", workflow_run_id=wf):
+        raise Refused(f"the workflow row of {wf} is not in {a.out}: it was loaded before begin kept a copy.",
+                      "begin the next run with R begin --caveat \"...\"")
+    row = write_workflow_row(a, st, {"caveat": a.text.strip() or None})
     st.save()
     print(f"# caveat {'set' if row['caveat'] else 'cleared'} on workflow {wf}", file=sys.stderr)
     return 0
@@ -5622,19 +5619,34 @@ def write_searches(out: pathlib.Path, base: dict, rid: str, run: pathlib.Path, c
 
 
 def write_issues(a, st: State, run: pathlib.Path, batch: str) -> None:
-    """The run's findings (its findings.jsonl) as issue rows."""
+    """The run's findings (its findings.jsonl): one `issue` row a finding (a kind of `finding`), and a
+    `finding_item` row for each question it names, in the order it names them."""
     import ledger
     events = ledger.read_findings(run)
     status = propose_rules.statuses(events)
+    issues = [e for e in events if e.get("kind") == "issue" and e.get("qids")]
     write(a.out, "issue", batch, [{
-        **base_row(st), "run_id": run.name, "issue_id": e.get("issue_id"), "qid": q,
+        **base_row(st), "run_id": run.name, "finding_id": e.get("issue_id"),
         "code": diagnose_rules.stored_code(e.get("primary_code")),
         "owner": e.get("owner") if e.get("owner") in diagnose_rules.OWNERS else "",
         "component": e.get("component"), "issue_key": issue_key(st["target"], e),
         "subject": diagnose_rules.subject_of(e), "kind": diagnose_rules.kind_of(e),
         "status": status.get(e.get("issue_id")) or "open",
         "failure_group": diagnose_rules.finding_group(diagnose_rules.stored_code(e.get("primary_code")))}
-        for e in events if e.get("kind") == "issue" for q in (e.get("qids") or [])])
+        for e in issues])
+    write(a.out, "finding_item", f"{batch}_is", [
+        {**base_row(st), "finding_id": e.get("issue_id"), "qid": q, "seq": n}
+        for e in issues for n, q in enumerate(dict.fromkeys(e["qids"]), 1)])
+
+
+def issue_rows(a) -> list[dict]:
+    """Each stored issue with each question it names, one row a question (run_id, workflow_run_id, issue_id,
+    qid and the issue's columns): its `issue` row joined to its `finding_item` rows."""
+    items: dict[str, list[str]] = {}
+    for r in sorted(stored_rows(a, "finding_item"), key=lambda r: int(r.get("seq") or 0)):
+        items.setdefault(r.get("finding_id") or "", []).append(r.get("qid"))
+    return [{**i, "issue_id": i.get("finding_id"), "qid": q}
+            for i in stored_rows(a, "issue") for q in items.get(i.get("finding_id") or "", [])]
 
 
 def issue_key(target: str, issue: dict) -> str:
@@ -5959,13 +5971,29 @@ def live_search_mode(a) -> str | None:
         return None
 
 
+def write_workflow_row(a, st: State, cols: dict) -> dict:
+    """The run's workflow row written again whole with `cols` changed (`R caveat`, a pinned search mode, `R
+    options`' price card): a keyed load keeps a key's last row whole, so a row with only some columns would blank
+    the rest. The row is the one the state keeps, else the newest stored in --out. Each rewrite is a batch of its
+    own, numbered in one sequence (`<wf>_row<n>`), so the newest sorts last whichever command wrote it: the run's
+    first batch may be loaded already, and a loaded batch never changes."""
+    row = st.get("workflow_row")
+    if not row:
+        got = read_rows(a.out, "workflow", workflow_run_id=st.wf)
+        row = {k: (v if v != "" else None) for k, v in got[-1].items() if k != "key"} if got else \
+            {"workflow_run_id": st.wf, "target": st.get("target")}
+    row = {**row, **cols}
+    n = int(st.get("workflow_n") or 0) + 1
+    write(a.out, "workflow", f"{st.wf}_row{n}{resumed_tag(st)}", [row])
+    st["workflow_row"], st["workflow_n"] = row, n
+    return row
+
+
 def pin_search_mode(a, st: State, mode: str) -> None:
     """The run's search mode, pinned by its first measurement when R begin could not read it: in the state
     and on the run's workflow row, so a resume reads it back."""
     st["pinned_search_mode"] = mode
-    row = {**(st.get("workflow_row") or {"workflow_run_id": st.wf, "target": st.get("target")}), "search_mode": mode}
-    write(a.out, "workflow", f"{st.wf}_mode", [row])
-    st["workflow_row"] = row
+    write_workflow_row(a, st, {"search_mode": mode})
     st.save()
     print(f"# search mode pinned: {measure_rules.mode_words(mode)}. A measurement on a server in another mode "
           f"is refused before it starts.", file=sys.stderr)
@@ -10995,7 +11023,7 @@ def base_findings(a, labels: list[str]) -> list[dict] | None:
                 e.get("kind") == "issue" for e in events)
             found += propose_rules.open_findings(events, kind="quality")
             continue
-        stored = stored if stored is not None else stored_rows(a, "issue")
+        stored = stored if stored is not None else issue_rows(a)
         by_id: dict[str, dict] = {}
         for r in stored:
             if r.get("run_id") == label:
@@ -14468,8 +14496,7 @@ def cmd_options(a) -> int:
                 **{c: yes.get(d.get(c)) for c in ("meets", "closest", "chosen")}}
                 for d in csv.DictReader(f) if d.get("option") and d.get("domain")])
     write(a.out, "source_size", f"{st.wf}_ss{st['option_n']}{resumed_tag(st)}", simulation_sizes(a, st))
-    write(a.out, "price_card", f"{st.wf}_pc{st['option_n']}{resumed_tag(st)}",
-          [{**base_row(st), "at": now(), **costmodel.price_card(priced_with(a))}])
+    write_workflow_row(a, st, {"price_card_at": now(), **costmodel.price_card(priced_with(a))})
     st.save()
     names = [r.get("option") or "?" for r in rows]
     print(f"# recorded {len(rows)} option{'s' if len(rows) != 1 else ''} from {a.simulation.name} "

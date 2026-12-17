@@ -56,14 +56,18 @@ marks nothing stored. A lock whose writer is gone is taken over, and said.
 
 ## What is stored
 
-The record is the stored tables below, record shape 2 (`record.RECORD_SCHEMA_VERSION`).
+The record is the stored tables below, record shape 3 (`record.RECORD_SCHEMA_VERSION`).
 A value's table holds one row a value; its items table one row an item. Rows
 of several kinds that a reader lists together share one table, and
 `from_table` says which kind a row is: what a workflow run did
 (`workflow_event`: its steps, spend, pins, a change's events, voids, copies,
 overrides, linked runs and judge checks), a check's rows (`check_item`), a
 search verdict's tries, needs and fields (`search_try`), the calls a run made
-(`call`) and the fields a call named or returned (`call_field`). A shared
+(`call`), the fields a call named or returned (`call_field`), and a
+Finding, a script's or the diagnose agent's (`finding`: `finding` and
+`issue`; the questions each names are its `finding_item` rows). A Routes
+value is a `routes` row with its `route` rows. The set audit and the price
+card are columns of the run's own `workflow` row. A shared
 row's `key` is its kind's key after the kind's name; `kind_key` is the kind's
 own key. Read a kind by filtering its table on `from_table`. A record of an
 older shape is refused, never read in part or converted: start a new record.
@@ -88,12 +92,11 @@ older shape is refused, never read in part or converted: start a new record.
 | `decision` | `candidate_id` and `round` | 35 |  |
 | `decision_item` | `candidate_id` and `round` and `qid` | 12 |  |
 | `domain_result` | `simulation_id` and `option` and `domain` and `recorded_from` | 29 |  |
-| `finding` | `finding_id` | 17 |  |
+| `finding` | kind and the kind's key | 25 | `finding`, `issue` |
 | `finding_item` | `finding_id` and `qid` | 12 |  |
 | `golden` | `target` and `qid` | 21 |  |
 | `host_build` | `run_id` and `build_id` | 23 |  |
 | `host_build_unit` | `run_id` and `build_id` and `unit_kind` and `name` | 9 |  |
-| `issue` | `run_id` and `issue_id` and `qid` | 13 |  |
 | `log_sample` | `sample_id` | 19 |  |
 | `measurement` | `run_id` | 61 |  |
 | `measurement_item` | `run_id` and `qid` | 43 |  |
@@ -101,13 +104,12 @@ older shape is refused, never read in part or converted: start a new record.
 | `model_edit` | `edit_id` | 20 |  |
 | `option` | `simulation_id` and `option` | 40 |  |
 | `option_query` | `simulation_id` and `option` and `query_id` | 15 |  |
-| `price_card` | `workflow_run_id` | 24 |  |
 | `review` | `target` and `qid` and `revision` | 10 |  |
-| `route` | `routes_id` and `qid` and `seq` | 26 |  |
+| `route` | `routes_id` and `qid` and `seq` | 22 |  |
+| `routes` | `routes_id` | 7 |  |
 | `scorecard` | `scorecard_id` | 53 |  |
 | `scorer` | `target` and `scorer_id` | 9 |  |
 | `search_try` | kind and the kind's key | 41 | `search_try`, `search_need`, `try_field` |
-| `set_audit` | `workflow_run_id` | 17 |  |
 | `set_member` | `target` and `set_sha` and `qid` | 8 |  |
 | `set_meta` | `target` | 5 |  |
 | `set_version` | `target` and `set_sha` | 8 |  |
@@ -116,7 +118,7 @@ older shape is refused, never read in part or converted: start a new record.
 | `subject_field` | `subject_id` and `source` and `name` | 14 |  |
 | `target` | `environment` and `target` | 9 |  |
 | `verdict` | `scorecard_id` and `qid` | 49 |  |
-| `workflow` | `workflow_run_id` | 44 |  |
+| `workflow` | `workflow_run_id` | 81 |  |
 | `workflow_event` | kind and the kind's key | 52 | `step`, `spend`, `golden_pin`, `candidate_event`, `measurement_void`, `run_copy`, `answer_override`, `candidate_run`, `judge_check` |
 | `workload` | `workload_id` and `set_sha` | 10 |  |
 | `workload_item` | `workload_id` and `set_sha` and `qid` | 12 |  |
@@ -163,7 +165,8 @@ older shape is refused, never read in part or converted: start a new record.
     host's setup lists them, as JSON to `host_builds.json` in the replay's
     folder, then record or backfill it. No file, no rows: the builds are
     unknown, not none.
-  - Per diagnosed issue (`findings.jsonl`): its `code` (eval-diagnose's, or
+  - Per diagnosed issue (`findings.jsonl`), a `finding` row of kind `issue`
+    and a `finding_item` row for each question it names: its `code` (eval-diagnose's, or
     `OTHER`), `subject` (field, term or source), `kind` (quality or
     performance), latest `status`, and `issue_key`, a hash of its target,
     cause and subject that names the same gap in every run.

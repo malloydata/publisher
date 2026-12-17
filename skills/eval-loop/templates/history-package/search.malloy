@@ -80,10 +80,19 @@ source: search_finding_causes is finding_item extend {
     owners is string_agg_distinct(f.owner, ',') { order_by: f.owner }
 }
 
+#(doc) Every route of a question with its Routes value's own columns (the routes row): the workload, the subject (a model version), its content hash and when the value was stored (`at`).
+source: route_rows is route extend {
+  join_one: h is routes on h.routes_id = routes_id
+} -> {
+  select: `key`, routes_id, workflow_run_id, target, qid, golden_sha, seq, question_state, query, reading, `source`, `view`, joins,
+    fields_json, needs_json, state, why_state, missing_json, origin, origin_from, sent_to, built, attested_by,
+    workload_id is h.workload_id, subject_id is h.subject_id, content_hash is h.content_hash, `at` is h.`at`
+}
+
 #(doc) For each question, the first kept change whose model version has routes that lack no term: the change that defined what the question rests on. A kept change made after it stands on it, so its model version has those routes too, and is not the one that defined the term. The routes are those written for the model version the change was measured on (never its baseline's), so a question whose term a kept change defined is listed here once its routes were written again.
 source: defined_by_kept is measurement extend {
   join_one: le is candidate on le.candidate_id = candidate_id
-  join_many: r is route on r.subject_id = subject_id
+  join_many: r is route_rows on r.subject_id = subject_id
 } -> {
   where: (candidate_id ?? '') != '' and (role is null or role != 'baseline')
     and (le.last_event = 'kept' | 'pr_opened' | 'merged' | 'published')
@@ -361,7 +370,8 @@ source: search_calls is call extend {
 }
 
 #(doc) Every route of every question on every model version: the source and the fields read on it (`fields_json`), what its query gave there (`state`: reproduces, runs, differs, fails, or unchecked for a copy), where it came from (`origin`: golden_agent, copy, answer; `origin_from` names the source a copy is built on or the run an answer came from) and the model version the state holds for (`content_hash`). Ask it by which routes a question can be answered on a model version.
-source: question_routes is route extend {
+source: question_routes is route_rows extend {
+  primary_key: `key`
   where: (query ?? '') != ''
   join_one: cn is case_now on cn.target = target and cn.qid = qid
   dimension: usable is state = 'reproduces' | 'runs'

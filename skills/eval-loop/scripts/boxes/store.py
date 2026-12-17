@@ -46,7 +46,7 @@ PARENT_COLUMNS = {
     "check": ("check_id", ("comparison_id",), ()),
     "finding": ("finding_id", ("scorecard_id", "measurement_id", "subject_id"), ()),
     "agreement": ("agreement_id", ("a_scorecard_id", "b_scorecard_id"), ()),
-    "route": ("routes_id", ("workload_id", "subject_id"), ()),
+    "routes": ("routes_id", ("workload_id", "subject_id"), ()),
 }
 
 
@@ -118,8 +118,8 @@ def written_reason(d: values.Decision) -> str:
 
 def route_rows(items: list[dict[str, Any]], own: dict[str, Any]) -> list[dict[str, Any]]:
     """A Routes value's items as `route` rows: one per route, or one with `seq` 0 for a question with
-    none. `own` are the columns every row of the value carries (its id, target, workload, subject,
-    content hash and when it was stored)."""
+    none. `own` are the columns every row of the value carries (its id and target); the value's own
+    columns are its `routes` row."""
     j = lambda x: json.dumps(x, sort_keys=True, ensure_ascii=False)  # noqa: E731
     rows = []
     for it in items:
@@ -301,27 +301,26 @@ class Store:
                                    for r in self.rows("subject", content_hash=content)) if fs), None)
 
     def write_routes(self, r: values.Routes) -> str:
-        """A Routes value as `route` rows: one per route, and one with no query
-        for a question with no route."""
-        rows = route_rows(r.items, {"routes_id": r.id, "target": self.target, "workload_id": r.workload_id,
-                                    "subject_id": r.subject_id, "content_hash": r.content_hash, "at": record.now()})
-        self.put("route", r.id, rows)
+        """A Routes value as its `routes` row (its workload, subject, content hash and when it was stored) and
+        its `route` rows: one per route, and one with no query for a question with no route."""
+        self.put("routes", r.id, [{"routes_id": r.id, "target": self.target, "workload_id": r.workload_id,
+                                   "subject_id": r.subject_id, "content_hash": r.content_hash, "at": record.now()}])
+        self.put("route", r.id, route_rows(r.items, {"routes_id": r.id, "target": self.target}))
         return r.id
 
     def routes_of(self, workload_id: str | None, subject_id: str) -> values.Routes | None:
         """The newest Routes stored for this subject (and this workload, when
         named), or None. Routes are kept by question, so a workload of the
         same questions with other searches reads the subject's."""
-        got = [r for r in self.rows("route", subject_id=subject_id)
+        got = [r for r in self.rows("routes", subject_id=subject_id)
                if workload_id is None or r.get("workload_id") == workload_id]
         if not got:
             return None
         return self.routes(max(got, key=lambda r: str(r.get("at") or ""))["routes_id"])
 
     def routes(self, rid: str) -> values.Routes:
+        head = self.one("routes", "routes", routes_id=rid)
         got = self.rows("route", routes_id=rid)
-        if not got:
-            self.one("route", "routes", routes_id=rid)
         items: dict[str, dict[str, Any]] = {}
         for x in sorted(got, key=lambda x: (x["qid"], x.get("seq") or 0)):
             it = items.setdefault(x["qid"], {"qid": x["qid"], "golden_sha": x["golden_sha"],
@@ -337,10 +336,9 @@ class Store:
                                                              ("model_path", "sent_to"), ("built", "built"),
                                                              ("attested_by", "attested_by"))
                                         if x.get(c)}})
-        r0 = got[0]
         order = [it["qid"] for it in items.values()]
-        return values.read_as(values.Routes(workload_id=r0["workload_id"], subject_id=r0["subject_id"],
-                                            content_hash=r0["content_hash"], items=[items[q] for q in order]), rid)
+        return values.read_as(values.Routes(workload_id=head["workload_id"], subject_id=head["subject_id"],
+                                            content_hash=head["content_hash"], items=[items[q] for q in order]), rid)
 
     # The tables that hold a run's Measurement under the run's label: the rows the run made again writes over.
     REPLACED_RUN_TABLES = ("measurement", "measurement_item", "query_run")

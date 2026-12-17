@@ -11,9 +11,8 @@ import "checks.malloy"
 import "search.malloy"
 
 #(doc) Each stored Routes value: the routes of a workload's questions on one Subject (a model version), and when it was stored.
-source: routes_stored is route -> {
-  group_by: routes_id, subject_id
-  aggregate: stored_at is max(`at`)
+source: routes_stored is routes -> {
+  select: routes_id, subject_id, stored_at is `at`
 } extend {
   primary_key: routes_id
 }
@@ -423,6 +422,9 @@ source: run_subject is measurement -> {
 
 #(doc) What was found without scoring an answer's value. An agent's read of the model before any answer run (instrument `model_reader`): two definitions or two descriptions of one thing, a default that is not stated, a wrong route left reachable, a description that teaches something that fails. And what a script flagged from an answer run's record alone (instrument `answer`, code `STALE-ROUTES`, diagnose_answer.CAUSES): routes of a golden that are stale on that model version. No other finding of an answer run is here: a flip or an unstable question is not a stale route. Each has its failure group (`failure_group`, diagnose_rules.FAILURE_GROUPS), who owns the fix, the fields it names (`need`) and, in `items_json`, what a script checked of the agent's claim.
 source: model_findings is finding extend {
+  where: from_table = 'finding'
+  // `run_id` is an issue's (the diagnose agent's Finding); a script's Finding names its answer run below.
+  except: run_id
   // Of an answer run's findings only the stale routes: a flip and an unstable question are findings of the
   // answer instrument too, with pages of their own, and neither says a route is stale.
   where: instrument = 'model_reader' or (instrument = 'answer' and code = 'STALE-ROUTES')
@@ -466,7 +468,14 @@ source: run_model_findings is model_findings extend {
 }
 
 #(doc) A finding, one row per question it names (the run's findings.jsonl): its code, owner and component. issue_key names the same gap from run to run.
-source: issues is issue extend {
+source: issues is finding_item extend {
+  join_one: i is finding on i.finding_id = finding_id
+} -> {
+  where: i.from_table = 'issue'
+  select: `key`, target, workflow_run_id, run_id is i.run_id, issue_id is finding_id, qid, seq, code is i.code,
+    owner is i.owner, component is i.component, issue_key is i.issue_key, subject is i.subject, kind is i.kind,
+    status is i.status, failure_group is i.failure_group
+} extend {
   primary_key: `key`
   measure:
     issue_count is count(issue_id)

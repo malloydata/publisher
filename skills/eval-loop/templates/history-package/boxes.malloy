@@ -16,9 +16,10 @@ source: messages is message extend {
   }
 }
 
-#(doc) Each target's newest price card (record.py's `price_card`, `basis` price_card): the set's [performance] prices as a run last priced its options.
-source: price_card_now is price_card -> {
-  group_by: workflow_run_id, target, `at`, warehouse_billing, usd_per_tib_scanned, usd_per_tb_scanned,
+#(doc) Each target's newest price card (the price card columns of a run's workflow row, `basis` price_card): the set's [performance] prices as a run last priced its options.
+source: price_card_now is workflow -> {
+  where: price_card_at is not null
+  group_by: workflow_run_id, target, `at` is price_card_at, warehouse_billing, usd_per_tib_scanned, usd_per_tb_scanned,
     min_bytes_per_query, usd_per_compute_hour, auto_suspend_seconds, min_resume_seconds, active_hours_per_day,
     usd_per_gb_month, lake_usd_per_compute_hour, lake_usd_per_gb_month, lake_free_compute_hours_per_month,
     lake_free_storage_gb, table_read_ms, stored_scan_rows_per_second, stored_distinct_rows_per_second, build_factor,

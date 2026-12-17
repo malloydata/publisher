@@ -42,10 +42,10 @@ import history_freeze as hf  # noqa: E402
 # one table of 9 columns, check_item, with its source in the record files. These are the columns that let steps S3 and S4
 # delete the derived sources; sources, joins and depth are the numbers that must then come down.
 BUDGET = {
-    "stored_tables": 48,
-    "stored_columns": 1126,           # S3b stored a change's life (decide_rules.candidate_life), kind_n, undecided, workflow.stop_reason
-    "sources": 247,                   # S3: 24 gave way to the stored facts; S4: 11 nothing read; S3b: 20 more
-    "joins": 219,
+    "stored_tables": 46,
+    "stored_columns": 1120,           # S3b stored a change's life (decide_rules.candidate_life), kind_n, undecided, workflow.stop_reason
+    "sources": 245,                   # S3: 24 gave way to the stored facts; S4: 11 nothing read; S3b: 20 more
+    "joins": 220,                     # S5 part 2: a route reads its Routes value (route_rows)
     "deepest_base_chain": 8,          # sources under latency_history, down its base chain
     "deepest_chain_with_joins": 13,   # sources under workflows, counting joined sources
     "app_queries": 113,
@@ -63,7 +63,8 @@ BUDGET = {
 # source (one name, 2.4 KB in memory). Lowered by S3b (2026-12-17) to 118.3 MB, 4.40 MB and 269 names: a change's
 # tries side by side are stored (decide_rules.tries_side_by_side), and the search check's chain is one source;
 # then to 101.2 MB, 4.38 MB and 267: the options stop joining candidate_status.
-COMPILED_BUDGET = {"json_bytes_less_folder": 129_300_000, "memory_bytes_less_folder": 4_460_000, "entries": 246}
+# The word lists left the model and S5 part 2 merged issue, set_audit and price_card: 126.7 MB, 4.40 MB, 244.
+COMPILED_BUDGET = {"json_bytes_less_folder": 126_800_000, "memory_bytes_less_folder": 4_410_000, "entries": 244}
 
 
 class AppQueries(unittest.TestCase):

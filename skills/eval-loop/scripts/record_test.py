@@ -5685,8 +5685,12 @@ class StepsTest(Base):
         self.baseline()
         wf = self.state()["workflow"]
         self.R("exec", "--", "EVAL", "diagnose", "--set", str(self.set), "--run", f"q-{wf}-1a")
-        issues = self.rows("opt_issue__")
-        self.assertEqual({(r["qid"], r["code"]) for r in issues}, {("q1", "MISSING"), ("q2", "MISSING")})
+        # One `issue` row a Finding of the diagnose agent, and a finding_item row for each question it names.
+        issues = record.read_rows(self.out, "issue")
+        items = {r["qid"]: r["finding_id"] for r in record.read_rows(self.out, "finding_item")}
+        self.assertEqual({r["code"] for r in issues}, {"MISSING"})
+        self.assertEqual({(q, i) for q, i in items.items()}, {(q, issues[0]["finding_id"]) for q in ("q1", "q2")}
+                         if len(issues) == 1 else {(q, items[q]) for q in ("q1", "q2")})
         self.fake.rc_for["false"] = 2
         self.assertEqual(self.R("exec", "--", "false")[0], 2)
         ended = [r for r in self.rows("opt_step__") if r["event"] == "ended"]
@@ -6158,11 +6162,18 @@ class LatencyTest(Base):
         # A calibration the simulation priced with wins over the set's default.
         (sim / "options.json").write_text(json.dumps({"objective": {"build_factor": 1.7, "table_read_ms": 55}}))
         self.assertEqual(self.R("options", "--simulation", str(sim))[0], 0)
-        (card,) = self.rows("opt_price_card__")
+        # The card is on the run's own workflow row, written back whole (record.write_workflow_row).
+        card = record.read_rows(self.out, "workflow")[-1]
+        self.assertTrue(card["price_card_at"] and card["started_at"] and card["record_shape"])
         self.assertEqual((card["build_factor"], card["table_read_ms"]), ("1.7", "55"))
         # The billing mode is resolved once, from which price is set; an unset price stays null.
         self.assertEqual((card["warehouse_billing"], card["usd_per_tib_scanned"], card["usd_per_compute_hour"],
                           card["target"]), ("bytes", "6.25", "", TARGET))
+        # A caveat written after the card is the newest row and keeps the card: every rewrite of the run's row is
+        # one numbered sequence of batches, the whole row each time.
+        self.assertEqual(self.R("caveat", "--text", "after the options")[0], 0)
+        row = record.read_rows(self.out, "workflow")[-1]
+        self.assertEqual((row["caveat"], row["build_factor"], bool(row["price_card_at"])), ("after the options", "1.7", True))
 
     def test_options_stores_each_options_result_per_domain(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
@@ -7231,18 +7242,18 @@ class StepStatusTest(Base):
         self.assertEqual(first["caveat"], "Planted for a demo.")
         self.R("caveat", "--text", "Planted for a demo. The doc was made wrong first.")
         wf = self.state()["workflow"]
-        later = self.rows(f"opt_workflow__{wf}_caveat1")
+        later = self.rows(f"opt_workflow__{wf}_row1")
         self.assertEqual([r["caveat"] for r in later], ["Planted for a demo. The doc was made wrong first."])
         self.assertEqual({k: v for k, v in later[0].items() if k != "caveat"},
                          {k: v for k, v in first.items() if k != "caveat"})
-        # A run begun before begin kept its row: read from its unloaded CSV.
+        # A run begun before begin kept its row: read from its stored rows.
         st = self.state()
         del st["workflow_row"]
         (self.out / "state.json").write_text(json.dumps(st))
         self.R("caveat", "--text", "")
-        self.assertEqual(self.rows(f"opt_workflow__{wf}_caveat2")[0]["caveat"], "")
+        self.assertEqual(self.rows(f"opt_workflow__{wf}_row2")[0]["caveat"], "")
         self.assertIn("caveat cleared", self.err)
-        # The tenth caveat is the one read, not the ninth.
+        # The tenth rewrite is the one read, not the ninth.
         for i in range(8):
             self.R("caveat", "--text", f"edit {i + 3}")
         [row] = record.read_rows(self.out, "workflow", workflow_run_id=wf)
@@ -9217,7 +9228,7 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name("finding", f"{wf}_12_fl"), record.table_name("candidate", cid),
                   record.table_name("candidate_run", f"{cid}_b"), record.table_name("option", f"{wf}_o9"),
                   record.table_name("option_query", f"{wf}_oq9"), record.table_name("source_size", f"{wf}_ss9"),
-                  record.table_name("price_card", f"{wf}_pc9"), record.table_name("domain_result", f"{wf}_dr9"),
+                  record.table_name("workflow", f"{wf}_pc9"), record.table_name("domain_result", f"{wf}_dr9"),
                   record.table_name("log_sample", f"{wf}_ask_20261231")]
         names += [record.table_name("judge_check", lab) for lab in labels]
         names += [record.table_name("candidate_event", f"{cid}_{record.EVENT_CODE[e]}") for e in record.EVENTS]
@@ -9226,7 +9237,7 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name(t, f"{cid}_d9_r0a1b") for t in ("decision", "decision_item", "comparison", "comparison_item")]
         names += [record.table_name("candidate_target", cid), record.table_name("answer_override", f"{wf}_ov99_r0a1b")]
         names += [record.table_name("model_edit", cid), record.table_name("model_edit", "x" * 40)]
-        names.append(record.table_name("set_audit", wf))
+        names += [record.table_name("issue", f"{wf}_12"), record.table_name("finding_item", f"{wf}_12_is")]
         names += [record.table_name("golden_pin", wf), record.table_name("golden_pin", f"{wf}_p99_r0a1b")]
         names.append(record.table_name("run_copy", f"{wf}_cp99_r0a1b"))
         names.append(record.table_name("spend", f"{wf}_sp999_r0a1b"))
@@ -9236,7 +9247,7 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name(t, "xx-0123456789abcdef") for t in (
             "workload", "workload_item", "subject", "measurement_item", "scorecard", "verdict",
             "comparison", "comparison_item", "search_need", "finding", "finding_item", "subject_field", "scorer",
-            "agreement", "agreement_item", "route", "search_try", "try_field", "search_candidate")]
+            "agreement", "agreement_item", "routes", "route", "search_try", "try_field", "search_candidate")]
         for n in names:
             self.assertLessEqual(len(n), 63, n)
         self.assertEqual({n.split("__")[0][4:] for n in names}, set(record.SCHEMA))
@@ -10627,8 +10638,8 @@ class PricesTest(unittest.TestCase):
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d, True)
         with contextlib.redirect_stdout(io.StringIO()):
-            record.write(d, "price_card", "w1", [{"workflow_run_id": "w1", "target": "carded",
-                                                  "at": "2026-12-01T00:00:00+00:00", "warehouse_billing": "time"}])
+            record.write(d, "workflow", "w1", [{"workflow_run_id": "w1", "target": "carded",
+                                                "price_card_at": "2026-12-01T00:00:00+00:00", "warehouse_billing": "time"}])
             record.write(d, "workflow", "w2", [{"workflow_run_id": "w2", "target": "uncarded"}])
         carded, uncarded = history_server.model_rows(d, "run: prices -> { select: *; order_by: target }", "boxes.malloy")
         # A card's unset price stays unknown; it is never filled from the list.
@@ -10660,7 +10671,7 @@ class SchemaTest(unittest.TestCase):
                                 ("decision", "explanation"), ("decision", "detail"), ("candidate", "why"),
                                 ("workflow", "caveat"),
                                 ("candidate", "attested_source"), ("candidate", "overfit_why"),
-                                ("set_audit", "skip_reason"), ("candidate_event", "reason"),
+                                ("workflow", "skip_reason"), ("candidate_event", "reason"),
                                 ("step", "why"), ("measurement_void", "why"), ("query_run", "query"),
                                 ("query_run", "error")},
                          set(record.STORED_TEXT))
@@ -11382,7 +11393,8 @@ class SetAuditBeginTest(Base):
                 + [{"qid": f"h{i}", "split": "holdout", "family": f"g{i}", "patterns": ["count"]} for i in range(n_hold)])
 
     def audit_rows(self):
-        return [r for f in sorted(self.out.glob("opt_set_audit__*.csv")) for r in csv.DictReader(f.read_text().splitlines())]
+        # The set audit is columns of the run's workflow row (set_audit_at says it ran).
+        return [r for r in record.read_rows(self.out, "workflow") if r.get("set_audit_at")]
 
     def test_a_gap_refuses_and_names_its_fix(self):
         self.cases([{"qid": "d1", "split": "dev", "family": "a", "patterns": ["count"]},
@@ -12526,7 +12538,7 @@ class SharedTablesTest(unittest.TestCase):
                 self.assertEqual(have.get(c), t, f"{kind}.{c} in {table}")
         self.assertEqual(set(record.KIND_CODE), set(record.MERGED_INTO))
         self.assertEqual(len(set(record.KIND_CODE.values())), len(record.KIND_CODE))
-        self.assertEqual(len(record.SCHEMA), 48)
+        self.assertEqual(len(record.SCHEMA), 46)
 
     def test_an_older_record_is_refused_never_read_in_part(self):
         d = pathlib.Path(tempfile.mkdtemp())
@@ -12534,6 +12546,12 @@ class SharedTablesTest(unittest.TestCase):
         (d / "opt_step__w_1_b_mq.csv").write_text("key,workflow_run_id,seq,event\nw|1|started,w,1,started\n")
         with self.assertRaises(record.OlderRecord) as e:
             record.read_rows(d, "step")
+        self.assertIn("start a new record", str(e.exception))
+        # Record shape 3: a table whose rows are now columns of another row is refused the same way.
+        (d / "opt_step__w_1_b_mq.csv").unlink()
+        (d / "opt_set_audit__w.csv").write_text("key,workflow_run_id\nw,w\n")
+        with self.assertRaises(record.OlderRecord) as e:
+            record.read_rows(d, "workflow")
         self.assertIn("start a new record", str(e.exception))
 
     def test_the_history_model_names_only_stored_tables(self):
