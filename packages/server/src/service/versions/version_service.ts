@@ -151,7 +151,7 @@ export interface VersionHost<P> {
     * is keyed by the folded name, so two first publishes of `Sales` and
     * `sales` cannot both pass.
     */
-   assertNoPackageCaseConflict?(packageName: string): Promise<void>;
+   assertNoPackageCaseConflict(packageName: string): Promise<void>;
    /**
     * The package's first version is committed: stop serving its unversioned
     * copy, if one is loaded. Called holding the package lock.
@@ -827,7 +827,7 @@ export class VersionService<P = unknown> {
             return await this.publishStaged(staged, options, false);
          }
          return await host.withPackageLock(packageName, async () => {
-            await host.assertNoPackageCaseConflict?.(packageName);
+            await host.assertNoPackageCaseConflict(packageName);
             return host.holdingUnversionedReads(packageName, () =>
                this.publishStaged(staged, options, true),
             );
