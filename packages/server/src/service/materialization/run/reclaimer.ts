@@ -2467,7 +2467,6 @@ export class Reclaimer {
       const {
          environment,
          environmentName,
-         environmentId,
          packageName,
          connectionName,
          connection,
@@ -2612,13 +2611,6 @@ export class Reclaimer {
             );
          }
       }
-      await this.forgetBoundaries(environmentId, [
-         {
-            sourceEntityId: leftoversOf ?? "",
-            connectionName,
-            physicalTableName,
-         },
-      ]);
       return "dropped";
    }
 
@@ -3397,16 +3389,6 @@ export class Reclaimer {
             physicalTableName: entry.physicalTableName,
          });
       }
-      // A dropped table's incremental boundary describes nothing now.
-      // Owed, or left in place by the drop: not dropped.
-      await this.forgetBoundaries(
-         environmentId,
-         toDrop.filter(
-            (e) =>
-               !owedKeys.has(entryRenamedKey(e)) &&
-               !skippedKeys.has(entryRenamedKey(e)),
-         ),
-      );
       const listed = keptAfter(run, runs, reader, kept);
       // A kept table dropped by hand is no longer listed.
       const present = listed.tables.filter(
@@ -3546,32 +3528,6 @@ export class Reclaimer {
          }
       }
       return { recordedOn, decided, retried, reclaimable, kept };
-   }
-
-   /** Forget the incremental boundaries of dropped tables; best-effort. */
-   private async forgetBoundaries(
-      environmentId: string,
-      dropped: ManifestEntry[],
-   ): Promise<void> {
-      for (const entry of dropped) {
-         await this.repository
-            .deleteIncrementalLedgerEntry(environmentId, {
-               connectionName: entry.connectionName ?? "",
-               ...(entryDestination(entry)
-                  ? { storageDestinationName: entryDestination(entry) }
-                  : {}),
-               physicalTableName: entry.physicalTableName,
-            })
-            .catch((err) =>
-               logger.warn(
-                  "Could not forget the incremental boundary of a dropped table",
-                  {
-                     physicalTableName: entry.physicalTableName,
-                     code: errorCodeOf(err),
-                  },
-               ),
-            );
-      }
    }
 
    /**

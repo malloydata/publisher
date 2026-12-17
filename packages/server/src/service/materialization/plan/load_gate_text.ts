@@ -349,6 +349,7 @@ export function collisionGateLines(
  * they fail the load, {@link loadGateText} takes the `enforceable` ones as
  * lines, as it takes the collisions; a structural chain link stays a
  * warning.
+ * deprecation:freshness-check-warnings
  */
 export function freshnessGateFindings(
    gated: Pick<GatedPlan, "plan" | "freshnessFacts">,

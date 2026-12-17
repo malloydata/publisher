@@ -3907,6 +3907,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...this.mz.incrementalPolicyAdvisories(),
          // Freshness settings that contradict each other (freshness v1):
          // each warns for one release, then fails the load.
+         // deprecation:freshness-check-warnings
          ...this.mz.freshnessCheckWarnings(),
          ...materializationConfigWarnings({
             declarations: this.queryMetadataDeclarations(),
