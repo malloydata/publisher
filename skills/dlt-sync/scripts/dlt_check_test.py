@@ -38,6 +38,16 @@ NO_NETWORK = (
     "    raise OSError('check opened a connection')\n"
     "socket.socket.connect = socket.socket.connect_ex = refuse\n"
 ) + DIRECT
+# The script with `check`'s 8 GiB staging budget lowered to 1 MiB.
+SMALL_BUDGET = (
+    "import importlib.util, sys\n"
+    "spec = importlib.util.spec_from_file_location('dlt_sync_small', sys.argv[1])\n"
+    "module = importlib.util.module_from_spec(spec)\n"
+    "sys.modules['dlt_sync_small'] = module\n"
+    "spec.loader.exec_module(module)\n"
+    "module.CHECK_MAX_BYTES = 1 << 20\n"
+    "sys.exit(module.main(sys.argv[2:]))\n"
+)
 MISMATCH = "The staged data does not match the declared type."
 
 
@@ -165,6 +175,56 @@ class CheckTests(unittest.TestCase):
         self.assertEqual((code, out), (1, ""))
         self.assertIn("TypeError", err)
         self.assertIn(f"({source}:4)", err)
+
+    def test_a_type_override_applies_to_the_inference_pull_too(self):
+        source = self.root / "mixed.py"
+        source.write_text(
+            "import dlt\n"
+            "@dlt.source(name='mixed')\n"
+            "def mixed():\n"
+            "    @dlt.resource(name='rows', write_disposition='replace')\n"
+            "    def rows():\n"
+            "        yield {'id': 1, 'label': 'a'}\n"
+            "        yield {'id': 'ten', 'label': 'b'}\n"
+            "    return rows\n"
+        )
+        code, out, err = self.check(f"{source}:mixed", "--type", "rows.id=string")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("stream rows: types id string, label string", out)
+
+    def test_the_inference_pull_is_held_to_the_staging_budget(self):
+        source = self.root / "bulky.py"
+        source.write_text(
+            "import dlt, os\n"
+            "@dlt.source(name='bulky')\n"
+            "def bulky():\n"
+            "    @dlt.resource(name='rows', write_disposition='replace')\n"
+            "    def rows():\n"
+            "        for i in range(3000):\n"
+            "            yield {'id': i, 'blob': os.urandom(1000).hex()}\n"
+            "    return rows\n"
+        )
+        code, out, err = self.check(f"{source}:bulky", bootstrap=SMALL_BUDGET)  # the probe's own output alone is past 1 MiB
+        self.assertEqual(code, 1, out)
+        self.assertIn("error: stream rows: staging-full", err)
+        self.assertNotIn("types", out)
+
+    def test_a_configured_secret_an_exception_carries_is_redacted_from_check_too(self):
+        source = self.root / "leaky.py"
+        source.write_text(
+            "import dlt\n"
+            "@dlt.source(name='leaky')\n"
+            "def leaky(token: str = dlt.secrets.value):\n"
+            "    @dlt.resource(name='rows', write_disposition='replace')\n"
+            "    def rows():\n"
+            "        raise RuntimeError(f'upstream refused {token}')\n"
+            "        yield {}\n"
+            "    return rows\n"
+        )
+        code, out, err = self.check(f"{source}:leaky", SOURCES__LEAKY__TOKEN="CONFIGURED-TOKEN-VALUE")
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("CONFIGURED-TOKEN-VALUE", out + err)
+        self.assertIn("upstream refused ***", err)
 
     def local_source(self, answers):
         """A source that GETs a server on loopback, which answers `answers` as JSON: its source file's path."""

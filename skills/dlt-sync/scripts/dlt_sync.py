@@ -1479,6 +1479,16 @@ def warn(message: str) -> None:
 RUN_SECRETS: dict[str, Any] = {}  # the secrets of the source `run` is running, so even an unexpected failure is printed without them
 
 
+def collect_secrets() -> Callable[[Any, str], None]:
+    """Empties `RUN_SECRETS` and returns the hook that fills it with the source function's secrets as it is imported, before it is called."""
+    RUN_SECRETS.clear()
+
+    def collect(module: Any, attribute: str) -> None:
+        RUN_SECRETS.update(dlt_secrets(module, attribute))
+
+    return collect
+
+
 def fail(message: str, fix: str | None) -> None:
     print(f"error: {scrub(message, RUN_SECRETS.values())}", file=sys.stderr)
     if fix:
@@ -1747,20 +1757,26 @@ def renamed_fields(fields: Iterable[str], normalize: Callable[[str], str]) -> di
     return {field_name: normalize(field_name) for field_name in fields if normalize(field_name) != field_name}
 
 
-def infer_types(found: Pullable, window: tuple[datetime, datetime], workdir: Path, given: Mapping[str, str]) -> tuple[dict[str, str], set[str]]:
+def infer_types(found: Pullable, window: tuple[datetime, datetime], workdir: Path, given: Mapping[str, str], budget: Budget) -> tuple[dict[str, str], set[str]]:
     """The columns the source yields over `window`, each as the Malloy type its values suggest (what a declaration starts from), and the field names it yielded.
 
-    The probe's window is in the cursor's `given` type, else in the kind of its initial_value: an int is a number, a date is a date, anything else a timestamp."""
+    The probe's window is in the cursor's `given` type, else in the kind of its initial_value: an int is a number, a date is a date, anything else a timestamp.
+    The columns `given` names are pulled as declared, so a value that only their type can hold does not fail the probe; the probe's files are counted in `budget` and gone when it returns."""
     if found.spec.cursor:
         kind = given.get(found.spec.cursor)
         if kind not in CURSOR_TYPES:
             kind = initial_kind(found.facts.initial_value)
         apply_window(found.resource, found.facts.cursor_path, *(window_value(to_bound(moment, kind), kind) for moment in window))
-    files, seen = extract_stream(found.resource, found.spec.stream, workdir / "probe", workdir / "probe-scratch")
+    scratch = workdir / "scratch" / "probe"
+    try:
+        files, seen = extract_stream(found.resource, found.spec.stream, workdir / "probe", scratch, budget, None, given or None, bool(given))
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
     columns: dict[str, str] = {}
     for staged in files:
         for name, arrow_type in staged.columns.items():
             columns.setdefault(name, malloy_type(arrow_type))
+    discard_staged(files, budget)
     return columns, seen
 
 
@@ -1844,17 +1860,19 @@ def check_command(args: argparse.Namespace) -> int:
     start = start_command(args)
     workdir, window, given = start.workdir, start.window, start.given
     try:
-        run = ChildRun(start.now, args.network, False, start.source, {}, {}, start.sources_dir, str(workdir / "staged"), CHECK_MAX_BYTES, ())
+        run = ChildRun(start.now, args.network, False, start.source, {}, RUN_SECRETS, start.sources_dir, str(workdir / "staged"), CHECK_MAX_BYTES, ())
         apply_network(run.network, network_notice())
         normalize = snake_case()
-        found, _ = open_author_source(run, start.source, start.sources_dir)  # a source reads its settings from dlt's config, so there are none to give its settings check
+        found, _ = open_author_source(run, start.source, start.sources_dir, collect_secrets())  # a source reads its settings from dlt's config, so there are none to give its settings check
         opened = plan_streams(found, args, given, normalize, "check")
+        budget = Budget(run.max_bytes, scratch=workdir / "scratch", local=True)
+        STAGING_BUDGET = budget
         streams = []
         for name, planned in opened.items():
             columns: dict[str, str] = {}
             if isinstance(planned, Pullable):
                 try:
-                    inferred, seen = infer_types(planned, window, workdir, given.get(name, {}))
+                    inferred, seen = infer_types(planned, window, workdir, given.get(name, {}), budget)
                     columns = {**inferred, **given.get(name, {})}
                     for original, normalized in renamed_fields(seen, normalize).items():
                         print(f"stream {name}: field {original!r} is column {normalized}")
@@ -1868,8 +1886,6 @@ def check_command(args: argparse.Namespace) -> int:
                     )
             streams.append(ChildStream(name, columns, None, None, start.interval))
         run = replace(run, streams=tuple(streams))
-        budget = Budget(run.max_bytes, scratch=workdir / "scratch", local=True)
-        STAGING_BUDGET = budget
         report = Report()
         run_sync(run, report, opened, make_pull(run, workdir / "scratch", budget), budget)
         return 1 if report.failures else 0
@@ -2478,13 +2494,8 @@ def run_command(args: argparse.Namespace) -> int:
         exempt = endpoint_addresses(args.admin, args.api) if args.network != "any" else frozenset()
         apply_network(args.network, network_notice(), exempt)
         secrets = RUN_SECRETS
-        secrets.clear()
-
-        def collect(module: Any, attribute: str) -> None:
-            secrets.update(dlt_secrets(module, attribute))
-
         reader = ChildRun(now, args.network, False, source, {}, {}, sources_dir, "", RUN_MAX_BYTES, ())
-        found, _ = open_author_source(reader, source, sources_dir, collect)
+        found, _ = open_author_source(reader, source, sources_dir, collect_secrets())
         normalize = snake_case()
         sync = normalize(args.sync or found.name)
         if sync != (args.sync or found.name):
