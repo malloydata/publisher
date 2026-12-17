@@ -39,6 +39,7 @@ import {
   planRelease,
   renderNotes,
 } from "./plan.mjs";
+import { renderUpgradeGuide } from "./upgrade-guide.mjs";
 
 const PUBLISHER_LINE = LINES.find((line) => line.id === "publisher");
 
@@ -239,6 +240,11 @@ export function releasePlan(next, { repoUrl, authors = new Map() }) {
           version: l.version,
         })),
         repoUrl,
+        upgrade: renderUpgradeGuide({
+          version: primary.version,
+          previous: primary.last.version,
+          changesets: entries.flatMap((e) => e.changesets),
+        }),
       })
     : "";
   return {

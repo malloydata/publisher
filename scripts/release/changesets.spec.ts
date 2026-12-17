@@ -26,6 +26,7 @@ describe("parseChangeset", () => {
       title: "SQL Server connections",
       note: 'A connection of `type: "sqlserver"` reaches SQL Server.\n\nSee the docs.',
       covers: null,
+      upgrade: null,
     });
   });
 
@@ -35,6 +36,27 @@ describe("parseChangeset", () => {
     );
     expect(parsed.covers).toBe(1234);
     expect(parsed.note).toBe("Note.");
+  });
+
+  it("keeps a final Upgrading section out of the note, before a Covers line", () => {
+    const parsed = parseChangeset(
+      `---\n"@malloy-publisher/server": minor\n---\n\nTitle\n\nNote.\n\n## Upgrading\n\n### Check before you upgrade\n\n- Look first.\n\nCovers #12\n`,
+    );
+    expect(parsed.note).toBe("Note.");
+    expect(parsed.covers).toBe(12);
+    expect(parsed.upgrade).toEqual({
+      text: "### Check before you upgrade\n\n- Look first.",
+      sections: { "Check before you upgrade": "- Look first." },
+    });
+  });
+
+  it("names the file when its Upgrading section is malformed", () => {
+    expect(() =>
+      parseChangeset(
+        `---\n"@malloy-publisher/server": minor\n---\n\nTitle\n\n## Upgrading\n\n### Hosts\n\n- x\n`,
+        "x.md",
+      ),
+    ).toThrow(/^x\.md: "## Upgrading" has the heading "### Hosts"/);
   });
 
   it.each([
@@ -54,7 +76,13 @@ describe("formatChangeset", () => {
       title: "fix(skills): a title (#12)",
       note: "",
       covers: 7,
+      upgrade: null,
     };
     expect(parseChangeset(formatChangeset(changeset))).toEqual(changeset);
+  });
+
+  it("round-trips an Upgrading section", () => {
+    const text = `---\n"@malloy-publisher/server": minor\n---\n\nTitle\n\nNote.\n\n## Upgrading\n\n### Metrics\n\n| Metric | After | What to do |\n| --- | --- | --- |\n| \`m\` | gone | drop it |\n\nCovers #3\n`;
+    expect(formatChangeset(parseChangeset(text))).toBe(text);
   });
 });

@@ -9,12 +9,13 @@
 // Without --title it reads the title from the head commit's subject, which on a
 // merge-queue entry is the PR's squash commit. Apart from a breaking change, it
 // never asks whether a changeset exists: a missing one changes nothing about
-// what ships. The rules are RELEASING.md's "The Release check"; keep the two in
-// step.
+// what ships. It also refuses an edit to an upgrade guide the release builds.
+// The rules are RELEASING.md's "The Release check"; keep the two in step.
 
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseChangeset } from "./changesets.mjs";
+import { UPGRADING } from "./upgrade-guide.mjs";
 import { RELEASED_PACKAGES } from "./paths.mjs";
 import { parseTitle } from "./titles.mjs";
 
@@ -28,14 +29,47 @@ export function titleWarning(title) {
 }
 
 /**
+ * The upgrade guides kept in docs/ as history. Every later guide is built from
+ * changesets when its release is cut (upgrade-guide.mjs), so no PR writes one.
+ */
+export const FROZEN_GUIDES = ["0.23", "0.24", "0.25", "0.26"].map(
+  (v) => `docs/upgrading-to-${v}.md`,
+);
+
+const GUIDE = /^docs\/upgrading-to-[^/]+\.md$/;
+
+/**
+ * A warning for a breaking PR whose changesets add nothing to the upgrade
+ * guide, or null. It still passes: the note alone may say all there is.
+ */
+export function upgradeWarning({ title, changesets = [] }) {
+  if (!parseTitle(title)?.breaking || !changesets.length) return null;
+  if (changesets.some(({ text }) => text.includes(`\n${UPGRADING}`))) {
+    return null;
+  }
+  return `This breaking change adds no row to the upgrade guide. Add a "${UPGRADING}" section at the end of its changeset, with a "### <audience>" table row for each reader who has to act. RELEASING.md, "Landing a breaking change", shows the format.`;
+}
+
+/**
  * Check one PR. Every input is plain data, so the rules are testable without
  * git.
  *
  * @param title        the PR title (or squash-commit subject)
  * @param changesets   [{ path, text }] added or modified changeset files
+ * @param files        [{ status, path }] every file the PR adds (A), modifies
+ *                     (M) or deletes (D)
  */
-export function checkPullRequest({ title, changesets = [] }) {
+export function checkPullRequest({ title, changesets = [], files = [] }) {
   const problems = [];
+
+  for (const { status, path } of files) {
+    if (status === "D" || !GUIDE.test(path) || FROZEN_GUIDES.includes(path)) {
+      continue;
+    }
+    problems.push(
+      `${path} is not edited by hand: the release builds each upgrade guide from its changesets and puts it at the top of its notes. Move this text into this PR's changeset, under a final "${UPGRADING}" section, one "### <audience>" table row per change (RELEASING.md, "Landing a breaking change"), and drop the edit to ${path}.`,
+    );
+  }
 
   const parsed = parseTitle(title);
 
@@ -96,18 +130,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const title =
     option("title") ?? git("log", "-1", "--format=%s", "HEAD").trim();
 
-  const changesets = git(
-    "diff",
-    "--no-renames",
-    "--name-status",
-    `${base}...HEAD`,
-  )
+  const files = git("diff", "--no-renames", "--name-status", `${base}...HEAD`)
     .split("\n")
     .filter(Boolean)
     .map((line) => {
       const [status, path] = line.split("\t");
       return { status: status[0], path };
-    })
+    });
+  const changesets = files
     .filter(
       ({ status, path }) =>
         status !== "D" &&
@@ -115,9 +145,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         !/README\.md$/i.test(path),
     )
     .map(({ path }) => ({ path, text: git("show", `HEAD:${path}`) }));
-  const warning = titleWarning(title);
-  if (warning) console.log(`::warning title=Release check::${warning}`);
-  const problems = checkPullRequest({ title, changesets });
+  for (const warning of [
+    titleWarning(title),
+    upgradeWarning({ title, changesets }),
+  ].filter(Boolean)) {
+    console.log(`::warning title=Release check::${warning}`);
+  }
+  const problems = checkPullRequest({ title, changesets, files });
   for (const problem of problems)
     console.log(`::error title=Release check::${problem}`);
   if (problems.length) process.exit(1);

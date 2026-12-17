@@ -192,11 +192,11 @@ function credit(entry, repoUrl) {
 }
 
 /**
- * A release's notes: the other packages it released, then its entries by
- * group. Entries with a changeset get a heading and their note; the rest are
- * one line each.
+ * A release's notes: the other packages it released, its upgrade guide (as
+ * renderUpgradeGuide gives it, or ""), then its entries by group. Entries with
+ * a changeset get a heading and their note; the rest are one line each.
  */
-export function renderNotes({ entries, also = [], repoUrl }) {
+export function renderNotes({ entries, also = [], repoUrl, upgrade = "" }) {
   const out = [];
   if (also.length) {
     out.push(
@@ -204,6 +204,7 @@ export function renderNotes({ entries, also = [], repoUrl }) {
       "",
     );
   }
+  if (upgrade) out.push(upgrade.trimEnd(), "");
   for (const group of GROUPS) {
     const inGroup = entries.filter((e) => e.group === group);
     if (!inGroup.length) continue;

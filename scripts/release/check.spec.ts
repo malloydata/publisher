@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { checkPullRequest, titleWarning } from "./check.mjs";
+import { checkPullRequest, titleWarning, upgradeWarning } from "./check.mjs";
 
 const PATCH = '---\n"@malloy-publisher/server": patch\n---\n\nTitle\n';
 const MINOR =
@@ -61,5 +61,65 @@ describe("checkPullRequest", () => {
   it("passes a patch changeset", () => {
     const changesets = [{ path: ".changeset/a.md", text: PATCH }];
     expect(checkPullRequest({ title: "feat: x", changesets })).toEqual([]);
+  });
+});
+
+describe("upgrade guides", () => {
+  const title = "feat(server)!: rename a route";
+  const changesets = [{ path: ".changeset/a.md", text: MINOR }];
+
+  it("refuses an added or edited guide the release builds, saying where the text goes", () => {
+    for (const status of ["A", "M"]) {
+      const problems = checkPullRequest({
+        title,
+        changesets,
+        files: [{ status, path: "docs/upgrading-to-0.27.md" }],
+      });
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toContain(
+        'docs/upgrading-to-0.27.md is not edited by hand',
+      );
+      expect(problems[0]).toContain('under a final "## Upgrading" section');
+    }
+  });
+
+  it("passes a deleted guide, a frozen one, and other docs", () => {
+    expect(
+      checkPullRequest({
+        title,
+        changesets,
+        files: [
+          { status: "D", path: "docs/upgrading-to-0.27.md" },
+          { status: "M", path: "docs/upgrading-to-0.26.md" },
+          { status: "M", path: "docs/configuration.md" },
+        ],
+      }),
+    ).toEqual([]);
+  });
+
+  it("refuses a changeset whose Upgrading section is malformed", () => {
+    const text = `${MINOR}\n## Upgrading\n\n### Hosts\n\n- x\n`;
+    expect(
+      checkPullRequest({
+        title,
+        changesets: [{ path: ".changeset/a.md", text }],
+      })[0],
+    ).toContain('.changeset/a.md: "## Upgrading" has the heading "### Hosts"');
+  });
+
+  it("warns a breaking change that adds no guide row, and nothing else", () => {
+    expect(upgradeWarning({ title, changesets })).toContain(
+      "adds no row to the upgrade guide",
+    );
+    const withGuide = [
+      {
+        path: ".changeset/a.md",
+        text: `${MINOR}\n## Upgrading\n\n### Check before you upgrade\n\n- x\n`,
+      },
+    ];
+    expect(upgradeWarning({ title, changesets: withGuide })).toBeNull();
+    expect(
+      upgradeWarning({ title: "fix(server): a fix", changesets }),
+    ).toBeNull();
   });
 });

@@ -240,6 +240,28 @@ describe("an admin's version override", () => {
   });
 });
 
+describe("the upgrade guide", () => {
+  it("opens the notes, with the versions in its column headers, and leaves the note without the rows", () => {
+    const row = "| `GET /old` | answered 200 | answers 404 | Call `GET /new` |";
+    land("feat(server)!: rename a route (#20)", {
+      "packages/server/src/a.ts": "10",
+      ".changeset/rename.md": `---\n"@malloy-publisher/server": minor\n---\n\nA route is renamed\n\nThe story.\n\n## Upgrading\n\n### API clients and hosts\n\n| Situation | Before | After | What to do |\n| --- | --- | --- | --- |\n${row}\n`,
+    });
+    const { notes } = plan();
+    expect(notes).toContain(
+      "### Upgrading to 0.22.0\n\nWhat changes from 0.21.x, by who has to act.",
+    );
+    expect(notes).toContain(
+      `#### API clients and hosts\n\n| Situation | 0.21.x | 0.22.0 | What to do |\n| --- | --- | --- | --- |\n${row}\n`,
+    );
+    expect(notes.split(row)).toHaveLength(2);
+    expect(notes.indexOf("### Upgrading")).toBeLessThan(
+      notes.indexOf("### Breaking"),
+    );
+    expect(notes).toContain("#### A route is renamed\n\nThe story.\n\n(");
+  });
+});
+
 describe("overrideProblems", () => {
   const ok = {
     version: "0.19.1",

@@ -6,7 +6,9 @@
 // A changeset is YAML front matter naming packages and bump levels, then the
 // release note: its first line is the title, the rest the narrative. A final
 // line `Covers #1234` says the note describes that earlier PR, and replaces the
-// entry that PR would otherwise get from its title.
+// entry that PR would otherwise get from its title. A last section headed
+// `## Upgrading` is the change's part of the upgrade guide (upgrade-guide.mjs),
+// kept out of the note.
 //
 // The front matter is parsed here rather than with Changesets' own reader so
 // that the Release check and the version script need no install; the shape is
@@ -14,6 +16,7 @@
 
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { parseUpgrade, UPGRADING } from "./upgrade-guide.mjs";
 
 export const LEVELS = ["patch", "minor", "major"];
 
@@ -57,8 +60,14 @@ export function parseChangeset(text, file = "changeset") {
   if (!title) {
     throw new Error(`${file}: has no title line`);
   }
+  let upgrade = null;
+  const at = lines.findIndex((line) => line.trim() === UPGRADING);
+  if (at !== -1) {
+    const text = lines.splice(at).slice(1).join("\n").trim();
+    upgrade = { text, sections: parseUpgrade(text, file) };
+  }
   const note = lines.join("\n").trim();
-  return { releases, title, note, covers };
+  return { releases, title, note, covers, upgrade };
 }
 
 /** The changeset files in a directory, read and parsed, by file name. */
@@ -82,11 +91,18 @@ export function readChangesets(dir) {
 }
 
 /** Render a changeset file, the inverse of parseChangeset. */
-export function formatChangeset({ releases, title, note = "", covers = null }) {
+export function formatChangeset({
+  releases,
+  title,
+  note = "",
+  covers = null,
+  upgrade = null,
+}) {
   const front = releases
     .map(({ name, level }) => `"${name}": ${level}`)
     .join("\n");
-  const body = [title, note].filter(Boolean).join("\n\n");
+  const guide = upgrade ? `${UPGRADING}\n\n${upgrade.text}` : "";
+  const body = [title, note, guide].filter(Boolean).join("\n\n");
   const tail = covers ? `\n\nCovers #${covers}` : "";
   return `---\n${front}\n---\n\n${body}${tail}\n`;
 }
