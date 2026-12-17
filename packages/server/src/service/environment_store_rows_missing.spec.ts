@@ -1,11 +1,12 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { EnvironmentStore } from "./environment_store";
+import { PackageRepository } from "../storage/duckdb/PackageRepository";
 import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
 import { writePackageFiles } from "../test_helpers/temp_package";
@@ -150,5 +151,35 @@ describe("a store that lost rows, at the environment store (#2345)", () => {
       expect(s.storeRowsMissing).toBeUndefined();
       expect((await s.getStatus()).initError).toBeUndefined();
       expect(fs.existsSync(path.join(lostDir(), "1.1.0"))).toBe(false);
+   }, 60_000);
+
+   it("keeps the folders when the check cannot read the store, and boots", async () => {
+      // The check's first read of the store's packages fails; the restore's
+      // own reads after it succeed.
+      const real = PackageRepository.prototype.listPackages;
+      let failed = false;
+      const read = spyOn(
+         PackageRepository.prototype,
+         "listPackages",
+      ).mockImplementation(function (
+         this: PackageRepository,
+         ...args: Parameters<typeof real>
+      ) {
+         if (!failed) {
+            failed = true;
+            return Promise.reject(new Error("the store did not answer"));
+         }
+         return real.apply(this, args);
+      });
+      try {
+         const s = await bootAfterLoss();
+         expect(failed).toBe(true);
+         expect(s.storeRowsMissing).toBeUndefined();
+         expect((await s.getStatus()).initialized).toBe(true);
+         // The crash cleanup would have removed them: no row names them.
+         expect(fs.readdirSync(lostDir()).sort()).toEqual(["1.0.0", "1.1.0"]);
+      } finally {
+         read.mockRestore();
+      }
    }, 60_000);
 });

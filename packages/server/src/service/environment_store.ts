@@ -738,6 +738,11 @@ export class EnvironmentStore
     * root (main_server.ts) exits on it, closing the store first.
     */
    public storeRowsMissing: StoreRowsMissingError | undefined;
+   /**
+    * The boot's check for lost rows could not read the store: the crash
+    * cleanup of folders no row names is skipped for this process.
+    */
+   private rowCheckFailed = false;
 
    /**
     * The store this boot could not use and did not recreate, when that is
@@ -1891,9 +1896,13 @@ export class EnvironmentStore
             this.storageManager.previousCloseState(),
          );
       } catch (error) {
+         // Not a refusal over a read that may be transient; but the crash
+         // cleanup, which could remove the folders the check protects, is
+         // skipped on this boot.
+         this.rowCheckFailed = true;
          logger.warn(
-            "Could not check publisher_data/ against the store's rows",
-            { code: errorCodeOf(error) },
+            "Could not check publisher_data/ against the store's rows; package folders no row names are kept on this boot",
+            { code: "store_rows_check_failed", cause: errorCodeOf(error) },
          );
       }
       if (refusal) throw refusal;
@@ -2031,10 +2040,20 @@ export class EnvironmentStore
                     (row) => row.name,
                  ),
               );
-         await new VersionStore(environment.getEnvironmentPath()).cleanup(
-            owned,
-            packagesWithRows,
-         );
+         // The boot could not compare publisher_data/ with the store's rows
+         // (#2345): a folder no row names may be all that is left of rows the
+         // store lost, so none is removed or replaced on this boot.
+         if (this.rowCheckFailed) {
+            logger.warn(
+               "Skipping the cleanup of package folders no row names: the boot could not check them against the store",
+               { code: "store_rows_check_failed", environmentName },
+            );
+         } else {
+            await new VersionStore(environment.getEnvironmentPath()).cleanup(
+               owned,
+               packagesWithRows,
+            );
+         }
       } catch (error) {
          logger.warn("Could not clean up package version folders", {
             environmentName,
