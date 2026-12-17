@@ -1045,6 +1045,30 @@ describe("SessionBroker", () => {
       await m.close();
    });
 
+   it("fails a caller at once in the cool-down though a build's attach holds a session, which it cannot be lent", async () => {
+      let refuse = false;
+      const f = fakeDriver({ refuse: () => refuse });
+      const broker = new SessionBroker(
+         limits({ queryPoolSize: 5, buildPoolSize: 2, waitMs: 1_000 }),
+         "throw",
+         undefined,
+         { breakerCooldownMs: 3_000 },
+      );
+      const m = member(broker, f.driver, { environment: "e" });
+      const attach = attachMember(broker, f.driver, "build", "pg", "e");
+      const reserved = await attach.reserve("build", 1, "attach");
+      refuse = true;
+      await m.acquire("query", "q").catch(() => undefined);
+      const second = (await m
+         .acquire("query", "q")
+         .catch((e) => e)) as ConnectionPoolExhaustedError;
+      expect(second).toBeInstanceOf(ConnectionPoolExhaustedError);
+      expect(second.pool).toMatchObject({ cause: "breaker", waitedMs: 0 });
+      reserved.release();
+      await attach.close();
+      await m.close();
+   });
+
    it("fails a caller that needs a login during the cool-down at once", async () => {
       let attempts = 0;
       const f = fakeDriver({

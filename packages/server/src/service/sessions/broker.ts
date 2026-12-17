@@ -1561,7 +1561,10 @@ export class SessionBroker {
     */
    private failFastDuringCooldown<S>(waiter: Waiter<S>): boolean {
       const conn = waiter.conn;
-      if (waiter.gen.reuse && waiter.gen.open + waiter.gen.opening > 0) {
+      // An attach's reserved session is never lent: only a statement
+      // session that could come free is worth waiting for.
+      const gen = waiter.gen;
+      if (gen.reuse && gen.open - gen.reserved + gen.opening > 0) {
          return false;
       }
       const left = (conn.loginsHeldUntil ?? 0) - this.now();
