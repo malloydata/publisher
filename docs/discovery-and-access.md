@@ -212,7 +212,8 @@ gateway that passes the flag only for a package's editors. MCP's `execute_query`
 
 The Console sends `includeHiddenFilesAndSources` on the model routes only when `/status` reports the
 setting on, and only for a package its reader can
-edit: one with no published versions, in the environment the server watches (`--watch-env`). There it
+edit: one with no published versions, in the environment the server watches (`--watch-env`), which
+`/status` names as `watchedEnvironment`. There it
 lists the hidden files, shows their text in the Code view, and lets the Model view list a hidden file's
 sources and run its views, so the author can work on a file `index.malloy` does not export. The flag
 lifts curation, never a gate: `#(authorize)` and `#(access_filter)` apply to those queries as to any
