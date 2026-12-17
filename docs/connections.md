@@ -787,7 +787,10 @@ fail at once.
 ### Sizing database sessions
 
 Publisher keeps its sessions per Postgres or SQL Server **connection**, by its environment and
-name: one connection's traffic never waits on another's, and nothing is shared per database. Each
+name: one connection's traffic never waits on another's, and nothing is shared per database, within
+`sessions.total` (64 by default), this server's backstop across every connection: when it is reached
+and no connection has an idle session to close, a statement of any connection waits, `pool.cause`
+`total`. Each
 connection has two pools, `query` (`queryPoolSize`, default 4) and `build` (`buildPoolSize`, default
 2), each with a hard size and its own first-in, first-out queue, and a **catalog connection**: a
 second set of sessions on the same login (the same credentials, role, `setupSQL`, SSL settings,
@@ -839,13 +842,16 @@ table lock, and each admin catalog read running at once.
   a second, a burst of 5 (`sessions.loginsPerSecond`, `sessions.loginBurst`). A failed login spends
   its token. A connection with `pooler: "transaction"` logs in to its pooler once per statement and
   skips the bucket; its pools and the breaker still apply to it.
-- **Edits.** An edit that keeps a connection's login keeps its pools and idle sessions. One that
-  changes it (a rotated password, a new host) opens full pools for the new configuration at once
+- **Edits.** An edit that keeps a connection's session group (only its pool sizes or description
+  change) keeps its pools and idle sessions. One that changes it (its login, host, port, database or
+  SSL settings, or its `setupSQL`, `pooler` or `buildStatementTimeoutMs`) opens full pools for the
+  new configuration at once
   while the old configuration's statements finish, never cancelled: until they do, the connection
   may hold up to twice its pool sizes.
 - **Waiting.** A statement that finds no slot waits in its pool's queue, of at most 100
   (`sessions.queueMax`), up to 10 s (`sessions.waitMs`); a package load's, a publish's or a bind's
-  catalog read waits until its own deadline instead. Then it fails with `503
+  catalog read waits until its own deadline instead, and a load or publish that reaches it answers
+  `504 PACKAGE_LOAD_TIMEOUT`. Otherwise it fails with `503
   CONNECTION_POOL_EXHAUSTED` and a `Retry-After`, whose body's `pool` names the connection, the
   pool's `class` (`query` or `build`), `catalogConnection: true` for a catalog read, `lane` (kept for
   a release, `metadata` for a catalog read), the pool's size in force (`cap`), its slots in use and
@@ -907,7 +913,8 @@ A database's total follows from its connections, the servers that run them and t
 for each connection that reaches the database, per server:
     query + build + query (its catalog connection's; it opens no build sessions)
 summed over connections and servers, plus build runners, the uncounted sessions above,
-and headroom  <=  max_connections  (and each role's CONNECTION LIMIT)
+connection tests in flight (each a fresh login outside every pool), and headroom
+    <=  max_connections  (and each role's CONNECTION LIMIT)
 ```
 
 At the defaults that is 4 + 2 + 4 = 10 per connection per server: 3 connections on 2 servers can

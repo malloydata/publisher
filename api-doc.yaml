@@ -4690,8 +4690,12 @@ paths:
         saying why, and a `Retry-After`, as every other route does. Retry after the
         `Retry-After`: the configuration was not tested, so whether it works is unknown until a
         retry completes. Its message still says the
-        connection "has no free database session". A test does not wait behind catalog reads the
-        metadata lane's limits hold: it has its own allowance, one test at a time per database, under the database's cap.
+        connection "has no free database session". A test runs outside every pool, so it never
+        waits behind the connection's queries, builds or catalog reads. It is held by a login
+        token bucket, the breaker's cool-down and `sessions.total`. This route names no
+        environment, so a test is never matched to a saved connection: each gets a throwaway
+        catalog connection with a full bucket of its own, and only `sessions.total` bounds how many
+        run at once. On its refusal `pool.cap` is that login burst, not a pool's size.
       requestBody:
         required: true
         content:
@@ -13837,7 +13841,9 @@ components:
             read, refused by the connection's catalog connection (its `class`
             `query`); `lane` is kept beside `class` for the deprecation window
             (`metadata` for a catalog read). `cap` is that pool's size in
-            force; `inUse` and `waiting` its slots taken and the statements
+            force, except on a connection test's refusal, where it is the
+            login burst (`sessions.loginBurst`): a test runs outside every
+            pool; `inUse` and `waiting` its slots taken and the statements
             waiting in it then; `waitedMs` how long it waited; `cause` what it
             waited on. Absent otherwise.
           required:
@@ -14061,8 +14067,10 @@ components:
             every session this server may open to one connection's database
             was busy for the whole wait. The message names the connection;
             the server's other connections are unaffected. Retry it later,
-            here or on another server. A package load whose schema read waited
-            out that cap answers it too.
+            here or on another server. A package load or publish whose catalog
+            read waited until the load's deadline answers 504
+            PACKAGE_LOAD_TIMEOUT instead; one refused at once (a full queue,
+            the breaker, `sessions.total`) answers this 503.
 
             QUERY_RESOURCES_EXHAUSTED, on a 503 with no `Retry-After`, means
             the database engine could not finish the query within the memory

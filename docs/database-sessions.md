@@ -15,7 +15,9 @@
 ## 1. The rule
 
 **A connection is the unit of performance isolation.** One connection's traffic never waits on
-another connection's. Inside one connection, no purpose waits on another:
+another connection's, within `sessions.total` (64 by default): that backstop caps every session the
+server holds, and when it is reached with no idle session anywhere to close, a statement of any
+connection waits, `pool.cause` `total` (§5). Inside one connection, no purpose waits on another:
 
 - **Two pools per connection.** Each brokered connection has a `query` pool and a `build` pool,
   each with its own size and its own queue. User queries never wait on builds.
@@ -69,7 +71,8 @@ only within its group.
   and are never cancelled by the edit, and each session closes as it comes back. Until the last one
   does, the identity may hold up to twice its sizes in each pool, old in flight plus new, and its
   catalog connection likewise. A second edit during a drain is held to the same bound: twice the
-  sizes, never three times. The overshoot ends when the old statements finish, so it is bounded by
+  sizes, never three times, so the newest generation may wait for the oldest one's statements, and
+  answer `503`, until they finish. Leave a rotation's drain to end before the next. The overshoot ends when the old statements finish, so it is bounded by
   the longest statement timeout of the pools it held.
 - **The catalog connection follows** its connection's generations.
 
@@ -95,8 +98,10 @@ not take a `query` session, and the reverse.
 **One queue per pool.** A caller that finds no session waits in its pool's queue, strictly first
 in, first out. The queue holds `sessions.queueMax` callers (default 100); one more fails at once.
 An interactive caller waits `sessions.waitMs` (default 10 s); a package load, a publish and a bind
-wait until their own deadline ([§4](#4-the-catalog-connection)). Past either, the caller fails with
-`503 CONNECTION_POOL_EXHAUSTED` ([§5](#5-admission-the-queue-and-refusal)).
+wait until their own deadline ([§4](#4-the-catalog-connection)). An interactive caller past its wait
+fails with `503 CONNECTION_POOL_EXHAUSTED` ([§5](#5-admission-the-queue-and-refusal)); a load or a
+publish that reaches its deadline answers `504 PACKAGE_LOAD_TIMEOUT` (§13), and a bind's read its own
+timeout.
 
 **A login token bucket per connection.** A connection's logins go through its own bucket: 5 new
 sessions a second, with a burst of 5 (`sessions.loginsPerSecond`, `sessions.loginBurst`). A caller
@@ -285,27 +290,33 @@ an interactive read still answers promptly.
 A connection test logs in fresh: it tests the credentials it was given, so it is never lent an idle
 session. It takes one of its catalog connection's login tokens and runs outside every pool, so it
 never queues behind the connection's queries, its builds or its catalog reads. With no token it
-answers `503` with `cause: "login_rate"` at once, so N concurrent tests open at most the bucket's
-burst. Its session is closed when the test ends, never pooled.
+answers `503` with `cause: "login_rate"` at once, and `pool.cap` is the bucket's burst, not a pool's
+size. Its session is closed when the test ends, never pooled.
 
 A draft connection, tested before it is saved, has no catalog connection yet. The test makes a
-throwaway one, with its own bucket; it is not listed in `/status`.
+throwaway one, with its own bucket; it is not listed in `/status`. `POST /connections/test` names no
+environment, so every test through it is such a draft test, a saved connection's included: tests at
+once are bounded by `sessions.total`, not by a bucket, and count against the database beside the
+pools (§9).
 
 ## 5. Admission, the queue and refusal
 
 **The queue.** A caller that cannot be served waits in its pool's queue (§3). When the queue is full,
-or the caller's deadline passes, the request fails with `503 CONNECTION_POOL_EXHAUSTED` and a
+or an interactive caller's wait passes, the request fails with `503 CONNECTION_POOL_EXHAUSTED` and a
 `Retry-After`. The server logs each refusal as `Database sessions exhausted`, with the 503's `pool`
 fields and `holders`: up to 10 of the sessions the connection holds then, oldest first, each with
 its pool, `path` (what sent it: `schema`, `load`, `collation`, `build`, `attach`, `query` and the
 like), `connection` and `ageMs`, and `reservation` for a DuckDB attach's (`holdersNotListed` counts
 the rest). No SQL text and no credential is logged, and `holders` is never in the response. A
-package load's schema read that is refused answers the same `503 CONNECTION_POOL_EXHAUSTED`.
+package load's catalog read that is refused at once answers the same `503
+CONNECTION_POOL_EXHAUSTED`; one that waits until the load's deadline answers `504
+PACKAGE_LOAD_TIMEOUT` (§13).
 `503 DATABASE_BUSY` is only for the database's own refusals.
 
 **A slow login is a connection error.** A statement whose own login is still running at its deadline
 is not short of a session: it fails with `502 CONNECTION_FAILED`, `Connection '<name>' did not
-finish logging in to its database within 10 s (sessions.waitMs)`, as an unreachable database does.
+finish logging in to its database within 10 s (sessions.waitMs)`, or `(its caller's deadline)` for a
+load's, publish's or bind's read, as an unreachable database does.
 The login carries on, and its session joins the pool if it succeeds.
 
 **The refusal's shape.** The message always starts `Connection '<name>' has no free database
@@ -318,7 +329,7 @@ carries `pool`:
 | `class` | `query` or `build`: the pool it asked. A catalog read's is `query` |
 | `catalogConnection` | `true`, present only for a catalog read: refused by the connection's catalog connection |
 | `lane` | kept for the deprecation window beside `class`: `query`, `build`, or `metadata` for a catalog read |
-| `cap` | that pool's size in force (lowered while the breaker holds it down) |
+| `cap` | that pool's size in force (lowered while the breaker holds it down); for a connection test, the login burst |
 | `inUse`, `waiting` | the pool's sessions in use and callers waiting |
 | `waitedMs` | how long this caller waited |
 | `cause` | why it got no session (below) |
@@ -503,12 +514,17 @@ connection, per replica, Publisher holds at most:
 query + build + catalog query        (4 + 2 + 4 = 10 at the defaults)
 ```
 
+A build's attach is inside its connection's `build` pool: its session closes an idle one first.
+Connection tests are not: each is a fresh login outside every pool, so count those that may run at
+once (bounded only by `sessions.total`, §4).
+
 up to twice that for the length of a credential-changing edit's drain (§2). For one database:
 
 ```
   Σ over the connections that reach it:  (query + build + catalog query) × replicas
 + DuckDB attach reservations to it                   (long-lived ones, per replica)
 + uncounted sessions × replicas
++ connection tests in flight
 + headroom for other clients
 ≤ max_connections   (and each role's CONNECTION LIMIT)
 ```
@@ -788,8 +804,9 @@ catalog's DuckDB pool of 2, not reserved; the 1 s grace on a bounded catalog rea
 
 Codes:
 
-- `503 CONNECTION_POOL_EXHAUSTED`, with `Retry-After` and `pool` (§5), for a request or a load's schema
-  read that the broker could not serve.
+- `503 CONNECTION_POOL_EXHAUSTED`, with `Retry-After` and `pool` (§5), for a request the broker could
+  not serve, or a load's catalog read it refused at once (one that waits to the load's deadline
+  answers `504 PACKAGE_LOAD_TIMEOUT`).
 - `503 DATABASE_BUSY` for the database's own refusals.
 - `502 CONNECTION_FAILED` for a statement whose own login was still running at its deadline.
 - `504` for a query the database cancelled for its statement timeout (`57014`).
