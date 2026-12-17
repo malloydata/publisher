@@ -104,9 +104,11 @@ info:
     set by the server and sent back: a report's `contentHash`, the precondition of the report write. An object schema no
     request can carry is `readOnly` as a whole.
 
-    - `x-audience: host` marks an operation, or a field, that a host uses: a control plane that places packages on
-    workers, or a build runner (a `role: build` process). The mark names who calls it; it grants nothing and refuses
-    nothing, and an unmarked caller may use a marked operation.
+    - `x-audience` says who calls an operation, or reads or writes a field. A host is a control plane that places
+    packages on workers, or a build runner (a `role: build` process). `x-audience: host` is for a host only: a gateway
+    in front of Publisher withholds the operation from its customers and strips the field from what it passes through.
+    `x-audience: [host, public]` is for both. No mark is public only. The mark names the caller; Publisher itself
+    grants and refuses nothing by it.
 
     - A write body is the resource itself, one schema for reading and writing it. `required` names only what a client
     sends: a server-set field is never in it, nor a field with a `default`, though every read carries both, and a
@@ -503,6 +505,7 @@ paths:
           $ref: "#/components/responses/Unavailable"
     delete:
       operationId: delete-environment
+      x-audience: host
       tags:
         - environments
       summary: Delete an environment and everything in it
@@ -650,6 +653,7 @@ paths:
       - $ref: "#/components/parameters/connectionName"
     get:
       operationId: get-connection
+      x-audience: [host, public]
       tags:
         - connections
       summary: Read a connection
@@ -891,6 +895,7 @@ paths:
       - $ref: "#/components/parameters/packageName"
     get:
       operationId: get-package
+      x-audience: [host, public]
       tags:
         - packages
       summary: Read a package's record
@@ -1424,6 +1429,7 @@ paths:
           $ref: "#/components/responses/GatewayTimeout"
     delete:
       operationId: delete-version
+      x-audience: host
       tags:
         - versions
       summary: Delete a version
@@ -3397,6 +3403,7 @@ paths:
   /environments/{environmentName}/connections/{connectionName}/schemas:
     get:
       operationId: list-schemas
+      x-audience: [host, public]
       tags:
         - connections
       summary: List the schemas the connection can read
@@ -3453,6 +3460,7 @@ paths:
       - $ref: "#/components/parameters/schemaName"
     get:
       operationId: list-tables
+      x-audience: [host, public]
       tags:
         - connections
       summary: List the tables in a schema of the connection
@@ -3669,6 +3677,7 @@ paths:
   /environments/{environmentName}/connections/{connectionName}:run-sql:
     post:
       operationId: run-sql
+      x-audience: [host, public]
       tags:
         - connections
       summary: Run or describe a SQL statement on the connection
