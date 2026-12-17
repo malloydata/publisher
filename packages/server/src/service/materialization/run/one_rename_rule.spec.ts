@@ -117,7 +117,6 @@ async function reclaim(
          records.set(id, update.metadata ?? null);
          return {} as Materialization;
       },
-      deleteIncrementalLedgerEntry: async () => undefined,
    };
    const configured = new Set(options.destinations ?? []);
    const reclaimer = new Reclaimer({

@@ -18,7 +18,7 @@ import {
    MODEL_READ_INCLUDES,
    type ModelReadInclude,
 } from "../controller/model.controller";
-import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
+import { deprecatedResponse, markDeprecated } from "../deprecations/notes";
 import {
    liveReloadEventData,
    type WatchedChange,
@@ -62,7 +62,6 @@ import {
    recordGateRefusal,
    sendRouteError,
    wildcardParam,
-   markDeprecated,
 } from "./json_route";
 import { registerStorageDestinationRoutes } from "./storage_destinations";
 import { reportWriteRoute } from "./report_write";
@@ -171,19 +170,19 @@ function registerWatchModeRoutes(
       apiRoute(run, { errorBody: legacyErrorBody });
    app.get(
       `${apiPrefix}/watch-mode/status`,
-      markDeprecated,
+      markDeprecated("watch_mode_routes"),
       watchRoute(async () => watchModeController.current()),
    );
    app.post(
       `${apiPrefix}/watch-mode/start`,
-      markDeprecated,
+      markDeprecated("watch_mode_routes"),
       watchRoute(async (req) => {
          await watchModeController.watch(req.body.environmentName ?? "");
       }),
    );
    app.post(
       `${apiPrefix}/watch-mode/stop`,
-      markDeprecated,
+      markDeprecated("watch_mode_routes"),
       watchRoute(() => watchModeController.unwatch()),
    );
 
@@ -308,8 +307,7 @@ function registerEnvironmentRoutes(
             // Deprecated: re-reads the config file's environment block. No
             // client calls it, v1 has no environment reload, and removal waits
             // on this count reading zero.
-            res.set("Deprecation", "true");
-            recordDeprecatedUsage("environment_reload");
+            deprecatedResponse(res, "environment_reload");
          }
          const environment = await environmentStore.getEnvironment(
             parseEnvironmentName(req.params.environmentName),

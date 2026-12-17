@@ -54,6 +54,8 @@ describe("createMainApp", () => {
          "<anonymous>", // legacy package name (body)
          "drainingGuard",
          "<api routes>",
+         "countLegacyProjectsRoute", // the legacy /projects routes, counted
+         "<api routes>",
          "unhandledErrorMiddleware",
       ]);
    });
