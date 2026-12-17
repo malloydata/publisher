@@ -33,6 +33,8 @@ export {
 export { removeStaleBuildDirs } from "./run/materialization_build_session";
 export { readDuckLakeTableStats } from "./run/ducklake_table_stats";
 export { MaterializationService } from "./run/materialization_service";
+// A sync's schema is made in the catalog its destination writes.
+export { createStorageSchemas } from "./run/storage_admin";
 export { keptTablesResolverFor, Reclaimer } from "./run/reclaimer";
 // The extract binding confirms a generation's snapshot as its build does.
 export { snapshotsChangingTables } from "./run/extract_catalog";

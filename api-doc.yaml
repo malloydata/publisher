@@ -260,6 +260,7 @@ paths:
         with the provided metadata and can immediately accept packages and connections.
         A name that differs only in letter case from an existing environment's is refused with a
         400: on a case-insensitive file system both would resolve to one directory.
+        A `syncs` list is stored with the environment: see `Environment.syncs`.
       requestBody:
         required: true
         content:
@@ -346,7 +347,12 @@ paths:
         modify environment settings, update the README, change the location, or update other
         environment-level properties. The environment must exist and be accessible.
         The update applies only to the environment the path names: a body whose `name` names
-        another environment is refused with a 400.
+        another environment is refused with a 400. A `syncs` list replaces the environment's
+        syncs, each entry merging into its stored sync by `name` as a connection entry does (a
+        `source`, `package` or `settings` it leaves out is kept, `null` clears `settings`, an
+        entry that is exactly `{name}` keeps the sync whole, and one that leaves out `secrets` keeps
+        them; a new sync without a `source` or a `package` is a 400). A `connections` or `storageDestinations` entry that
+        carries `syncs` is refused with a 400.
       parameters:
         - name: environmentName
           in: path
@@ -5737,6 +5743,11 @@ components:
       pattern: "^[a-zA-Z0-9_-]+$"
       description: Standard identifier pattern for resource names
 
+    SyncName:
+      type: string
+      pattern: "^[a-z][a-z0-9_]{0,62}$"
+      description: A sync's name, which is also its lake schema
+
     StorageTable:
       type: object
       description: A table in a storage destination
@@ -6784,6 +6795,29 @@ components:
             destinations.
           items:
             $ref: "#/components/schemas/Connection"
+        syncs:
+          type: array
+          description: >
+            The environment's dlt sources, a sibling of `connections` and
+            `storageDestinations`. Each lands in the lake schema its name
+            gives, so no connection holds one. Stored apart from the
+            connections: a write to either leaves the other alone, and
+            deleting a connection leaves the syncs. A write replaces the list,
+            each entry merging into its stored sync by `name` as a connection
+            entry does: what it omits is kept (`source`, `package`, `settings`, `secrets`), an
+            entry that is exactly `{name}` keeps the sync whole, `null` clears
+            `settings`, and a new sync needs a `source`;
+            omitting the field leaves the stored syncs as they are. A read
+            returns each sync without its `secrets`, and `withheldFields`
+            names the ones that are set; `GET`, `POST` and `PATCH` of an
+            environment show them, while `/status` and the environment list
+            omit them.
+            When a sync is added, Publisher creates its schema in the catalog
+            of each managed connection that lists it in `readableSchemas`, if
+            a storage destination writes to that catalog, and re-opens the
+            environment's connections.
+          items:
+            $ref: "#/components/schemas/Sync"
         packages:
           type: array
           description: List of Malloy packages in this environment
@@ -6794,6 +6828,78 @@ components:
           description: Reserved for a per-environment theme override. Not yet
             populated by the server or applied by the client; viewers currently
             use the instance-level theme only.
+
+    Sync:
+      type: object
+      description: >
+        A dlt source with its settings and its write-only secrets, held by an
+        environment. A sync is named by the schema it lands in; it does not
+        run on its own. A new sync needs `source` and `package`; an entry for
+        a stored sync may omit either, and the stored value is kept.
+      additionalProperties: false
+      required:
+        - name
+        - source
+        - package
+      properties:
+        name:
+          allOf:
+            - $ref: "#/components/schemas/SyncName"
+          description: >
+            Names the sync within its environment, and its lake schema.
+            Lowercase letters, digits and underscores, starting with a letter,
+            at most 63 characters; `main`, `memory`, `system`, `temp`,
+            `information_schema`, `pg_catalog`, `materialized` and `staging`
+            are reserved.
+        source:
+          type: string
+          minLength: 1
+          pattern: "^(builtin:[a-z][a-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\\.py:[A-Za-z_][A-Za-z0-9_]*)$"
+          description: >
+            The dlt source the sync reads: `builtin:<name>`, a source the dlt
+            child ships, or `<name>.py:<function>`, a Python source in the
+            operator's `sync.sourcesDir`. A path is refused with a 400 whose
+            message names `source`, and a file source is refused when the
+            server has no `sync.sourcesDir`. Set on create;
+            a write may change it, and the stored sync takes the new one.
+        package:
+          type: string
+          minLength: 1
+          description: >
+            The package that owns the sync: its declarations are the ones that
+            may read it. Required on a new sync; an entry that leaves it out
+            keeps the stored one. Not a secret, and returned on a read.
+        settings:
+          type: object
+          additionalProperties: true
+          description: >
+            The source's non-secret settings (a start date, a list of
+            endpoints). Round-tripped verbatim on a read, so a credential, or
+            a URL that carries a query string or userinfo, belongs in `secrets`: a write
+            whose `settings` holds either is refused with a 400 naming the key.
+        secrets:
+          type: object
+          writeOnly: true
+          additionalProperties:
+            type: string
+          description: >
+            The source's credentials, by the key the source reads (any name).
+            Write-only: accepted on a write, never returned by a read, and
+            never logged. On an update a key left out keeps its stored value, a
+            key sent replaces it, and a key sent as an empty string or `null`
+            is removed; `secrets` sent as `null` removes them all.
+            A write is refused with a 400 when a value is shorter than 8
+            characters (use the source's API token or a longer secret), holds a
+            NUL byte or is over 128 KiB less 64 bytes, or when the values, merged
+            with the stored ones, total over 1 MiB.
+        withheldFields:
+          type: array
+          readOnly: true
+          items:
+            type: string
+          description: >
+            Dotted paths of the stored fields a read does not return, by name
+            only: `secrets.<key>` for each secret that is set.
 
     PackageStatus:
       type: object

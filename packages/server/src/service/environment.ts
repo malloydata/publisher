@@ -166,6 +166,11 @@ import {
    refuseListedDestinationSchema,
 } from "./destination_overlap";
 import {
+   createSyncSchemas,
+   landingConnectionNames,
+   landingSchemas,
+} from "./sync_schemas";
+import {
    BUILD_PLAN_REFRESH_WAIT_MS,
    type PackageMaterialization,
    SimulationCache,
@@ -822,6 +827,13 @@ export interface EnvironmentUpdate {
    storageDestinations?: ApiConnection[];
 }
 
+/** A sync as a package's declaration is judged against it: its dlt source and the package that owns it. */
+export interface SyncOwner {
+   name: string;
+   source: string;
+   package: string;
+}
+
 export class Environment {
    private packages: Map<string, Package> = new Map();
    /**
@@ -943,6 +955,10 @@ export class Environment {
     * CONNECTION_CHANGES_KEPT only.
     */
    private connectionChanges: { generation: number; names: string[] }[] = [];
+   /** Each sync's source and owning package, as a package's `#(pipeline)` declarations judge them; unset until the store reads them. */
+   private syncOwners: ReadonlyMap<string, SyncOwner> | undefined;
+   /** The stamp of the newest list {@link setSyncs} took, so an older read never replaces it. */
+   private syncStamp = -1;
    /**
     * Packages waiting to re-derive their build plan (see
     * schedulePlanRefresh), each with every connection the edits that queued
@@ -1258,15 +1274,7 @@ export class Environment {
             ) {
                // The extract schemas a managed connection reads follow the
                // destinations over its catalog: re-attached with the new ones.
-               nextConnectionsOnly = buildEnvironmentMalloyConfig(
-                  this.apiConnections,
-                  this.environmentPath,
-                  true,
-                  {
-                     destinations: nextDestinations,
-                     environmentName: this.environmentName,
-                  },
-               );
+               nextConnectionsOnly = this.reopenedConnections(nextDestinations);
             }
 
             // Everything that can refuse runs before anything is assigned, and the lock keeps a connection add from checking against the pair this replaces.
@@ -1337,6 +1345,54 @@ export class Environment {
       }
 
       return this;
+   }
+
+   /** The connections as they stand, built again over `destinations`: each attaches afresh, so it sees the schemas its catalog holds now. */
+   private reopenedConnections(destinations: ApiConnection[]) {
+      return buildEnvironmentMalloyConfig(
+         this.apiConnections,
+         this.environmentPath,
+         true,
+         { destinations, environmentName: this.environmentName },
+      );
+   }
+
+   /** The schemas of this environment's syncs that land in the catalog `lake` names (folded): what an admin write refuses, since a sync's builder owns them. */
+   public syncSchemasIn(lake: ApiConnection): string[] {
+      return landingSchemas(
+         this.apiConnections,
+         this.namedDestinations(),
+         this.syncs().map((sync) => sync.name),
+      )
+         .filter(({ destination }) =>
+            destinationOverlaps([lake], [destination]).some(
+               (o) => o.sameCatalog,
+            ),
+         )
+         .flatMap(({ schemas }) => schemas.map((s) => s.toLowerCase()));
+   }
+
+   /** Makes each sync's schema where its landing connection reads it, then re-opens the connections when one was made or `reopen` says a sync was added: one attached earlier scoped its storage secret without it. */
+   public async landSyncs(
+      names: readonly string[],
+      { reopen = false }: { reopen?: boolean } = {},
+   ): Promise<void> {
+      // Simulated materialization writes nothing to a lake.
+      if (simulationActive()) return;
+      const landing = await this.runConnectionUpdateExclusive(async () =>
+         landingSchemas(this.apiConnections, this.namedDestinations(), names),
+      );
+      if (landing.length === 0) return;
+      // Outside the lock: attaching a destination and running DDL is network I/O.
+      const made = await createSyncSchemas(landing, {
+         name: this.environmentName,
+         path: this.environmentPath,
+      });
+      if (!reopen && !made.some(({ created }) => created.length > 0)) return;
+      if (made.length === 0) return;
+      await this.runConnectionUpdateExclusive(async () =>
+         this.updateConnections(this.reopenedConnections(this.destinations)),
+      );
    }
 
    static async create(
@@ -1706,6 +1762,43 @@ export class Environment {
             () => previous.releaseConnections(),
          );
       }
+   }
+
+   /** The environment's syncs as the store last read them: none before it has. */
+   public syncs(): readonly SyncOwner[] {
+      return [...(this.syncOwners?.values() ?? [])];
+   }
+
+   /**
+    * Take the environment's syncs as the store holds them. A change to one
+    * that is already known (its owning package, its source, a sync added or
+    * removed) re-derives the plan of every loaded package that declares a
+    * pipeline source on a connection landing it, since who owns a sync decides
+    * which package's declaration is refused.
+    */
+   public setSyncs(syncs: readonly SyncOwner[], stamp: number): void {
+      // A read that began before a write the environment already took is behind it.
+      if (stamp < this.syncStamp) return;
+      this.syncStamp = stamp;
+      const previous = this.syncOwners;
+      this.syncOwners = new Map(syncs.map((s) => [s.name, s]));
+      if (!previous) return;
+      const moved = [
+         ...new Set([...previous.keys(), ...this.syncOwners.keys()]),
+      ]
+         .filter((name) => {
+            const before = previous.get(name);
+            const after = this.syncOwners!.get(name);
+            return (
+               before?.package !== after?.package ||
+               before?.source !== after?.source
+            );
+         })
+         .sort();
+      if (moved.length === 0) return;
+      this.refreshBuildPlans(
+         new Set(landingConnectionNames(this.apiConnections, moved)),
+      );
    }
 
    /**

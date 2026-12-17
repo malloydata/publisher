@@ -179,6 +179,7 @@ The API and the storage share one vocabulary. Each row is a record in the catalo
 |---|---|---|---|
 | **environment** | a namespace for packages and connections; the unit of tenancy | `name` | `environments` |
 | **connection** | a warehouse handle the models read | `(environment, name)` | `connections`, with secrets in `secrets` |
+| **sync** | a dlt source with its settings and write-only secrets, held by the environment (`syncs[]`, a sibling of `connections`); its name is the lake schema its streams land in, and `package` names the package that owns it | `(environment, name)` | `syncs`, secrets in `secrets` through `secret_ref`; as built, inline and keyed by environment id, which migrates with connections ([connections.md](connections.md#syncs-syncs)) |
 | **destination** | where extract builds write (an extract's `into=`, or a retired `storage=` rewritten into an extract); not a connection, and never named by a model | `(environment, name)`, independent of connections' names | `destinations`, with secrets in `secrets` |
 | **package** | a record with pointers (`source`, `description`, `latestVersionId`); it holds no content | `(environment, name)` | `packages` |
 | **version** | an immutable snapshot of a package's content; `latest` is the package's pointer to one; a live (watched) package has the one pseudo-version `live` | `(environment, package, versionId)`, ordered by `seq` | `versions`, trees and blobs in the content store |
@@ -205,7 +206,7 @@ The spec is [`api-doc.v1.yaml`](../api-doc.v1.yaml); the reference, with every r
 
 ```
 /status                               the server, and every version it holds with its version status
-/environments/{environmentName}      its `connections` and `destinations` lists are fields of the environment
+/environments/{environmentName}      its `connections`, `destinations` and `syncs` lists are fields of the environment
   /connections/{connectionName}       the warehouses models read
     /schemas, /schemas/{schemaName}/tables
                                       what the connection can read
@@ -414,6 +415,19 @@ CREATE TABLE destinations (
   revision BIGINT NOT NULL DEFAULT 1, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL,
   PRIMARY KEY (environment, name));
 
+-- A sync is a dlt source an environment holds; its name is the lake schema its streams land in.
+-- As built (migration 0029, kept) it carries `revision`, is written row by row, is keyed by the environment's id and stores its secrets inline
+-- (`environment_id`, `package_name`, `secrets JSON`); the key and the secrets migrate with connections to the shape below, so a recreated
+-- environment still never inherits the old one's secrets.
+CREATE TABLE syncs (
+  environment VARCHAR NOT NULL REFERENCES environments(name), name VARCHAR NOT NULL,
+  source VARCHAR NOT NULL,                  -- 'builtin:<name>' or '<file>.py:<function>'
+  package VARCHAR NOT NULL,                 -- the package that owns the sync
+  settings JSON NOT NULL,                   -- no credential, and no URL with a query string or userinfo
+  secret_ref VARCHAR,                       -- -> secrets.ref; write-only on the wire, named on a read by `withheldFields`
+  revision BIGINT NOT NULL DEFAULT 1, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL,
+  PRIMARY KEY (environment, name));
+
 CREATE TABLE secrets (
   ref VARCHAR PRIMARY KEY, ciphertext BLOB NOT NULL,
   key_id VARCHAR,                           -- NULL: stored unencrypted because no key is configured (warned at startup)
@@ -577,7 +591,7 @@ Nothing was mutated, so `WriteRolledBackError` disappears. The write path's refu
 
 #### Settings and resources
 
-Today `publisher.config.json` mixes settings for the process (`frozenConfig`, `theme`, `mcp.*`, `retrieval.*`, the admin flags) with a declaration of resources (`environments`, each with `packages`, `connections`, `storageDestinations`). The settings half is [Appendix C](#appendix-c-the-configuration-registry-and-mapping)'s and stays in the file. The resources half leaves it.
+Today `publisher.config.json` mixes settings for the process (`frozenConfig`, `theme`, `mcp.*`, `retrieval.*`, the admin flags) with a declaration of resources (`environments`, each with `packages`, `connections`, `storageDestinations` and `syncs`). The settings half is [Appendix C](#appendix-c-the-configuration-registry-and-mapping)'s and stays in the file. The resources half leaves it.
 
 **Resources are created through the API, by whoever owns them.** The server reads no resource declaration at boot. The catalog is populated the way Credible's control plane already populates a worker: `POST /environments` (or, for an orchestrator's whole push, a `PATCH` whose `connections` and `destinations` lists replace the stored ones; decision A27), `POST …/connections`, `POST …/packages`, `PATCH …/packages/{packageName}` with `latestVersionId`, each idempotent (the same content again is a placement). Three drivers:
 
@@ -1957,6 +1971,7 @@ and setting one logs a startup warning rather than failing.
 | _new_ | `admin.allowedHosts` | `PUBLISHER_ADMIN_ALLOWED_HOSTS` | `--admin-allowed-hosts` | the Host names, besides loopback, the admin listener answers (a Host check against DNS rebinding); an entry is a bare hostname or IP literal, and a leading `.` or `*` is refused to reserve a wildcard |
 | _new_ | `admin.memoryLimit` | `PUBLISHER_ADMIN_MEMORY_LIMIT` | `--admin-memory-limit` | the memory cap of an admin load or copy session (default `1.5GB`), held to `duckdb.memoryLimit` when that is lower |
 | _new_ | `admin.maxTempDirectorySize` | `PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE` | `--admin-max-temp-directory-size` | the spill cap of an admin load or copy session (default `6GiB`) |
+| _new_ | `sync.sourcesDir` | `PUBLISHER_SYNC_SOURCES_DIR` | `--sync-sources-dir` | the operator-installed directory a sync's `<name>.py:<function>` source is read from; a variable and a flag only (never the config file), so a push or a write cannot name a host path; unset means a sync runs only `builtin:<name>` sources |
 
 Step 2 has shipped, so a new setting takes only its derived name, as `PUBLISHER_VERSION_PROMOTION`
 did from the start, and never needs an alias.

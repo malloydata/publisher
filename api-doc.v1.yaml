@@ -446,8 +446,9 @@ paths:
         withheld field (a credential, `setupSql`) is kept unless the entry sends it or sends `null`, and an entry that
         is exactly `{name}` keeps the stored entry whole, `configStamp` included. So an environment read and sent back,
         its server-set fields stripped, keeps every credential, and a destination's one secret is rotated by sending it
-        alone. Use the connection routes to change one connection. Any change to the environment's connections or
-        destinations, by this route or the connection routes, advances its `revision`."
+        alone. The environment's `syncs` list is such a list too: it replaces the stored syncs, each entry matched by
+        `name` and keeping its withheld `secrets` as above, and a new sync needs a `source` and a `package`. Use the connection routes to change one connection. Any change to the environment's
+        connections, destinations or syncs, by this route or the connection routes, advances its `revision`."
       parameters:
         - $ref: "#/components/parameters/ifMatch"
         - $ref: "#/components/parameters/requestId"
@@ -6029,11 +6030,21 @@ components:
             a writer)."
           items:
             $ref: "#/components/schemas/Destination"
+        syncs:
+          type: array
+          description: "The environment's dlt sources, a sibling of `connections` and `destinations`. A sync lands in the
+            lake schema its name gives, so no connection holds one, and deleting a connection leaves them. Read and
+            written as `connections` is: on `PATCH`, the whole list, which replaces what is stored, each entry merging
+            into its stored sync by `name` as a connection entry does: what it omits is kept, an entry that is exactly
+            `{name}` keeps the sync whole, and a new sync needs a `source`. Absent means untouched. A read shows each
+            sync without its `secrets`."
+          items:
+            $ref: "#/components/schemas/Sync"
         revision:
           $ref: "#/components/schemas/Revision"
           description: The environment's revision. It advances on any change to the environment's own fields, its
-            connections or its destinations, whichever route made it, so `If-None-Match` never answers 304 over a
-            changed connection and an `If-Match` push fails with 412 after a concurrent connection edit.
+            connections, its destinations or its syncs, whichever route made it, so `If-None-Match` never answers 304
+            over a changed connection and an `If-Match` push fails with 412 after a concurrent connection edit.
           readOnly: true
         createdAt:
           type: string
@@ -6043,7 +6054,60 @@ components:
           type: string
           format: date-time
           readOnly: true
-          description: When the environment, one of its connections or one of its destinations last changed.
+          description: When the environment, one of its connections, one of its destinations or one of its syncs last changed.
+
+    Sync:
+      type: object
+      description: "A dlt source with its settings and its write-only secrets, held by an environment. A sync is named by
+        the lake schema it lands in; it does not run on its own. A new sync needs `source` and `package`; an entry for a stored
+        sync may omit either, and the stored value is kept."
+      required:
+        - name
+        - source
+        - package
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          pattern: ^[a-z][a-z0-9_]{0,62}$
+          x-immutable: true
+          description: "Names the sync within its environment, and its lake schema: lowercase letters, digits and
+            underscores, starting with a letter, at most 63 characters. `main`, `memory`, `system`, `temp`,
+            `information_schema`, `pg_catalog`, `materialized` and `staging` are reserved."
+        source:
+          type: string
+          minLength: 1
+          pattern: "^(builtin:[a-z][a-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\\.py:[A-Za-z_][A-Za-z0-9_]*)$"
+          description: >
+            The dlt source the sync reads: `builtin:<name>`, a source the dlt
+            child ships, or `<name>.py:<function>`, a Python source in the
+            operator's `sync.sourcesDir`. A path is refused with 400
+            `INVALID_REQUEST`, and a file source is refused when the server has
+            no `sync.sourcesDir`. A write may change it, and the stored sync takes the new one.
+        package:
+          type: string
+          minLength: 1
+          description: "The package that owns the sync: its declarations are the ones that may read it. Required on a new
+            sync; an entry that leaves it out keeps the stored one. Not a secret, and returned on a read."
+        settings:
+          type: object
+          additionalProperties: true
+          description: The source's non-secret settings, returned as written. A credential, or a URL that carries a query
+            string or userinfo, belongs in `secrets`; a write whose `settings` holds either answers 400 `INVALID_REQUEST` naming the key
+            in `details.field`.
+        secrets:
+          type: object
+          writeOnly: true
+          additionalProperties:
+            type: string
+          description: "The source's credentials, by the key the source reads (any name). Never returned and never logged. A
+            key the entry leaves out keeps its stored value, a key sent replaces it, and a key sent as `null` or an
+            empty string is removed; `secrets` sent `null` removes them all. A write is refused with a 400 when a value is shorter than 8 characters (use the source's API token or a longer secret), holds a NUL byte or is over 128 KiB less 64 bytes, or when the values, merged with the stored ones, total over 1 MiB."
+        configStamp:
+          $ref: "#/components/schemas/ConfigStamp"
+        withheldFields:
+          $ref: "#/components/schemas/WithheldFields"
+          readOnly: true
 
     EnvironmentList:
       type: object

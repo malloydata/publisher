@@ -13,6 +13,7 @@ import type { ConnectionRecord } from "./records/connection";
 import type { EnvironmentRecord } from "./records/environment";
 import type { PackageRecord } from "./records/package";
 import type { StorageDestination } from "./records/storage_destination";
+import type { SyncInput, SyncRecord } from "./records/sync";
 import type {
    NewVersion,
    Version,
@@ -25,6 +26,7 @@ export type { ConnectionRecord } from "./records/connection";
 export type { EnvironmentRecord } from "./records/environment";
 export type { PackageRecord } from "./records/package";
 export type { StorageDestination } from "./records/storage_destination";
+export type { SyncInput, SyncRecord } from "./records/sync";
 export type {
    NewVersion,
    Version,
@@ -345,6 +347,16 @@ export interface ResourceRepository extends Partial<VersionContractStore> {
    deleteConnection(id: string): Promise<void>;
    /** Deletes the rows in one transaction: all of them, or none if a delete fails. */
    deleteConnections(ids: string[]): Promise<void>;
+
+   // Syncs, keyed by the id of the environment that holds them; the
+   // environment's cascade removes them.
+   listSyncs(environmentId: string): Promise<SyncRecord[]>;
+   getSync(environmentId: string, name: string): Promise<SyncRecord | null>;
+   /** Reads the environment's syncs and writes the list `decide` returns, in one transaction; answers the list as written, or undefined when the environment has no row. */
+   updateSyncs(
+      environment: string,
+      decide: (current: SyncRecord[]) => SyncInput[],
+   ): Promise<SyncRecord[] | undefined>;
 
    // Storage destinations
    listStorageDestinations(

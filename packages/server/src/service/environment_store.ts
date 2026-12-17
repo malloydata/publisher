@@ -159,6 +159,8 @@ import {
    parseGitHubUrl,
    resolvePackageLocation,
 } from "./package_sources";
+import { toPublicSync } from "./connection_public_view";
+import { refuseNestedSyncs, SyncService, type SyncPlan } from "./sync_service";
 import { sessionBroker } from "./sessions/instance";
 type ApiEnvironment = components["schemas"]["Environment"];
 type ApiConnection = components["schemas"]["Connection"];
@@ -740,6 +742,10 @@ export class EnvironmentStore
    private started = false;
    private isInitialized: boolean = false;
    public storageManager: StorageManager;
+   /** The syncs of this store's environments. */
+   public readonly syncs = new SyncService(() =>
+      this.storageManager.getRepository(),
+   );
    /** Brings a package location (git, GCS, S3, Azure, local, zip) to disk. */
    private packageSources: PackageSources;
    private memoryGovernor: PackageMemoryGovernor | null = null;
@@ -1012,6 +1018,8 @@ export class EnvironmentStore
                        storageDestinations: environment.storageDestinations,
                     }
                   : {}),
+               // Only asserted when the file declares `syncs`; absent, the stored ones stay.
+               syncs: environment.syncs,
                packages: asVersions ? [] : environment.packages,
             },
             true,
@@ -1375,6 +1383,7 @@ export class EnvironmentStore
                      resource: environmentResource(environmentConfig.name),
                      connections: environmentConfig.connections,
                      storageDestinations: environmentConfig.storageDestinations,
+                     syncs: environmentConfig.syncs,
                      packages: environmentConfig.packages,
                   },
                   true,
@@ -1455,6 +1464,8 @@ export class EnvironmentStore
          // restart. The only path that did so before versions existed;
          // environments created at runtime still do not.
          environmentInstance.restoreUnversionedBindingsFromLocalStore();
+         // Before any package loads and attaches a connection that reads a sync's schema.
+         await this.landSyncs(environmentInstance);
 
          // Registered as configured, not serving: none is loaded yet, and
          // the first request for each loads it (listing never loads).
@@ -2147,10 +2158,16 @@ export class EnvironmentStore
       {
          syncPath = "request",
          row,
+         syncPlan,
+         landingPushed = false,
       }: {
          syncPath?: EnvironmentSyncPath;
          /** The row {@link bindEnvironmentRow} already wrote and bound. */
          row?: { id: string };
+         /** The syncs a push carried, written once their environment has a row and before any package loads. */
+         syncPlan?: SyncPlan;
+         /** The push carried `connections` or `storageDestinations`, either of which may change a sync's landing pair. */
+         landingPushed?: boolean;
       } = {},
    ): Promise<void> {
       const environmentName = environment.metadata?.name;
@@ -2180,6 +2197,10 @@ export class EnvironmentStore
       } catch (error) {
          listsFailed = error;
       }
+      await this.settleSyncs(environment, syncPlan, {
+         read: true,
+         land: syncPath !== "request" || landingPushed,
+      });
       await this.writePackageRows(environment, dbEnvironment.id);
 
       if (listsFailed === undefined) {
@@ -2968,6 +2989,7 @@ export class EnvironmentStore
                           environmentConfig.storageDestinations,
                     }
                   : {}),
+               syncs: environmentConfig?.syncs,
             },
             false,
             // The config's list (empty for an environment created over the
@@ -3106,6 +3128,13 @@ export class EnvironmentStore
          assertSafePackageName(_package.name);
       }
       const existingEnvironment = this.environments.get(environmentName);
+      // Before any disk work: a bad sync refuses the whole request.
+      const planned = await this.planSyncs(environmentName, environment, {
+         replace: !connectionsAreFallback,
+         request: syncPath === "request",
+      });
+      environment = planned.environment;
+      const syncPlan = planned.plan;
       if (!existingEnvironment && syncPath === "request") {
          // Refused on a create only: a configured pair that loads today keeps
          // loading, with a warning (getProcessedPublisherConfig).
@@ -3151,6 +3180,12 @@ export class EnvironmentStore
                },
             );
             this.environments.set(environmentName, updatedEnvironment);
+            await this.settleSyncs(updatedEnvironment, syncPlan, {
+               read: syncPlan !== undefined,
+               land:
+                  environment.connections !== undefined ||
+                  environment.storageDestinations !== undefined,
+            });
             // Loads its packages, and writes a row for any that has none (a
             // first create whose package row did not save): never over one.
             await this.writePackageRows(updatedEnvironment, environmentId);
@@ -3165,7 +3200,13 @@ export class EnvironmentStore
          if (connectionsAreFallback) {
             updatedEnvironment.markConnectionsUnknown();
          }
-         await this.writeEnvironmentRows(updatedEnvironment, { syncPath });
+         await this.writeEnvironmentRows(updatedEnvironment, {
+            syncPath,
+            syncPlan,
+            landingPushed:
+               environment.connections !== undefined ||
+               environment.storageDestinations !== undefined,
+         });
          return updatedEnvironment;
       }
       const environmentManifest =
@@ -3246,6 +3287,7 @@ export class EnvironmentStore
       await this.writeEnvironmentRows(newEnvironment, {
          syncPath,
          row,
+         syncPlan,
       });
 
       return newEnvironment;
@@ -3273,6 +3315,12 @@ export class EnvironmentStore
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
       }
+      // Refused before anything changes: a bad sync. Outside the mutex, as the
+      // plan is only a check: `apply` resolves again against what it reads.
+      const planned = await this.planSyncs(environmentName, environment, {
+         replace: true,
+         request: true,
+      });
       // Under the environment's mutex, so a delete either lands first (and
       // this answers 404) or waits for it: an update never brings a deleted
       // environment, or its rows, back.
@@ -3290,7 +3338,7 @@ export class EnvironmentStore
          // Writes only what the body carried, before memory changes: a readme
          // alone writes the description, and no connection or package.
          const updatedEnvironment = await existingEnvironment.update(
-            environment,
+            planned.environment,
             {
                persist: (change) =>
                   this.persistEnvironmentUpdate(
@@ -3301,10 +3349,100 @@ export class EnvironmentStore
             },
          );
          this.environments.set(environmentName, updatedEnvironment);
+         await this.settleSyncs(updatedEnvironment, planned.plan, {
+            read: planned.plan !== undefined,
+            land:
+               planned.environment.connections !== undefined ||
+               planned.environment.storageDestinations !== undefined,
+         });
          // v0 answers with the environment's packages loaded, as before.
          await updatedEnvironment.loadRegisteredPackages();
          return updatedEnvironment;
       });
+   }
+
+   /** The environment as the routes answer it: its syncs in their public view. */
+   public async serializeEnvironment(
+      environment: Environment,
+   ): Promise<ApiEnvironment> {
+      return {
+         ...(await environment.serialize()),
+         syncs: (await this.syncs.list(environment.getEnvironmentName())).map(
+            toPublicSync,
+         ),
+      };
+   }
+
+   // An absent `syncs` list leaves the stored syncs as they are.
+   private async planSyncs(
+      environmentName: string,
+      environment: ApiEnvironment,
+      options: Parameters<SyncService["plan"]>[2],
+   ): Promise<{ environment: ApiEnvironment; plan: SyncPlan | undefined }> {
+      refuseNestedSyncs("Connection", environment.connections);
+      refuseNestedSyncs("Storage destination", environment.storageDestinations);
+      const { syncs, ...rest } = environment;
+      if (syncs === undefined) return { environment, plan: undefined };
+      return {
+         environment: rest,
+         plan: await this.syncs.plan(environmentName, syncs, options),
+      };
+   }
+
+   /**
+    * The tail of every write that may carry syncs, before any package loads:
+    * stores the plan, hands the environment its syncs, and lands their
+    * schemas. The stored syncs are read back when `read` (the request carried
+    * some, or the environment is just loaded); otherwise the environment's own
+    * are used, so a request that carried none reads nothing else. Lands when a
+    * sync was added or `land`: a push that adds no sync and brings no landing
+    * pair touches no catalog, and a host may push on a loop.
+    */
+   private async settleSyncs(
+      environment: Environment,
+      plan: SyncPlan | undefined,
+      { read, land }: { read: boolean; land: boolean },
+   ): Promise<void> {
+      const added = await this.applySyncs(
+         environment.getEnvironmentName(),
+         plan,
+      );
+      const names = read
+         ? await this.publishSyncs(environment)
+         : environment.syncs().map((sync) => sync.name);
+      if (land || added.length > 0) {
+         await environment.landSyncs(names, { reopen: added.length > 0 });
+      }
+   }
+
+   /** The names of the syncs the plan added. */
+   private async applySyncs(
+      environmentName: string,
+      plan: SyncPlan | undefined,
+   ): Promise<string[]> {
+      if (!plan) return [];
+      return this.syncs.apply(environmentName, plan);
+   }
+
+   /** Hands the environment its stored syncs, which its packages' declarations are judged against, and returns their names. */
+   private async publishSyncs(environment: Environment): Promise<string[]> {
+      // Stamped before the read: a write that begins after it leaves this list behind it.
+      const stamp = this.syncs.stamp;
+      const stored = await this.syncs.list(environment.getEnvironmentName());
+      environment.setSyncs(
+         stored.map(({ name, source, package: owner }) => ({
+            name,
+            source,
+            package: owner,
+         })),
+         stamp,
+      );
+      return stored.map((sync) => sync.name);
+   }
+
+   /** Creates the schemas of the environment's stored syncs where its landing connections read them. */
+   private async landSyncs(environment: Environment): Promise<void> {
+      await environment.landSyncs(await this.publishSyncs(environment));
    }
 
    /**

@@ -254,6 +254,8 @@ export const SECRET_FIELD_NAMES = [
    "credential",
    "token",
    "secret",
+   // A sync's credentials, held under keys of its source's choosing.
+   "secrets",
    // Credential-bearing HTTP headers.
    "authorization",
    "proxyAuthorization",
@@ -324,6 +326,7 @@ const DIGEST_FIELD_NAMES = SECRET_FIELD_NAMES.filter(
          "setCookie",
          "xApiKey",
          "xPeakaKey",
+         "secrets",
       ].includes(name),
 );
 

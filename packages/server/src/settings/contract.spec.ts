@@ -923,6 +923,24 @@ export const CONTRACT: Record<string, Case[]> = {
       },
       { name: "blank", env: { MCP_CORS_ORIGINS: "" }, expect: value(false) },
    ],
+   "sync.sourcesDir": [
+      { name: "unset", expect: value(null) },
+      {
+         name: "PUBLISHER_SYNC_SOURCES_DIR",
+         env: { PUBLISHER_SYNC_SOURCES_DIR: "/ops/sources" },
+         expect: value("/ops/sources"),
+      },
+      {
+         name: "the flag",
+         argv: ["--sync-sources-dir", "/ops/sources"],
+         expect: value("/ops/sources"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_SYNC_SOURCES_DIR: "" },
+         expect: value(null),
+      },
+   ],
    "logs.enabled": [
       { name: "unset", expect: value(false) },
       {

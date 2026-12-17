@@ -1864,7 +1864,9 @@ components:
             sets none) that a storage destination of an environment on this
             server builds into in this catalog, which Publisher builds; the
             message names the environment and the destination, and tables you
-            write belong in another schema. A table DELETE there is refused too (0.26.0). A connection's
+            write belong in another schema. A table DELETE there is refused too (0.26.0), and in a
+            sync's schema, which the same reason refuses for a table PUT, a load, a
+            table DELETE and a schema DELETE (a compaction is allowed). A connection's
             `destinationSchema` is not a destination's. The check reads the
             environments the server has loaded, so an admin-only listener, with
             no environments, a server still loading its environments, and an

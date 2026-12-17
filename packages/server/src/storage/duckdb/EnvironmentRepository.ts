@@ -136,6 +136,7 @@ export class EnvironmentRepository {
             "incremental_ledger",
             "materializations",
             "connections",
+            "syncs",
             "storage_destinations",
             "versions",
             "packages",

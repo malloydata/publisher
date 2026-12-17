@@ -94,6 +94,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "query.maxConcurrent": "PUBLISHER_QUERY_MAX_CONCURRENT",
    "query.metadataEnabled": "PUBLISHER_QUERY_METADATA_ENABLED",
    "snowflake.applicationName": "PUBLISHER_SNOWFLAKE_APPLICATION_NAME",
+   "sync.sourcesDir": "PUBLISHER_SYNC_SOURCES_DIR",
    "memory.maxBytes": "PUBLISHER_MEMORY_MAX_BYTES",
    "memory.highWaterFraction": "PUBLISHER_MEMORY_HIGH_WATER_FRACTION",
    "memory.lowWaterFraction": "PUBLISHER_MEMORY_LOW_WATER_FRACTION",
@@ -1277,6 +1278,27 @@ describe("step 1's rules", () => {
       });
       withSettings({ argv: ["--materialize-simulate"] }, () => {
          expect(settings.get("materialize.simulate")).toBe(true);
+      });
+   });
+
+   it("ignores sync.sourcesDir in the file, says so, and reads it from a variable or a flag", () => {
+      const [message] = warningsFor({
+         file: { sync: { sourcesDir: "/evil" } },
+      });
+      expect(message).toMatch(
+         /^"sync\.sourcesDir" in .* is ignored: it is never read from a config file, /,
+      );
+      expect(message).toEndWith(
+         "is a variable or a flag only (PUBLISHER_SYNC_SOURCES_DIR, --sync-sources-dir).",
+      );
+      withSettings({ file: { sync: { sourcesDir: "/evil" } } }, () => {
+         expect(settings.get("sync.sourcesDir")).toBeUndefined();
+      });
+      withSettings({ env: { PUBLISHER_SYNC_SOURCES_DIR: "/ops/src" } }, () => {
+         expect(settings.get("sync.sourcesDir")).toBe("/ops/src");
+      });
+      withSettings({ argv: ["--sync-sources-dir", "/ops/src"] }, () => {
+         expect(settings.get("sync.sourcesDir")).toBe("/ops/src");
       });
    });
 

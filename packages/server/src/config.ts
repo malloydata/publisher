@@ -103,6 +103,7 @@ type FilesystemPath =
    | `~/${string}`;
 type GcsPath = `gs://${string}`;
 type ApiConnection = components["schemas"]["Connection"];
+type ApiSync = components["schemas"]["Sync"];
 export type Theme = components["schemas"]["Theme"];
 
 /**
@@ -142,6 +143,12 @@ export type Environment = {
    packages: Package[];
    connections?: Connection[];
    storageDestinations?: Connection[];
+   syncs?: Sync[];
+};
+
+export type Sync = {
+   name: string;
+   source: string;
 };
 
 /**
@@ -184,6 +191,8 @@ export type ProcessedEnvironment = {
     * validates destinations in `processStorageDestinations`.
     */
    storageDestinations: ApiConnection[];
+   /** Present only when the file declares `syncs`; checked when the environment is written. */
+   syncs?: ApiSync[];
 };
 
 export type ProcessedPublisherConfig = {
@@ -1928,6 +1937,9 @@ export const getProcessedPublisherConfig = (
          storageDestinations: Array.isArray(environment.storageDestinations)
             ? (environment.storageDestinations as ApiConnection[])
             : [],
+         ...(environment.syncs === undefined
+            ? {}
+            : { syncs: environment.syncs as ApiSync[] }),
          ...(resolvedTheme ? { theme: resolvedTheme } : {}),
       });
    }

@@ -1,0 +1,136 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import type { components } from "../api";
+import { logger } from "../logger";
+import { Environment } from "./environment";
+import * as storageAdmin from "./materialization/run/storage_admin";
+
+type ApiConnection = components["schemas"]["Connection"];
+
+const catalog = {
+   catalog: {
+      postgresConnection: { host: "pg.invalid", databaseName: "lake" },
+      metadataSchema: "shared",
+   },
+   storage: { bucketUrl: "gs://bucket/lake" },
+};
+
+/** What landSyncs does with the network, asserted on a stubbed create: the connection mutex is free while it runs, and a failure leaves the connections as they are. */
+describe("Environment.landSyncs", () => {
+   let root: string;
+   let env: Environment;
+
+   beforeEach(async () => {
+      root = fs.realpathSync(
+         fs.mkdtempSync(path.join(os.tmpdir(), "land-syncs-")),
+      );
+      env = await Environment.create(
+         "env",
+         root,
+         [
+            {
+               name: "lake",
+               type: "ducklake",
+               managed: true,
+               ducklakeConnection: { ...catalog, readableSchemas: ["shop"] },
+            } as ApiConnection,
+         ],
+         [
+            {
+               name: "dest",
+               type: "ducklake",
+               ducklakeConnection: {
+                  ...catalog,
+                  destinationSchema: "materialized",
+               },
+            } as ApiConnection,
+         ],
+      );
+   });
+
+   afterEach(async () => {
+      await env.closeAllConnections();
+      fs.rmSync(root, { recursive: true, force: true });
+   });
+
+   it("holds the connection mutex for neither the create nor the wait on it, and re-opens the connections after", async () => {
+      const gate = Promise.withResolvers<string[]>();
+      const create = spyOn(
+         storageAdmin,
+         "createStorageSchemas",
+      ).mockReturnValue(gate.promise);
+      try {
+         const before = env.getEnvironmentMalloyConfig();
+         const landing = env.landSyncs(["shop"]);
+         // The create is blocked on the gate; a connection edit takes the mutex meanwhile.
+         await Promise.race([
+            env.runConnectionUpdateExclusive(async () => "ran"),
+            landing.then(() => {
+               throw new Error("landSyncs ended before its create did");
+            }),
+         ]).then((ran) => expect(ran).toBe("ran"));
+         expect(create).toHaveBeenCalledTimes(1);
+         expect(env.getEnvironmentMalloyConfig()).toBe(before);
+
+         gate.resolve(["shop"]);
+         await landing;
+         expect(env.getEnvironmentMalloyConfig()).not.toBe(before);
+      } finally {
+         create.mockRestore();
+      }
+   });
+
+   it("leaves the connections as they are, and logs, when the create fails", async () => {
+      const create = spyOn(
+         storageAdmin,
+         "createStorageSchemas",
+      ).mockRejectedValue(new Error("permission denied"));
+      const warn = spyOn(logger, "warn").mockImplementation(
+         (() => logger) as never,
+      );
+      try {
+         const before = env.getEnvironmentMalloyConfig();
+         await env.landSyncs(["shop"], { reopen: true });
+         expect(env.getEnvironmentMalloyConfig()).toBe(before);
+         expect(
+            warn.mock.calls.filter((args) =>
+               String(args[0]).includes("could not be created"),
+            ),
+         ).toHaveLength(1);
+      } finally {
+         create.mockRestore();
+         warn.mockRestore();
+      }
+   });
+
+   it("re-opens only when a schema was made or the caller says a sync was added", async () => {
+      const create = spyOn(
+         storageAdmin,
+         "createStorageSchemas",
+      ).mockResolvedValue([]);
+      try {
+         const before = env.getEnvironmentMalloyConfig();
+         await env.landSyncs(["shop"]);
+         expect(env.getEnvironmentMalloyConfig()).toBe(before);
+         await env.landSyncs(["shop"], { reopen: true });
+         expect(env.getEnvironmentMalloyConfig()).not.toBe(before);
+      } finally {
+         create.mockRestore();
+      }
+   });
+
+   it("does nothing for a sync no managed connection lists", async () => {
+      const create = spyOn(storageAdmin, "createStorageSchemas");
+      try {
+         await env.landSyncs(["unlisted"], { reopen: true });
+         expect(create).not.toHaveBeenCalled();
+      } finally {
+         create.mockRestore();
+      }
+   });
+});

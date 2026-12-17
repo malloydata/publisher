@@ -219,6 +219,7 @@ describe("a storage destination's schema", () => {
       name: string;
       destinations: ReturnType<typeof lake>[];
       connections?: ReturnType<typeof lake>[];
+      syncSchemas?: string[];
    }
    const adminOver = (
       environments: StubEnvironment[],
@@ -233,6 +234,7 @@ describe("a storage destination's schema", () => {
                      getEnvironmentName: () => e.name,
                      listStorageDestinations: () => e.destinations,
                      listApiConnections: () => e.connections ?? [],
+                     syncSchemasIn: () => e.syncSchemas ?? [],
                   }),
                ),
          }),
@@ -262,6 +264,33 @@ describe("a storage destination's schema", () => {
       expect((error as CatalogAdminError).message).toContain(
          "built by Publisher",
       );
+   });
+
+   it("is refused as a sync's, to a table PUT, a load and a table or schema DELETE, but not to a compaction", async () => {
+      const a = adminOver([
+         { name: "prod", destinations: [], syncSchemas: ["shop"] },
+      ]);
+      const expected = [409, "SCHEMA_IS_DESTINATION"];
+      for (const schema of ["shop", "Shop"]) {
+         expect(await put(a, schema)).toEqual(expected);
+         expect(await load(a, schema)).toEqual(expected);
+         expect(await refusalOf(() => a.deleteTable("c", schema, "t"))).toEqual(
+            expected,
+         );
+         expect(await refusalOf(() => a.deleteSchema("c", schema))).toEqual(
+            expected,
+         );
+      }
+      const error = await a
+         .putTable("c", "shop", "t", { source }, false)
+         .catch((e) => e);
+      expect((error as CatalogAdminError).message).toContain("a sync's schema");
+      expect((error as CatalogAdminError).message).toContain("prod");
+      // Another schema passes the refusal, and a compaction changes no row.
+      expect(await put(a, "orders")).toBeUndefined();
+      expect(
+         await refusalOf(() => a.compactTable("c", "shop", "t", {})),
+      ).toBeUndefined();
    });
 
    it("is refused as the target of a define, as of a copy", async () => {
@@ -466,6 +495,7 @@ describe("a storage destination's schema", () => {
                   getEnvironmentName: () => "prod",
                   listStorageDestinations: () => [dest as never],
                   listApiConnections: () => [],
+                  syncSchemasIn: () => [],
                }),
             ],
          }),

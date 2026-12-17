@@ -8,6 +8,7 @@ import { EnvironmentRepository } from "./EnvironmentRepository";
 import { applyEnvironmentChange } from "./environment_change";
 import { IncrementalLedgerRepository } from "./IncrementalLedgerRepository";
 import { StorageDestinationRepository } from "./StorageDestinationRepository";
+import { SyncRepository } from "./SyncRepository";
 import { MaterializationRepository } from "./MaterializationRepository";
 import type { RunLeasePolicy } from "./run_lease";
 import { PackageRepository } from "./PackageRepository";
@@ -31,6 +32,7 @@ export function createDuckDBRepository(
    const versions = new VersionRepository(db);
    const contracts = new VersionContractRepository(db);
    const connections = new ConnectionRepository(db);
+   const syncs = new SyncRepository(db);
    const destinations = new StorageDestinationRepository(db);
    const materializations = new MaterializationRepository(db, lease);
    const ledger = new IncrementalLedgerRepository(db);
@@ -204,6 +206,10 @@ export function createDuckDBRepository(
          connections.updateConnection(id, updates, options),
       deleteConnection: (id) => connections.deleteConnection(id),
       deleteConnections: (ids) => connections.deleteConnections(ids),
+
+      listSyncs: (environmentId) => syncs.list(environmentId),
+      getSync: (environmentId, name) => syncs.get(environmentId, name),
+      updateSyncs: (environment, decide) => syncs.update(environment, decide),
 
       listStorageDestinations: (environmentId) =>
          destinations.list(environmentId),

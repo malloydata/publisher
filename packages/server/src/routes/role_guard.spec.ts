@@ -34,6 +34,7 @@ const STUBS = {
       getEnvironment: async () => ({ serialize: () => ({ name: "e" }) }),
       addEnvironment: async () => ({ serialize: () => ({ name: "e" }) }),
       updateEnvironment: async () => ({ serialize: () => ({ name: "e" }) }),
+      serializeEnvironment: async () => ({ name: "e" }),
    },
    themeStore: { isReady: () => false },
    connectionController: {

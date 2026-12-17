@@ -95,6 +95,8 @@ export interface EnvironmentAdmin extends EnvironmentCatalog {
       payload: ApiEnvironment,
    ): Promise<Environment>;
    deleteEnvironment(environmentName: string): Promise<Environment | undefined>;
+   /** The environment as the routes answer it, with its syncs in their public view. */
+   serializeEnvironment(environment: Environment): Promise<ApiEnvironment>;
 }
 
 /** Package publish and delete, for the package routes. */

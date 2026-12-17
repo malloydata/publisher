@@ -290,6 +290,38 @@ Materialized data always lands as **Parquet** in the storage bucket (Publisher d
 
 The storage credential reaches only the catalog's data path. Publisher scopes the DuckDB secret it creates to `bucketUrl` (or, when the config leaves it out, to the path the catalog recorded), and on S3 turns off DuckDB's fallback to the host's `AWS_*` keys, so a read of any other object through this connection is unsigned. DuckDB's Azure extension has no such fallback: an Azure read no secret covers is unsigned, whatever `AZURE_*` variables the host sets. See [What the storage credential reaches](ducklake.md#what-the-storage-credential-reaches).
 
+## Syncs (`syncs`)
+
+A sync is a [dlt](https://dlthub.com) source with its settings and credentials, held by the environment: `syncs` is a sibling of `connections` and `storageDestinations`, keyed by `(environment, name)`. No connection holds one, and deleting a connection leaves the syncs. A sync is a record of its own, not part of any connection's configuration, and its name is the lake schema its streams land in. Nothing runs a sync yet.
+
+```json
+{
+  "name": "shop_env",
+  "connections": [{ "name": "lake", "type": "ducklake", "managed": true, "ducklakeConnection": { "…": "…" } }],
+  "syncs": [
+    {
+      "name": "twilio",
+      "source": "builtin:twilio",
+      "settings": { "start_date": "2024-01-01" },
+      "secrets": { "account_sid": "${TWILIO_ACCOUNT_SID}", "auth_token": "${TWILIO_AUTH_TOKEN}" }
+    }
+  ]
+}
+```
+
+- `name` is lowercase letters, digits and underscores, starting with a letter, at most 63 characters, and not `main`, `memory`, `system`, `temp`, `information_schema`, `pg_catalog`, `materialized` or `staging`.
+- `source` is `builtin:<name>`, a source the dlt child ships (`stripe`, `github` or `url`; the name rule is `[a-z][a-z0-9_]*`), or `<name>.py:<function>`, a Python source in the operator's `sync.sourcesDir` (`PUBLISHER_SYNC_SOURCES_DIR`, `--sync-sources-dir`; never the config file). Both parts are identifiers: a path, `..` or an absolute path is refused with a 400 whose message names `source`. With `sync.sourcesDir` unset, a file source is refused at write (a 400 naming the setting), so a sync can name only a built-in; a config file that names one at startup still loads, with a warning, and the run fails instead. A write may change `source`, and the stored sync takes the new one.
+- `package` is the package that owns the sync, a package name, required on a new sync (a 400 without, or with an empty one; a config file that omits it fails to load). It is not a secret and a read returns it. Nothing reads it yet: it is what later lets a declaration refuse a sync another package owns.
+- `settings` is an object of non-secret settings, returned on a read as written. A key that names a credential (`password`, `token`, `api_key`, …), and a value that is a URL with a query string or userinfo (`https://user:pw@host/…`, `…?token=…`), are refused with a 400 naming the key and pointing to `secrets`.
+- `secrets` is an object of credentials under the keys the source reads, whatever they are called. A value is at least 8 characters (use the source's API token or a longer secret) and at most 128 KiB less 64 bytes, the values total at most 1 MiB once merged with the stored ones, and none holds a NUL byte: it reaches the child as an environment variable, and a run refuses any event field that holds one, which a shorter value would make impossible to tell from the data it guards. They are write-only like a connection's credentials: no read returns them, `withheldFields` lists them (`secrets.account_sid`), and no log line or error message carries them.
+- `configEtag` is the host's push-confirmation tag, stored and returned verbatim as a connection's is; a write that leaves it out clears it.
+
+Secrets merge as a connection's credentials do ([how an update treats a credential it cannot read](#credentials-in-api-responses)): an entry that leaves `secrets` out keeps them, one that sends a key replaces that key, an empty key is cleared, and a read sent back keeps them. Removing a sync is accepted: it deletes the sync's stored secrets and leaves the tables it landed. The posture is a connection's: write access to a sync is as good as read access to its secrets, so a deployment that gates reads and writes separately should gate sync writes as tightly as it gates credential reads (the last paragraph of that section).
+
+A sync reaches Publisher in `syncs` of the environment in `publisher.config.json`, or in `syncs` of an environment `POST` or `PATCH`. A connection or storage destination entry that carries `syncs` is refused with a 400. In a push, a `syncs` list replaces the environment's syncs; an entry merges into its stored sync by `name`, as a connection entry does: a `source` or `settings` it leaves out is kept, an entry that is exactly `{name}` keeps the sync whole, `settings: null` clears them, a new sync needs a `source` and a `package` (400 without), an entry that leaves out `secrets` keeps them, a key sent replaces that secret, a key sent as an empty string or `null` removes it, and `secrets: null` removes them all. Leaving `syncs` out keeps the syncs as they are. The environment's own `GET`, `POST` and `PATCH` show each sync without its `secrets`; `/status` and the environment list omit syncs.
+
+**The sync's schema.** A [managed](ducklake.md) DuckLake connection reads a sync's streams from the schema the sync is named for, which the connection lists in `readableSchemas`. When a storage destination writes the same catalog, Publisher creates that schema (`CREATE SCHEMA IF NOT EXISTS`, never altering one that exists) as the environment loads and when a push adds the sync, before the managed connection attaches, because the connection scopes its storage credential to the schemas the catalog holds when it attaches. A push that adds a sync to a running environment re-opens the environment's connections after creating the schema. Every replica does this, and a create that another replica wins counts as made. Where the host's control plane creates the schema first, the statement changes nothing. A schema that cannot be created is logged, and the next push or load tries again.
+
 ## Storage destinations
 
 An [extract](extracts.md)'s copy is built into, and served from, a
@@ -958,7 +990,7 @@ source on a connection without a `fingerprint`.
 
 A connection's credentials are write-only. `password`, `connectionString`, `serviceAccountKeyJson`,
 `privateKey`, `privateKeyPass`, `token`, `oauthClientSecret`, `accessToken`, `peakaKey`,
-`secretAccessKey`, `sessionToken`, `secret`, `clientSecret`, `sasUrl` and a DuckDB connection's `setupSQL` are accepted when you create
+`secretAccessKey`, `sessionToken`, `secret`, `clientSecret`, `sasUrl`, a DuckDB connection's `setupSQL` and a [sync](#syncs-syncs)'s `secrets` are accepted when you create
 or update a connection, and no read returns them. The connection, environment and status endpoints
 return the non-secret fields only: host, port, database, user, region, an object store's key ID, a
 bastion's public host key.
