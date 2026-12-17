@@ -292,6 +292,7 @@ describe("P6-21: the query route judges a refusal by the environment's data path
          "https://storage.googleapis.com/credible-dev-ducklake/org_123/x.parquet";
       const model = {
          carriesReportTag: () => false,
+         assertFileOnSurface: () => {},
          runQuery: async () => {
             throw new StorageAccessDeniedError(GCS, "trips", url);
          },

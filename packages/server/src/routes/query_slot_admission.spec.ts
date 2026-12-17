@@ -27,6 +27,8 @@ import {
    AdmissionRefusedError,
    BadRequestError,
    EnvironmentNotFoundError,
+   modelNotQueryableMessage,
+   NotQueryableError,
    PackageNotFoundError,
 } from "../errors";
 import { logger } from "../logger";
@@ -112,6 +114,7 @@ function gatedModel(gate: Promise<void>) {
       running: 0,
       peak: 0,
       carriesReportTag: () => false,
+      assertFileOnSurface: () => {},
       runQuery: async (_audit: unknown, _request: QueryRequest) => {
          model.running += 1;
          model.peak = Math.max(model.peak, model.running);
@@ -252,6 +255,40 @@ describe("at the concurrency cap, a request whose model resolves is refused 503"
    }
 });
 
+describe("at the concurrency cap, a file off the surface answers as a missing one", () => {
+   for (const [name, prefix] of ROUTES) {
+      it(`on ${name}, byte for byte, with no slot taken`, async () => {
+         installCap(1);
+         const slots = new QuerySlots();
+         // What Model.assertFileOnSurface throws for a hidden file in a gated
+         // package: the same words a missing model answers with.
+         const hidden = {
+            ...gatedModel(Promise.resolve()),
+            assertFileOnSurface: () => {
+               throw new NotQueryableError(
+                  modelNotQueryableMessage("m.malloy"),
+               );
+            },
+         };
+         const held = slots.tryAcquire("spec");
+         try {
+            const answer = async (model: unknown) => {
+               const res = await request(appOver(storeOf(model), slots))
+                  .post(queryPath(prefix))
+                  .send(BODY);
+               return { status: res.status, body: res.body };
+            };
+            const missing = await answer(null);
+            expect(missing.status).toBe(404);
+            expect(await answer(hidden)).toEqual(missing);
+            expect(slots.active).toBe(1);
+         } finally {
+            held.release();
+         }
+      });
+   }
+});
+
 describe("memory back-pressure still refuses before anything is looked up", () => {
    for (const [name, prefix] of ROUTES) {
       it(`on ${name}, a missing model included`, async () => {
@@ -363,6 +400,7 @@ describe("a query whose driver call never settles gives its slot back at the bou
       // What MCP's eager compile reads: a model that compiled.
       getType: () => "model",
       isFileOnSurface: () => true,
+      assertFileOnSurface: () => {},
       getCompilationError: () => undefined,
       carriesReportTag: () => false,
       runQuery: () => new Promise<never>(() => undefined),

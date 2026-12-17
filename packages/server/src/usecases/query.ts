@@ -334,6 +334,9 @@ export class QueryUseCase {
          const version = pkg.getVersionId();
          if (version) audit.version = version;
          if (!model) throw options.modelNotFound(command);
+         // A file off the surface answers the boundary's 404 before a slot is
+         // taken, so a full pool never tells a hidden file from a missing one.
+         if (!command.includeHiddenFilesAndSources) model.assertFileOnSurface();
 
          let querySlot: QuerySlotHandle | null = null;
          try {

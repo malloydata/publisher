@@ -74,6 +74,7 @@ function controllerWith({
    const fakeModel = {
       runQuery,
       carriesReportTag: () => carriesReportTag,
+      assertFileOnSurface: () => {},
    };
    const pkg = {
       getModel: () => (model ? fakeModel : undefined),

@@ -102,6 +102,7 @@ function storeOf(model: unknown, version?: string): AccessStore {
 /** A model whose query runs until it is aborted, by the client or the timeout. */
 const HUNG = {
    carriesReportTag: () => false,
+   assertFileOnSurface: () => {},
    runQuery: (_audit: unknown, request: QueryRequest): Promise<never> =>
       new Promise((_, reject) =>
          request.abortSignal?.addEventListener("abort", () =>
@@ -468,7 +469,7 @@ describe("a request refused before its controller runs still writes one record",
       );
 
    it("on a bad includeHiddenFilesAndSources", async () => {
-      await request(appOver(storeOf({})))
+      await request(appOver(storeOf({ assertFileOnSurface: () => {} })))
          .post(`${MODEL_QUERY}?includeHiddenFilesAndSources=maybe`)
          .set(CALLER)
          .send({ query: "run: open_src -> { aggregate: n }" })
@@ -489,7 +490,7 @@ describe("a request refused before its controller runs still writes one record",
       ["the legacy model query route", LEGACY_MODEL_QUERY],
    ])("at the concurrency cap on %s", async (_name, path) => {
       await atCap(async () => {
-         await request(appOver(storeOf({})))
+         await request(appOver(storeOf({ assertFileOnSurface: () => {} })))
             .post(path)
             .set(CALLER)
             .send({ queryName: "by_area" })
