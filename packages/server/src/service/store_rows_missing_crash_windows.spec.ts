@@ -190,9 +190,9 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       });
       await s.deleteEnvironment("gone");
 
-      // A normal stop, then a normal boot.
-      await expectNextBootServes();
-      expect(store!.recoveryUnsettled).toBeUndefined();
+      // A normal stop: what it left, before any boot's cleanup reads it.
+      restoreSpies();
+      await closeStore();
       const data = path.join(serverRoot, "publisher_data");
       const leftovers = (dir: string) =>
          fs.existsSync(dir) ? fs.readdirSync(dir) : [];
@@ -208,6 +208,12 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       }
       expect(leftovers(path.join(data, ".creating"))).toEqual([]);
       expect(leftovers(path.join(data, ".deleting"))).toEqual([]);
+
+      // Then a normal boot, which refuses nothing.
+      const again = await boot();
+      expect(again.storeRowsMissing).toBeUndefined();
+      expect(again.recoveryUnsettled).toBeUndefined();
+      expect((await again.getStatus()).initialized).toBe(true);
       expect(
          fs.existsSync(path.join(data, "created", "kept", "publisher.json")),
       ).toBe(true);
