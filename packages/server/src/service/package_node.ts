@@ -192,10 +192,22 @@ export class PackageRegistry {
       this.settle(node);
    }
 
-   /** Let every node go, marking each dead: the environment is closing. */
+   /**
+    * Let every node go: the environment is closing. An idle node dies at
+    * once; one whose lock or a slot's is held or awaited is `deleting`, and
+    * stays in the registry, so a later lock of its name still waits for its
+    * holders, until the last release lets it die ({@link settle}).
+    */
    removeAll(): void {
-      for (const node of this.nodes.values()) node.markDead();
-      this.nodes.clear();
+      for (const [key, node] of [...this.nodes]) {
+         if (node.life === "dead") continue;
+         if (node.inUse) {
+            node.markDeleting();
+            continue;
+         }
+         node.markDead();
+         this.nodes.delete(key);
+      }
    }
 
    /**

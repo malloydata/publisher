@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import {
    bootDomainServer,
    type DomainServer,
+   settlesWithin,
 } from "../test_helpers/domain_harness";
 import { PackageRegistry } from "./package_node";
 import { environmentKeyOf, packageKeyOf } from "./registry_keys";
@@ -67,6 +68,29 @@ describe("the package registry", () => {
       registry.removeAll();
       expect([a.life, b.life]).toEqual(["dead", "dead"]);
       expect(registry.get("a")).toBeUndefined();
+   });
+
+   // SD-P2a review: a node whose lock is held when the environment closes
+   // is not dead yet, so a later lock of the name still waits for it.
+   it("keeps a held node deleting when the environment closes, until its last release", async () => {
+      const registry = new PackageRegistry();
+      const held = registry.ensure("a");
+      const idle = registry.ensure("b");
+      const first = await registry.acquire("a");
+      const release = await first.granted;
+      registry.removeAll();
+      expect(held.life).toBe("deleting");
+      expect(idle.life).toBe("dead");
+      const second = await registry.acquire("a");
+      expect(second.node).toBe(held);
+      expect(await settlesWithin(second.granted, 100)).toBe(false);
+      release();
+      registry.settle(held);
+      expect(held.life).toBe("deleting");
+      const releaseSecond = await second.granted;
+      releaseSecond();
+      registry.settle(held);
+      expect(held.life).toBe("dead");
    });
 });
 
