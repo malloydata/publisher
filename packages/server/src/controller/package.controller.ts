@@ -58,6 +58,7 @@ import {
    type PackageDryRunOutcome,
    recordPackageDryRun,
 } from "../package_load_metrics";
+import type { PackageFetched } from "../service/package_sources";
 import type { VersionService } from "../service/versions/version_service";
 import { versionManifestLocation } from "./manifest_location";
 import { changedFields } from "./versioned_patch";
@@ -964,7 +965,7 @@ export class PackageController {
    private async publishVersion(
       versions: VersionService<Package>,
       packageName: string,
-      download: (stagingPath: string) => Promise<void>,
+      download: (stagingPath: string) => Promise<PackageFetched | void>,
       location: string,
       body: ApiPackage,
       /** The request's `strict`; the `strictPublish` setting when absent, read only when it matters. */
@@ -1206,7 +1207,7 @@ export class PackageController {
       packageLocation: string,
       targetPath: string,
    ) {
-      await this.environmentStore.downloadPackageInto(
+      return this.environmentStore.downloadPackageInto(
          environmentName,
          packageName,
          packageLocation,

@@ -16,7 +16,11 @@ import {
    stripGitProgressNoise,
 } from "./clone_progress";
 import { gitHubTreeRef, parseGitHubUrl } from "./github_url";
-import type { PackageFetchOptions, PackageSource } from "./types";
+import type {
+   PackageFetched,
+   PackageFetchOptions,
+   PackageSource,
+} from "./types";
 
 /** A `https://github.com/...` or `git@github.com:...` location. */
 export function isGitHubURL(location: string): boolean {
@@ -38,7 +42,7 @@ export class GitPackageSource implements PackageSource {
       githubUrl: string,
       absoluteDirPath: string,
       opts?: Pick<PackageFetchOptions, "progress" | "signal">,
-   ): Promise<void> {
+   ): Promise<PackageFetched> {
       const progressContext = opts?.progress;
       const signal = opts?.signal;
       signal?.throwIfAborted();
@@ -101,6 +105,8 @@ export class GitPackageSource implements PackageSource {
          });
       };
 
+      // The ref the files come from, for a location that names one.
+      let gitRef = ref;
       try {
          await clone(cloneOptions);
       } catch (err) {
@@ -138,13 +144,15 @@ export class GitPackageSource implements PackageSource {
             );
             throw fallbackErr;
          }
+         gitRef = await clonedBranch(absoluteDirPath);
       }
+      const fetched: PackageFetched = gitRef !== undefined ? { gitRef } : {};
 
       if (!cleanPackagePath) {
          logger.info(
             `Successfully cloned entire repository to: ${absoluteDirPath}`,
          );
-         return;
+         return fetched;
       }
 
       // Replace the clone with the subdirectory's contents, e.g.
@@ -184,5 +192,18 @@ export class GitPackageSource implements PackageSource {
       }
 
       await fs.promises.rm(packageFullPath, { recursive: true, force: true });
+      return fetched;
    }
+}
+
+/**
+ * The branch a clone checked out, read from its `.git/HEAD`
+ * (`ref: refs/heads/<branch>`): a clone with no `--branch` checks out the
+ * repository's default branch. `HEAD` when it cannot be read.
+ */
+async function clonedBranch(cloneDir: string): Promise<string> {
+   const head = await fs.promises
+      .readFile(safeJoinUnderRoot(cloneDir, ".git", "HEAD"), "utf8")
+      .catch(() => "");
+   return /^ref: refs\/heads\/(.+)$/m.exec(head)?.[1]?.trim() || "HEAD";
 }

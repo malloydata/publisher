@@ -93,5 +93,16 @@ export interface PackageSource {
       location: string,
       targetDir: string,
       opts: PackageFetchOptions,
-   ): Promise<void>;
+   ): Promise<void | PackageFetched>;
+}
+
+/** What a fetch learned of where the files it brought came from. */
+export interface PackageFetched {
+   /**
+    * The branch or tag a GitHub `/tree/<ref>` location was cloned at: the
+    * ref it names, or the repository's default branch when that ref is no
+    * branch or tag of it (#2225). Recorded on the version, whose load warns
+    * when it differs from the location's ref.
+    */
+   gitRef?: string;
 }
