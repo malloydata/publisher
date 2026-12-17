@@ -49,6 +49,7 @@ import {
    ConnectionSaveError,
    EnvironmentNotFoundError,
    FrozenConfigError,
+   internalErrorToHttpError,
    messageWithFilesystemCause,
    PackageArchiveInvalidError,
    PackageFetchFailedError,
@@ -3541,8 +3542,9 @@ export class EnvironmentStore
          `Failed to download or mount location "${redactLocation(location)}"`,
          extractErrorDataFromError(error),
       );
+      // What a request for the package would be answered: a refusal's own words, and for a failure it cannot place a fixed text, never git's or an SDK's, which can name this server's paths (the log above has them).
       const message = redactSecrets(
-         messageWithFilesystemCause(error),
+         String(internalErrorToHttpError(error, { log: false }).json.message),
          "operator",
       );
       for (const packageName of packageNames) {

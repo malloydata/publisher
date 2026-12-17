@@ -398,6 +398,41 @@ describe("git clone wiring", () => {
       expect(messageOf("pkg-b")).not.toContain("x=1");
    });
 
+   it("reports a configured package whose clone failed in an unplaced way by a fixed message in /status, the git text staying in the log", async () => {
+      writeFileSync(
+         path.join(serverRootPath, "publisher.config.json"),
+         JSON.stringify({
+            frozenConfig: false,
+            environments: [
+               {
+                  name: ENV_NAME,
+                  packages: [
+                     {
+                        name: PKG_NAME,
+                        location: `https://github.com/example/repo/tree/main/${PKG_NAME}`,
+                     },
+                  ],
+                  connections: [],
+               },
+            ],
+         }),
+      );
+      cloneFailure = new Error(
+         "fatal: could not create work tree dir '/srv/publisher/secret-place/pkg': Permission denied",
+      );
+      const errorSpy = spyOn(logger, "error");
+      const store = newStore();
+      await store.finishedInitialization;
+      const logged = JSON.stringify(errorSpy.mock.calls);
+      errorSpy.mockRestore();
+
+      const reported = ((await store.getStatus()).loadErrors ?? []).find(
+         (e) => e.package === PKG_NAME,
+      );
+      expect(reported?.message).toBe("Internal server error.");
+      expect(logged).toContain("secret-place");
+   });
+
    it("the mounted-of-total counter accumulates across packages in a shared clone", async () => {
       // Two packages share one repo clone; the counter is one variable across
       // every mount branch, so a single (1/2)->(2/2) run pins that it advances
