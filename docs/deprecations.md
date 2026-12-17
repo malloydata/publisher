@@ -16,8 +16,10 @@ register, [`packages/server/src/deprecations/registry.ts`](../packages/server/sr
   always a minor, `1.0.0`, or the v0 retirement ([publisher-v1.md](publisher-v1.md), A18).
 - **Today** is what the server does with the old form now: reads it as before (`accepted`), reads
   it with a warning (`warns`), accepts and ignores it (`ignored`), or refuses it (`refused`).
-- **Kind**: a `tombstone` is already refused or ignored, and its message and rewrite go at its
-  release, while the refusal stays. A `guard` is refused permanently and never removed.
+- **Kind**: a `tombstone` is already refused or ignored, and its message and exact rewrite go at
+  its release. Its refusal stays: the removal turns the row into a `guard`, which keeps refusing
+  the old form with a generic message read from the register. A `guard` is refused permanently and
+  never removed.
 - **Waits on** names a host that must move first. Such a removal still lands in its release, or
   takes a dated slip in the register, which moves it to a later one; nothing slips silently.
 - **Counted**: each use is counted in `publisher_deprecated_usage_total{feature}` under the label

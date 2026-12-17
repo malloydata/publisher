@@ -55,8 +55,12 @@ export type Stage = "accepted" | "warns" | "ignored" | "refused";
 
 /**
  * `deprecation`: an old form on its way out. `tombstone`: an old form already
- * refused or ignored, whose message (and rewrite) goes at `removeIn`; its
- * refusal stays. `guard`: refused permanently, never expires.
+ * refused or ignored, whose message (and exact rewrite) goes at `removeIn`,
+ * when it is due like any entry. `guard`: refused permanently, never due.
+ *
+ * A tombstone's refusal outlives its message: the PR that removes the
+ * message turns the row into a `guard`, whose generic refusal is read from
+ * the register, so the old form keeps failing rather than reading as unknown.
  */
 export type Kind = "deprecation" | "tombstone" | "guard";
 

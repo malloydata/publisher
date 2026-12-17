@@ -25,7 +25,9 @@ const isRelease = (point: RemovalPoint): point is Release =>
 
 /**
  * The entries due at `version`: not a guard, and `removeIn` a release at or
- * below it. Still in the register, each is a removal that did not ship.
+ * below it. Still in the register, each is a removal that did not ship. A
+ * tombstone is due too: its removal deletes its message and turns the row
+ * into a guard (types.ts, `Kind`), which keeps the refusal and is never due.
  */
 export function dueAt(
    entries: readonly Deprecation[],

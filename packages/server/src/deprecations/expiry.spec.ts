@@ -99,22 +99,35 @@ describe("the deprecation expiry gate", () => {
             entry({ id: "kept", removeIn: "1.0.0" }),
             entry({ id: "v0", removeIn: "v0-retirement" }),
             entry({ id: "guard", kind: "guard" }),
+            entry({ id: "tombstone", kind: "tombstone", stage: "refused" }),
          ];
          expect(dueAt(register, "0.26.9").map((e) => e.id)).toEqual([]);
          expect(dueAt(register, "0.27.0").map((e) => e.id)).toEqual([
             "due",
             "waiting",
+            "tombstone",
          ]);
          expect(dueAt(register, "0.27.1").map((e) => e.id)).toEqual([
             "due",
             "waiting",
+            "tombstone",
          ]);
          expect(dueAt(register, "1.0.0").map((e) => e.id)).toEqual([
             "due",
             "waiting",
             "later",
             "kept",
+            "tombstone",
          ]);
+      });
+
+      it("never fails a tombstone once its removal has turned it into a guard", () => {
+         const removed = entry({
+            id: "tombstone",
+            kind: "guard",
+            stage: "refused",
+         });
+         expect(dueAt([removed], "1.0.0")).toEqual([]);
       });
    });
 });
