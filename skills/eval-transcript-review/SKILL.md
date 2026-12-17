@@ -1,6 +1,6 @@
 ---
 name: eval-transcript-review
-description: 'Review how an analytics agent behaved in a sample of chat transcripts, against a rubric, with no golden. Checks that the answer is faithful to what the tools returned, that queries used what search returned, that no calls were wasted, that the agent recovered from errors and thin results, that it used the right package, and that it handled undefined terms and refusals the way malloy-analysis says. A script works out the countable facts first; one reviewer agent per transcript judges the rest and may re-run queries to check a claim. Use on real traffic samples or on any eval run, to find agent, model and search problems a pass rate hides. Never scores an answer against a golden (eval-answer) or edits anything (eval-improve).'
+description: 'Review how an analytics agent behaved in a sample of chat transcripts against a rubric, with no golden: faithful answers, queries that used what search returned, no wasted calls, recovery from errors. Use on real traffic or any eval run. Never scores against a golden (eval-answer).'
 ---
 
 # Review chat transcripts

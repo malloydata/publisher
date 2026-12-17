@@ -1,6 +1,6 @@
 ---
 name: eval-loop
-description: 'Conduct a local Publisher evaluation loop in five steps: scrape/run, eval, diagnose, improve, checkpoint. You are the conductor: import cases into the file ledger, spawn a blind answerer, then run eval-answer, eval-diagnose, and eval-improve. Persistence is plain files: the set beside the model package in its repository, runs in the set''s workdir, never in git; checkpoints are git commits of the model repo. `eval.py` runs each step from the set''s eval.toml. Use to score a model, diagnose failures, improve behind an acceptance check, or roll back a bad direction.'
+description: 'Run the evaluation and optimization loop on a Malloy package: measure answer quality against goldens, diagnose failures, try model edits and keep only what the keep rule supports; the same for query latency. Use to score a model, improve it, or speed it up.'
 ---
 
 # The Evaluation Loop
