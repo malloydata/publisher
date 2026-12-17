@@ -1445,6 +1445,15 @@ PUBLISHER_READY url=http://localhost:4000 mcp=http://localhost:4040 environments
   shows as itself.
 - If initialization fails, `PUBLISHER_INIT_FAILED` is printed in its place. A startup failure outside
   initialization — a port already in use, say — crashes without either token.
+- A failed initialization either exits or stays up. **It exits non-zero** for the failures listed
+  below: a setting or config file that cannot be read, a `publisher.db` that lost rows, and simulated
+  materialization that cannot start watching (and a Node below the floor exits with its own line,
+  below). **It stays up, not
+  ready** for every other one: readiness answers `503`, liveness `200`, and `/api/v0/status` carries
+  `initError`. That covers a `publisher.db` the migration runner refuses or DuckDB cannot read
+  (`PUBLISHER_STORE_*`, under `store.onUnusable=refuse`), an invalid `retrieval` block, and any other
+  error while loading the environments. A supervisor that restarts on exit should alert on
+  `PUBLISHER_INIT_FAILED` either way.
 - A setting whose value does not parse, or a `publisher.config.json` that cannot be read or parsed,
   also prints `PUBLISHER_INIT_FAILED` (after one line per bad setting) and exits non-zero before
   binding anything.

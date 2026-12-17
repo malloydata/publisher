@@ -156,6 +156,20 @@ environment has no row either: deleting a package that failed to load keeps that
 sign of a loss. The check runs only on a catalog in `publisher.db`; a [catalog on
 Postgres](#a-catalog-on-postgres) has no such log to lose.
 
+A configured package's folder is not counted on a boot that publishes it again from the config,
+unless it holds more than one version folder: that publish places one and takes over the folder, so
+any other version in it was published through the API and its row is what the store lost.
+
+Ordinary writes are ordered so that a crash part way through one never reads as a loss. A publish
+marks the version folder it places (`<env>/.staging/.placing/<pkg>/<version>`) until its row commits.
+An environment created through the API mounts its packages under `publisher_data/.creating/` until
+its row is written. A delete of an environment or a versioned package moves its folder aside
+(`publisher_data/.deleting/`, `<env>/.retired/`) before its rows go. An environment delete cut before
+its row's delete is put back at the next boot. The check never reads a dot-named folder. A check that
+cannot read the store does not refuse the boot, which may be a passing failure: it logs
+`store_rows_check_failed` at warn and skips the crash cleanup of folders no row names for that
+process, so none is removed.
+
 To recover, stop and do one of these:
 
 - **Restore** `publisher.db` together with its `publisher.db.wal`, from the same backup, and start
