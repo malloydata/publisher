@@ -84,7 +84,7 @@ paths: {}
 components:
   schemas:
     Bound:
-      description: A range bound. RFC 3339 UTC in whole seconds, or integer unix seconds, by the cursor's type.
+      description: A range bound. RFC 3339 UTC in whole seconds, or integer unix seconds (before 1970 too), by the cursor's type; a `boundary` of a `date` cursor may also be an ISO date, its midnight UTC.
       oneOf:
         - type: string
         - type: integer

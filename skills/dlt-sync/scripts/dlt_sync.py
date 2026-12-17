@@ -429,11 +429,20 @@ def apply_network(network: str, refused: Callable[[NonPublicAddress], None] | No
     install_socket_guard(network, refused, allowed)
 
 
-def bound_time(value: Any) -> datetime:
-    """A wire bound, RFC 3339 or integer unix seconds, as an aware UTC datetime."""
+def bound_time(value: Any, cursor_type: str | None = None) -> datetime:
+    """A wire bound as an aware UTC datetime: integer unix seconds (negative ones too), an RFC 3339 instant, or for a `date` cursor an ISO date, its midnight UTC.
+
+    The flags' grammar is `parse_bound`'s: all digits or an instant with an offset, and nothing else."""
     if isinstance(value, bool) or not isinstance(value, (int, str)):
         raise Refusal(f"{value!r} is not a bound")
-    return parse_bound(str(value))
+    try:
+        if isinstance(value, int):
+            return datetime.fromtimestamp(value, UTC)
+        if cursor_type == "date" and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            return datetime.fromisoformat(value).replace(tzinfo=UTC)
+    except (ValueError, OverflowError, OSError):
+        raise Refusal(f"{value!r} is not a bound") from None
+    return parse_bound(value)
 
 
 def to_bound(moment: datetime, cursor_type: str) -> str | int:
@@ -463,7 +472,7 @@ def plan_ranges(
     elif boundary is None:
         start, stop, backfill = int(floor.timestamp()), end, True
     else:
-        covered = min(end, int(bound_time(boundary).timestamp()))
+        covered = min(end, int(bound_time(boundary, cursor_type).timestamp()))
         start, stop, backfill = covered - int(lag.total_seconds()), end, end - covered > gap
     start = min(start, stop)
     count = CHILD_RANGES if backfill else 1

@@ -342,6 +342,14 @@ class PlanRangesTests(unittest.TestCase):
         for future in ((AS_OF + timedelta(days=3)).strftime(ISO), int((AS_OF + timedelta(days=3)).timestamp())):
             self.assertEqual(plan(future), [((AS_OF - HOUR).strftime(ISO), AS_OF.strftime(ISO))])
 
+    def test_a_date_boundary_may_be_an_iso_date_and_a_number_boundary_any_integer(self):
+        self.assertEqual(plan("2026-05-20", cursor_type="date", lag=timedelta(days=1)), plan("2026-05-20T00:00:00Z", cursor_type="date", lag=timedelta(days=1)))
+        self.assertEqual(plan("2026-05-20", cursor_type="date", lag=timedelta(days=1))[0][0], "2026-05-19T00:00:00Z")
+        self.assertEqual(plan(-1, cursor_type="number", as_of=AS_OF)[0][0], -1 - 3600)
+        for bad, kind in (("2026-05-20", "timestamp"), ("2026-13-45", "date")):
+            with self.assertRaises(Refusal, msg=bad):
+                plan(bad, cursor_type=kind)  # a timestamp cursor's boundary is an instant
+
     def test_a_boundary_at_the_floor_is_not_pulled_below_it_by_the_lag_alone(self):
         ranges = plan(FLOOR.strftime(ISO))
         self.assertEqual(ranges[0][0], "1999-12-31T23:00:00Z")  # the lag applies to a boundary; only an absent one starts at the floor
