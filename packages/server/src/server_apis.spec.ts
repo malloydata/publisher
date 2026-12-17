@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { join } from "path";
 import { getServerApiSettings, type ServerApiSettings } from "./config";
-import { assertServerApis } from "./server_apis";
+import { assertServerApis, roleWarnings } from "./server_apis";
 import { withSettings } from "./test_helpers/settings_env";
 
 const BOTH: ServerApiSettings = {
@@ -172,6 +172,29 @@ describe("assertServerApis", () => {
       ).toThrow("role is build and PUBLISHER_ADMIN_PORT is set");
    });
 
+   it("refuses a build process holding the admin catalog database, with or without the admin port or the admin API", () => {
+      const catalog = {
+         PUBLISHER_ADMIN_CATALOG_DATABASE: "postgres://h/ducklake",
+      };
+      const refusal =
+         "role is build and PUBLISHER_ADMIN_CATALOG_DATABASE is set";
+      for (const apis of [
+         { ...BOTH, role: "build" as const },
+         { ...BOTH, role: "build" as const, adminApiEnabled: false },
+      ]) {
+         expect(() => assertWith(apis, catalog)).toThrow(refusal);
+         expect(() =>
+            assertWith(apis, { ...catalog, PUBLISHER_ADMIN_PORT: "4100" }),
+         ).toThrow(/role is build and PUBLISHER_ADMIN_/);
+      }
+      expect(() =>
+         assertWith(
+            { ...BOTH, role: "build" },
+            { PUBLISHER_ADMIN_CATALOG_DATABASE: "" },
+         ),
+      ).not.toThrow();
+   });
+
    it("refuses the admin API off with the admin port or the catalog database set", () => {
       const off = { ...BOTH, adminApiEnabled: false };
       expect(() => assertWith(off, { PUBLISHER_ADMIN_PORT: "4100" })).toThrow(
@@ -202,5 +225,21 @@ describe("assertServerApis", () => {
       expect(() =>
          assertWith(off, { PUBLISHER_ADMIN_PORT: "4100" }),
       ).not.toThrow();
+   });
+});
+
+describe("roleWarnings", () => {
+   const warningsWith = (role: "serve" | "build" | "admin", env = {}) =>
+      withSettings({ env }, () => roleWarnings(role));
+
+   it("says a build process binds no MCP port when one is set", () => {
+      expect(warningsWith("build", { PUBLISHER_MCP_PORT: "4041" })).toEqual([
+         "role is build, which binds no MCP server, so PUBLISHER_MCP_PORT is not used.",
+      ]);
+   });
+
+   it("says nothing for a build process with no MCP port set, or for another role", () => {
+      expect(warningsWith("build")).toEqual([]);
+      expect(warningsWith("serve", { PUBLISHER_MCP_PORT: "4041" })).toEqual([]);
    });
 });

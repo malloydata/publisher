@@ -99,9 +99,10 @@ if (simulationRefusal !== undefined) {
 // before anything binds or opens storage. Imported here, after the version check,
 // because config.ts brings the logger and the rest of the application with it.
 const { getServerApiSettings } = await import("./config");
-const { assertServerApis } = await import("./server_apis");
+const { assertServerApis, roleWarnings } = await import("./server_apis");
 const apis = getServerApiSettings();
 assertServerApis(apis);
+for (const warning of roleWarnings(apis.role)) logger.warn(warning);
 
 if (apis.role !== "admin") {
    // The composition root: builds every service once, then binds REST, MCP

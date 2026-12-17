@@ -26,6 +26,11 @@ export function assertServerApis(apis: ServerApiSettings): void {
          "role is build and PUBLISHER_ADMIN_PORT is set with adminApiEnabled on, so the admin API would run beside a build: set adminApiEnabled to false.",
       );
    }
+   if (role === "build" && settings.isSet("admin.catalogDatabase")) {
+      throw new Error(
+         "role is build and PUBLISHER_ADMIN_CATALOG_DATABASE is set: a build process does not hold the admin API's catalog credential, whatever the admin port or adminApiEnabled.",
+      );
+   }
    if (!adminApiEnabled) {
       const adminSettings = [
          settings.isSet("admin.port") ? "PUBLISHER_ADMIN_PORT" : undefined,
@@ -51,4 +56,13 @@ export function assertServerApis(apis: ServerApiSettings): void {
          );
       }
    }
+}
+
+/** Startup notices for settings the role leaves unused; none is a refusal. */
+export function roleWarnings(role: ServerApiSettings["role"]): string[] {
+   return role === "build" && settings.isSet("mcp.port")
+      ? [
+           "role is build, which binds no MCP server, so PUBLISHER_MCP_PORT is not used.",
+        ]
+      : [];
 }
