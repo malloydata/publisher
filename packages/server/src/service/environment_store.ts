@@ -505,8 +505,9 @@ async function moveStagedPackages(
    environmentPath: string,
    /** Leave an entry already in the environment, rather than replace it. */
    options: { keepExisting?: boolean } = {},
-): Promise<string[]> {
+): Promise<{ moved: string[]; blocked: string[] }> {
    const moved: string[] = [];
+   const blocked: string[] = [];
    for (const entry of await fs.promises.readdir(staged)) {
       if (entry.startsWith(".")) continue;
       const target = safeJoinUnderRoot(environmentPath, entry);
@@ -515,14 +516,70 @@ async function moveStagedPackages(
             .lstat(target)
             .then(() => true)
             .catch(() => false);
-         if (present) continue;
+         if (present) {
+            blocked.push(entry);
+            continue;
+         }
       }
       await clearMountTarget(target);
       await fs.promises.rename(safeJoinUnderRoot(staged, entry), target);
       moved.push(entry);
    }
-   await removeSetAside(staged);
-   return moved;
+   return { moved, blocked };
+}
+
+/**
+ * In a `.creating/<env>-<uuid>/` stage: the create's record, written just
+ * before its row, naming the packages it staged. Its presence says the row
+ * may have committed; the boot registers from it every package it names
+ * that is in place, whether the boot moved it or the create did. Removed
+ * with the stage once the package rows are written (#2345).
+ */
+const CREATE_RECORD = ".create.json";
+
+/** Write a create's record into its stage, whole or not at all. */
+async function writeCreateRecord(staged: string): Promise<void> {
+   const packages = (await fs.promises.readdir(staged)).filter(
+      (entry) => !entry.startsWith("."),
+   );
+   const temporary = safeJoinUnderRoot(
+      staged,
+      `.create-${crypto.randomUUID()}`,
+   );
+   await fs.promises.writeFile(temporary, JSON.stringify({ packages }));
+   await fs.promises.rename(
+      temporary,
+      safeJoinUnderRoot(staged, CREATE_RECORD),
+   );
+}
+
+/**
+ * A stage's create record: the package names, `null` when there is none
+ * (the create never reached its row), or `undefined` when it cannot be read.
+ */
+async function readCreateRecord(
+   staged: string,
+): Promise<string[] | null | undefined> {
+   let text: string;
+   try {
+      text = await fs.promises.readFile(
+         safeJoinUnderRoot(staged, CREATE_RECORD),
+         "utf8",
+      );
+   } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT"
+         ? null
+         : undefined;
+   }
+   try {
+      const packages = (JSON.parse(text) as { packages?: unknown }).packages;
+      return Array.isArray(packages) &&
+         packages.every((p) => typeof p === "string")
+         ? (packages as string[])
+         : undefined;
+   } catch {
+      return undefined;
+   }
 }
 
 /** `0.0.0.0`/`::` bind every interface; a script needs a host it can dial. */
@@ -3398,6 +3455,9 @@ export class EnvironmentStore
       // so a failed add registers nothing half-way.
       let row: { id: string };
       try {
+         // From here the row may commit: the stage records what it holds, so
+         // a boot can register every package the create placed (#2345).
+         if (staged) await writeCreateRecord(staged);
          row = await this.bindEnvironmentRow(newEnvironment);
       } catch (error) {
          // Never served: release its connections and DuckDB handle.
@@ -3433,6 +3493,8 @@ export class EnvironmentStore
          syncPath,
          row,
       });
+      // The package rows are in: the stage, and its record, go.
+      if (staged) await removeSetAside(staged);
 
       return newEnvironment;
    }
@@ -3710,17 +3772,37 @@ export class EnvironmentStore
                   PUBLISHER_DATA_DIR,
                   name,
                );
+               const stage = path.join(creating, entry);
+               // What the create staged, from its record: a package the cut
+               // create already moved in is no longer in the stage.
+               const record = await readCreateRecord(stage);
+               if (record === undefined) {
+                  throw new Error(`${CREATE_RECORD} cannot be read`);
+               }
                await fs.promises.mkdir(environmentPath, { recursive: true });
-               const moved = await moveStagedPackages(
-                  path.join(creating, entry),
+               const { moved, blocked } = await moveStagedPackages(
+                  stage,
                   environmentPath,
                   { keepExisting: true },
                );
+               if (blocked.length > 0) {
+                  throw new Error(
+                     `${blocked.join(", ")} is both staged and in place`,
+                  );
+               }
                // Their rows, which the cut create never wrote (as
                // writePackageRows would have): the restore below registers
                // stored packages only, so without one a package is unlisted.
-               for (const packageName of moved) {
-                  await repository.ensurePackage(environmentId, packageName);
+               // Every package the create placed, whichever moved it.
+               for (const packageName of record ?? moved) {
+                  assertSafePackageName(packageName);
+                  if (
+                     await pathPresent(
+                        safeJoinUnderRoot(environmentPath, packageName),
+                     )
+                  ) {
+                     await repository.ensurePackage(environmentId, packageName);
+                  }
                }
                logger.warn(
                   "Moved in the packages of an environment whose create did not finish",

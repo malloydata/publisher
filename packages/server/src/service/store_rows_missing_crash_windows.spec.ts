@@ -688,8 +688,10 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
 
    it("an environment create's staged packages a boot could not move in are kept for the next", async () => {
       const s = await emptyBoot();
+      // A staged package's move, not the create's own record.
       const fromCreating = (from: fs.PathLike) =>
-         String(from).includes(`${path.sep}.creating${path.sep}`);
+         String(from).includes(`${path.sep}.creating${path.sep}`) &&
+         !path.basename(String(from)).startsWith(".");
       const rename = fs.promises.rename;
       // The crash: the move out of `.creating/` never returns.
       spy(
@@ -756,6 +758,54 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
       expect(fs.existsSync(creating)).toBe(false);
    }, 60_000);
 
+   it("an environment create cut after its row, with one of its packages moved in", async () => {
+      const s = await emptyBoot();
+      // The crash: the second move out of `.creating/` never returns.
+      const rename = fs.promises.rename;
+      let moves = 0;
+      spy(
+         spyOn(fs.promises, "rename").mockImplementation((async (
+            from: fs.PathLike,
+            to: fs.PathLike,
+         ) => {
+            if (
+               String(from).includes(`${path.sep}.creating${path.sep}`) &&
+               !path.basename(String(from)).startsWith(".") &&
+               ++moves === 2
+            ) {
+               return new Promise(() => {});
+            }
+            return rename(from, to);
+         }) as typeof fs.promises.rename),
+      );
+      void s.addEnvironment({
+         name: ENV,
+         connections: [],
+         packages: [
+            { name: "orders", location: source("orders", "1.0.0") },
+            { name: "sales", location: source("sales", "1.0.0") },
+         ],
+      });
+      for (let i = 0; i < 300 && moves < 2; i++) {
+         await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(moves).toBe(2);
+
+      await expectNextBootServes();
+      // Both are listed: the one the create moved in, and the one the boot did.
+      const listed = (
+         await (
+            await store!.getEnvironment(parseEnvironmentName(ENV))
+         ).listPackages()
+      )
+         .map((p) => p.name)
+         .sort();
+      expect(listed).toEqual(["orders", "sales"]);
+      expect(
+         fs.existsSync(path.join(serverRoot, "publisher_data", ".creating")),
+      ).toBe(false);
+   }, 60_000);
+
    it("an environment create cut after its row, before its packages moved in", async () => {
       const s = await emptyBoot();
       // The crash: the move out of `.creating/` never returns.
@@ -765,7 +815,11 @@ describe("crash windows the next boot must not refuse (#2345)", () => {
             from: fs.PathLike,
             to: fs.PathLike,
          ) => {
-            if (String(from).includes(`${path.sep}.creating${path.sep}`)) {
+            // A staged package's move, not the create's own record.
+            if (
+               String(from).includes(`${path.sep}.creating${path.sep}`) &&
+               !path.basename(String(from)).startsWith(".")
+            ) {
                return new Promise(() => {});
             }
             return rename(from, to);
