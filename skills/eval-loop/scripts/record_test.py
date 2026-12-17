@@ -7724,6 +7724,10 @@ class ServedGuardTest(Base):
             self.assertIn('--index-as-is "<the reason>"', msg)
             self.assertEqual(self.R("measure", "--index-as-is", "questions are off on this server")[0], 0)
         self.assertIn("measured on the index as it is: questions are off on this server", self.err)
+        # R show says the --index-as-is text as the reason given, not as a measurement that was made.
+        shown = self.R("show")[1] + self.err
+        self.assertIn("(reason given to measure the index as it is: questions are off on this server)", shown)
+        self.assertNotIn("(measured as it is:", shown)
 
     def test_each_measurement_keeps_the_state_of_the_index_it_ran_on(self):
         from boxes import pin_rules, pin_rules_test
@@ -7738,11 +7742,12 @@ class ServedGuardTest(Base):
         self.assertEqual((kept["report"], kept["line"]), (raw, line))
         (m,) = [r for r in self.rows("opt_measurement__") if r.get("settings_json")]
         self.assertEqual(json.loads(m["settings_json"])["index"]["report"], raw)
-        # R show says what it holds: the index as R read it before a measurement started. A measurement refused
-        # after that read (the budget, say) never ran, so the line does not say one ran on it.
+        # R show says what it holds: the latest index read for a measurement attempt. An attempt refused after
+        # that read (the budget, say) never ran, so the line does not say one ran on it.
         shown = self.R("show")[1] + self.err
-        self.assertIn(f"read before the last measurement started: {line}", shown)
+        self.assertIn(f"latest index read for a measurement attempt: {line}", shown)
         self.assertNotIn("measurement ran on", shown)
+        self.assertNotIn("last measurement started", shown)
 
     def test_an_index_that_cannot_be_read_is_not_kept_from_the_measurement_before(self):
         """R read the index before one measurement, and the server did not answer the read before the next.

@@ -2400,10 +2400,12 @@ def cmd_show(a) -> int:
     if rep["judge_check"]:
         out.append(f"judge check: {rep['judge_check']}")
     if (st.get("index") or {}).get("line"):
-        # The search index as R read it before the last measurement it started (index_whole). A measurement
-        # refused after that read never ran, so this is not said as the index a measurement ran on.
-        out.append(f"read before the last measurement started: {st['index']['line']}"
-                   + (f" (measured as it is: {st['index']['as_is']})" if st["index"].get("as_is") else ""))
+        # The search index as R last read it for a measurement attempt (index_whole). An attempt refused after
+        # that read never ran, so this is not said as the index a measurement ran on, and --index-as-is is said
+        # as the reason given, not as a measurement made.
+        out.append(f"latest index read for a measurement attempt: {st['index']['line']}"
+                   + (f" (reason given to measure the index as it is: {st['index']['as_is']})"
+                      if st["index"].get("as_is") else ""))
     out += [f"headline: {x}" for x in headline_lines(rep.get("headline"))]
     for ck in rep["checks"]:
         who = ck["role"] + (f" c{ck['candidate']}" if ck["candidate"] else "")
