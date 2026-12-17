@@ -139,6 +139,17 @@ routes written for a change, and list none of their routes, the reasons a
 route is stale, or the query of an answer. A finding stores none of that
 for a held-out question either.
 
+**To read a page as text**, run `python3 <eval-loop>/scripts/read_pages.py --app
+"<the app's address>" --page run/<workflow run id> --page candidate/<candidate
+id>`. The app draws its pages in the browser, so fetching its address returns
+no words. The command opens each page in a headless browser, opens every
+folded section and prints the text; `--out <folder>` keeps one file a page,
+and `--all` reads every page that needs no id (Quality, Search, Runs,
+Changes). It refuses a question's page and an answer's: those show a held-out
+question's text and the query of its right answer, and a person reads them
+in a browser. It needs node and Playwright's headless browser, and says how
+to get them when they are missing.
+
 **Agents that hold every golden**: the judge, the flip classifier, the golden
 deriver, diagnose's agents, the improver `improve.py` starts (it is pointed at
 the set's `cases.jsonl`, which holds held-out goldens unless the set is sealed,

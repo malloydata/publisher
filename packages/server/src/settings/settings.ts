@@ -21,6 +21,7 @@ import {
 import { BooleanType, ListType, Mismatch } from "./types";
 import {
    RETIRED_SETTINGS,
+   retiredSettingRefusal,
    retiredSettingWarning,
    type RetiredSetting,
 } from "./registry/retired";
@@ -97,6 +98,8 @@ export class Settings {
       readonly warnings: readonly SettingWarning[],
       /** The deprecated names this startup used, for the deprecated-usage metric. */
       readonly deprecatedNames: readonly string[],
+      /** Each name of a removed setting that refuses startup, still set. */
+      private readonly refusals: readonly Error[] = [],
    ) {}
 
    static load(input: LoadInput = {}): Settings {
@@ -107,6 +110,7 @@ export class Settings {
          loaded.fileError,
          loaded.warnings,
          loaded.deprecated,
+         loaded.refusals,
       );
    }
 
@@ -157,7 +161,7 @@ export class Settings {
       return "shadowed" in slot ? slot.shadowed : [];
    }
 
-   /** Every setting that did not parse, each error once. */
+   /** Every setting that did not parse, each error once, then each refused removed name. */
    errors(): Error[] {
       return [
          ...new Set(
@@ -165,6 +169,7 @@ export class Settings {
                "error" in slot ? [slot.error] : [],
             ),
          ),
+         ...this.refusals,
       ];
    }
 
@@ -226,6 +231,8 @@ interface Candidate {
    raw: unknown;
    old: boolean;
    today: boolean;
+   /** A retired setting's name, read as `raw` of the setting it became; `was` is what the operator wrote. */
+   legacy?: { was: unknown };
 }
 
 interface FlagName {
@@ -326,6 +333,9 @@ class Loader {
    private readonly slots = new Map<string, Slot>();
    private readonly resolving = new Set<string>();
    private readonly warnings: SettingWarning[] = [];
+   private readonly refusals: Error[] = [];
+   /** A retired setting's names, as candidates of the setting each became. */
+   private readonly becoming = new Map<string, Candidate[]>();
    private readonly deprecated = new Set<string>();
    private readonly unknownFlags: string[] = [];
    private readonly flagsWithoutValue: string[] = [];
@@ -339,6 +349,12 @@ class Loader {
    private readonly valuesAfterSwitches: Array<{
       name: string;
       flag: FlagName;
+      next: string;
+   }> = [];
+   /** A retired switch followed by `true` or `false` as its own argument. */
+   private readonly valuesAfterRetiredSwitches: Array<{
+      retired: RetiredSetting;
+      name: string;
       next: string;
    }> = [];
    private file: Record<string, unknown> = {};
@@ -359,6 +375,7 @@ class Loader {
       configPath: string | undefined;
       fileError: Error | undefined;
       warnings: SettingWarning[];
+      refusals: Error[];
       deprecated: string[];
    } {
       this.readFlags();
@@ -374,6 +391,7 @@ class Loader {
             config.value as string | undefined,
          );
       }
+      this.readRetiredAsCurrent();
       for (const entry of this.registry) this.resolve(entry);
       this.warnAboutFlags();
       this.warnAboutFileKeys();
@@ -383,6 +401,7 @@ class Loader {
          configPath: this.configPath,
          fileError: this.fileError,
          warnings: this.warnings,
+         refusals: this.refusals,
          deprecated: [...this.deprecated],
       };
    }
@@ -425,8 +444,11 @@ class Loader {
 
    /** Whether `arg` names a flag this server reads, or one it retired. */
    private isFlagName(arg: string): boolean {
+      // `--flag=value` names its flag by what precedes the first `=`.
+      const joined = arg.indexOf("=");
       return (
          this.byFlag.has(arg) ||
+         (joined !== -1 && this.byFlag.has(arg.slice(0, joined))) ||
          RETIRED_SETTINGS.some((r) => r.flags.some(namesFlag(arg)))
       );
    }
@@ -444,14 +466,47 @@ class Loader {
    }
 
    /**
-    * An exact flag name; a switch alone; any other flag with the next argument
-    * as its value when there is one. A flag it does not know, and a flag with
+    * An exact flag name; a switch alone; any other flag with its `=value`, or
+    * else the next argument as its value when there is one. A flag it does not know, and a flag with
     * nothing after it, are skipped and warned about.
     */
    private readFlags(): void {
       for (let i = 0; i < this.argv.length; i++) {
-         const name = this.argv[i];
-         const flag = this.byFlag.get(name);
+         let name = this.argv[i];
+         let flag = this.byFlag.get(name);
+         // `--flag=value` for a live value flag; its value is the text after the first `=`.
+         let joinedValue: string | undefined;
+         const joined = name.indexOf("=");
+         if (!flag && joined !== -1) {
+            const head = this.byFlag.get(name.slice(0, joined));
+            if (head && head.switches === undefined) {
+               flag = head;
+               joinedValue = name.slice(joined + 1);
+               name = name.slice(0, joined);
+            } else if (head) {
+               // `--switch=true` and `--switch=false`, and only those, as a retired switch reads them.
+               const given = name.slice(joined + 1);
+               name = name.slice(0, joined);
+               if (head.switches && (given === "true" || given === "false")) {
+                  const hits = this.flags.get(head.entry.key) ?? [];
+                  hits.push({
+                     kind: "flag",
+                     name,
+                     raw: given === "true",
+                     old: head.old,
+                     today: false,
+                  });
+                  this.flags.set(head.entry.key, hits);
+               } else {
+                  this.refusals.push(
+                     new Error(
+                        `${name}=${given} is refused: ${name} is a switch, and its joined form takes only true or false.`,
+                     ),
+                  );
+               }
+               continue;
+            }
+         }
          if (!flag) {
             // A retired flag, alone or as `flag=value`.
             const retired = RETIRED_SETTINGS.find((r) =>
@@ -470,9 +525,15 @@ class Loader {
          if (flag.switches !== undefined) {
             raw = flag.switches;
             const next = this.argv[i + 1];
-            if (next !== undefined && readsAsBoolean(flag.entry, next)) {
+            if (next !== undefined && readsAsBoolean(next) !== undefined) {
                this.valuesAfterSwitches.push({ name, flag, next });
             }
+         } else if (joinedValue !== undefined) {
+            if (joinedValue === "") {
+               this.flagsWithoutValue.push(name);
+               continue;
+            }
+            raw = joinedValue;
          } else if (this.valueAfter(name, i) !== undefined) {
             raw = this.argv[i + 1];
             i++;
@@ -500,6 +561,10 @@ class Loader {
    ): boolean {
       if (!retired.takesValue) {
          this.retiredFlags.push({ retired, name });
+         const next = this.argv[i + 1];
+         if (next !== undefined && readsAsBoolean(next) !== undefined) {
+            this.valuesAfterRetiredSwitches.push({ retired, name, next });
+         }
          return false;
       }
       const joined = name.indexOf("=");
@@ -538,6 +603,16 @@ class Loader {
             message: `${name} took '${value}' as its value, so ${value} is not read as a flag. If ${name} was meant to have a value of its own, write it after ${name}.`,
          });
       }
+      for (const { retired, name, next } of this.valuesAfterRetiredSwitches) {
+         const off = retired.flags.find((flag) => flag.startsWith("--no-"));
+         this.warnings.push({
+            message:
+               `${name} takes no value, so the "${next}" after it is ignored.` +
+               (retired.becomes && off
+                  ? ` To say false, write ${off}, or better --${retired.becomes.key} ${retired.becomes.value}: ${retired.key} is deprecated.`
+                  : ""),
+         });
+      }
       for (const { name, flag, next } of this.valuesAfterSwitches) {
          const on = flag.switches!;
          const opposite = namesOf(flag.entry).flags.find(
@@ -558,14 +633,12 @@ class Loader {
    }
 
    /**
-    * Each name of a removed setting that is still set, as a variable, a flag
-    * (alone or as `--flag=value`) or a file key: ignored, and said so, rather
-    * than dropped in silence.
+    * Each name of a retired setting that is still set, as a variable, a flag
+    * (alone or as `--flag=value`) or a file key, as a candidate whose `raw` is
+    * the value it was given. A block or a list is set when anything in it is,
+    * so the example config's block of null leaves, `{}` and `[]` are not.
     */
-   private warnAboutRetired(): void {
-      // Unset as for every setting: null, or a blank string. A block or a
-      // list is set when anything in it is, so the example config's block of
-      // null leaves, `{}` and `[]` are not.
+   private retiredNames(retired: RetiredSetting): Candidate[] {
       const isSet = (value: unknown): boolean => {
          if (value === undefined || value === null) return false;
          if (typeof value === "string") return value.trim() !== "";
@@ -574,29 +647,129 @@ class Loader {
          }
          return true;
       };
-      const fileHas = (key: string): boolean => {
-         let node: unknown = this.file;
-         for (const part of key.split(".")) {
-            if (!node || typeof node !== "object" || !(part in node)) {
-               return false;
-            }
-            node = (node as Record<string, unknown>)[part];
-         }
-         return isSet(node);
-      };
+      const filed = valueAt(this.file, retired.file).value;
+      const given = (
+         kind: Candidate["kind"],
+         name: string,
+         raw: unknown,
+      ): Candidate => ({ kind, name, raw, old: true, today: false });
+      return [
+         ...retired.env
+            .filter((name) => isSet(this.env[name]))
+            .map((name) => given("env", name, this.env[name])),
+         ...this.retiredFlags
+            .filter((hit) => hit.retired === retired)
+            .map((hit) => given("flag", hit.name, flagValue(hit.name))),
+         ...(isSet(filed)
+            ? [
+                 {
+                    ...given(
+                       "file",
+                       this.configPath ?? PUBLISHER_CONFIG_NAME,
+                       // `${VAR}` is read as the config's own substitution reads it.
+                       typeof filed === "string"
+                          ? filed.replace(
+                               VAR_REFERENCE,
+                               (match, name: string) => this.env[name] ?? match,
+                            )
+                          : filed,
+                    ),
+                    path: retired.file,
+                 },
+              ]
+            : []),
+      ];
+   }
+
+   /**
+    * The name of a retired setting that wins when several are set, by the
+    * registry's own precedence: a flag over a variable over the file, and the
+    * last of those a source repeats.
+    */
+   private winningRetired(retired: RetiredSetting): Candidate | undefined {
+      const rank = { flag: 0, env: 1, file: 2 } as const;
+      return this.retiredNames(retired).reduce<Candidate | undefined>(
+         (winner, hit) =>
+            !winner || rank[hit.kind] <= rank[winner.kind] ? hit : winner,
+         undefined,
+      );
+   }
+
+   /**
+    * A retired switch's winning `false` is the value of the setting it became,
+    * deprecated; a `true` that wins maps to nothing (the default stands), so a
+    * `false` a flag or variable overrides is not read.
+    */
+   private readRetiredAsCurrent(): void {
       for (const retired of RETIRED_SETTINGS) {
-         const names = [
-            ...retired.env.filter((name) => isSet(this.env[name])),
-            ...this.retiredFlags
-               .filter((hit) => hit.retired === retired)
-               .map((hit) => hit.name),
-            ...(fileHas(retired.file)
-               ? [
-                    `"${retired.file}" in ${this.configPath ?? PUBLISHER_CONFIG_NAME}`,
-                 ]
-               : []),
-         ];
-         for (const name of names) {
+         if (!retired.becomes) continue;
+         const hit = this.winningRetired(retired);
+         if (!hit || readsAsBoolean(hit.raw) !== false) continue;
+         const mapped = this.becoming.get(retired.becomes.key) ?? [];
+         mapped.push({
+            ...hit,
+            raw: retired.becomes.value,
+            legacy: { was: hit.raw },
+         });
+         this.becoming.set(retired.becomes.key, mapped);
+      }
+   }
+
+   /**
+    * Each name of a retired setting that is still set: ignored, and said so,
+    * rather than dropped in silence. A switch that `becomes` another setting
+    * is read as that when `false` (see readRetiredAsCurrent); a value that is
+    * neither true nor false, or a `true` where that setting holds its value,
+    * fails startup.
+    */
+   private warnAboutRetired(): void {
+      for (const retired of RETIRED_SETTINGS) {
+         const { becomes } = retired;
+         const winner = this.winningRetired(retired);
+         for (const hit of this.retiredNames(retired)) {
+            const name = nameOf(hit);
+            const value = becomes ? readsAsBoolean(hit.raw) : undefined;
+            // As a registered setting's is, a file's unresolved ${VAR} gives nothing once a flag or variable does.
+            if (
+               becomes &&
+               value === undefined &&
+               hit.kind === "file" &&
+               winner?.kind !== "file" &&
+               typeof hit.raw === "string" &&
+               new RegExp(VAR_REFERENCE.source).test(hit.raw)
+            ) {
+               continue;
+            }
+            if (becomes && value === undefined) {
+               this.refusals.push(
+                  new Error(retiredSettingRefusal(name, retired)),
+               );
+               continue;
+            }
+            // The winning `false` is read as the setting it became, and warns
+            // there; a `false` another name overrides is ignored, and said so.
+            if (value === false && nameOf(hit) === nameOf(winner!)) continue;
+            if (value === false) {
+               this.warnings.push({
+                  message: retiredSettingWarning(name, retired),
+               });
+               continue;
+            }
+            const slot = becomes ? this.slots.get(becomes.key) : undefined;
+            if (
+               becomes &&
+               slot &&
+               "value" in slot &&
+               slot.value === becomes.value &&
+               nameOf(hit) === nameOf(winner!)
+            ) {
+               this.refusals.push(
+                  new Error(
+                     `${name} is true, but ${becomes.key} is ${becomes.value} (from ${describeSource(slot.source)}): they disagree, so remove \`${retired.key}\`.`,
+                  ),
+               );
+               continue;
+            }
             this.warnings.push({
                message: retiredSettingWarning(name, retired),
             });
@@ -634,6 +807,36 @@ class Loader {
       const visit = (node: Record<string, unknown>, prefix: string) => {
          for (const [name, value] of Object.entries(node)) {
             const key = prefix ? `${prefix}.${name}` : name;
+            // A dotted name is no path to the reader, so the nesting advice is for one whose nested path is read; others fall through.
+            if (name.includes(".")) {
+               const retired = RETIRED_SETTINGS.find((r) => r.file === key);
+               if (retired) {
+                  this.warnings.push({
+                     message: retiredSettingWarning(
+                        `"${key}" in ${file}`,
+                        retired,
+                     ),
+                  });
+                  continue;
+               }
+               if (
+                  whole.has(key) ||
+                  read.some(
+                     (path) => path === key || path.startsWith(`${key}.`),
+                  )
+               ) {
+                  const nested = name
+                     .split(".")
+                     .reduceRight(
+                        (inner, part) => `{${JSON.stringify(part)}: ${inner}}`,
+                        "…",
+                     );
+                  this.warnings.push({
+                     message: `"${name}" in ${file}${prefix ? ` (under "${prefix}")` : ""} is ignored: a dotted name is not a path; nest it as ${nested}`,
+                  });
+                  continue;
+               }
+            }
             if (whole.has(key) || read.includes(key)) continue;
             if (RETIRED_SETTINGS.some((r) => r.file === key)) continue;
             // A section holding settings, or one a retired setting lived in.
@@ -811,7 +1014,12 @@ class Loader {
             today: (entry.aliases.file ?? []).includes(key),
          });
       }
-      return [...flags, ...env, ...file];
+      return [
+         ...flags,
+         ...env,
+         ...file,
+         ...(this.becoming.get(entry.key) ?? []),
+      ];
    }
 
    /** Read one source's value; a name read as it always was keeps that reading. */
@@ -976,14 +1184,14 @@ class Loader {
       this.deprecated.add(name);
       const instead =
          candidate.kind === "flag"
-            ? `use ${derivedFlagName(entry.key)}`
+            ? `use ${derivedFlagName(entry.key)}${candidate.legacy ? ` ${candidate.raw}` : ""}`
             : candidate.kind === "env"
-              ? `set ${derivedEnvName(entry.key)}`
-              : `write "${entry.key}"`;
+              ? `set ${derivedEnvName(entry.key)}${candidate.legacy ? `=${candidate.raw}` : ""}`
+              : `write "${entry.key}"${candidate.legacy ? `: ${JSON.stringify(candidate.raw)}` : ""}`;
       this.warnings.push({
          key: entry.key,
          kind: "deprecated",
-         message: `${candidate.kind === "file" ? `"${name}" in ${candidate.name}` : name} is deprecated: ${instead} instead (${entry.key}). A later release stops reading it.`,
+         message: `${nameOf(candidate)} is deprecated: ${instead} instead (${entry.key}). A later release stops reading it.`,
       });
    }
 
@@ -1114,13 +1322,14 @@ function joinListFlags(
    ];
 }
 
-/** Whether an argument after a switch reads as a boolean: `--x false`. */
-function readsAsBoolean(entry: RegisteredSetting, next: string): boolean {
+/** The boolean a switch's value reads as (`--x false`, a retired switch's flag or file value); undefined for anything else. */
+function readsAsBoolean(raw: unknown): boolean | undefined {
+   if (typeof raw === "boolean") return raw;
+   if (typeof raw !== "string") return undefined;
    try {
-      (entry.type as BooleanType).fromString(next);
-      return true;
+      return new BooleanType().fromString(raw);
    } catch {
-      return false;
+      return undefined;
    }
 }
 
@@ -1154,11 +1363,12 @@ function conflict(
    current: { candidate: Candidate; value: unknown },
 ): Error {
    const shown = (side: { candidate: Candidate; value: unknown }) => {
-      const where =
-         side.candidate.kind === "file"
-            ? `"${side.candidate.path}" in ${side.candidate.name}`
-            : side.candidate.name;
-      return entry.secret ? where : `${where} (${JSON.stringify(side.value)})`;
+      const where = nameOf(side.candidate);
+      if (entry.secret) return where;
+      const was = side.candidate.legacy
+         ? `${JSON.stringify(side.candidate.legacy.was)}, so `
+         : "";
+      return `${where} (${was}${JSON.stringify(side.value)})`;
    };
    return new Error(
       `${entry.key} is given different values under its old and new names: ${shown(old)} and ${shown(current)}. Remove the old one.`,
@@ -1235,6 +1445,20 @@ function distance(a: string, b: string): number {
       }
    }
    return row[b.length];
+}
+
+/** How a message names where a candidate came from: the flag, the variable, or `"key" in file`. */
+function nameOf(candidate: Candidate): string {
+   return candidate.kind === "file"
+      ? `"${candidate.path}" in ${candidate.name}`
+      : candidate.name;
+}
+
+/** A retired switch's flag value: `--no-x` is off whatever follows it, `--x=v` is v, `--x` is on. */
+function flagValue(name: string): string {
+   if (name.startsWith("--no-")) return "false";
+   const joined = name.indexOf("=");
+   return joined === -1 ? "true" : name.slice(joined + 1);
 }
 
 function sourceOf(candidate: Candidate): SettingSource {

@@ -169,6 +169,7 @@ beforeAll(async () => {
 
    const { bootMainServer } = await import("../../harness/main_server");
    const { mcp } = await bootMainServer();
+   if (!mcp) throw new Error("the MCP app is not mounted");
    mcpServer = await new Promise<http.Server>((resolve) => {
       const srv = http
          .createServer(mcp)

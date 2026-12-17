@@ -151,22 +151,24 @@ def own_route(final: dict[str, Any] | None, try_out: str | None) -> dict[str, An
 
 
 def retrieval(case: dict[str, Any], att: dict[str, Any], routes: dict[str, Any] | None,
-              final: dict[str, Any] | None = None, try_out: str | None = None) -> tuple[dict[str, Any], list[dict]]:
+              final: dict[str, Any] | None = None, try_out: str | None = None,
+              joins: dict[str, dict[str, str]] | None = None) -> tuple[dict[str, Any], list[dict]]:
     """What search did for this try (score_search.reading over its own
     get_context calls and the question's routes for this model version), and
     each need of the route the reading names as a need row. A try the judges
     called right is also read against the fields its own final query read
     (`own_route`), and the better search outcome stands: so a right try reads "never"
-    only when its own final query read a field no call returned."""
+    only when its own final query read a field no call returned. `joins` is what the model version
+    says each join reads (score_rules.joins_of): a field on a joined source's own card counts by it."""
     from boxes import score_search
     events = call_events(case["qid"], att)
     guides = att.get("guide_tokens") or []
-    got = score_search.reading(events, routes, guides)
+    got = score_search.reading(events, routes, guides, joins)
     own = own_route(final, try_out)
     if own and got["search_outcome"] != "first_search" and score_rules.no_route(routes) != "data":
         with_own = {"qid": case["qid"], "missing": (routes or {}).get("missing") or [],
                     "routes": [*((routes or {}).get("routes") or []), own]}
-        mine = score_search.reading(events, with_own, guides)
+        mine = score_search.reading(events, with_own, guides, joins)
         order = (*score_rules.SEARCH_OUTCOMES, score_rules.NO_ROUTE, score_rules.SEARCH_UNDECIDED)
         if order.index(mine["search_outcome"]) < order.index(got["search_outcome"]) or (
                 mine["search_outcome"] == got["search_outcome"] == "never" and mine["route"] == len(with_own["routes"]) - 1):
@@ -177,7 +179,7 @@ def retrieval(case: dict[str, Any], att: dict[str, Any], routes: dict[str, Any] 
     out["retrieval"] = SEARCH_OUTCOME_AS_RETRIEVAL[got["search_outcome"]]
     if got["search_outcome"] not in score_rules.SEARCH_OUTCOMES:
         return out, []
-    rows = score_search.need_rows_of(events, got)
+    rows = score_search.need_rows_of(events, got, joins)
     needs = [r["need"] for r in rows]
     found = [r["need"] for r in rows if r["found"]]
     out["entities_required"] = ",".join(sorted(needs)) or None
@@ -187,7 +189,8 @@ def retrieval(case: dict[str, Any], att: dict[str, Any], routes: dict[str, Any] 
     return out, rows
 
 
-def field_rows(qid: str, att: dict[str, Any], final: dict[str, Any] | None) -> list[dict[str, Any]]:
+def field_rows(qid: str, att: dict[str, Any], final: dict[str, Any] | None,
+               joins: dict[str, dict[str, str]] | None = None) -> list[dict[str, Any]]:
     """Each field the answer's final query read, with which of its calls
     first returned it on the source the query entered (score_rules.field_delivery),
     as `try_field` rows. None for a final query the server sent no report of."""
@@ -196,8 +199,8 @@ def field_rows(qid: str, att: dict[str, Any], final: dict[str, Any] | None) -> l
         return []
     calls = score_search.calls_of(call_events(qid, att))
     return [{"source": final["source"], "field": d["field"], "delivery": d["delivery"],
-             "call_seq": None if d["call"] is None else calls[d["call"]]["seq"]}
-            for d in score_rules.field_delivery(calls, final["source"], final["fields"])]
+             "call_seq": None if d["call"] is None else calls[d["call"]]["seq"], "found_on": d["found_on"]}
+            for d in score_rules.field_delivery(calls, final["source"], final["fields"], joins)]
 
 
 def run_pins(m: values.Measurement) -> dict[str, Any]:
@@ -237,11 +240,13 @@ def recorded_scores(run_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
 
 def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str, Any],
             set_dir: pathlib.Path, settings: dict[str, Any] | None = None,
-            saved: dict[str, Any] | None = None, routes: dict[str, Any] | None = None) -> dict[str, Any]:
+            saved: dict[str, Any] | None = None, routes: dict[str, Any] | None = None,
+            joins: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
     """One item's verdict. `saved` is the item's stored verdict when the
     Scorecard is made again: its replies, cost and golden revision are read
     from it. Without it they are read from the run folder. `routes` is the
-    item's entry in the Routes value for this model version (None: none)."""
+    item's entry in the Routes value for this model version (None: none).
+    `joins` is what that model version says each join reads (score_rules.joins_of)."""
     qid = m_item["qid"]
     att = m_item.get("event")
     if att is None:
@@ -291,7 +296,7 @@ def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str
         v["verdict"] = "no_match"
     outcome = score_rules.row_outcome(v)
     status = {"pass": "pass", "fail": "fail", "neither": "unsure"}.get(outcome, UNDECIDED)
-    found, needs = retrieval(case, att, routes, final, try_out)
+    found, needs = retrieval(case, att, routes, final, try_out, joins)
     found["group"] = score_rules.answer_search_group(found.get("retrieval"), score_rules.answer_outcome(
         v.get("verdict"), counts))
     return {"qid": qid, "status": status,
@@ -316,7 +321,7 @@ def verdict(m_item: dict[str, Any], key: dict[str, Any] | None, w_item: dict[str
             "no_golden": v.get("verdict") is None and str(v.get("reason") or "").startswith("golden_"),
             # The judge's replies the verdict was read from, first vote first.
             "replies": replies,
-            "search": found, "need_rows": needs, "field_rows": field_rows(qid, att, final)}
+            "search": found, "need_rows": needs, "field_rows": field_rows(qid, att, final, joins)}
 
 
 def judge_settings(m: values.Measurement) -> dict[str, Any]:
@@ -347,13 +352,16 @@ def totals(verdicts: list[dict[str, Any]], settings: dict[str, Any]) -> dict[str
 
 def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
           by: values.Scorer | None = None, saved: dict[str, dict[str, Any]] | None = None,
-          routes: values.Routes | None = None) -> values.Scorecard:
+          routes: values.Routes | None = None,
+          joins: dict[str, dict[str, str]] | None = None) -> values.Scorecard:
     """One verdict per measured item, in the measurement's order: none is
     dropped. `by` is the Scorer (default: `scorer(m)`, the run's own reading).
     `saved` is qid -> the stored verdict of the Scorecard made again, whose
     judge replies are read instead of the run folder's. `routes` is Golden's
     Routes for the Measurement's Subject (None, or an item missing from it:
-    no routes for that question on this model version)."""
+    no routes for that question on this model version). `joins` is what the
+    Subject's model version says each join reads (score_rules.joins_of over
+    the fields Pin stored; None: not known)."""
     by = by or scorer(m)
     if m.instrument != INSTRUMENT:
         raise ValueError(f"Refused: this scorer is for the {INSTRUMENT} instrument, got a {m.instrument} "
@@ -365,7 +373,8 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
     by_item = {x["qid"]: x for x in workload.items}
     by_route = {x["qid"]: x for x in (routes.items if routes else [])}
     verdicts = [verdict(it, by_key.get(it["qid"]), by_item.get(it["qid"], {}), pathlib.Path(workload.set_dir),
-                        by.settings, None if saved is None else saved.get(it["qid"], {}), by_route.get(it["qid"]))
+                        by.settings, None if saved is None else saved.get(it["qid"], {}), by_route.get(it["qid"]),
+                        joins)
                 for it in m.items]
     for v in verdicts:
         # An answer whose search was served unpicked, on a server set to pick, is one try measured another
@@ -384,7 +393,10 @@ def score(m: values.Measurement, k: values.Golden, workload: values.Workload,
         instrument=INSTRUMENT, measurement_id=m.id, golden_id=k.id, workload_id=workload.id,
         workload_version=workload.version, subject_id=m.subject_id, search_mode=m.search_mode,
         statuses=list(STATUSES), items=values.stamp(verdicts, workload),
-        totals={**totals(verdicts, judge_settings(m)), **score_search.unpicked_totals(verdicts, len(verdicts))},
+        # The settings a pair must share: how the answerer and the judge ran, and how the Scorer read the saved
+        # replies (FREE_SETTINGS: Compare refuses a pair scored with another tally or veto).
+        totals={**totals(verdicts, {**judge_settings(m), **{x: by.settings.get(x) for x in FREE_SETTINGS}}),
+                **score_search.unpicked_totals(verdicts, len(verdicts))},
         at=ledger.now(), scorer_id=by.id, items_version=workload.items_version, goldens_version=workload.goldens_version,
         routes_id=routes.id if routes else "")
 
@@ -425,7 +437,8 @@ def score_cli(st: Any, m: values.Measurement, w: values.Workload, by: values.Sco
     from boxes import pin
     return score(m, goldens(pathlib.Path(ctx["set"]), w.id), w, by, ctx.get("saved"),
                  st.routes(ctx["routes_id"]) if ctx.get("routes_id") else
-                 pin.routes_for(st, ctx.get("set"), w, m.subject_id))
+                 pin.routes_for(st, ctx.get("set"), w, m.subject_id),
+                 joins=score_rules.joins_of(st.fields_of_version(m.subject_id)))
 
 
 # What search delivered, as an answer verdict's columns (record.SCHEMA["verdict"]).

@@ -49,8 +49,8 @@ const WAREHOUSE = {
    duckdbConnection: { setupSQL: "SELECT 1" },
 } as const;
 
-/** `counts` (with `where` on its own `extend`, if any) and `daily`, joining it. */
-function stored(where = ""): string {
+/** `orders` and `counts` (with `where` on its own `extend`, if any). */
+function counted(where = ""): string {
    return `##! experimental { persistence }
 source: orders is warehouse.sql("""
   SELECT * FROM (VALUES
@@ -64,7 +64,10 @@ source: counts is orders -> {
   group_by: order_date
   aggregate: order_count is count()
 }${where ? ` extend { where: ${where} }` : ""}
+`;
+}
 
+const DAILY = `
 #@ persist name="js_daily"
 source: daily is orders -> {
   group_by: order_date
@@ -73,6 +76,20 @@ source: daily is orders -> {
   join_one: c is counts on order_date = c.order_date
 }
 `;
+
+/** `counts` (with `where` on its own `extend`, if any) and `daily`, joining it. */
+function stored(where = ""): string {
+   return `${counted(where)}${DAILY}`;
+}
+
+/** `daily` in daily.malloy, joining `counts` imported from counts.malloy (#2648). */
+function importedCounts(where = ""): Record<string, string> {
+   return {
+      "counts.malloy": counted(where),
+      "daily.malloy": `##! experimental { persistence }
+import "counts.malloy"
+${DAILY}`,
+   };
 }
 
 const ROLLUP = `
@@ -107,6 +124,36 @@ const SHAPES: {
          "model.malloy": `##! experimental { persistence }
 import "base.malloy"
 ${ROLLUP}`,
+      },
+      orders: 4,
+   },
+   {
+      label: "a join to a stored source declared in another file",
+      files: {
+         ...importedCounts(),
+         "model.malloy": `##! experimental { persistence }
+import "daily.malloy"
+${ROLLUP}`,
+      },
+      orders: 4,
+   },
+   {
+      label: "a join to a filtered stored source declared in another file",
+      files: {
+         ...importedCounts("order_count > 1"),
+         "model.malloy": `##! experimental { persistence }
+import "daily.malloy"
+${ROLLUP}`,
+      },
+      orders: 2,
+   },
+   {
+      label: "a join to a stored source declared in another file, read in the parent's file",
+      files: {
+         ...importedCounts(),
+         "model.malloy": `##! experimental { persistence }
+import "counts.malloy"
+${DAILY}${ROLLUP}`,
       },
       orders: 4,
    },
@@ -220,6 +267,7 @@ for (const shape of SHAPES) {
       }
 
       it("builds the rollup over both stored tables", async () => {
+         const rollupPlan = await planned("rollup");
          expect(await orders()).toBe(shape.orders);
          const created = await service.createMaterialization(ENV, "pa", {});
          const built = await settled(created.id);
@@ -237,6 +285,22 @@ for (const shape of SHAPES) {
             entries.find((e) => e.sourceName === "daily")?.builtFrom ?? [],
          ).toEqual([]);
          expect(await orders()).toBe(shape.orders);
+         // The plan names both tables the rollup's build read (#2650): a
+         // host that walks its edges supplies `counts` too, from any file.
+         const pkg = await env.getPackage(parsePackageName("pa"), false);
+         const buildPlan = pkg.getBuildPlan();
+         const nameOf = new Map(
+            Object.values(buildPlan?.sources ?? {}).map((p) => [
+               p.sourceID,
+               p.name,
+            ]),
+         );
+         const node = (buildPlan?.graphs ?? [])
+            .flatMap((g) => g.nodes.flat())
+            .find((n) => n.sourceID === rollupPlan.sourceID);
+         expect(
+            (node?.dependsOn ?? []).map((id) => nameOf.get(id)).sort(),
+         ).toEqual(["counts", "daily"]);
       }, 120_000);
 
       it("refuses an orchestrated build of the rollup with no table for the joined source", async () => {
@@ -254,7 +318,7 @@ for (const shape of SHAPES) {
             Object.values(run.manifest?.failures ?? {}).map((f) => f.reason),
          ).toEqual([
             expect.stringMatching(
-               /its persisted upstream 'counts' \((base|model)\.malloy\) has no table this build can read/,
+               /its persisted upstream 'counts' \((base|model|counts)\.malloy\) has no table this build can read/,
             ),
          ]);
       }, 120_000);

@@ -13,17 +13,17 @@ import { withSettings } from "./test_helpers/settings_env";
  * the combinations of a flag and a variable those rows leave out.
  */
 describe("flags read with the variables", () => {
-   it("turns each API off with its --no- switch, over a variable that turns it on", () => {
+   it("takes the role from --role over the variable, and the admin API off from its --no- switch", () => {
       withSettings(
          {
             env: {
-               PUBLISHER_SERVING_API_ENABLED: "true",
+               PUBLISHER_ROLE: "serve",
                PUBLISHER_ADMIN_API_ENABLED: "true",
             },
-            argv: ["--no-serving-api-enabled", "--no-admin-api-enabled"],
+            argv: ["--role", "build", "--no-admin-api-enabled"],
          },
          () => {
-            expect(settings.get("servingApiEnabled")).toBe(false);
+            expect(settings.get("role")).toBe("build");
             expect(settings.get("adminApiEnabled")).toBe(false);
          },
       );

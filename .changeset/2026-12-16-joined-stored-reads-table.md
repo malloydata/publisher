@@ -14,5 +14,3 @@ A build that reads a stored source through its parent's join reads that source's
 - **[breaking] With `rollup` in a file that imports `daily`'s, a build with no table for the joined source is refused (#2637).** This refusal is new: 0.24.x and 0.25.0 through 0.26.1 all built such a `rollup` by recomputing `counts` from the warehouse. It is the same refusal, with the same message, as in the bullet above.
 
   **Who is affected:** a host that runs an orchestrated (strict) build of such a `rollup`, supplies `daily` by reference, and neither builds nor references `counts`; and an auto run in which `counts`'s own build fails. An auto run builds `counts` first, and a host that builds or supplies every source the plan's `dependsOn` lists for `rollup`, which now includes `counts`, is unaffected. **What to do:** supply what `dependsOn` lists: build `counts` in the same run, or supply its table in `referenceManifest`, and fix a joined source whose build fails.
-
-A joined source declared in a file other than the parent's is still read from the warehouse, as a join to it from any stored source's build is.
