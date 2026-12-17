@@ -130,10 +130,16 @@ class FakePublisher:
         index = int(key.rsplit(":r", 1)[1]) if ":r" in key else -1
         if (stream, index) in self.refuse:
             return self.refuse[(stream, index)]
+        if self.rows_in_objects is not None or self.columns_in_objects is not None:
+            # Read only files under the test's own directory, as the real server reads only its allowed paths.
+            root = os.path.realpath(os.path.dirname(self.data_path))
+            objects = [os.path.realpath(path) for path in body["objects"]]
+            if not all(path.startswith(root + os.sep) for path in objects):
+                return 400, {"reason": "INVALID_REQUEST", "message": "an object outside the test's directory"}
         if self.rows_in_objects is not None:
-            self.rows_in_objects.append((stream, [(os.path.exists(path), self.object_rows(path)) for path in body["objects"]]))
+            self.rows_in_objects.append((stream, [(os.path.exists(path), self.object_rows(path)) for path in objects]))
         if self.columns_in_objects is not None:
-            self.columns_in_objects.append((stream, [self.object_columns(path) for path in body["objects"]]))
+            self.columns_in_objects.append((stream, [self.object_columns(path) for path in objects]))
         reply = {**COUNTS, "mode": body["mode"], "id": str(uuid.uuid4()), "snapshotId": len(self.loads) + 2, "committedAt": "2026-06-01T12:00:00Z", "cursorMax": None, "columnsWidened": []}
         if body["mode"] == "merge":
             reply["cursorMax"] = "2025-01-01T09:00:00.000000Z"
