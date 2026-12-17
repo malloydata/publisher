@@ -26,6 +26,7 @@ import {
    isConnectionFailure,
    isCredentialRejection,
    snowflakeObjectMissing,
+   isStatementDataRejection,
    statementRejection,
    UnconfiguredConnectionError,
    TableNotFoundError,
@@ -1089,6 +1090,9 @@ describe("statementRejection", () => {
       // fix it, and a 502 burned the router's server-error budget.
       for (const [code, message] of [
          ["22P02", 'invalid input syntax for type integer: "n/a"'],
+         // Postgres raises the SQL-standard code too, for a cast in a few
+         // types' input functions, so it is classified for both drivers.
+         ["22018", "invalid character value for cast"],
          ["22012", "division by zero"],
          ["22003", "integer out of range"],
          ["22007", 'invalid input syntax for type timestamp: "soon"'],
@@ -1106,6 +1110,10 @@ describe("statementRejection", () => {
             code,
             expect.any(InvalidArgumentError),
          ]);
+         expect([code, isStatementDataRejection(classified)]).toEqual([
+            code,
+            true,
+         ]);
          expect(internalErrorToHttpError(classified!)).toEqual({
             status: 400,
             json: { code: 400, message },
@@ -1114,9 +1122,9 @@ describe("statementRejection", () => {
    });
 
    it("#1405: leaves 0A000 and the generic class-22 code where they were", () => {
-      // 0A000 is raised on the caller's statement by a setting the
-      // connection's setupSQL can make (a serializable isolation level on a
-      // hot standby); 22000 and 22023 are a bad setting's own codes.
+      // 0A000 is raised on the caller's statement by a server or role
+      // setting (a serializable isolation level on a hot standby), not by
+      // the statement; 22000 and 22023 are a bad setting's own codes.
       for (const code of ["0A000", "22000", "22023"]) {
          expect(
             statementRejection(

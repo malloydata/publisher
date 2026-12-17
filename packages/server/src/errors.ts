@@ -504,9 +504,14 @@ const POSTGRES_UNDEFINED_TABLE = "42P01";
  * type does not take, a division by zero, a number or a date out of range),
  * a scalar subquery returns more than one row (21000), or the statement is
  * too complex to run (54001). Rows that arrive later fail a model that
- * compiled, as a dropped column does. A connection's setupSQL is a list of
- * session settings (SET), which raise none of these, so none is the
- * connection's fault.
+ * compiled, as a dropped column does. None is the connection's fault: the
+ * only setup SQL a Postgres session runs is Publisher's own (its statement
+ * timeout and lane settings), and a Snowflake session runs none.
+ *
+ * Not tagged by phase: a session-setup failure carrying one of these codes
+ * would answer 400 too. No dialect read here runs author setup SQL, so none
+ * can; tag setup errors 502 before extending this to one that does (DuckDB,
+ * SQL Server).
  *
  * Read from Postgres's `code` and from Snowflake's `sqlState` (its `code` is
  * its own error number). Left out: 0A000 (feature_not_supported), which a
@@ -517,7 +522,7 @@ const POSTGRES_UNDEFINED_TABLE = "42P01";
  */
 const STATEMENT_DATA_SQLSTATES = new Set([
    "22P02", // invalid_text_representation: Postgres's cast of a bad value
-   "22018", // invalid_character_value_for_cast: Snowflake's
+   "22018", // invalid_character_value_for_cast: Snowflake's and Postgres's
    "22012", // division_by_zero
    "22003", // numeric_value_out_of_range
    "22007", // invalid_datetime_format
@@ -572,7 +577,7 @@ export function statementRejection(
          return new InvalidArgumentError(current.message);
       }
       if (snowflakeStatementData(current)) {
-         return new InvalidArgumentError(current.message);
+         return statementDataRejection(current.message);
       }
       if (
          typeof code !== "string" ||
@@ -584,12 +589,39 @@ export function statementRejection(
          continue;
       }
       const message = current.message;
+      if (STATEMENT_DATA_SQLSTATES.has(code)) {
+         return statementDataRejection(message);
+      }
       return code === POSTGRES_UNDEFINED_TABLE &&
          POSTGRES_RELATION_MISSING.test(message)
          ? new TableNotFoundError(message)
          : new InvalidArgumentError(message);
    }
    return undefined;
+}
+
+/**
+ * The 400s {@link statementRejection} answered for a statement the database
+ * refused over the rows it read. Their message can quote the value a cast
+ * refused, and a given's value is a literal in the statement, so the access
+ * record keeps {@link STATEMENT_DATA_RECORDED_TEXT} for them, as it keeps a
+ * connection error's generic text; the caller is answered the message.
+ */
+const statementDataRejections = new WeakSet<Error>();
+
+/** What the access record says for an error {@link isStatementDataRejection} names. */
+export const STATEMENT_DATA_RECORDED_TEXT =
+   "The database refused a value the statement read.";
+
+function statementDataRejection(message: string): InvalidArgumentError {
+   const error = new InvalidArgumentError(message);
+   statementDataRejections.add(error);
+   return error;
+}
+
+/** Whether `error` is a 400 for a statement the rows it read refused (#1405). */
+export function isStatementDataRejection(error: unknown): boolean {
+   return error instanceof Error && statementDataRejections.has(error);
 }
 
 /** Whether `error` is Snowflake failing the statement over the data it read. */
