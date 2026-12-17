@@ -1678,7 +1678,13 @@ describe("listTablesForSchema bigquery", () => {
       type: "bigquery",
       bigqueryConnection: {
          defaultProjectId: "default-proj",
-         serviceAccountKeyJson: JSON.stringify({ project_id: "default-proj" }),
+         // A whole key: discovery parses it as the query path does.
+         serviceAccountKeyJson: JSON.stringify({
+            type: "service_account",
+            project_id: "default-proj",
+            private_key: "unused",
+            client_email: "sa@default-proj.iam.gserviceaccount.com",
+         }),
       },
    } as unknown as ApiConnection;
    const malloyConn = {} as unknown as Connection;

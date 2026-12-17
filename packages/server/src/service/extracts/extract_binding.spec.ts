@@ -2536,6 +2536,27 @@ query: body_tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
       ).toEqual([{ id: 2 }]);
    });
 
+   it("a catalog read that fails on a DuckDB FATAL error says so in fixed words, never DuckDB's text (#2379)", async () => {
+      const reader = env.snapshotsChangingTables;
+      const fresh = await setUp("fatalgen");
+      fresh.manifest.push(entryOf("credible.fatalgen", fresh.address, 1));
+      try {
+         env.snapshotsChangingTables = async () => {
+            throw new Error(
+               "FATAL Error: failed to read '/srv/private/cat.ducklake' at value 'hunter2'",
+            );
+         };
+         const [status] = await fresh.bound.statuses();
+         expect(status).toMatchObject({
+            state: "catalog_unreadable",
+            problem:
+               "the destination's catalog could not be read: FATAL Error: this statement crashed its DuckDB instance and its text is withheld; do not resend it unchanged.",
+         });
+      } finally {
+         env.snapshotsChangingTables = reader;
+      }
+   });
+
    it("F-62: a package of 61 extracts binds every generation, reading the catalog's changing snapshots in one scan", async () => {
       const count = 61;
       const name = "manyx";

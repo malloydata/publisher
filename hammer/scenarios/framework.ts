@@ -245,9 +245,14 @@ export class Assert {
 
    /**
     * Mark the checks recorded since `from` as known-red — those whose name
-    * contains `filter`, or all of them when it is `true`.
+    * contains `filter`, or all of them when it is `true`. An empty filter would
+    * match every check, so it is refused rather than read as `true`.
     */
    markKnownRed(from: number, filter: string | true): void {
+      if (filter === "")
+         throw new Error(
+            "markKnownRed: an empty filter would match every check",
+         );
       for (const c of this.checks.slice(from)) {
          if (filter === true || c.name.includes(filter)) c.knownRed = true;
       }

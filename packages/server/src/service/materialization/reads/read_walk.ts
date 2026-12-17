@@ -610,6 +610,12 @@ export class ReadWalk {
     * stages are judged when it is reached through the join.
     */
    private readonly innerJudged = new Set<unknown>();
+   /**
+    * The stages of the query a stored result already holds (before
+    * `fromStage`, and `orderOnly`): their outputs are columns of its table,
+    * computed by its build, so a condition reads them by their own type.
+    */
+   private readonly storedStages = new Set<unknown>();
    /** The stored upstream a column's owner is read from. */
    private readonly upstreamOf: (owner: unknown) => string | undefined;
 
@@ -2088,6 +2094,9 @@ export class ReadWalk {
       let scope = input;
       stages.forEach((stage, i) => {
          const last = i === stages.length - 1 && options.inner !== true;
+         if (i < options.fromStage || i === options.orderOnly) {
+            this.storedStages.add(stage);
+         }
          if (i === options.orderOnly) {
             this.ordering(stage, scope, last, false);
          } else if (i >= options.fromStage) {
@@ -2428,8 +2437,9 @@ export class ReadWalk {
     * The expression a field reference computes its value with, and the
     * scope it is read in: a computed field of a source (through joins), or a
     * stage output that is not a plain reference. Undefined for a column, a
-    * plain reference, or what cannot be found (which {@link expr} reads as
-    * unresolved).
+    * plain reference, an output of a stage a stored result holds (its
+    * table's column: {@link expr} reads its collation, a number none), or
+    * what cannot be found (which {@link expr} reads as unresolved).
     */
    private definitionOf(
       leaf: unknown,
@@ -2455,6 +2465,7 @@ export class ReadWalk {
       if (!Array.isArray(n.path) || n.path.length === 0) return undefined;
       const path = n.path as string[];
       if (scope.kind === "stage") {
+         if (this.storedStages.has(scope.stage)) return undefined;
          const qf =
             path.length === 1
                ? this.stageFields(scope.stage).get(path[0])

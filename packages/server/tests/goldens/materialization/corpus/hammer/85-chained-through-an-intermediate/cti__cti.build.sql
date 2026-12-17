@@ -18,6 +18,7 @@ ORDER BY 1 desc NULLS LAST
 -- ==== source rollup
 -- sourceID: rollup@<hammer>/cti/cti.malloy
 -- connection: orders_pg
+-- reads: daily@<hammer>/cti/cti.malloy
 -- sourceEntityId: 40f5f840284ecb473274db7715d9d756feb8ff569add70721df0c8653074be25
 -- compiler key: 40f5f840284ecb473274db7715d9d756feb8ff569add70721df0c8653074be25 (the sourceEntityId)
 -- build SQL:
@@ -38,6 +39,16 @@ WITH __stage0 AS (
 SELECT 
    COALESCE(SUM(base."total_amount"),0) as "grand_total"
 FROM __stage1 as base
+-- build SQL with every other planned source built:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     base."total_amount" as "total_amount"
+  FROM built.daily as base
+)
+SELECT 
+   COALESCE(SUM(base."total_amount"),0) as "grand_total"
+FROM __stage0 as base
 
 -- generated files
 
@@ -61,13 +72,39 @@ source: rollup is daily_wide -> {
   aggregate: grand_total is total_amount.sum()
 }
 
--- ==== <hammer>/cti/cti.malloy.materialize.malloy
+-- ==== <hammer>/cti/cti.malloy.0.materialize-build.malloy
+##! experimental.persistence
+
+import { daily__mat } from 'cti.malloy.0.materialize-level.malloy'
+source: orders is orders_pg.table('public.cti_orders')
+
+                           
+source: daily is daily__mat
+
+source: daily_wide is daily -> { select: * } extend {
+  dimension: big_day is total_amount > 100
+}
+
+                            
+source: rollup is daily_wide -> {
+  aggregate: grand_total is total_amount.sum()
+}
+
+-- ==== <hammer>/cti/cti.malloy.0.materialize-level.malloy
 ##! experimental.persistence
 import { daily__mat__base is daily } from 'cti.malloy'
-import { rollup__mat__base is rollup } from 'cti.malloy'
 
 #@ persist name="cti_daily"
 source: daily__mat is daily__mat__base
 
+-- ==== <hammer>/cti/cti.malloy.1.materialize-level.malloy
+##! experimental.persistence
+import { rollup__mat__base is rollup } from 'cti.malloy.0.materialize-build.malloy'
+
 #@ persist name="cti_rollup"
 source: rollup__mat is rollup__mat__base
+
+-- ==== <hammer>/cti/cti.malloy.materialize.malloy
+##! experimental.persistence
+import { daily__mat } from 'cti.malloy.0.materialize-level.malloy'
+import { rollup__mat } from 'cti.malloy.1.materialize-level.malloy'

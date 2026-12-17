@@ -20,9 +20,9 @@ and reading `daily` means reading the filtered rows.
 A chained build rebinds `daily`'s table as the parent, and must re-declare
 that `where:` on the binding — otherwise `rollup` (directly over `daily`) sums
 unfiltered rows, and the stored answer is wrong in a way nothing reports. The
-same read through a `select: *` intermediate is
-`a-chained-build-through-an-intermediate-honours-the-parents-own-where`, kept
-apart because it is known-red (#2635) and would hide a regression here. The right answer is 350:
+same read through a `select: *` intermediate has a scenario of its own,
+`a-chained-build-through-an-intermediate-honours-the-parents-own-where`, split
+out while it was known-red (#2635). The right answer is 350:
 2026-01-01 (150) and 2026-01-02 (200); 2026-01-03 (50) is excluded.
 
 ## Publisher
