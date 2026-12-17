@@ -169,8 +169,18 @@ export class VersionStore {
       }
       if (options.pending) {
          const marker = this.pendingMarker(staged.packageName, staged.dirName);
-         await fs.promises.mkdir(path.dirname(marker), { recursive: true });
-         await fs.promises.writeFile(marker, "");
+         // A settle of another version can remove the emptied folder between
+         // the two calls; then the folder is made again.
+         for (let attempt = 1; ; attempt++) {
+            await fs.promises.mkdir(path.dirname(marker), { recursive: true });
+            try {
+               await fs.promises.writeFile(marker, "");
+               break;
+            } catch (err) {
+               if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+               if (attempt >= 3) throw err;
+            }
+         }
       }
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
       await fs.promises.rename(
@@ -185,9 +195,20 @@ export class VersionStore {
       return exists(this.versionPath(packageName, dirName));
    }
 
-   /** A pending placement's row committed: its marker goes. */
+   /**
+    * A pending placement's row committed: its marker goes, and the folders
+    * that held it once they are empty, so a settled publish leaves nothing.
+    */
    async settle(packageName: string, dirName: string): Promise<void> {
-      await removeQuietly(this.pendingMarker(packageName, dirName));
+      const marker = this.pendingMarker(packageName, dirName);
+      await removeQuietly(marker);
+      // rmdir refuses a folder that is not empty: another placement's marker.
+      for (const dir of [
+         path.dirname(marker),
+         path.dirname(path.dirname(marker)),
+      ]) {
+         await fs.promises.rmdir(dir).catch(() => {});
+      }
    }
 
    /**
